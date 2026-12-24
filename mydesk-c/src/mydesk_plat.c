@@ -447,6 +447,9 @@ static void md_sock_tune_tcp(md_sock_t s) {
         int idle = 5;
         int intvl = 2;
         int cnt = 3;
+        (void)idle;
+        (void)intvl;
+        (void)cnt;
 #if defined(__linux__)
 #ifdef TCP_KEEPIDLE
         (void)setsockopt(s, IPPROTO_TCP, TCP_KEEPIDLE, &idle, (socklen_t)sizeof(idle));
@@ -470,10 +473,6 @@ static void md_sock_tune_tcp(md_sock_t s) {
 #ifdef TCP_KEEPCNT
         (void)setsockopt(s, IPPROTO_TCP, TCP_KEEPCNT, &cnt, (socklen_t)sizeof(cnt));
 #endif
-#else
-        (void)idle;
-        (void)intvl;
-        (void)cnt;
 #endif
     }
 #endif
