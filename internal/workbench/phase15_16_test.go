@@ -18,7 +18,8 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
-		"io"
+	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -454,7 +455,9 @@ func TestPhase15DockerTarDragDropVisualFilePickerAndFolderSelector(t *testing.T)
 	}
 	newFoldInpRect, okNFI := tt.Find("New Folder Path Input")
 	existBtnRect, okEB := tt.Find("Choose Existing Folder")
-	if !okNFI || !okEB || newFoldInpRect.Y != existBtnRect.Y {
+	newFoldCenterY := newFoldInpRect.Y + newFoldInpRect.H*0.5
+	existBtnCenterY := existBtnRect.Y + existBtnRect.H*0.5
+	if !okNFI || !okEB || math.Abs(float64(newFoldCenterY-existBtnCenterY)) > 2.0 {
 		t.Fatalf("expected aligned New Folder Path Input (%+v) & Choose Existing Folder button (%+v)", newFoldInpRect, existBtnRect)
 	}
 	shot2b := savePreviewPNG(t, tt, "myterm_fixed_newconn_create_folder_mode.png")

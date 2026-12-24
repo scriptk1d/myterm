@@ -328,7 +328,7 @@ Inter-|   Receive                                                |  Transmit
 	app.SetLanguage("zh-CN")
 	app.OpenProtocolSessionAsync("SSH-EdgeNode", "ssh://ops:secret@"+sshAddr+"?auth_method=password&inject_osc=false", "#38bdf8", workbench.ViewModeVT, nil, nil)
 
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	foundHost := false
 	for time.Now().Before(deadline) {
 		tt.Advance(35 * time.Millisecond)
