@@ -14,7 +14,7 @@ require (
 	github.com/ebitengine/purego v0.11.1
 	github.com/egoist/mygo v1.0.0-beta.13
 	github.com/jlaffaye/ftp v0.2.4
-	github.com/klauspost/compress v1.20.1
+	github.com/klauspost/compress v1.21.0
 	github.com/pin/tftp/v3 v3.2.0
 	github.com/pkg/sftp v1.13.13
 	go.bug.st/serial v1.8.0
