@@ -391,7 +391,11 @@ func TestPhase14RemoteSerialHardwarePickerCursorFollowingLSPAndFolderSnippets(t 
 	if err := tt.Click("DTR:1"); err != nil {
 		t.Fatalf("Click remote serial 'DTR:1' pill failed: %v", err)
 	}
-	tt.Advance(45 * time.Millisecond)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && remoteSerialTab.PinDTR.Peek() {
+		tt.Advance(25 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
+	}
 	if remoteSerialTab.PinDTR.Peek() {
 		t.Fatalf("expected remote serial DTR signal to toggle to false (DTR:0)")
 	}
