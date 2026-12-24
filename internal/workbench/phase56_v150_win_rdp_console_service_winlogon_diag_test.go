@@ -785,8 +785,18 @@ func TestPhase56FilerMultiSelectFoldersFilesClipboardZipHashHistoryClickThrough(
 		t.Fatalf("Click Confirm Delete button failed: %v", err)
 	}
 	waitUntilCondition(t, tt, 3*time.Second, "Confirmed delete removed scratch.tmp", func() bool {
-		_, sErr := os.Stat(filepath.Join(remoteRoot, "scratch.tmp"))
-		return os.IsNotExist(sErr)
+		if _, sErr := os.Stat(filepath.Join(remoteRoot, "scratch.tmp")); !os.IsNotExist(sErr) {
+			return false
+		}
+		if app.FilerLoading.Peek() {
+			return false
+		}
+		for _, it := range app.FilerItems.Peek() {
+			if it.Name == "scratch.tmp" {
+				return false
+			}
+		}
+		return true
 	})
 
 	// Navigate into /folder_alpha -> Back -> Forward

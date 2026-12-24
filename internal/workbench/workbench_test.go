@@ -141,7 +141,9 @@ func TestSSHForbidsHexAndUDPSupportsVTSplitHexModes(t *testing.T) {
 
 	app := workbench.NewAppState()
 	app.VaultPath = filepath.Join(t.TempDir(), "vault.json")
+	app.SyncKnownHostsPathWithVault()
 	app.SetExperimentalFeatures(true)
+	defer app.SetExperimentalFeatures(false)
 	defer func() {
 		app.RelayMgr.StopAll()
 		app.StopAllTabBridges()
@@ -309,8 +311,11 @@ Inter-|   Receive                                                |  Transmit
 	sshAddr, stopSSH := startTelemetrySSHServer(t)
 	defer stopSSH()
 
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	app := workbench.NewAppState()
 	app.VaultPath = filepath.Join(t.TempDir(), "vault_host.json")
+	app.SyncKnownHostsPathWithVault()
+	app.SetExperimentalFeatures(false)
 	defer func() {
 		app.RelayMgr.StopAll()
 		app.StopAllTabBridges()
