@@ -12,7 +12,7 @@ require (
 	github.com/aws/smithy-go v1.31.2
 	github.com/coder/websocket v1.8.16
 	github.com/ebitengine/purego v0.11.1
-	github.com/egoist/mygo v1.0.0-beta.13
+	github.com/egoist/mygo v1.0.0-beta.14
 	github.com/jlaffaye/ftp v0.2.4
 	github.com/klauspost/compress v1.20.1
 	github.com/pin/tftp/v3 v3.2.0
