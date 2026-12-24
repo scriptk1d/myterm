@@ -1,0 +1,126 @@
+/**
+ * @file i18n_v143.go
+ * @brief Four-locale UI translations (`zh-CN`, `zh-TW`, `en-US`, `ja-JP`) and reactive placeholder helper
+ *        for `myterm v1.43.0`, eliminating remaining hardcoded labels across Settings, Custom Themes,
+ *        Command Blocks, Cluster Batch Runner, Known Hosts, Hex Stream Table, S3 Manager, Diff Viewer,
+ *        and Status Bar.
+ * @ingroup workbench
+ */
+package workbench
+
+// TF returns a reactive closure resolving `a.T(key)` against `a.Locale`, suitable for permanently mounted
+// widgets such as `ui.TextInput(...).Placeholder(app.TF("..."))` without wrapping the input in `ui.Dynamic`.
+func (a *AppState) TF(key string) func() string {
+	return func() string {
+		return a.T(key)
+	}
+}
+
+func init() {
+	registerExtraTranslations(map[string]map[string]string{
+		"zh-CN": {
+			"settings.sec_keychain":   "系统钥匙串自动解锁",
+			"themekey.bg_lbl":         "背景色",
+			"themekey.fg_lbl":         "前景色",
+			"themekey.cursor_lbl":     "光标色",
+			"themekey.conflict_pfx":   "快捷键冲突: ",
+			"cmdblk.filter_ph":        "筛选命令、输出结果或工作目录…",
+			"batch.host_filter_ph":    "筛选主机或分组…",
+			"batch.filter_all":        "全部 (%d)",
+			"batch.filter_failed":     "失败 (%d)",
+			"batch.filter_outliers":   "输出差异组 (%d)",
+			"hostkey.filter_ph":       "筛选主机名或 SHA256 指纹…",
+			"hex.col_time":            "时间戳",
+			"hex.col_dir":             "方向",
+			"hex.col_peer":            "对端地址",
+			"hex.col_len":             "长度",
+			"hex.col_payload":         "十六进制载荷",
+			"hex.col_ascii":           "ASCII",
+			"hex.col_crc":             "校验与协议",
+			"s3mgr.empty_bkts_hint":   "点击「打开 S3 工作台」立即进入双栏对象浏览器，或点击「列出存储桶」在此预览全部存储桶。",
+			"diff.identical_msg":      "[OK] 两侧文本逐行完全一致。",
+			"diff.capped_msg":         "… [界面预览最多展示 800 行差异；点击上方「复制 Unified 补丁」可导出完整内容]",
+			"layout.lang_switch_tip":  "切换界面显示语言",
+			"layout.theme_switch_tip": "切换终端与窗口一体化主题",
+			"cmd.switch_lang_prefix":  "切换语言: ",
+		},
+		"zh-TW": {
+			"settings.sec_keychain":   "系統鑰匙圈自動解鎖",
+			"themekey.bg_lbl":         "背景色",
+			"themekey.fg_lbl":         "前景色",
+			"themekey.cursor_lbl":     "游標色",
+			"themekey.conflict_pfx":   "快捷鍵衝突: ",
+			"cmdblk.filter_ph":        "篩選指令、輸出結果或工作目錄…",
+			"batch.host_filter_ph":    "篩選主機或群組…",
+			"batch.filter_all":        "全部 (%d)",
+			"batch.filter_failed":     "失敗 (%d)",
+			"batch.filter_outliers":   "輸出差異組 (%d)",
+			"hostkey.filter_ph":       "篩選主機名稱或 SHA256 指紋…",
+			"hex.col_time":            "時間戳記",
+			"hex.col_dir":             "方向",
+			"hex.col_peer":            "對端位址",
+			"hex.col_len":             "長度",
+			"hex.col_payload":         "十六進位負載",
+			"hex.col_ascii":           "ASCII",
+			"hex.col_crc":             "校驗與協定",
+			"s3mgr.empty_bkts_hint":   "點擊「開啟 S3 工作台」立即進入雙欄物件瀏覽器，或點擊「列出儲存桶」在此預覽全部儲存桶。",
+			"diff.identical_msg":      "[OK] 兩側文字逐行完全一致。",
+			"diff.capped_msg":         "… [介面預覽最多展示 800 行差異；點擊上方「複製 Unified 修補檔」可匯出完整內容]",
+			"layout.lang_switch_tip":  "切換介面顯示語言",
+			"layout.theme_switch_tip": "切換終端機與視窗一體化主題",
+			"cmd.switch_lang_prefix":  "切換語言: ",
+		},
+		"en": {
+			"settings.sec_keychain":   "OS Keychain Auto-Unlock",
+			"themekey.bg_lbl":         "Background",
+			"themekey.fg_lbl":         "Foreground",
+			"themekey.cursor_lbl":     "Cursor",
+			"themekey.conflict_pfx":   "Conflict: ",
+			"cmdblk.filter_ph":        "Filter command, output, or CWD…",
+			"batch.host_filter_ph":    "Filter hosts / folders…",
+			"batch.filter_all":        "All (%d)",
+			"batch.filter_failed":     "Failed (%d)",
+			"batch.filter_outliers":   "Outliers (groups: %d)",
+			"hostkey.filter_ph":       "Filter host or SHA256 fingerprint…",
+			"hex.col_time":            "Timestamp",
+			"hex.col_dir":             "Dir",
+			"hex.col_peer":            "Peer",
+			"hex.col_len":             "Len",
+			"hex.col_payload":         "Hex Payload",
+			"hex.col_ascii":           "ASCII",
+			"hex.col_crc":             "Integrity / Protocol",
+			"s3mgr.empty_bkts_hint":   "Click 'Open S3 Workbench' to launch the 2-pane S3 browser immediately, or click 'List Buckets' to preview buckets here.",
+			"diff.identical_msg":      "[OK] Both sides are line-for-line identical.",
+			"diff.capped_msg":         "… [display capped at 800 diff rows; use Copy Unified Patch for full output]",
+			"layout.lang_switch_tip":  "Switch Interface Language",
+			"layout.theme_switch_tip": "Switch Unified Terminal & Window Theme",
+			"cmd.switch_lang_prefix":  "Language: ",
+		},
+		"ja": {
+			"settings.sec_keychain":   "OS キーチェーン自動ロック解除",
+			"themekey.bg_lbl":         "背景色",
+			"themekey.fg_lbl":         "前景色",
+			"themekey.cursor_lbl":     "カーソル色",
+			"themekey.conflict_pfx":   "ショートカット競合: ",
+			"cmdblk.filter_ph":        "コマンド・出力・作業ディレクトリを絞り込み…",
+			"batch.host_filter_ph":    "ホストまたはグループを絞り込み…",
+			"batch.filter_all":        "すべて (%d)",
+			"batch.filter_failed":     "失敗 (%d)",
+			"batch.filter_outliers":   "差分グループ (%d)",
+			"hostkey.filter_ph":       "ホスト名または SHA256 フィンガープリントを絞り込み…",
+			"hex.col_time":            "タイムスタンプ",
+			"hex.col_dir":             "方向",
+			"hex.col_peer":            "ピア",
+			"hex.col_len":             "長さ",
+			"hex.col_payload":         "16進ペイロード",
+			"hex.col_ascii":           "ASCII",
+			"hex.col_crc":             "整合性 / プロトコル",
+			"s3mgr.empty_bkts_hint":   "「S3 ワークベンチを開く」をクリックして 2 ペインブラウザを起動するか、「バケット一覧」をクリックしてここでプレビューします。",
+			"diff.identical_msg":      "[OK] 両側のテキストは行単位で完全に一致しています。",
+			"diff.capped_msg":         "… [プレビューは最大 800 差分行まで表示されます。全出力は Unified パッチをコピーしてください]",
+			"layout.lang_switch_tip":  "表示言語を切り替え",
+			"layout.theme_switch_tip": "統合ターミナル・ウィンドウテーマを切り替え",
+			"cmd.switch_lang_prefix":  "言語切替: ",
+		},
+	})
+}

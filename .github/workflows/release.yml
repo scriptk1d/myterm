@@ -1,0 +1,450 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (leave empty to auto-read AppVersion from about_view.go)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Resolve Version, Vet & Build 17-Arch Fileless Agents
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag & semantic version
+        id: meta
+        run: |
+          SRC_VER="$(sed -n 's/^var AppVersion = "\(.*\)"/\1/p' internal/workbench/about_view.go | head -n1)"
+          [ -n "$SRC_VER" ] || SRC_VER="2.3.0"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW_TAG="${{ inputs.tag }}"
+            [ -n "$RAW_TAG" ] || RAW_TAG="v${SRC_VER}"
+          else
+            RAW_TAG="${GITHUB_REF_NAME}"
+          fi
+          case "$RAW_TAG" in
+            v*) TAG="$RAW_TAG" ;;
+            *)  TAG="v$RAW_TAG" ;;
+          esac
+          VER="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Building myterm ${TAG} (version=${VER})"
+
+      - name: Set up Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: true
+
+      - name: Run zero-CGO vet & test gate
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go vet ./...
+          go test -count=1 -timeout 600s ./...
+
+      - name: Stamp AppVersion & cross-compile Core (5) + Full (17) zero-CGO fileless memfd agents
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          sed -i "s/^var AppVersion = \".*\"/var AppVersion = \"${VER}\"/" internal/workbench/about_view.go
+          go run ./scripts/build_agents.go -tier core -out core-prebuilt-agents
+          go run ./scripts/build_agents.go -tier all -out release-agent-assets
+
+      - name: Upload Core embedded agent payloads for desktop packagers
+        uses: actions/upload-artifact@v4
+        with:
+          name: internal-core-prebuilt-agents
+          path: core-prebuilt-agents/*.gz
+          if-no-files-found: error
+
+      - name: Upload all 17 standalone agent payloads for Release mirror
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-remote-agents
+          path: release-agent-assets/*
+          if-no-files-found: error
+
+  build-linux:
+    name: Package Linux (${{ matrix.arch }} — deb / rpm / tar.gz)
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: true
+
+      - name: Stage embedded core multi-arch fileless agents
+        uses: actions/download-artifact@v4
+        with:
+          name: internal-core-prebuilt-agents
+          path: pkg/remoteagent/prebuilt
+
+      - name: Build Linux packages via MyGo packager (linux/${{ matrix.arch }})
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          VER="${{ needs.prepare.outputs.version }}"
+          sed -i "s/^var AppVersion = \".*\"/var AppVersion = \"${VER}\"/" internal/workbench/about_view.go
+          go tool mygo build \
+            -platform "linux/${{ matrix.arch }}" \
+            -version "${VER}" \
+            -o dist
+
+          mkdir -p release-assets
+          cp dist/linux-${{ matrix.arch }}/*.deb release-assets/
+          cp dist/linux-${{ matrix.arch }}/*.rpm release-assets/
+          cp dist/linux-${{ matrix.arch }}/*.tar.gz release-assets/
+          cp dist/linux-${{ matrix.arch }}/PKGBUILD "release-assets/PKGBUILD-linux-${{ matrix.arch }}"
+          ls -lh release-assets/
+
+      - name: Upload Linux release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-standalone-multiarch:
+    name: Standalone Zero-CGO Binaries (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            ext: ""
+            archive: "tar.gz"
+          - goos: linux
+            goarch: arm64
+            ext: ""
+            archive: "tar.gz"
+          - goos: linux
+            goarch: riscv64
+            ext: ""
+            archive: "tar.gz"
+          - goos: linux
+            goarch: loong64
+            ext: ""
+            archive: "tar.gz"
+          - goos: linux
+            goarch: "386"
+            ext: ""
+            archive: "tar.gz"
+          - goos: windows
+            goarch: "386"
+            ext: ".exe"
+            archive: "zip"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: true
+
+      - name: Stage embedded core multi-arch fileless agents
+        uses: actions/download-artifact@v4
+        with:
+          name: internal-core-prebuilt-agents
+          path: pkg/remoteagent/prebuilt
+
+      - name: Cross-compile standalone portable archive (${{ matrix.goos }}/${{ matrix.goarch }})
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          VER="${{ needs.prepare.outputs.version }}"
+          TAG="${{ needs.prepare.outputs.tag }}"
+          STAGE="stage/myterm-${TAG}-${{ matrix.goos }}-${{ matrix.goarch }}"
+          mkdir -p "$STAGE" release-assets
+          GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" go build \
+            -trimpath \
+            -tags mygo_noinspector \
+            -ldflags="-s -w -X myterm/internal/workbench.AppVersion=${VER}" \
+            -o "${STAGE}/myterm${{ matrix.ext }}" \
+            .
+          cp LICENSE README.md "$STAGE/"
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            (cd stage && zip -r "../release-assets/myterm-${TAG}-${{ matrix.goos }}-${{ matrix.goarch }}-standalone.zip" "myterm-${TAG}-${{ matrix.goos }}-${{ matrix.goarch }}")
+          else
+            tar -C stage -czf "release-assets/myterm-${TAG}-${{ matrix.goos }}-${{ matrix.goarch }}-standalone.tar.gz" "myterm-${TAG}-${{ matrix.goos }}-${{ matrix.goarch }}"
+          fi
+          ls -lh release-assets/
+
+      - name: Upload standalone multi-arch archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-standalone-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-windows:
+    name: Package Windows (${{ matrix.arch }} — NSIS Setup & Portable ZIP)
+    needs: prepare
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: true
+
+      - name: Stage embedded core multi-arch fileless agents
+        uses: actions/download-artifact@v4
+        with:
+          name: internal-core-prebuilt-agents
+          path: pkg/remoteagent/prebuilt
+
+      - name: Build Windows installer & portable archive (windows/${{ matrix.arch }})
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          $ver = "${{ needs.prepare.outputs.version }}"
+          $arch = "${{ matrix.arch }}"
+          (Get-Content internal/workbench/about_view.go) -replace '^var AppVersion = ".*"', "var AppVersion = `"$ver`"" | Set-Content internal/workbench/about_view.go
+          go tool mygo build -platform "windows/$arch" -version "$ver" -o dist
+
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $outDir = "dist/windows-$arch"
+
+          Get-ChildItem -Path $outDir -Filter "*setup*.exe" | ForEach-Object {
+            Copy-Item $_.FullName -Destination "release-assets/$($_.Name)"
+          }
+
+          $stageDir = "portable-stage/myterm-$ver-windows-$arch"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Get-ChildItem -Path $outDir | Where-Object { $_.Name -notlike "*setup*.exe" } | ForEach-Object {
+            Copy-Item $_.FullName -Destination $stageDir -Recurse -Force
+          }
+          Copy-Item LICENSE, README.md -Destination $stageDir -Force
+          Compress-Archive -Path "$stageDir/*" -DestinationPath "release-assets/myterm-$ver-windows-$arch-portable.zip" -Force
+          Get-ChildItem release-assets
+
+      - name: Upload Windows release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-${{ matrix.arch }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-macos:
+    name: Package macOS (${{ matrix.arch }} — .app & .dmg)
+    needs: prepare
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            suffix: arm64
+          - arch: amd64
+            suffix: amd64
+          - arch: universal
+            suffix: universal
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: true
+
+      - name: Stage embedded core multi-arch fileless agents
+        uses: actions/download-artifact@v4
+        with:
+          name: internal-core-prebuilt-agents
+          path: pkg/remoteagent/prebuilt
+
+      - name: Build macOS .app bundle & .dmg disk image (darwin/${{ matrix.arch }})
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          VER="${{ needs.prepare.outputs.version }}"
+          ARCH="${{ matrix.arch }}"
+          SUFFIX="${{ matrix.suffix }}"
+          sed -i '' "s/^var AppVersion = \".*\"/var AppVersion = \"${VER}\"/" internal/workbench/about_view.go
+
+          go tool mygo build \
+            -platform "darwin/${ARCH}" \
+            -version "${VER}" \
+            -sign "-" \
+            -skip-notarize \
+            -o dist
+
+          mkdir -p release-assets
+          OUT_DIR="dist/darwin-${ARCH}"
+          for dmg in "${OUT_DIR}"/*.dmg; do
+            [ -e "$dmg" ] || continue
+            base="$(basename "$dmg")"
+            if [ "$ARCH" = "universal" ] && [[ "$base" != *universal* ]]; then
+              cp "$dmg" "release-assets/myterm-${VER}-macos-universal.dmg"
+            else
+              cp "$dmg" "release-assets/$base"
+            fi
+          done
+
+          if [ -d "${OUT_DIR}/myterm.app" ]; then
+            ditto -c -k --sequesterRsrc --keepParent \
+              "${OUT_DIR}/myterm.app" \
+              "release-assets/myterm-${VER}-macos-${SUFFIX}.app.zip"
+          fi
+          ls -lh release-assets/
+
+      - name: Upload macOS release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.suffix }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-mydeskd:
+    name: Build Zero-Dep C11 mydeskd Relay & Host Daemons
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install cross-compilers for Linux arm64, riscv64 & Windows x86_64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld gcc-aarch64-linux-gnu libc6-dev-arm64-cross gcc-riscv64-linux-gnu libc6-dev-riscv64-cross gcc-mingw-w64-x86-64
+
+      - name: Test & cross-compile mydeskd (Linux amd64/arm64/riscv64 & Windows x86_64)
+        run: |
+          TAG="${{ needs.prepare.outputs.tag }}"
+          make -C mydesk-c test
+          make -C mydesk-c clang-linux-x86_64 clang-linux-arm64 clang-linux-riscv64 clang-windows-x86_64
+          mkdir -p release-assets
+          cp mydesk-c/build/mydeskd-linux-amd64 "release-assets/mydeskd-${TAG}-linux-amd64"
+          cp mydesk-c/build/mydeskd-linux-arm64 "release-assets/mydeskd-${TAG}-linux-arm64"
+          cp mydesk-c/build/mydeskd-linux-riscv64 "release-assets/mydeskd-${TAG}-linux-riscv64"
+          cp mydesk-c/build/mydeskd-windows-amd64.exe "release-assets/mydeskd-${TAG}-windows-amd64.exe"
+          ls -lh release-assets/
+
+      - name: Upload mydeskd Linux & Windows binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-mydeskd-linux-windows
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-mydeskd-macos:
+    name: Build Zero-Dep C11 mydeskd (macOS arm64 & x86_64)
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cross-compile mydeskd for macOS Apple Silicon & Intel
+        run: |
+          TAG="${{ needs.prepare.outputs.tag }}"
+          make -C mydesk-c clang-darwin-arm64 clang-darwin-x86_64
+          mkdir -p release-assets
+          cp mydesk-c/build/mydeskd-darwin-arm64 "release-assets/mydeskd-${TAG}-darwin-arm64"
+          cp mydesk-c/build/mydeskd-darwin-amd64 "release-assets/mydeskd-${TAG}-darwin-amd64"
+          lipo -create \
+            mydesk-c/build/mydeskd-darwin-arm64 \
+            mydesk-c/build/mydeskd-darwin-amd64 \
+            -output "release-assets/mydeskd-${TAG}-darwin-universal"
+          ls -lh release-assets/
+
+      - name: Upload mydeskd macOS binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-mydeskd-macos
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Generate Checksums & Publish GitHub Release
+    needs: [prepare, build-linux, build-standalone-multiarch, build-windows, build-macos, build-mydeskd, build-mydeskd-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all platform & remote-agent release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: all-release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: all-release-assets
+        run: |
+          ls -lh
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or Update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: "myterm ${{ needs.prepare.outputs.tag }}"
+          generate_release_notes: true
+          draft: false
+          prerelease: ${{ contains(needs.prepare.outputs.tag, '-') }}
+          make_latest: ${{ !contains(needs.prepare.outputs.tag, '-') }}
+          files: all-release-assets/*
+          body: |
+            ## myterm ${{ needs.prepare.outputs.tag }}
+
+            100% Pure-Go, Zero-CGO (`CGO_ENABLED=0`) Cross-Platform Native GPU Multi-Protocol Terminal (`pkg/vtterm`), Cryptography & Encoding Workbench (`pkg/cryptolab`), KeePassXC-Compatible Keyring with Live TOTP/HOTP (`pkg/keepass`, `pkg/keyring`), MyDesk E2EE Remote Control & Public NAT Relay (`pkg/mydesk` + zero-dependency C11 `mydeskd`), Multi-Vendor S3/OSS Object Storage & E2EE Data Sync (`pkg/s3vendor`, `pkg/datasync`), Main-View Packet Dissector (`pkg/netdiag`), Graphical VNC/RDP Client, Rsync & Remote Tmux Workbench, and Multi-Hop Tunnel Chain Studio.
+
+            ### Supported Platforms & Architectures
+            - **Linux (`amd64`, `arm64`, `riscv64`, `loong64`, `386`)**: `.deb`, `.rpm`, `.tar.gz`, `PKGBUILD`, and standalone zero-CGO archives
+            - **Windows (`amd64`, `arm64`, `386`)**: `myterm-setup-*.exe` (NSIS installer), `*-portable.zip`, and standalone zero-CGO archives
+            - **macOS (`arm64` Apple Silicon, `amd64` Intel, `universal`)**: `.dmg` disk image and `.app.zip`
+            - **Standalone C11 `mydeskd` Relay & Host Daemon**: `linux-amd64`, `linux-arm64`, `linux-riscv64`, `windows-amd64.exe`, `darwin-arm64`, `darwin-amd64`, `darwin-universal`
+            - **Fileless `memfd` Remote Agent Payloads (17 OS/CPU Targets)**: `myterm-agent-<os>-<arch>.gz` + `SHA256SUMS.txt`
+
+            Repository: [github.com/scriptk1d/myterm](https://github.com/scriptk1d/myterm) · Author: **scriptk1d** ([GitHub](https://github.com/scriptk1d) · [X @scriptk1d](https://x.com/scriptk1d)) · Licenses: **[MIT NO Anthropic & MITNC-1.1](./LICENSE)**

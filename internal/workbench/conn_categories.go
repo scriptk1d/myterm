@@ -1,0 +1,374 @@
+/**
+ * @file conn_categories.go
+ * @brief Four-family protocol categorization separating Remote Shells, Graphical Desktop (MyDesk / RDP / VNC),
+ *        VFS File Transfer (SFTP / Multi-Vendor S3 / FTP / TFTP / WebDAV), and Raw Sockets, plus distinct
+ *        per-protocol vector icons, badges, and color accents.
+ * @ingroup workbench
+ */
+package workbench
+
+import (
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
+	"myterm/pkg/protocol"
+)
+
+// ConnFamily defines the 4 clean, non-overlapping connection categories across New Connection & Explorer
+// so Remote Shells/Serial, Graphical Remote Desktop (MyDesk/RDP/VNC), File Transfer & S3 Object Storage,
+// and Raw Sockets are neatly organized.
+type ConnFamily string
+
+const (
+	FamilyAll     ConnFamily = "all"
+	FamilyShell   ConnFamily = "shell"   // SSH, Telnet, Serial, Local Shell
+	FamilyDesktop ConnFamily = "desktop" // MyDesk (MRDP E2EE), RDP (X.224/MCS), VNC (RFB 3.8)
+	FamilyVFS     ConnFamily = "vfs"     // SFTP, Multi-Vendor S3, FTP/FTPS, TFTP, WebDAV
+	FamilyRaw     ConnFamily = "raw"     // Raw TCP, Raw UDP, WebSocket, Unix Domain Socket
+)
+
+// AllConnFamilies lists the 4 primary connection families in display order.
+var AllConnFamilies = []ConnFamily{
+	FamilyShell,
+	FamilyDesktop,
+	FamilyVFS,
+	FamilyRaw,
+}
+
+// ExplorerFilterFamilies lists the compact filter tabs at the top of Explorer.
+var ExplorerFilterFamilies = []ConnFamily{
+	FamilyAll,
+	FamilyShell,
+	FamilyDesktop,
+	FamilyVFS,
+	FamilyRaw,
+}
+
+// FamilyTitleKey returns the full localized title key for a ConnFamily (used in New Connection & Explorer section headers).
+func FamilyTitleKey(f ConnFamily) string {
+	switch f {
+	case FamilyShell:
+		return "cat.shell_full"
+	case FamilyDesktop:
+		return "cat.desk_full"
+	case FamilyVFS:
+		return "cat.vfs_full"
+	case FamilyRaw:
+		return "cat.raw_full"
+	default:
+		return "cat.all_short"
+	}
+}
+
+// FamilyShortKey returns the compact pill key for Explorer's filter strip & New Connection category tabs.
+func FamilyShortKey(f ConnFamily) string {
+	switch f {
+	case FamilyShell:
+		return "cat.shell_short"
+	case FamilyDesktop:
+		return "cat.desk_short"
+	case FamilyVFS:
+		return "cat.vfs_short"
+	case FamilyRaw:
+		return "cat.raw_short"
+	default:
+		return "cat.all_short"
+	}
+}
+
+// FamilyBadgeHex returns the signature accent color for each connection family.
+func FamilyBadgeHex(f ConnFamily) string {
+	switch f {
+	case FamilyShell:
+		return "#10b981" // Emerald
+	case FamilyDesktop:
+		return "#06b6d4" // Cyan Graphical Desktop
+	case FamilyVFS:
+		return "#f59e0b" // Amber
+	case FamilyRaw:
+		return "#3b82f6" // Packet Blue
+	default:
+		return "#06b6d4"
+	}
+}
+
+// FamilyForDriver maps any registered driver name to its authoritative ConnFamily.
+func FamilyForDriver(driverName string) ConnFamily {
+	switch strings.ToLower(strings.TrimSpace(driverName)) {
+	case "ssh", "telnet", "serial", "shell", "local":
+		return FamilyShell
+	case "mydesk", "vnc", "rdp":
+		return FamilyDesktop
+	case "sftp", "s3", "ftp", "tftp", "webdav":
+		return FamilyVFS
+	default:
+		return FamilyRaw
+	}
+}
+
+// FamilyForScheme maps any URI scheme to its authoritative ConnFamily.
+func FamilyForScheme(scheme string) ConnFamily {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "ssh", "telnet", "telnets", "serial", "serial-ssh", "shell", "local":
+		return FamilyShell
+	case "mydesk", "vnc", "vncs", "rdp", "rdps":
+		return FamilyDesktop
+	case "sftp", "s3", "s3s", "ftp", "ftps", "tftp", "webdav", "webdavs":
+		return FamilyVFS
+	default:
+		return FamilyRaw
+	}
+}
+
+// FamilyForURI resolves the ConnFamily for any full connection URI.
+func FamilyForURI(rawURI string) ConnFamily {
+	return FamilyForScheme(ExtractURIScheme(rawURI))
+}
+
+// DriversInFamily returns the ordered list of registered driver names belonging to fam.
+func DriversInFamily(reg *protocol.ProtocolRegistry, fam ConnFamily) []string {
+	preferred := map[ConnFamily][]string{
+		FamilyShell:   {"ssh", "serial", "telnet"},
+		FamilyDesktop: {"mydesk", "rdp", "vnc"},
+		FamilyVFS:     {"sftp", "s3", "ftp", "tftp", "webdav"},
+		FamilyRaw:     {"raw-tcp", "raw-udp", "websocket", "unix-socket"},
+	}
+
+	var out []string
+	seen := make(map[string]bool)
+	for _, name := range preferred[fam] {
+		if _, ok := reg.DriverByName(name); ok {
+			out = append(out, name)
+			seen[name] = true
+		}
+	}
+	for _, meta := range reg.List() {
+		if !seen[meta.Name] && FamilyForDriver(meta.Name) == fam {
+			out = append(out, meta.Name)
+		}
+	}
+	return out
+}
+
+// DriverHumanLabel returns a concise, scannable display label for a driver option in the New Connection dialog.
+func DriverHumanLabel(driverName string) string {
+	switch strings.ToLower(strings.TrimSpace(driverName)) {
+	case "ssh":
+		return "ssh (SSH v2 / X11 / Wayland)"
+	case "serial":
+		return "serial (UART / RS-232 / RS-485)"
+	case "telnet":
+		return "telnet (RFC 854 Telnet)"
+	case "mydesk":
+		return "mydesk (MyDesk Zero-Trust E2EE 60fps Remote Desktop)"
+	case "vnc":
+		return "vnc (RFB 3.8 Graphical Desktop)"
+	case "rdp":
+		return "rdp (Windows / Xrdp Remote Desktop)"
+	case "sftp":
+		return "sftp (SSH File Transfer)"
+	case "s3":
+		return "s3 (Multi-Vendor S3: AWS / R2 / OSS / COS / GCS / Spaces / MinIO)"
+	case "webdav":
+		return "webdav (HTTP / HTTPS WebDAV)"
+	case "ftp":
+		return "ftp (FTP / FTPS)"
+	case "tftp":
+		return "tftp (UDP TFTP)"
+	case "raw-tcp":
+		return "raw-tcp (Raw TCP / TLS)"
+	case "raw-udp":
+		return "raw-udp (Raw UDP / Multicast)"
+	case "websocket":
+		return "websocket (WS / WSS)"
+	case "unix-socket":
+		return "unix-socket (Unix IPC)"
+	default:
+		return driverName
+	}
+}
+
+// ProtocolShortBadgeForURI returns a crisp 2-6 char protocol tag (e.g. "MYDESK", "RDP", "VNC", "SSH", "UART", "SFTP", "S3").
+func ProtocolShortBadgeForURI(rawURI string) string {
+	switch ExtractURIScheme(rawURI) {
+	case "mydesk":
+		return "MYDESK"
+	case "ssh":
+		return "SSH"
+	case "shell", "local":
+		return "SHELL"
+	case "vnc", "vncs":
+		return "VNC"
+	case "rdp", "rdps":
+		return "RDP"
+	case "serial":
+		return "UART"
+	case "serial-ssh":
+		return "R-UART"
+	case "telnet", "telnets":
+		return "TELNET"
+	case "sftp":
+		return "SFTP"
+	case "s3", "s3s":
+		return "S3"
+	case "webdav", "webdavs":
+		return "DAV"
+	case "ftp", "ftps":
+		return "FTP"
+	case "tftp":
+		return "TFTP"
+	case "ws", "wss":
+		return "WS"
+	case "unix", "unix-listen":
+		return "UNIX"
+	case "udp", "udp-listen", "udp-mcast":
+		return "UDP"
+	default:
+		return "TCP"
+	}
+}
+
+// ProtocolAccentHexForURI returns a distinct signature color per protocol so sibling protocols within the same
+// family (such as MyDesk vs RDP vs VNC, or SSH vs Serial vs Telnet, or SFTP vs S3) are immediately distinguishable.
+func ProtocolAccentHexForURI(rawURI string) string {
+	switch ExtractURIScheme(rawURI) {
+	case "mydesk":
+		return "#a855f7" // MyDesk Electric Purple
+	case "rdp", "rdps":
+		return "#38bdf8" // Windows RDP Sky Blue
+	case "vnc", "vncs":
+		return "#06b6d4" // VNC Cyan
+	case "ssh":
+		return "#10b981" // SSH Emerald
+	case "shell", "local":
+		return "#22c55e" // Local Shell Green
+	case "serial", "serial-ssh":
+		return "#eab308" // Hardware UART Gold
+	case "telnet", "telnets":
+		return "#14b8a6" // Telnet Teal
+	case "sftp":
+		return "#f59e0b" // SFTP Amber
+	case "s3", "s3s":
+		return "#f97316" // Object Storage Orange
+	case "webdav", "webdavs":
+		return "#fb923c" // WebDAV Warm Orange
+	case "ftp", "ftps", "tftp":
+		return "#d97706" // FTP/TFTP Deep Amber
+	case "ws", "wss":
+		return "#6366f1" // WebSocket Indigo
+	case "unix", "unix-listen":
+		return "#ec4899" // Unix IPC Pink
+	case "udp", "udp-listen", "udp-mcast":
+		return "#8b5cf6" // UDP Violet
+	default:
+		return "#3b82f6" // Raw TCP Packet Blue
+	}
+}
+
+// ProtocolIconForURI returns the dedicated vector SVG icon identifying the exact protocol of rawURI.
+func ProtocolIconForURI(rawURI string) *ui.SVG {
+	switch ExtractURIScheme(rawURI) {
+	case "mydesk":
+		return IconProtoMyDesk
+	case "rdp", "rdps":
+		return IconProtoRDP
+	case "vnc", "vncs":
+		return IconProtoVNC
+	case "ssh":
+		return IconTerminal
+	case "shell", "local":
+		return IconAppBrand
+	case "serial", "serial-ssh":
+		return IconCpu
+	case "telnet", "telnets":
+		return IconCommand
+	case "sftp":
+		return IconFolder
+	case "s3", "s3s":
+		return IconDatabase
+	case "ftp", "ftps", "tftp", "webdav", "webdavs":
+		return IconGlobe
+	case "ws", "wss":
+		return IconShare
+	case "unix", "unix-listen":
+		return IconLink
+	case "udp", "udp-listen", "udp-mcast":
+		return IconBolt
+	default:
+		return IconRelay
+	}
+}
+
+// BookmarkEffectiveAccentHex resolves the visual accent color for bm: preserves explicit custom user colors while
+// upgrading legacy generic family defaults (e.g. `#06b6d4` on all Desktop bookmarks) to protocol-specific accents.
+func BookmarkEffectiveAccentHex(bm Bookmark) string {
+	protoHex := ProtocolAccentHexForURI(bm.URI)
+	raw := strings.TrimSpace(bm.BadgeHex)
+	if raw == "" {
+		return protoHex
+	}
+	famDefault := FamilyBadgeHex(FamilyForURI(bm.URI))
+	if strings.EqualFold(raw, famDefault) {
+		return protoHex
+	}
+	return raw
+}
+
+// CleanBookmarkDisplayName removes redundant auto-generated leading `scheme://` prefixes (e.g. `mydesk://172.21.5.228` -> `172.21.5.228`)
+// because the protocol icon and `[MYDESK]` / `[VNC]` / `[RDP]` badge already identify the protocol clearly.
+func CleanBookmarkDisplayName(bm Bookmark) string {
+	name := strings.TrimSpace(bm.Name)
+	if name == "" {
+		return CompactEndpoint(bm.URI)
+	}
+	sch := ExtractURIScheme(bm.URI)
+	if sch != "" {
+		prefix := sch + "://"
+		if len(name) > len(prefix) && strings.EqualFold(name[:len(prefix)], prefix) {
+			stripped := strings.TrimSpace(name[len(prefix):])
+			if stripped != "" {
+				return stripped
+			}
+		}
+	}
+	return name
+}
+
+// TabProtocolIcon returns the appropriate 16x16 vector icon for an open center workspace tab.
+func TabProtocolIcon(tab *TabSession) *ui.SVG {
+	if tab == nil {
+		return IconTerminal
+	}
+	switch tab.Kind {
+	case TabKindEditor:
+		return IconEdit
+	case TabKindPacket:
+		return IconBolt
+	case TabKindInspector:
+		return IconCpu
+	case TabKindCrypto:
+		return IconCrypto
+	default:
+		if tab.IsLocalTerm {
+			return IconAppBrand
+		}
+		return ProtocolIconForURI(tab.RawURI)
+	}
+}
+
+// FamilyMiniKey returns a 2-char ultra-compact label so all Explorer filter pills fit cleanly in a narrow sidebar.
+func FamilyMiniKey(f ConnFamily) string {
+	switch f {
+	case FamilyShell:
+		return "cat.shell_mini"
+	case FamilyDesktop:
+		return "cat.desk_mini"
+	case FamilyVFS:
+		return "cat.vfs_mini"
+	case FamilyRaw:
+		return "cat.raw_mini"
+	default:
+		return "cat.all_short"
+	}
+}

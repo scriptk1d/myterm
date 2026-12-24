@@ -1,0 +1,179 @@
+/**
+ * @file groups.dox
+ * @brief Top-level Doxygen module hierarchy for myterm packages.
+ *
+ * @defgroup app_entry Application Entrypoint & Window Chrome
+ * @brief Native GPU window bootstrap, CLI flags (`--connect`, `--mode`, `--workdir`, `--zoom`, `--experimental`, `--version`), and 0px square window corner platform hooks.
+ *
+ * @defgroup workbench Reactive GPU Workbench UI (internal/workbench)
+ * @brief 5-zone dockable & floating sub-window IDE, clean search-box-free custom title/menu bar, multi-pane Workspace Profiles,
+ *        Multi-Vendor S3 Object Storage Manager (AWS S3, Cloudflare R2, Alibaba Cloud OSS, Tencent Cloud COS, GCS S3, DigitalOcean Spaces, Hetzner, Backblaze B2, Wasabi, MinIO),
+ *        terminal drag-and-drop & clipboard PNG screenshot auto-upload to remote `OSC 7` CWD, local `SSH_AUTH_SOCK` exporter,
+ *        `ControlMaster` SSH connection multiplexing & Built-in Vault SSH Agent UI, `OSC 133` semantic command blocks,
+ *        parallel multi-host Cluster Batch Runner, stateful multi-step Runbook Playbook Studio, active Network/TLS/SSH Crypto Security Auditor,
+ *        Multi-Format Session Migration Wizard with auto-mounted port forwards, Side-by-Side Myers Diff Viewer,
+ *        `systemd` / Kubernetes `kubectl` / `tmux` / `crontab` Ops tabs, interactive SSH 2FA/OTP/Passphrase prompts,
+ *        exponential auto-reconnect with SSH tunnel self-healing, Filer remote search / directory diff-sync / symlink / `.tar.gz`,
+ *        built-in Asciicast `.cast` player, custom 16-color ANSI themes & keybindings, 108 bilingual quick commands across 12 categories, and 4-language live i18n.
+ *
+ * @defgroup rsyncctl Incremental Rsync over SSH & Pure-Go PTY Password/Sudo Feeder (pkg/rsyncctl)
+ * @brief Pure-Go `rsync` command builder (`-a`, `-z`, `-P`, `--info=progress2`, `--delete`, `-c`, `--bwlimit`, `--exclude`, `-n`, `--rsync-path="sudo rsync"`),
+ *        real-time transfer progress parser, and `sshpass`-free PTY SSH/sudo password prompt feeder powered by `pkg/vtterm/pty`.
+ *
+ * @defgroup s3vendor Multi-Vendor S3 Object Storage Presets, Bucket Lifecycle & Presigned URLs (pkg/s3vendor)
+ * @brief Pure-Go multi-vendor S3 client builder powered by `github.com/aws/aws-sdk-go-v2/service/s3` covering 10 cloud S3 endpoint presets
+ *        (AWS S3, Cloudflare R2, Aliyun OSS, Tencent COS, GCS S3 Interop, DigitalOcean Spaces, Hetzner, Backblaze B2, Wasabi, MinIO / Custom),
+ *        `~/.aws` profile loading, Bucket discovery/creation/deletion, and Presigned HTTPS download URL generation.
+ *
+ * @defgroup pathdiag Active Network Path, TLS X.509 Chain & SSH Crypto Security Auditor (pkg/pathdiag)
+ * @brief Pure-Go multi-probe `tcping` RTT/P95/jitter/loss analyzer, concurrent service port reachability & banner scanner,
+ *        TLS X.509 certificate chain expiry inspector, and SSHv2 `SSH_MSG_KEXINIT` cryptographic security grader.
+ *
+ * @defgroup playbook Stateful Multi-Step Automated Runbook Playbook Engine (pkg/playbook)
+ * @brief Declarative multi-step DevOps automation engine coordinating `exec`, `upload`, `download`, `wait_tcp`, and `sleep` steps
+ *        with `{{var=default}}` template expansion, `abort`/`continue` error policies, and Vault JSON persistence.
+ *
+ * @defgroup sshagent Built-In Memory-Safe Vault SSH Agent, Local `SSH_AUTH_SOCK` Server & IdentityAgent Dialer (pkg/sshagent)
+ * @brief In-memory `agent.ExtendedAgent` keyring with workspace-lock instant wipe (`PurgeAll`), `0600` local `SSH_AUTH_SOCK` Unix socket server
+ *        for local shell CLI tools, interactive remote `ForwardAgent` signature confirmation guard (`GuardedView`),
+ *        FIDO2 (`sk-*`) hardware security key detection, and zero-CGO Unix socket & Windows Named Pipe dialer.
+ *
+ * @defgroup cmdblock OSC 133 Semantic Shell Integration Command-Block Tracker (pkg/cmdblock)
+ * @brief Streaming `OSC 7` and `OSC 133` (`A/B/C/D;exit_code`) parser capturing per-command working directory, timestamps,
+ *        duration, exit code, and ANSI-stripped clean output across arbitrary chunk boundaries.
+ *
+ * @defgroup batchrun Agentless Multi-Host Parallel Cluster Batch Runner (pkg/batchrun)
+ * @brief Bounded worker-pool concurrent SSH command executor leveraging `DefaultSSHPool()` connection multiplexing,
+ *        `{{var=default}}` template expansion, stdout hash outlier detection, and RFC 4180 CSV / JSON audit report export.
+ *
+ * @defgroup migration Multi-Format Session Migration Importers & CSV Inventory (pkg/migration)
+ * @brief Auto-detecting pure-Go session importers for OpenSSH `config`, PuTTY Windows Registry (`.reg`), MobaXterm (`.mxtsessions`),
+ *        SecureCRT XML, Ansible Inventory (`hosts.ini`), and portable CSV host inventory sheets.
+ *
+ * @defgroup textdiff Pure-Go Myers Line Diff & Side-by-Side Alignment Engine (pkg/textdiff)
+ * @brief Eugene Myers O(ND) shortest-edit-script diff engine producing horizontally aligned side-by-side comparison rows
+ *        and standard `diff -u` unified patches.
+ *
+ * @defgroup opsprobe Remote `systemd`, Kubernetes `kubectl`, `tmux` & `crontab` Probe Builders (pkg/opsprobe)
+ * @brief Injection-safe POSIX command builders and parsers for `systemctl` unit discovery/lifecycle/journal logs,
+ *        `kubectl` Pod discovery/logs/exec shells, `tmux` persistent session discovery/attach/kill, and 5-field validated atomic `crontab` installation.
+ *
+ * @defgroup totp RFC 6238 TOTP & MFA Generator (pkg/totp)
+ * @brief Pure-Go RFC 6238 / RFC 4226 Time-Based One-Time Password generator and `otpauth://totp/...` URI parser for automated SSH 2FA authentication.
+ *
+ * @defgroup vfsops VFS Directory Diff/Sync, Streaming `.tar.gz` & Remote Search (pkg/vfsops)
+ * @brief Local-to-Remote directory tree diffing and incremental sync, pure-Go streaming `.tar.gz` archive packing and tar-slip-safe extraction,
+ *        recursive filename/content search across any `protocol.VFSSession`, and symbolic link capability adapters.
+ *
+ * @defgroup asciicast Asciicast v2 (`.cast`) Terminal Recorder & Seekable Player (pkg/asciicast)
+ * @brief Pure-Go Asciicast v2 NDJSON screencast recorder with DLP secret redaction, parser, and random-access timeline playback engine.
+ *
+ * @defgroup oskeychain Zero-CGO Cross-Platform OS Keychain Store (pkg/oskeychain)
+ * @brief Pure-Go native credential store adapter supporting Linux Freedesktop Secret Service (`secret-tool`), macOS Keychain (`security`),
+ *        and Windows per-user DPAPI (`ProtectedData`) for seamless startup unlocking of AES-256-GCM encrypted vaults.
+ *
+ * @defgroup xferqueue Multi-Task SFTP/VFS Transfer Queue & External Editor Auto-Sync (pkg/xferqueue)
+ * @brief Concurrent file & recursive directory upload/download worker pool with pause/resume, `.mytermpart` offset breakpoint continuation,
+ *        live byte/sec telemetry, and isolated `0700` staging SHA-256 watcher for local external-editor auto-upload on save.
+ *
+ * @defgroup knownhosts OpenSSH `known_hosts` TOFU, `@cert-authority` CA & MITM Verifier (pkg/knownhosts)
+ * @brief Pure-Go OpenSSH `known_hosts` parser (plain, `|1|salt|hmac-sha1` hashed, `@cert-authority` host CA, and `@revoked` entries),
+ *        Trust-On-First-Use (TOFU) & Strict policies, host-key rotation / MITM mismatch interception, and atomic trust replacement.
+ *
+ * @defgroup expectrule Interactive Prompt & Boot Trigger Engine (pkg/expectrule)
+ * @brief Rolling-window substring & regex `Expect -> Send` trigger engine with URI glob scoping, once-per-session safety guards,
+ *        secret masking, configurable transmit delay, and C/hex escape expansion.
+ *
+ * @defgroup memguard Anti-Memory-Dump Cryptographic Enclave (pkg/memguard)
+ * @brief X25519 asymmetric public-key RAM sealing + PBKDF2-HMAC-SHA256 + AES-256-GCM wrapped private key + `mlock`/`VirtualLock` pinning
+ *        and explicit zeroization/GC heap scrubbing while Screen Lock is active (zero decryption key resident in process RAM).
+ *
+ * @defgroup datasync Peer IP & Object Storage Cloud Sync (pkg/datasync)
+ * @brief End-to-end AES-256-GCM workspace sync client & built-in LAN Sync Host (`:9760`) supporting automatic startup pull from a Peer IP
+ *        or Aliyun OSS (`HMAC-SHA1`) / AWS S3 / MinIO (`AWS4-HMAC-SHA256`) object storage backup.
+ *
+ * @defgroup cftunnel Cloudflare Penetration Tunnel Supervisor & Pure-Go Access WebSocket Bridge (pkg/cftunnel)
+ * @brief Cross-platform `cloudflare/cloudflared` tunnel manager providing zero-account `https://<subdomain>.trycloudflare.com` Quick Tunnels, Zero-Trust Named/Token Tunnels (`TUNNEL_TOKEN` passed strictly via subprocess environment variables with automatic log redaction), real-time Prometheus `/metrics` HA connection and edge-colo scraping, 1-click official GitHub Releases binary auto-installation, and a 100% pure-Go RFC 6455 WebSocket `cloudflared access` client TCP bridge (`DialAccessWebSocket` & `StartAccessBridge`) with `Cf-Access-Client-Id` / `Cf-Access-Client-Secret` Zero-Trust Service Token support.
+ *
+ * @defgroup mydesk MyDesk E2EE Cross-Platform Remote Control Server, Client & Public NAT Relay (pkg/mydesk)
+ * @brief Pure-Go zero-CGO (`CGO_ENABLED=0`) remote desktop control protocol (`MRDP v1` / `mydesk://`) combining `X25519 ECDH + HKDF-SHA256 + Mutual HMAC + ChaCha20-Poly1305` end-to-end encryption, `64x64` dirty-tile `FNV-1a` delta encoding with adaptive lossless `Zstandard` + `JPEG` hybrid compression, client-ACK congestion pacing, cross-platform mouse/keyboard/clipboard injection (Linux X11 `XTEST` + Wayland, Windows Win32 `user32.dll`, macOS `CoreGraphics`), and zero-trust Public NAT Relay Hub (`RelayServer` / `--mydesk-relay`).
+ *
+ * @defgroup kvtree Schema-Agnostic Structured JSON, NDJSON & Key-Value Property Tree Engine (pkg/kvtree)
+ * @brief Universal zero-schema recursive parser converting arbitrary/unknown JSON objects/arrays, embedded JSON string fields, NDJSON log lines, and colon-delimited `Key: Value` inspection outputs into searchable, collapsible property trees with scalar highlight cards and path/value copy.
+ *
+ * @defgroup remotedesk VNC & RDP Graphical Remote Desktop & VNC Server (pkg/remotedesk)
+ * @brief Pure-Go zero-CGO RFC 6143 RFB 3.8 VNC client, MS-RDPBCGR X.224/MCS/CredSSP NTLMv2 RDP graphical client with bidirectional OS file clipboard
+ *        (`\\tsclient\myterm`) and PowerShell VT channel, and built-in Embedded RFB 3.8 VNC Sharing Server.
+ *
+ * @defgroup snippetsec Quick-Command I/O & Anti-Injection URL Subscription (pkg/snippetsec)
+ * @brief Local JSON snippet bundle import/export and remote HTTPS subscription sanitizer stripping ANSI/CSI/OSC-52 escapes & Trojan-Source
+ *        Unicode Bidi overrides, blocking cloud-metadata SSRF, flagging command-injection hazards, and enforcing `AutoSend=false` stage-only safety.
+ *
+ * @defgroup containerctl Multi-Runtime Container Engine (pkg/containerctl)
+ * @brief Direct Unix Domain Socket REST client & CLI fallback for Docker, Podman (rootless & rootful), nerdctl/containerd,
+ *        CRI (`crictl`), Incus, and LXC/LXD, featuring PermissionDenied sudo privilege escalation and local `.tar` import/export streaming.
+ *
+ * @defgroup protocol Multi-Protocol Transport, Multi-Vendor S3 VFS & Pre-Connect Hooks (pkg/protocol)
+ * @brief Categorized protocol drivers including reference-counted `ControlMaster` SSH connection multiplexing, interactive 2FA/OTP,
+ *        OpenSSH `*-cert.pub` user certificates, `known_hosts` verification, X11/Wayland & `direct-streamlocal@openssh.com` Unix socket forwarding,
+ *        upstream `SOCKS5`/`HTTP CONNECT` proxy, Wake-on-LAN & Port Knocking, Multi-Vendor S3 (`s3://`/`s3s://` with Account-Root multi-bucket trees) & WebDAV (`webdav://`/`webdavs://`) Cloud VFS,
+ *        SFTP, FTP/FTPS, TFTP, Local & Remote SSH Serial UART, Telnet, VNC, RDP, Raw TCP/UDP, WebSocket, and Unix Socket.
+ *
+ * @defgroup remoteagent Multi-Architecture Fileless Remote Agent Client (pkg/remoteagent)
+ * @brief Optional experimental 17-target zero-CGO ELF architecture fingerprinter, `memfd_create` / RAM `tmpfs` bootstrap loader,
+ *        and `MYAG v1` binary multiplexed RPC & full-duplex remote Serial UART client over SSH.
+ *
+ * @defgroup serialvfs Graphical Serial Virtual File System (pkg/serialvfs)
+ * @brief `MYTP-1` CRC32-framed UART multiplexer providing non-blocking graphical directory browsing and chunked file transfer over Serial ports.
+ *
+ * @defgroup relay Modular Tunnel, Proxy & Multi-Hop Forwarding Chain Engine (pkg/relay)
+ * @brief Modular `Service (Listener + Handler)` + Multi-Node `Forwarder` (`round`/`fifo`/`rand`) + Multi-Hop `Forwarding Chain` (`SOCKS5`/`HTTP`/`TLS`/`WS`/`SSH`)
+ *        and cross-protocol `URI <-> URI` / `Tab <-> Tab` stream/packet bridges.
+ *
+ * @defgroup framer High-Throughput Framing & Slicing-by-8 CRC (pkg/framer)
+ * @brief Configurable stream frame splitters (idle timeout, delimiter, fixed length, length-field) and Slicing-by-8 CRC16/CRC32 engines.
+ *
+ * @defgroup transfer File Transfer & Timestamped/Rotating DLP Session Logger (pkg/transfer)
+ * @brief Pure-Go ZMODEM (`rz`/`sz`), XModem, and YModem in-band transfer engines, embedded TFTP server daemon,
+ *        and DLP-redacted session disk logger with per-line `[YYYY-MM-DD HH:MM:SS.mmm]` timestamps and automatic byte-size rotation.
+ *
+ * @defgroup sshkeys OpenSSH Key Generator & Public Key Manager (pkg/sshkeys)
+ * @brief Pure-Go Ed25519 / ECDSA / RSA OpenSSH key pair generator, FIDO2 (`sk-*`) hardware key recognizer, `~/.ssh` key scanner,
+ *        and idempotent `authorized_keys` deployment command builder.
+ *
+ * @defgroup sshconfig OpenSSH Configuration Importer (pkg/sshconfig)
+ * @brief OpenSSH `~/.ssh/config` parser supporting `Include`, wildcard Host inheritance, `IdentityFile`, `CertificateFile`,
+ *        `IdentityAgent`, `ProxyJump`, `ForwardAgent`, and `LocalForward`/`RemoteForward`/`DynamicForward`.
+ *
+ * @defgroup termhighlight ANSI-Safe Terminal Keyword Highlighter (pkg/termhighlight)
+ * @brief Stateful ANSI/CSI/OSC and Alternate-Screen-aware real-time log keyword and IPv4 terminal stream highlighter.
+ *
+ * @defgroup procman Remote & Local Process and Listening Socket Inspector (pkg/procman)
+ * @brief Pure-Go POSIX `ps` and `ss`/`netstat`/`lsof` process & listening port parser, allowlisted signal command builder,
+ *        and wildcard-to-loopback SSH `-L` port-forward target mapper.
+ *
+ * @defgroup netdiag Main-View Wireshark-Grade Packet Capture, L2-L7 Dissector, Stream Follower & PCAP Engine (pkg/netdiag)
+ * @brief Pure-Go zero-CGO binary `.pcap` reader/writer (`tcpdump -nn -U -w -` with automatic text-mode fallback), L2-L7 protocol dissector (`Ethernet II`, `802.1Q VLAN`, `Linux SLL/SLL2`, `ARP`, `IPv4`, `IPv6`, `TCP`, `UDP`, `ICMP`, `DNS`, `HTTP/1.x`, `TLS` SNI+ALPN, `SSH`), Wireshark boolean display filter compiler, bidirectional `Follow TCP/UDP Stream` reassembler, Protocol Hierarchy & IO statistics, and `.pcap`/`.csv` exporters.
+ *
+ * @defgroup dataprotect DLP Redaction & Paste Safety Firewall (pkg/dataprotect)
+ * @brief Zero-allocation fast-path secret redaction, screen-share URI credential masking, and multi-line/destructive terminal paste interception.
+ *
+ * @defgroup vault AES-256-GCM Encrypted Vault (pkg/vault)
+ * @brief Authenticated AES-256-GCM + PBKDF2-SHA256 credential/bookmark/folder/profile/theme/keybinding/playbook store, portable `.mytermvault` bundles, and cryptographic file shredding.
+ *
+ * @defgroup webshare Web Screen & HTTP Temporary File Sharing Services (pkg/webshare, pkg/httpfileshare)
+ * @brief Zero-CGO LAN HTTP HTML5 live host screen streaming (`pkg/webshare`) and temporary Web file download/upload server (`pkg/httpfileshare`).
+ */
+
+/**
+ * @defgroup vtterm Pure-Go Virtual Terminal & GPU View
+ * @brief 100% pure-Go VT100/VT220/VT520/xterm-256color/TrueColor state machine, Kitty graphics decoder, cross-platform PTY/ConPTY runner, and retained-mode MyGo GPU terminal renderer with zero external shared libraries.
+ */
+
+/**
+ * @defgroup appicon Native Application Brand Emblem & OS Window/Dock Icons (pkg/appicon)
+ * @brief Full-color RGBA brand bitmap, pure-path vector icon, Windows PE `.rsrc` icon resources, and Wayland FreeDesktop icon registration.
+ *
+ * @defgroup sysfallback Cross-Platform OS Fallback, Encoding Normalizer & Path Confinement Foundation (pkg/sysfallback)
+ * @brief Multi-tier privilege escalation (`uid==0 -> sudo -> doas -> su`), Windows UTF-8/UTF-16/GB18030 mixed-stream decoder, `CREATE_NO_WINDOW` subprocess helper, and `CWE-22` symlink/path-traversal confinement.
+ */

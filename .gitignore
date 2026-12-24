@@ -1,0 +1,38 @@
+# Build outputs & local artifacts
+dist/
+artifacts/
+release-assets/
+portable-stage/
+core-prebuilt-agents/
+release-agent-assets/
+all-release-assets/
+stage/
+myterm
+myterm.exe
+myterm-linux-*
+myterm-windows-*
+myterm-darwin-*
+
+# C11 mydeskd build outputs
+mydesk-c/build/
+mydesk-c/build-*/
+mydesk-c/*.o
+mydesk-c/*.exe
+
+# Generated local Doxygen HTML output (do not build or track in cloud/CI)
+docs/doxygen/
+docs/api_html/
+
+# Go test binaries & coverage profiles
+*.test
+*.out
+coverage.txt
+
+# Editor / OS metadata
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

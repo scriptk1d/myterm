@@ -1,0 +1,322 @@
+/**
+ * @file preconnect.go
+ * @brief Upstream HTTP CONNECT / SOCKS5 proxy URI middleware, Wake-on-LAN Magic Packet sender,
+ *        and TCP/UDP Port-Knocking pre-connect sequence runner.
+ * @ingroup protocol
+ */
+package protocol
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// CommonNetworkPreConnectFields returns standardized Schema fields for upstream proxy (`proxy_url`),
+// Wake-on-LAN (`wol_mac`, `wol_bcast`), and Port Knocking (`port_knock`) shared across network drivers.
+func CommonNetworkPreConnectFields() []FieldSpec {
+	return []FieldSpec{
+		{
+			Key:         "proxy_url",
+			Label:       "Upstream Proxy (SOCKS5 / HTTP CONNECT, Optional)",
+			Group:       "Network",
+			Placeholder: "socks5://127.0.0.1:1080 or http://user:pass@proxy.corp:8080",
+			Type:        FieldString,
+		},
+		{
+			Key:         "wol_mac",
+			Label:       "Wake-on-LAN Target MAC (Optional)",
+			Group:       "Network",
+			Placeholder: "AA:BB:CC:DD:EE:FF",
+			Type:        FieldString,
+		},
+		{
+			Key:         "wol_bcast",
+			Label:       "Wake-on-LAN Broadcast / Relay Endpoint (Optional)",
+			Group:       "Network",
+			Placeholder: "255.255.255.255:9",
+			Type:        FieldString,
+		},
+		{
+			Key:         "port_knock",
+			Label:       "Port Knocking Sequence Before Dial (Optional)",
+			Group:       "Network",
+			Placeholder: "7000,8000:udp,9000:tcp",
+			Type:        FieldString,
+		},
+	}
+}
+
+// HTTPConnectMiddleware routes TCP stream connections through an HTTP/1.1 `CONNECT` proxy over `next.DialContext`.
+func HTTPConnectMiddleware(proxyAddr string, auth *SOCKS5Auth) TransportMiddleware {
+	return func(next TransportDialer) TransportDialer {
+		return &httpConnectTransport{
+			next:      next,
+			proxyAddr: proxyAddr,
+			auth:      auth,
+		}
+	}
+}
+
+type httpConnectTransport struct {
+	next      TransportDialer
+	proxyAddr string
+	auth      *SOCKS5Auth
+}
+
+func (h *httpConnectTransport) Name() string { return h.next.Name() + "+http-connect" }
+
+func (h *httpConnectTransport) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	switch network {
+	case "tcp", "tcp4", "tcp6":
+	default:
+		return nil, fmt.Errorf("http-connect middleware supports tcp streams, got %q: %w", network, ErrUnsupportedFeature)
+	}
+	conn, err := h.next.DialContext(ctx, "tcp", h.proxyAddr)
+	if err != nil {
+		return nil, fmt.Errorf("http-connect dial proxy %s: %w", h.proxyAddr, err)
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+		defer func() { _ = conn.SetDeadline(time.Time{}) }()
+	}
+
+	var reqBuf bytes.Buffer
+	fmt.Fprintf(&reqBuf, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: myterm/1.18.0\r\nProxy-Connection: Keep-Alive\r\n", addr, addr)
+	if h.auth != nil && (h.auth.Username != "" || h.auth.Password != "") {
+		cred := base64.StdEncoding.EncodeToString([]byte(h.auth.Username + ":" + h.auth.Password))
+		fmt.Fprintf(&reqBuf, "Proxy-Authorization: Basic %s\r\n", cred)
+	}
+	reqBuf.WriteString("\r\n")
+
+	if _, err := conn.Write(reqBuf.Bytes()); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("http-connect write request: %w", err)
+	}
+
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("http-connect read response: %w", err)
+	}
+	if resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = conn.Close()
+		return nil, fmt.Errorf("http-connect proxy rejected %s with HTTP %d (%s)", addr, resp.StatusCode, resp.Status)
+	}
+
+	if buffered := br.Buffered(); buffered > 0 {
+		peeked, _ := br.Peek(buffered)
+		cp := append([]byte(nil), peeked...)
+		return &bufferedPrefixConn{Conn: conn, prefix: cp}, nil
+	}
+	return conn, nil
+}
+
+func (h *httpConnectTransport) ListenStream(context.Context, string, string) (net.Listener, error) {
+	return nil, fmt.Errorf("http-connect listener not supported: %w", ErrUnsupportedFeature)
+}
+
+func (h *httpConnectTransport) ListenPacket(context.Context, string, string) (net.PacketConn, error) {
+	return nil, fmt.Errorf("http-connect packet socket not supported: %w", ErrUnsupportedFeature)
+}
+
+type bufferedPrefixConn struct {
+	net.Conn
+	prefix []byte
+}
+
+func (c *bufferedPrefixConn) Read(p []byte) (int, error) {
+	if len(c.prefix) > 0 {
+		n := copy(p, c.prefix)
+		c.prefix = c.prefix[n:]
+		return n, nil
+	}
+	return c.Conn.Read(p)
+}
+
+// ProxyURIMiddleware parses an upstream proxy URL (`socks5://[user:pass@]host:port`, `socks5h://...`,
+// or `http://[user:pass@]host:port`) into a composable `TransportMiddleware`.
+func ProxyURIMiddleware(rawProxyURL string) (TransportMiddleware, error) {
+	trimmed := strings.TrimSpace(rawProxyURL)
+	if trimmed == "" || strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "direct") {
+		return nil, nil
+	}
+	if !strings.Contains(trimmed, "://") {
+		trimmed = "socks5://" + trimmed
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("invalid proxy_url %q: %w", rawProxyURL, err)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	host := u.Hostname()
+	port := u.Port()
+	if host == "" {
+		return nil, fmt.Errorf("proxy_url %q missing host", rawProxyURL)
+	}
+	var auth *SOCKS5Auth
+	if u.User != nil {
+		pw, _ := u.User.Password()
+		auth = &SOCKS5Auth{
+			Username: u.User.Username(),
+			Password: pw,
+		}
+	}
+	switch scheme {
+	case "socks5", "socks5h", "socks":
+		if port == "" {
+			port = "1080"
+		}
+		return SOCKS5Middleware(net.JoinHostPort(host, port), auth), nil
+	case "http", "http-connect":
+		if port == "" {
+			port = "8080"
+		}
+		return HTTPConnectMiddleware(net.JoinHostPort(host, port), auth), nil
+	default:
+		return nil, fmt.Errorf("unsupported proxy_url scheme %q (use socks5:// or http://)", u.Scheme)
+	}
+}
+
+// BuildWakeOnLANPacket constructs the 102-byte IEEE Wake-on-LAN Magic Packet (`6 x 0xFF` + `16 x 6-byte MAC`).
+func BuildWakeOnLANPacket(macStr string) ([]byte, error) {
+	clean := strings.TrimSpace(macStr)
+	var hexOnly strings.Builder
+	for _, r := range clean {
+		if r == ':' || r == '-' || r == '.' || r == ' ' {
+			continue
+		}
+		hexOnly.WriteRune(r)
+	}
+	if hexOnly.Len() != 12 {
+		return nil, fmt.Errorf("wol: invalid MAC address %q (expected 6 hex octets)", macStr)
+	}
+	macBytes, err := hex.DecodeString(hexOnly.String())
+	if err != nil || len(macBytes) != 6 {
+		return nil, fmt.Errorf("wol: invalid MAC address %q: %w", macStr, err)
+	}
+	pkt := make([]byte, 6+16*6)
+	for i := 0; i < 6; i++ {
+		pkt[i] = 0xff
+	}
+	for rep := 0; rep < 16; rep++ {
+		copy(pkt[6+rep*6:], macBytes)
+	}
+	return pkt, nil
+}
+
+// SendWakeOnLAN transmits a 102-byte UDP Wake-on-LAN Magic Packet to `broadcastAddr` (default `255.255.255.255:9`).
+func SendWakeOnLAN(macStr, broadcastAddr string) error {
+	pkt, err := BuildWakeOnLANPacket(macStr)
+	if err != nil {
+		return err
+	}
+	target := strings.TrimSpace(broadcastAddr)
+	if target == "" {
+		target = "255.255.255.255:9"
+	} else if _, _, sErr := net.SplitHostPort(target); sErr != nil {
+		target = net.JoinHostPort(target, "9")
+	}
+	raddr, err := net.ResolveUDPAddr("udp4", target)
+	if err != nil {
+		return fmt.Errorf("wol resolve %s: %w", target, err)
+	}
+	conn, err := net.ListenUDP("udp4", nil)
+	if err != nil {
+		return fmt.Errorf("wol socket: %w", err)
+	}
+	defer conn.Close()
+	_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.WriteToUDP(pkt, raddr); err != nil {
+		return fmt.Errorf("wol send %s: %w", target, err)
+	}
+	return nil
+}
+
+// RunPortKnockSequence executes an ordered comma-separated port-knocking sequence against `host`
+// (for example `"7001,8002:udp,9003:tcp"`) before initiating the primary connection.
+func RunPortKnockSequence(ctx context.Context, host, knockSpec string) error {
+	h := strings.TrimSpace(host)
+	spec := strings.TrimSpace(knockSpec)
+	if h == "" || spec == "" {
+		return nil
+	}
+	steps := strings.Split(spec, ",")
+	for idx, rawStep := range steps {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		token := strings.TrimSpace(rawStep)
+		if token == "" {
+			continue
+		}
+		proto := "tcp"
+		portPart := token
+		if colon := strings.IndexByte(token, ':'); colon > 0 {
+			portPart = strings.TrimSpace(token[:colon])
+			pSpec := strings.ToLower(strings.TrimSpace(token[colon+1:]))
+			if pSpec == "udp" || pSpec == "tcp" {
+				proto = pSpec
+			} else {
+				return fmt.Errorf("port_knock: unsupported protocol %q in %q", pSpec, token)
+			}
+		}
+		portNum, err := strconv.Atoi(portPart)
+		if err != nil || portNum < 1 || portNum > 65535 {
+			return fmt.Errorf("port_knock: invalid port %q", token)
+		}
+		addr := net.JoinHostPort(h, strconv.Itoa(portNum))
+		if proto == "udp" {
+			uConn, dErr := net.DialTimeout("udp", addr, 350*time.Millisecond)
+			if dErr == nil {
+				_, _ = uConn.Write([]byte{0x00})
+				_ = uConn.Close()
+			}
+		} else {
+			kCtx, cancel := context.WithTimeout(ctx, 180*time.Millisecond)
+			var d net.Dialer
+			c, dErr := d.DialContext(kCtx, "tcp", addr)
+			cancel()
+			if dErr == nil && c != nil {
+				_ = c.Close()
+			}
+		}
+		if idx+1 < len(steps) {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(35 * time.Millisecond):
+			}
+		}
+	}
+	return nil
+}
+
+// RunPreConnectHooksIfConfigured triggers Wake-on-LAN and/or Port Knocking when `wol_mac` or `port_knock` are present in `cfg`.
+func RunPreConnectHooksIfConfigured(ctx context.Context, cfg ConfigMap) error {
+	if wolMAC := strings.TrimSpace(cfg.String("wol_mac")); wolMAC != "" {
+		if err := SendWakeOnLAN(wolMAC, cfg.String("wol_bcast")); err != nil {
+			return err
+		}
+	}
+	if knock := strings.TrimSpace(cfg.String("port_knock")); knock != "" {
+		host := strings.TrimSpace(cfg.String("host"))
+		if err := RunPortKnockSequence(ctx, host, knock); err != nil {
+			return err
+		}
+	}
+	return nil
+}

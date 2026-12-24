@@ -1,0 +1,56 @@
+# myterm — Release History & Engineering Milestones
+
+Detailed changelog and architectural highlights across `myterm` releases. See the [root README](../../README.md) for quick-start instructions and [Key Capabilities](./KEY_CAPABILITIES.md) for a subsystem-by-subsystem reference.
+
+---
+
+## v2.3.0 — Visual Cryptography Workbench, KeePass `.kdbx` Keyring & Multi-Relay Architecture
+
+- **Visual Cryptography & Encoding Pipeline Studio (`pkg/cryptolab`)**: 82 pure-Go operations across encoding, symmetric AEAD/block/stream ciphers, digests/MACs/checksums, KDFs, asymmetric/JWT/X.509/OpenSSH tools, compression, magic format detection, and reversible pipelines.
+- **KeePass-Compatible (`.kdbx` 3.1 / 4.x) Connection Keyring (`pkg/keepass`, `pkg/keyring`)**: Pure-Go KDBX 3.1 & 4.0/4.1 read/write support (Argon2d/Argon2id/AES-KDF, ChaCha20/AES-256-CBC/Twofish-256-CBC), password/passphrase/keypair/TOTP generators, and live `?keyring_id=<uuid>` credential binding across all protocols.
+- **Multi-Relay Server Registry & `MRLY v1` Role `0x08` Discovery**: Save, probe, and select multiple Public NAT Relay Servers (`IP:21118` + `HMAC-SHA256` token) with 1-click online Device-ID pills executing the 4-stage P2P traversal pipeline.
+- **Standalone LLVM/Clang C11 `mydesk-c/` Subproject**: Zero-dependency C11 `mydeskd` relay & host daemon with 1-command `clang --target=<triple>` multi-arch builds (`Makefile` + `CMakeLists.txt`).
+- **Checkbox-Free Explicit Multi-Select & Streamlined Cloudflare Card**: Decluttered Explorer and QuickBar multi-select mode, plus 3-tab non-account Cloudflare Penetration Tunnel card with 1-click `cloudflared` update/remove.
+
+---
+
+## v2.2.0 — 4-Stage P2P NAT Traversal & Zero-Alloc Reliable UDP (`UDPStreamConn`)
+
+- Unified single-entry Multi-Relay configuration across MyDesk Remote Desktop and Public Raw TCP/UDP Port Penetration.
+- Challenge-response `HMAC-SHA256` relay authentication, `MUDP` STUN discovery, container-bridge pruning with 3-tier L2 on-link subnet-affinity ranking, simultaneous UDP hole punching (`~28 ms` setup, `0` post-cutover relay bytes), `sync.Pool` zero-allocation `1200 B` SACK streaming, and `850 ms` E2EE TCP relay fallback.
+- Complete wire specification published in [`docs/P2P_TRAVERSAL_AND_RELAY_PROTOCOL.md`](../P2P_TRAVERSAL_AND_RELAY_PROTOCOL.md).
+
+---
+
+## v1.50.0 – v1.53.0 — Seam Drag-and-Drop, Unified Folder Trees & Windows RDP Self-Healing
+
+- **Multi-Select Seam Drag-and-Drop & Inline Batch Toolbars (`v1.53.0`)**: Native double-click folder/category entry, `Ctrl/Cmd+Click` & `Shift+Click` range selection, multi-row seam dragging with `+N` badge, and batch actions (`Open All`, `Run All`, `Paste All`, `Pin/Unpin`, `Move`, `Export`, `Batch Delete`).
+- **Unified Per-Folder Protocol Sub-Categories & GPU Tree Guide Rails (`v1.52.0`)**: Selectable per-folder protocol sub-branches (`Remote Shell`, `Graphical Desktop`, `File Transfer`, `Raw Packet`), GPU dashed tree rails (`| ->`), and clickable file-manager breadcrumbs.
+- **Zero-Gap Inter-Item Seam DnD (`v1.51.0`)**: `DrawOver` glowing insertion bars with `0.0 px` hit gaps and zero reactive layout thrashing.
+- **Windows RDP (`3389`) Console Self-Healing & Pro Filer (`v1.50.0`)**: `WTSQuerySessionInformationW` + `tscon.exe /dest:console` auto-handoff, pure-Go `LocalSystem` service (`myterm-mydesk-svc`), `Winlogon` secure desktop switching, `[MRDP-505/506]` diagnostic recovery banners, distinct protocol vector icons, and Pro Filer `.zip` pack/extract + hashes.
+
+---
+
+## v1.49.0 — 60 FPS DXGI / `CopyRect` Hybrid Streaming Engine & Ergonomic Audit
+
+- **Windows `DXGI Desktop Duplication` + `CopyRect` Motion Vectors + OOB Hardware Cursor**: COM vtable `syscall.SyscallN` GPU capture, 64-bit SWAR `BGRA -> RGBA` unswizzling, `17 B` `CopyRect` bands, and out-of-band `MsgCursorPos`/`MsgCursorShape`.
+- **60 FPS Hybrid Streaming Engine**: `tileEncBatchDeltaZstd`, 2D merged `YCbCr 4:2:0` multi-core JPEG, 3-stage async capture/encode/send pipeline, stationary UI auto-sharpening, and `1.536 MB` MUDP sliding window.
+- **Per-Monitor-V2 HiDPI & Standardized Protocol Status Codes**: `MRDP-1xx/2xx/4xx/5xx` & `MRLY-4xx/5xx` diagnostics, IPv4-safe Device-ID disambiguation, and `ProtoCaps` negotiation.
+- **100% Virtualized `KeepOffset(true)` & Focus Isolation**: `0.0 px` scroll retention across 21 virtualized lists/tables and 4-locale reactive closures (`en`, `zh-CN`, `zh-TW`, `ja`).
+
+---
+
+## v1.38.0 – v1.42.0 — Pure-Go Native Performance, Cross-OS Alignment & Security Hardening
+
+- **OOM-Safe Bounded Editor & Streaming `.tar.gz` (`v1.42.0`)**: `32 MiB` editor bounds, constant `32 KiB` streaming `PackRemoteTarGz`, Lock-Screen focus isolation, and 48-module architecture docs.
+- **macOS `CoreGraphics` 60 FPS Capture & `CREATE_NO_WINDOW` (`v1.41.0`)**: Pure-Go `CoreGraphics` capture via `ebitengine/purego`, zero-alloc MyDesk tile codec, 100% Windows `CREATE_NO_WINDOW` enforcement, and WebShare/HTTPFileShare CSP + rate-limit hardening.
+- **MyDesk File Clipboard, UIPI/UAC Helper & Sortable Tables (`v1.39.0`–`v1.40.0`)**: Bidirectional file copy/paste, `--mydesk-uac-agent` loopback IPC, live stream/host resolution control, Active-Connection System Tray Guard, zero-popup native Windows collectors, and full UTF-8/CP936 encoding normalization.
+- **ISO 9241-115:2024 Ergonomics, Native Linux `/proc` & Multi-Tier Fallbacks (`v1.38.0`)**: Quick-Connect Omnibox, pure-Go Linux Host Monitor & `/proc` socket inspector, `ethtool -p` NIC LED blinking, 4-tier privilege/service/network fallbacks, and 130 bilingual snippets.
+
+---
+
+## v1.0.0 – v1.37.0 — Core Foundation
+
+- **Pure-Go `pkg/vtterm` Engine & MyGo GPU UI**: Zero external VT libraries, 500+ themes, Kitty Graphics, `OSC 133` Command Blocks.
+- **Multi-Vendor S3 Workbench & Pro File Transfers**: 10 cloud S3 presets, SFTP/WebDAV/FTP resumable transfers, Playbook Studio, and Cluster Batch Runner.
+- **Cloudflare Tunnels, Packet Dissector & Native Icons**: `cloudflared` Quick/Token/Access bridge, main-view `.pcap` L2–L7 dissector, cross-platform native icon pipeline, and `ControlMaster` SSH multiplexing + `SSH_AUTH_SOCK` agent.

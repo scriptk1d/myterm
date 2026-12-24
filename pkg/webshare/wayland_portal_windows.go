@@ -1,0 +1,23 @@
+//go:build windows
+
+/**
+ * @file wayland_portal_windows.go
+ * @brief No-op Wayland portal stub on Windows builds (`CGO_ENABLED=0 GOOS=windows`).
+ * @ingroup webshare
+ */
+package webshare
+
+import (
+	"context"
+	"fmt"
+)
+
+func IsWaylandSession() bool { return false }
+
+type waylandPortalCapturer struct{}
+
+func (w *waylandPortalCapturer) IsAuthorized() bool                                     { return false }
+func (w *waylandPortalCapturer) ResetSelection()                                        {}
+func (w *waylandPortalCapturer) Close()                                                 {}
+func (w *waylandPortalCapturer) AuthorizeAndStart(_ context.Context, _ int) error       { return fmt.Errorf("wayland unsupported on windows") }
+func (w *waylandPortalCapturer) LatestFrame() ([]byte, int, int, string, error)         { return nil, 0, 0, "", fmt.Errorf("wayland unsupported on windows") }

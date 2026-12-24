@@ -1,0 +1,69 @@
+name: Bug Report
+description: Report a bug, crash, UI glitch, or protocol issue in myterm or mydeskd.
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Describe the bug
+      description: A clear and concise description of what happened and what you expected.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Linux (Wayland)
+        - Linux (X11)
+        - Linux (Headless / CLI)
+        - Windows 11 / 10
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: myterm / mydeskd Version
+      description: Run `./myterm --version` or check Help -> About.
+      placeholder: "e.g. v2.3.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Subsystem / Protocol
+      options:
+        - Terminal (vtterm / PTY / ConPTY)
+        - SSH / SFTP / Serial
+        - MyDesk Remote Desktop / Relay (mydesk / mydeskd)
+        - RDP / VNC
+        - S3 Object Storage / Filer / Rsync
+        - CryptoLab / KeePass Keyring
+        - Cloudflare / Port Tunnels / Web Share
+        - Host Ops / Containers / Packet Dissector
+        - Build / Packaging / CI
+        - Other
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Launch myterm...
+        2. Open...
+        3. Observe...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Protocol Console Output
+      description: Paste any relevant terminal output, status codes (e.g. MRDP-401), or stack traces. Be sure to redact secrets/tokens.
+      render: text

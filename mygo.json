@@ -1,0 +1,38 @@
+{
+  "name": "myterm",
+  "slug": "myterm",
+  "identifier": "io.github.scriptk1d.myterm",
+  "version": "2.3.0",
+  "publisher": "scriptk1d",
+  "copyright": "Copyright © 2026 scriptk1d. All rights reserved.",
+  "license": "MIT-No-Anthropic AND LicenseRef-MITNC-1.1",
+  "out": "dist",
+  "linux": {
+    "maintainer": "scriptk1d <https://github.com/scriptk1d>",
+    "comment": "Universal Multi-Protocol Terminal, Multi-Vendor S3 Object Storage Workbench, Remote Desktop, Web Share & Multi-Hop Tunnel Client",
+    "categories": [
+      "System",
+      "TerminalEmulator",
+      "Network",
+      "Development"
+    ],
+    "webview": false,
+    "command": "myterm",
+    "formats": [
+      "deb",
+      "rpm",
+      "pkgbuild"
+    ]
+  },
+  "windows": {
+    "displayName": "myterm",
+    "installDirName": "myterm",
+    "icon": "assets/icon.ico"
+  },
+  "macos": {
+    "minimumSystemVersion": "13.0",
+    "dmgTitle": "myterm",
+    "icon": "assets/icon.icns"
+  },
+  "icon": "assets/icon.png"
+}

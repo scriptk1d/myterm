@@ -1,0 +1,932 @@
+/**
+ * @file file_clipboard.go
+ * @brief Seamless RDP-like bidirectional E2EE File Copy & Paste (`remotedesk.DesktopFileClipboardSession`)
+ *        between MyDesk Viewer and MyDesk Host (`CF_HDROP` on Windows, `x-special/gnome-copied-files` / `text/uri-list`
+ *        on Linux, `NSPasteboard` file URLs on macOS) with strict path-traversal and symlink confinement.
+ * @ingroup mydesk
+ */
+package mydesk
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"myterm/pkg/remotedesk"
+	"myterm/pkg/sysfallback"
+)
+
+const (
+	maxClipOfferFiles      = 512
+	maxClipBatchTotalBytes = 4 * 1024 * 1024 * 1024 // 4 GiB per clipboard copy batch
+	clipPullChunkBytes     = 128 * 1024
+)
+
+// FileClipboardProgress reports live E2EE file-clipboard transfer progress for UI HUD display.
+type FileClipboardProgress struct {
+	Active      bool
+	Direction   string // "pull" (remote -> local) or "push" (local -> remote)
+	CurrentFile string
+	FilesDone   int
+	FilesTotal  int
+	BytesDone   int64
+	BytesTotal  int64
+}
+
+// ClipFileOfferItem describes a single file or directory inside a `MsgClipFilesOffer` batch.
+type ClipFileOfferItem struct {
+	RelPath string `json:"rel_path"`          // Forward-slash relative path inside batch (e.g. "report.pdf" or "logs/app.log")
+	Size    int64  `json:"size,omitempty"`    // File byte size
+	Mode    uint32 `json:"mode,omitempty"`    // POSIX permission bits
+	ModUnix int64  `json:"mod_unix,omitempty"`
+	IsDir   bool   `json:"is_dir,omitempty"`
+}
+
+// ClipFilesOfferPayload announces a newly copied batch of files/folders over the E2EE channel.
+type ClipFilesOfferPayload struct {
+	BatchSeq uint64              `json:"batch_seq"`
+	Items    []ClipFileOfferItem `json:"items"`
+}
+
+// ClipFilePullReq requests a chunk of one offered file from the peer's active clipboard batch.
+type ClipFilePullReq struct {
+	ReqID    uint64 `json:"req_id"`
+	BatchSeq uint64 `json:"batch_seq"`
+	RelPath  string `json:"rel_path"`
+	Offset   int64  `json:"offset"`
+	Length   int    `json:"length"`
+}
+
+// ClipFilePullResp returns a base64-encoded chunk for a `ClipFilePullReq`.
+type ClipFilePullResp struct {
+	ReqID   uint64 `json:"req_id"`
+	Err     string `json:"err,omitempty"`
+	DataB64 string `json:"data,omitempty"`
+	EOF     bool   `json:"eof,omitempty"`
+}
+
+type stagedClipSourceBatch struct {
+	seq     uint64
+	byRel   map[string]string // clean forward-slash relPath -> absolute local source file path
+	items   []ClipFileOfferItem
+}
+
+// DefaultSandboxedShareDir returns a dedicated `0700` isolated directory (`<TempDir>/myterm-mydesk-share`)
+// used whenever no explicit `SharedRootDir` was configured, ensuring `~/` (`~/.ssh`, `AppData`) is never exposed by default.
+func DefaultSandboxedShareDir() string {
+	dir := filepath.Join(os.TempDir(), "myterm-mydesk-share")
+	_ = os.MkdirAll(dir, 0o700)
+	return dir
+}
+
+func sanitizeClipRelPath(rawRel string) (string, error) {
+	if strings.TrimSpace(rawRel) == "" || strings.ContainsRune(rawRel, 0) {
+		return "", sysfallback.ErrUnsafeFileName
+	}
+	slash := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(rawRel), "\\", "/"), "/")
+	parts := strings.Split(slash, "/")
+	if len(parts) == 0 || len(parts) > 16 {
+		return "", sysfallback.ErrUnsafeFileName
+	}
+	cleanParts := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		safeSeg, err := sysfallback.SanitizeSingleFileName(seg)
+		if err != nil {
+			return "", err
+		}
+		cleanParts = append(cleanParts, safeSeg)
+	}
+	if len(cleanParts) == 0 {
+		return "", sysfallback.ErrUnsafeFileName
+	}
+	return strings.Join(cleanParts, "/"), nil
+}
+
+func buildClipSourceBatch(seq uint64, localPaths []string) (*stagedClipSourceBatch, error) {
+	batch := &stagedClipSourceBatch{
+		seq:   seq,
+		byRel: make(map[string]string),
+	}
+	usedTop := make(map[string]int)
+	var totalBytes int64
+
+	for _, rawP := range localPaths {
+		cleanP := filepath.Clean(strings.TrimSpace(rawP))
+		if cleanP == "" {
+			continue
+		}
+		lfi, err := os.Lstat(cleanP)
+		if err != nil || (lfi.Mode()&os.ModeSymlink != 0) {
+			continue
+		}
+		fi := lfi
+		if !fi.IsDir() && !fi.Mode().IsRegular() {
+			continue
+		}
+		topName := sysfallback.CoerceSafeSingleFileName(filepath.Base(cleanP), "")
+		if topName == "" {
+			continue
+		}
+		key := topName
+		if runtime.GOOS == "windows" {
+			key = strings.ToLower(topName)
+		}
+		if cnt := usedTop[key]; cnt > 0 {
+			ext := filepath.Ext(topName)
+			stem := strings.TrimSuffix(topName, ext)
+			topName = fmt.Sprintf("%s_%d%s", stem, cnt, ext)
+		}
+		usedTop[key]++
+
+		if !fi.IsDir() {
+			if len(batch.items) >= maxClipOfferFiles {
+				break
+			}
+			if totalBytes+fi.Size() > maxClipBatchTotalBytes {
+				return nil, fmt.Errorf("mydesk clipboard: batch exceeds %d MB safety limit", maxClipBatchTotalBytes/(1024*1024))
+			}
+			totalBytes += fi.Size()
+			batch.byRel[topName] = cleanP
+			batch.items = append(batch.items, ClipFileOfferItem{
+				RelPath: topName,
+				Size:    fi.Size(),
+				Mode:    uint32(fi.Mode().Perm()),
+				ModUnix: fi.ModTime().Unix(),
+				IsDir:   false,
+			})
+			continue
+		}
+
+		batch.items = append(batch.items, ClipFileOfferItem{
+			RelPath: topName,
+			Mode:    0o755,
+			ModUnix: fi.ModTime().Unix(),
+			IsDir:   true,
+		})
+
+		_ = filepath.WalkDir(cleanP, func(cur string, d fs.DirEntry, wErr error) error {
+			if wErr != nil || cur == cleanP {
+				return nil
+			}
+			if len(batch.items) >= maxClipOfferFiles {
+				return fs.SkipAll
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				// Never follow symlinks when exporting local clipboard folders.
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			relOS, rErr := filepath.Rel(cleanP, cur)
+			if rErr != nil {
+				return nil
+			}
+			relSlash, sErr := sanitizeClipRelPath(topName + "/" + filepath.ToSlash(relOS))
+			if sErr != nil {
+				return nil
+			}
+			info, iErr := d.Info()
+			if iErr != nil {
+				return nil
+			}
+			if d.IsDir() {
+				batch.items = append(batch.items, ClipFileOfferItem{
+					RelPath: relSlash,
+					Mode:    0o755,
+					ModUnix: info.ModTime().Unix(),
+					IsDir:   true,
+				})
+				return nil
+			}
+			if totalBytes+info.Size() > maxClipBatchTotalBytes {
+				return fs.SkipAll
+			}
+			totalBytes += info.Size()
+			batch.byRel[relSlash] = cur
+			batch.items = append(batch.items, ClipFileOfferItem{
+				RelPath: relSlash,
+				Size:    info.Size(),
+				Mode:    uint32(info.Mode().Perm()),
+				ModUnix: info.ModTime().Unix(),
+				IsDir:   false,
+			})
+			return nil
+		})
+	}
+
+	if len(batch.items) == 0 {
+		return nil, errors.New("mydesk clipboard: no readable local files to stage")
+	}
+	return batch, nil
+}
+
+func serveClipPullRequestFromBatch(mu *sync.RWMutex, active **stagedClipSourceBatch, rawPayload []byte) []byte {
+	var req ClipFilePullReq
+	if err := json.Unmarshal(rawPayload, &req); err != nil || req.ReqID == 0 {
+		return nil
+	}
+	sendErr := func(msg string) []byte {
+		b, _ := json.Marshal(ClipFilePullResp{ReqID: req.ReqID, Err: msg})
+		return b
+	}
+	cleanRel, sErr := sanitizeClipRelPath(req.RelPath)
+	if sErr != nil {
+		return sendErr(sErr.Error())
+	}
+
+	mu.RLock()
+	cur := *active
+	var srcPath string
+	if cur != nil && cur.seq == req.BatchSeq {
+		srcPath = cur.byRel[cleanRel]
+	}
+	mu.RUnlock()
+
+	if srcPath == "" {
+		return sendErr("mydesk clipboard: requested item is not in active clipboard batch")
+	}
+	if req.Offset < 0 {
+		return sendErr("mydesk clipboard: negative read offset")
+	}
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return sendErr(err.Error())
+	}
+	defer f.Close()
+
+	fi, sErr2 := f.Stat()
+	if sErr2 != nil || fi.IsDir() {
+		return sendErr("mydesk clipboard: invalid source file")
+	}
+	if req.Offset > 0 {
+		if _, err := f.Seek(req.Offset, io.SeekStart); err != nil {
+			return sendErr(err.Error())
+		}
+	}
+	chunkLen := req.Length
+	if chunkLen <= 0 || chunkLen > clipPullChunkBytes {
+		chunkLen = clipPullChunkBytes
+	}
+	buf := make([]byte, chunkLen)
+	n, rErr := f.Read(buf)
+	if rErr != nil && !errors.Is(rErr, io.EOF) && n == 0 {
+		return sendErr(rErr.Error())
+	}
+	resp := ClipFilePullResp{
+		ReqID: req.ReqID,
+		EOF:   errors.Is(rErr, io.EOF) || n < chunkLen,
+	}
+	if n > 0 {
+		resp.DataB64 = base64.StdEncoding.EncodeToString(buf[:n])
+	}
+	raw, _ := json.Marshal(resp)
+	return raw
+}
+
+// ClipTransferProgress returns a thread-safe snapshot of any active incoming E2EE file-clipboard transfer.
+func (c *ClientSession) ClipTransferProgress() FileClipboardProgress {
+	if c == nil {
+		return FileClipboardProgress{}
+	}
+	c.clipProgMu.RLock()
+	p := c.clipProg
+	c.clipProgMu.RUnlock()
+	return p
+}
+
+func (c *ClientSession) setClipTransferProgress(p FileClipboardProgress) {
+	if c == nil {
+		return
+	}
+	c.clipProgMu.Lock()
+	c.clipProg = p
+	c.clipProgMu.Unlock()
+}
+
+func pullOfferedClipboardBatchToDir(
+	ctx context.Context,
+	destBatchDir string,
+	offer ClipFilesOfferPayload,
+	pullChunkFn func(ctx context.Context, batchSeq uint64, relPath string, offset int64, length int) ([]byte, bool, error),
+	onProgress ...func(FileClipboardProgress),
+) (topPaths []string, allFiles []string, err error) {
+	if len(offer.Items) == 0 || len(offer.Items) > maxClipOfferFiles {
+		return nil, nil, errors.New("mydesk clipboard: empty or oversized file offer")
+	}
+	if err := os.MkdirAll(destBatchDir, 0o700); err != nil {
+		return nil, nil, err
+	}
+
+	var expectedBytes int64
+	var totalRegFiles int
+	for _, it := range offer.Items {
+		if !it.IsDir && it.Size > 0 {
+			expectedBytes += it.Size
+			totalRegFiles++
+		}
+	}
+	reportProg := func(active bool, curName string, filesDone int, written int64) {
+		if len(onProgress) > 0 && onProgress[0] != nil {
+			onProgress[0](FileClipboardProgress{
+				Active:      active,
+				Direction:   "pull",
+				CurrentFile: curName,
+				FilesDone:   filesDone,
+				FilesTotal:  totalRegFiles,
+				BytesDone:   written,
+				BytesTotal:  max(expectedBytes, written),
+			})
+		}
+	}
+	defer func() { reportProg(false, "", len(allFiles), 0) }()
+
+	topSeen := make(map[string]bool)
+	var totalWritten int64
+
+	for _, item := range offer.Items {
+		cleanRel, sErr := sanitizeClipRelPath(item.RelPath)
+		if sErr != nil {
+			return nil, nil, sErr
+		}
+		localTarget, cErr := sysfallback.ConfineLocalPathWithSymlinkCheck(destBatchDir, cleanRel, false)
+		if cErr != nil {
+			return nil, nil, cErr
+		}
+
+		topSeg := cleanRel
+		if slashIdx := strings.IndexByte(cleanRel, '/'); slashIdx >= 0 {
+			topSeg = cleanRel[:slashIdx]
+		}
+		if topPath, tErr := sysfallback.ConfineLocalPathWithSymlinkCheck(destBatchDir, topSeg, false); tErr == nil {
+			if !topSeen[topPath] {
+				topSeen[topPath] = true
+				topPaths = append(topPaths, topPath)
+			}
+		}
+
+		if item.IsDir {
+			if err := os.MkdirAll(localTarget, 0o700); err != nil {
+				return nil, nil, err
+			}
+			continue
+		}
+		if item.Size < 0 || totalWritten+item.Size > maxClipBatchTotalBytes {
+			return nil, nil, errors.New("mydesk clipboard: remote file batch exceeds maximum size limit")
+		}
+		if err := os.MkdirAll(filepath.Dir(localTarget), 0o700); err != nil {
+			return nil, nil, err
+		}
+
+		outF, oErr := os.OpenFile(localTarget, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if oErr != nil {
+			return nil, nil, oErr
+		}
+
+		var offset int64
+		for {
+			chunk, eof, pErr := pullChunkFn(ctx, offer.BatchSeq, cleanRel, offset, clipPullChunkBytes)
+			if pErr != nil {
+				_ = outF.Close()
+				_ = os.Remove(localTarget)
+				return nil, nil, pErr
+			}
+			if len(chunk) > 0 {
+				if totalWritten+int64(len(chunk)) > maxClipBatchTotalBytes {
+					_ = outF.Close()
+					_ = os.Remove(localTarget)
+					return nil, nil, errors.New("mydesk clipboard: remote file stream exceeded batch limit")
+				}
+				nw, wErr := outF.Write(chunk)
+				totalWritten += int64(nw)
+				offset += int64(nw)
+				reportProg(true, filepath.Base(localTarget), len(allFiles), totalWritten)
+				if wErr != nil {
+					_ = outF.Close()
+					_ = os.Remove(localTarget)
+					return nil, nil, wErr
+				}
+			}
+			if eof || len(chunk) == 0 {
+				break
+			}
+		}
+		_ = outF.Close()
+		if item.ModUnix > 0 {
+			mt := time.Unix(item.ModUnix, 0)
+			_ = os.Chtimes(localTarget, mt, mt)
+		}
+		allFiles = append(allFiles, localTarget)
+	}
+	return topPaths, allFiles, nil
+}
+
+func canonicalHostClipPathsSig(paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	clean := make([]string, 0, len(paths))
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		if runtime.GOOS == "windows" {
+			p = strings.ToLower(p)
+		}
+		clean = append(clean, p)
+	}
+	if len(clean) == 0 {
+		return ""
+	}
+	sort.Strings(clean)
+	var b strings.Builder
+	for i, p := range clean {
+		if i > 0 {
+			b.WriteByte('|')
+		}
+		b.WriteString(p)
+		if fi, err := os.Stat(p); err == nil {
+			fmt.Fprintf(&b, ":%d:%d", fi.Size(), fi.ModTime().Unix())
+		}
+	}
+	return b.String()
+}
+
+// ============================================================================
+// ClientSession implementation of `remotedesk.DesktopFileClipboardSession`
+// ============================================================================
+
+var _ remotedesk.DesktopFileClipboardSession = (*ClientSession)(nil)
+
+// SendClipboardFiles stages one or more local files or folders onto the remote MyDesk Host's OS file clipboard
+// over E2EE so pressing `Ctrl+V` or Right-Click -> Paste in remote Windows Explorer / Finder / Files pastes them natively.
+func (c *ClientSession) SendClipboardFiles(localPaths []string) (int, error) {
+	if !c.AllowFiles() {
+		return 0, ErrVFSDisabled
+	}
+	seq := c.nextClipBatchSeq.Add(1)
+	batch, err := buildClipSourceBatch(seq, localPaths)
+	if err != nil {
+		return 0, err
+	}
+	c.clipFilesMu.Lock()
+	c.localClipSource = batch
+	c.clipFilesMu.Unlock()
+
+	raw, err := json.Marshal(ClipFilesOfferPayload{
+		BatchSeq: seq,
+		Items:    batch.items,
+	})
+	if err != nil {
+		return 0, err
+	}
+	if err := c.sendEncrypted(MsgClipFilesOffer, raw); err != nil {
+		return 0, err
+	}
+	return len(batch.items), nil
+}
+
+// RemoteClipboardText returns the latest sanitized UTF-8 clipboard text pushed by the remote Host.
+func (c *ClientSession) RemoteClipboardText() string {
+	return c.LastRemoteClipboard()
+}
+
+// RemoteClipboardFiles returns all local staged file paths pulled from the most recent remote Host `Ctrl+C` file copy.
+func (c *ClientSession) RemoteClipboardFiles() []string {
+	c.clipFilesMu.RLock()
+	out := append([]string(nil), c.remoteClipFiles...)
+	c.clipFilesMu.RUnlock()
+	return out
+}
+
+// RemoteClipboardTopFiles returns the top-level local staged file/folder paths ready to write to the Viewer's Host OS clipboard.
+func (c *ClientSession) RemoteClipboardTopFiles() []string {
+	c.clipFilesMu.RLock()
+	out := append([]string(nil), c.remoteClipTopFiles...)
+	c.clipFilesMu.RUnlock()
+	return out
+}
+
+// RemoteClipboardBatchSeq returns the monotonic counter incremented whenever a remote file-copy batch completes local staging.
+func (c *ClientSession) RemoteClipboardBatchSeq() uint64 {
+	return c.remoteClipBatchSeq.Load()
+}
+
+// SetRemoteClipboardCallbacks registers immediate callbacks for remote-to-local text and file clipboard updates.
+func (c *ClientSession) SetRemoteClipboardCallbacks(onText func(string), onFiles func([]string)) {
+	c.clipMu.Lock()
+	c.onClipText = onText
+	c.clipMu.Unlock()
+
+	c.clipFilesMu.Lock()
+	c.onClipFiles = onFiles
+	c.clipFilesMu.Unlock()
+}
+
+// SharedDriveDir returns the local staging root directory used by this `ClientSession` for `RemoteClipboard` pulls.
+func (c *ClientSession) SharedDriveDir() string {
+	c.clipFilesMu.RLock()
+	dir := c.localSharedDir
+	c.clipFilesMu.RUnlock()
+	if dir != "" {
+		return dir
+	}
+	def := filepath.Join(os.TempDir(), "myterm-mydesk-client-clip")
+	_ = os.MkdirAll(def, 0o700)
+	c.clipFilesMu.Lock()
+	if c.localSharedDir == "" {
+		c.localSharedDir = def
+	}
+	dir = c.localSharedDir
+	c.clipFilesMu.Unlock()
+	return dir
+}
+
+// SetSharedDriveDir updates the Viewer's local staging directory for incoming remote clipboard files.
+func (c *ClientSession) SetSharedDriveDir(localDir string) error {
+	clean := strings.TrimSpace(localDir)
+	if clean == "" {
+		return errors.New("mydesk: shared staging directory cannot be empty")
+	}
+	abs, err := filepath.Abs(clean)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(abs, 0o700); err != nil {
+		return err
+	}
+	c.clipFilesMu.Lock()
+	c.localSharedDir = abs
+	c.clipFilesMu.Unlock()
+	return nil
+}
+
+func (c *ClientSession) handleIncomingClipPullReq(payload []byte) {
+	if !c.AllowFiles() {
+		return
+	}
+	resp := serveClipPullRequestFromBatch(&c.clipFilesMu, &c.localClipSource, payload)
+	if len(resp) > 0 {
+		_ = c.sendEncrypted(MsgClipFilePullResp, resp)
+	}
+}
+
+func (c *ClientSession) deliverClipPullResp(payload []byte) {
+	var resp ClipFilePullResp
+	if json.Unmarshal(payload, &resp) != nil || resp.ReqID == 0 {
+		return
+	}
+	c.clipPullMu.Lock()
+	ch, ok := c.clipPullPending[resp.ReqID]
+	if ok {
+		delete(c.clipPullPending, resp.ReqID)
+	}
+	c.clipPullMu.Unlock()
+	if ok && ch != nil {
+		select {
+		case ch <- resp:
+		default:
+		}
+	}
+}
+
+func (c *ClientSession) pullRemoteClipChunk(ctx context.Context, batchSeq uint64, relPath string, offset int64, length int) ([]byte, bool, error) {
+	reqID := c.nextRPCID.Add(1)
+	ch := make(chan ClipFilePullResp, 1)
+
+	c.clipPullMu.Lock()
+	if c.clipPullPending == nil {
+		c.clipPullPending = make(map[uint64]chan ClipFilePullResp)
+	}
+	c.clipPullPending[reqID] = ch
+	c.clipPullMu.Unlock()
+
+	defer func() {
+		c.clipPullMu.Lock()
+		delete(c.clipPullPending, reqID)
+		c.clipPullMu.Unlock()
+	}()
+
+	raw, err := json.Marshal(ClipFilePullReq{
+		ReqID:    reqID,
+		BatchSeq: batchSeq,
+		RelPath:  relPath,
+		Offset:   offset,
+		Length:   length,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if err := c.sendEncrypted(MsgClipFilePullReq, raw); err != nil {
+		return nil, false, err
+	}
+
+	select {
+	case <-ctx.Done():
+		return nil, false, ctx.Err()
+	case <-c.closeCh:
+		return nil, false, errors.New("mydesk: session closed during clipboard transfer")
+	case resp := <-ch:
+		if resp.Err != "" {
+			return nil, false, errors.New(resp.Err)
+		}
+		var data []byte
+		if resp.DataB64 != "" {
+			data, err = base64.StdEncoding.DecodeString(resp.DataB64)
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		return data, resp.EOF, nil
+	}
+}
+
+func (c *ClientSession) handleIncomingClipFilesOffer(payload []byte) {
+	var offer ClipFilesOfferPayload
+	if json.Unmarshal(payload, &offer) != nil || len(offer.Items) == 0 {
+		return
+	}
+	batchDir := filepath.Join(c.SharedDriveDir(), "RemoteClipboard", fmt.Sprintf("batch_%d", offer.BatchSeq))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	topPaths, allFiles, err := pullOfferedClipboardBatchToDir(ctx, batchDir, offer, c.pullRemoteClipChunk, c.setClipTransferProgress)
+	if err != nil || len(topPaths) == 0 {
+		if err != nil && c.plog != nil {
+			c.plog.Logf("Remote file clipboard pull failed: %v", err)
+		}
+		return
+	}
+
+	c.clipFilesMu.Lock()
+	c.remoteClipTopFiles = topPaths
+	c.remoteClipFiles = allFiles
+	cb := c.onClipFiles
+	c.clipFilesMu.Unlock()
+	c.remoteClipBatchSeq.Add(1)
+
+	if cb != nil {
+		cb(append([]string(nil), topPaths...))
+	}
+}
+
+// ============================================================================
+// HostServer File Clipboard Offer, Pull & OS Watcher Integration
+// ============================================================================
+
+// OfferHostFilesToViewers stages local Host files/folders and broadcasts a `MsgClipFilesOffer`
+// to all connected Viewers that have `ServerInfoFlagFiles` granted.
+func (s *HostServer) OfferHostFilesToViewers(localPaths []string) (int, error) {
+	seq := s.nextHostClipSeq.Add(1)
+	batch, err := buildClipSourceBatch(seq, localPaths)
+	if err != nil {
+		return 0, err
+	}
+
+	sig := canonicalHostClipPathsSig(localPaths)
+	s.hostClipMu.Lock()
+	s.activeHostClipBatch = batch
+	if sig != "" {
+		s.lastObservedClipSig = sig
+	}
+	s.hostClipMu.Unlock()
+
+	raw, err := json.Marshal(ClipFilesOfferPayload{
+		BatchSeq: seq,
+		Items:    batch.items,
+	})
+	if err != nil {
+		return 0, err
+	}
+
+	s.viewersMu.RLock()
+	list := make([]*hostViewer, 0, len(s.viewers))
+	for _, v := range s.viewers {
+		if !v.closed.Load() && s.viewerCanFiles(v) {
+			list = append(list, v)
+		}
+	}
+	s.viewersMu.RUnlock()
+
+	for _, v := range list {
+		_ = v.encConn.WriteMessage(MsgClipFilesOffer, raw)
+	}
+	return len(batch.items), nil
+}
+
+// StagedIncomingClipboardFiles returns the latest file/folder paths pasted from a remote Viewer onto this Host.
+func (s *HostServer) StagedIncomingClipboardFiles() []string {
+	s.hostClipMu.RLock()
+	out := append([]string(nil), s.lastIncomingClipFiles...)
+	s.hostClipMu.RUnlock()
+	return out
+}
+
+func (s *HostServer) handleViewerClipPullReq(v *hostViewer, payload []byte) {
+	if !s.viewerCanFiles(v) {
+		return
+	}
+	resp := serveClipPullRequestFromBatch(&s.hostClipMu, &s.activeHostClipBatch, payload)
+	if len(resp) > 0 {
+		_ = v.encConn.WriteMessage(MsgClipFilePullResp, resp)
+	}
+}
+
+func (s *HostServer) deliverViewerClipPullResp(v *hostViewer, payload []byte) {
+	var resp ClipFilePullResp
+	if json.Unmarshal(payload, &resp) != nil || resp.ReqID == 0 {
+		return
+	}
+	v.clipPullMu.Lock()
+	ch, ok := v.clipPullPending[resp.ReqID]
+	if ok {
+		delete(v.clipPullPending, resp.ReqID)
+	}
+	v.clipPullMu.Unlock()
+	if ok && ch != nil {
+		select {
+		case ch <- resp:
+		default:
+		}
+	}
+}
+
+func (s *HostServer) pullViewerClipChunk(ctx context.Context, v *hostViewer, batchSeq uint64, relPath string, offset int64, length int) ([]byte, bool, error) {
+	reqID := v.nextClipReqID.Add(1)
+	ch := make(chan ClipFilePullResp, 1)
+
+	v.clipPullMu.Lock()
+	if v.clipPullPending == nil {
+		v.clipPullPending = make(map[uint64]chan ClipFilePullResp)
+	}
+	v.clipPullPending[reqID] = ch
+	v.clipPullMu.Unlock()
+
+	defer func() {
+		v.clipPullMu.Lock()
+		delete(v.clipPullPending, reqID)
+		v.clipPullMu.Unlock()
+	}()
+
+	raw, err := json.Marshal(ClipFilePullReq{
+		ReqID:    reqID,
+		BatchSeq: batchSeq,
+		RelPath:  relPath,
+		Offset:   offset,
+		Length:   length,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if err := v.encConn.WriteMessage(MsgClipFilePullReq, raw); err != nil {
+		return nil, false, err
+	}
+
+	select {
+	case <-ctx.Done():
+		return nil, false, ctx.Err()
+	case resp := <-ch:
+		if resp.Err != "" {
+			return nil, false, errors.New(resp.Err)
+		}
+		var data []byte
+		if resp.DataB64 != "" {
+			data, err = base64.StdEncoding.DecodeString(resp.DataB64)
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		return data, resp.EOF, nil
+	}
+}
+
+func (s *HostServer) handleViewerClipFilesOffer(ctx context.Context, v *hostViewer, payload []byte) {
+	if !s.viewerCanFiles(v) {
+		return
+	}
+	var offer ClipFilesOfferPayload
+	if json.Unmarshal(payload, &offer) != nil || len(offer.Items) == 0 {
+		return
+	}
+	stageRoot := filepath.Join(s.ClipboardStageBaseDir(), ".mydesk_clipboard", fmt.Sprintf("viewer_%d_batch_%d", v.id, offer.BatchSeq))
+	pullCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+
+	topPaths, _, err := pullOfferedClipboardBatchToDir(pullCtx, stageRoot, offer, func(c context.Context, bSeq uint64, rel string, off int64, l int) ([]byte, bool, error) {
+		return s.pullViewerClipChunk(c, v, bSeq, rel, off, l)
+	})
+	if err != nil || len(topPaths) == 0 {
+		return
+	}
+
+	sig := canonicalHostClipPathsSig(topPaths)
+	s.hostClipMu.Lock()
+	s.lastWrittenClipSig = sig
+	s.lastObservedClipSig = sig
+	s.lastIncomingClipFiles = topPaths
+	customSetter := s.cfg.CustomFileClipboardSetter
+	s.hostClipMu.Unlock()
+
+	if customSetter != nil {
+		_ = customSetter(topPaths)
+		return
+	}
+	_ = SetHostOSClipboardFiles(topPaths)
+}
+
+func (s *HostServer) hostClipboardWatchLoop(ctx context.Context) {
+	ticker := time.NewTicker(450 * time.Millisecond)
+	defer ticker.Stop()
+
+	var lastSeqNum uint32
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if s.activeViewers.Load() <= 0 {
+			continue
+		}
+		s.mu.RLock()
+		customGetter := s.cfg.CustomFileClipboardGetter
+		hasCustomInput := s.cfg.CustomInput != nil
+		s.mu.RUnlock()
+
+		// In headless unit tests using CustomInput without CustomFileClipboardGetter, do not touch the real desktop OS clipboard.
+		if hasCustomInput && customGetter == nil {
+			continue
+		}
+
+		var files []string
+		if customGetter != nil {
+			files, _ = customGetter()
+		} else {
+			if seq, supported := hostOSClipboardSequenceNumber(); supported {
+				if seq == lastSeqNum {
+					continue
+				}
+				lastSeqNum = seq
+			}
+			files, _ = ReadHostOSClipboardFiles()
+		}
+
+		if len(files) > 0 {
+			sig := canonicalHostClipPathsSig(files)
+			if sig == "" {
+				continue
+			}
+			s.hostClipMu.Lock()
+			already := (sig == s.lastObservedClipSig || sig == s.lastWrittenClipSig)
+			if !already {
+				s.lastObservedClipSig = sig
+			}
+			s.hostClipMu.Unlock()
+			if !already {
+				_, _ = s.OfferHostFilesToViewers(files)
+			}
+			continue
+		}
+
+		// Also auto-sync Host -> Viewer plain text clipboard when changed on the Host!
+		s.mu.RLock()
+		inp := s.input
+		s.mu.RUnlock()
+		if inp != nil && !hasCustomInput {
+			if txt, err := inp.GetClipboard(); err == nil && txt != "" && len(txt) <= 2*1024*1024 {
+				cleanTxt := sysfallback.StripTerminalControlAndANSI(txt)
+				s.hostClipMu.Lock()
+				sameTxt := (cleanTxt == s.lastObservedClipText || cleanTxt == s.lastWrittenClipText)
+				if !sameTxt {
+					s.lastObservedClipText = cleanTxt
+				}
+				s.hostClipMu.Unlock()
+				if !sameTxt && cleanTxt != "" {
+					s.BroadcastClipboard(cleanTxt)
+				}
+			}
+		}
+	}
+}
+
+// Keep `path` referenced for cross-OS forward-slash helpers.
+var _ = path.Clean

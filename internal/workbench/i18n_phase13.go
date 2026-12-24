@@ -1,0 +1,211 @@
+/**
+ * @file i18n_phase13.go
+ * @brief Multi-language UI catalog entries (zh-CN, en, zh-TW, ja) for 4-way terminal splitting,
+ *        connection folders & custom display names, multi-runtime container management (Docker/Podman/Unix socket),
+ *        sudo privilege escalation prompts, and local .tar container import/export.
+ * @ingroup workbench
+ */
+package workbench
+
+func init() {
+	mergeCatalog := func(lang string, entries map[string]string) {
+		dst, ok := uiCatalogs[lang]
+		if !ok {
+			dst = make(map[string]string, len(entries))
+			uiCatalogs[lang] = dst
+		}
+		for k, v := range entries {
+			dst[k] = v
+		}
+	}
+
+	mergeCatalog("zh-CN", map[string]string{
+		// 4-Way Command Interactive Window Right-Click Context Menu
+		"term.ctx_copy":        "复制选中内容",
+		"term.ctx_copy_screen": "复制屏幕文本",
+		"term.ctx_paste":       "粘贴",
+		"term.ctx_clear":       "清屏",
+		"menu.split_up":        "向上分割窗口",
+		"menu.split_down":      "向下分割窗口",
+		"menu.split_left":      "向左分割窗口",
+		"menu.split_right":     "向右分割窗口",
+
+		// Connection Folders & Custom Display Names
+		"explorer.new_folder":        "新建文件夹",
+		"explorer.new_subfolder":     "新建子文件夹…",
+		"explorer.rename_folder":     "重命名文件夹…",
+		"explorer.delete_folder":     "删除文件夹",
+		"explorer.new_conn_here":     "在此文件夹新建连接…",
+		"explorer.edit_conn":         "自定义显示名称 / 所属文件夹…",
+		"explorer.move_folder":       "移动到文件夹",
+		"explorer.move_root":         "移出文件夹（根目录）",
+		"explorer.move_new_folder":   "新建文件夹并移入…",
+		"explorer.folder_empty":      "空文件夹（右键或新建连接放入）",
+		"conn.target_folder":         "所属文件夹（可选，支持多级路径如 生产环境/核心节点）",
+		"conn.target_folder_ph":      "留空则按协议自动归类，或输入文件夹名称…",
+		"folder.dlg_create_title":    "新建连接文件夹",
+		"folder.dlg_rename_title":    "重命名连接文件夹",
+		"folder.dlg_subtitle":        "支持使用 / 创建多级嵌套目录（例如：生产集群/核心网关），方便归类管理海量连接。",
+		"folder.dlg_name_label":      "文件夹路径名称",
+		"folder.dlg_name_ph":         "例如：生产服务器 或 生产服务器/华东节点",
+		"folder.dlg_save":            "保存文件夹",
+		"bm.edit_dlg_title":          "自定义连接显示名称与文件夹",
+		"bm.edit_dlg_subtitle":       "自定义友好显示名称（不影响底层连接地址与凭据），并可随时归入指定文件夹。",
+		"bm.edit_name_label":         "自定义显示名称",
+		"bm.edit_name_ph":            "例如：生产跳板机-205 / 边缘网关",
+		"bm.edit_folder_label":       "所属文件夹（留空为根目录）",
+		"bm.edit_save":               "保存修改",
+
+		// Docker / Podman Unix Domain Socket, Sudo Escalation & Local .tar Import/Export
+		"ops.runtime_label":          "容器引擎",
+		"ops.socket_ph":              "Unix 套接字（如 unix:///var/run/docker.sock，留空自动探测）",
+		"ops.connect_sock":           "连接",
+		"ops.sudo_badge":             "SUDO 提权",
+		"ops.sock_badge":             "UNIX 套接字",
+		"ops.perm_title":             "Unix 套接字权限不足",
+		"ops.perm_desc":              "当前用户无权直接读写容器套接字，可使用 sudo 提权访问或将用户加入容器用户组：",
+		"ops.sudo_pw_ph":             "输入 sudo 密码（免密 sudo 可留空）…",
+		"ops.btn_sudo_elevate":       "使用 sudo 提权连接",
+		"ops.btn_copy_usermod":       "复制加组命令",
+		"ops.btn_disable_sudo":       "退出提权",
+		"ops.btn_import_tar":         "导入 (.tar)",
+		"ops.btn_export_tar":         "导出 (.tar)",
+		"ops.btn_more":               "更多 ▾",
+		"ops.act_inspect":            "查看容器详情 (Inspect)",
+		"ops.act_stats":              "实时资源统计 (CPU / 内存 / I/O)",
+		"ops.act_pause":              "暂停容器 (Pause)",
+		"ops.act_unpause":            "恢复运行 (Unpause)",
+		"ops.act_kill":               "强制终止 (Kill)",
+		"ops.act_rename":             "重命名容器…",
+		"ops.act_commit":             "固化为镜像 (Commit)…",
+		"ops.act_remove":             "删除容器",
+		"ops.act_force_remove":       "强制删除容器 (rm -f)",
+		"ops.tar_export_title":       "导出容器文件系统到本地 (.tar)",
+		"ops.tar_import_title":       "从本地导入容器或镜像归档 (.tar)",
+		"ops.tar_commit_title":       "将容器当前状态固化为新镜像 (Commit)",
+		"ops.tar_rename_title":       "重命名容器",
+		"ops.tar_local_path":         "本地 .tar 归档文件路径",
+		"ops.tar_mode_import":        "导入为容器文件系统镜像 (export/import)",
+		"ops.tar_mode_load":          "加载标准镜像归档包 (save/load)",
+		"ops.tar_repo_tag":           "目标镜像名称与标签 (repository:tag)",
+		"ops.tar_new_name":           "新容器名称",
+		"ops.tar_confirm_export":     "立即导出到本地",
+		"ops.tar_confirm_import":     "立即从本地导入",
+		"ops.tar_confirm_commit":     "立即固化镜像",
+		"ops.tar_confirm_rename":     "确认重命名",
+	})
+
+	mergeCatalog("en", map[string]string{
+		// 4-Way Command Interactive Window Right-Click Context Menu
+		"term.ctx_copy":        "Copy Selection",
+		"term.ctx_copy_screen": "Copy Screen Text",
+		"term.ctx_paste":       "Paste",
+		"term.ctx_clear":       "Clear Screen",
+		"menu.split_up":        "Split Window Up",
+		"menu.split_down":      "Split Window Down",
+		"menu.split_left":      "Split Window Left",
+		"menu.split_right":     "Split Window Right",
+
+		// Connection Folders & Custom Display Names
+		"explorer.new_folder":        "New Folder",
+		"explorer.new_subfolder":     "New Subfolder…",
+		"explorer.rename_folder":     "Rename Folder…",
+		"explorer.delete_folder":     "Delete Folder",
+		"explorer.new_conn_here":     "New Connection in Folder…",
+		"explorer.edit_conn":         "Customize Display Name / Folder…",
+		"explorer.move_folder":       "Move to Folder",
+		"explorer.move_root":         "Move Out of Folder (Root)",
+		"explorer.move_new_folder":   "New Folder & Move Here…",
+		"explorer.folder_empty":      "Empty folder",
+		"conn.target_folder":         "Folder (Optional, supports nested paths like Prod/Core)",
+		"conn.target_folder_ph":      "Leave blank for root, or enter folder path…",
+		"folder.dlg_create_title":    "Create Connection Folder",
+		"folder.dlg_rename_title":    "Rename Connection Folder",
+		"folder.dlg_subtitle":        "Use '/' to organize nested folders (e.g. Production/Edge-Cluster).",
+		"folder.dlg_name_label":      "Folder Path",
+		"folder.dlg_name_ph":         "e.g. Production or Production/APAC",
+		"folder.dlg_save":            "Save Folder",
+		"bm.edit_dlg_title":          "Edit Connection Display Name & Folder",
+		"bm.edit_dlg_subtitle":       "Set a friendly custom display name and assign this connection to a folder.",
+		"bm.edit_name_label":         "Custom Display Name",
+		"bm.edit_name_ph":            "e.g. Prod Bastion 205 / Edge Gateway",
+		"bm.edit_folder_label":       "Folder Path (Leave blank for Root)",
+		"bm.edit_save":               "Save Changes",
+
+		// Docker / Podman Unix Domain Socket, Sudo Escalation & Local .tar Import/Export
+		"ops.runtime_label":          "Runtime",
+		"ops.socket_ph":              "Unix socket (e.g. unix:///var/run/docker.sock, blank = auto)",
+		"ops.connect_sock":           "Probe",
+		"ops.sudo_badge":             "SUDO",
+		"ops.sock_badge":             "UNIX SOCK",
+		"ops.perm_title":             "Unix Socket Permission Denied",
+		"ops.perm_desc":              "Insufficient permissions to access the container engine socket. Escalate with sudo or add your user to the engine group:",
+		"ops.sudo_pw_ph":             "Sudo password (leave blank for passwordless sudo)…",
+		"ops.btn_sudo_elevate":       "Connect with Sudo Escalation",
+		"ops.btn_copy_usermod":       "Copy usermod Command",
+		"ops.btn_disable_sudo":       "Exit Sudo",
+		"ops.btn_import_tar":         "Import (.tar)",
+		"ops.btn_export_tar":         "Export (.tar)",
+		"ops.btn_more":               "More ▾",
+		"ops.act_inspect":            "Inspect Container Details",
+		"ops.act_stats":              "Live Resource Stats (CPU / Mem / I/O)",
+		"ops.act_pause":              "Pause Container",
+		"ops.act_unpause":            "Unpause Container",
+		"ops.act_kill":               "Force Kill (SIGKILL)",
+		"ops.act_rename":             "Rename Container…",
+		"ops.act_commit":             "Commit Container to Image…",
+		"ops.act_remove":             "Remove Container",
+		"ops.act_force_remove":       "Force Remove Container (rm -f)",
+		"ops.tar_export_title":       "Export Container Filesystem to Local (.tar)",
+		"ops.tar_import_title":       "Import Container or Image Archive from Local (.tar)",
+		"ops.tar_commit_title":       "Commit Container State to Image",
+		"ops.tar_rename_title":       "Rename Container",
+		"ops.tar_local_path":         "Local .tar Archive File Path",
+		"ops.tar_mode_import":        "Import Container Filesystem Tarball (export/import)",
+		"ops.tar_mode_load":          "Load Saved Image Archive (save/load)",
+		"ops.tar_repo_tag":           "Target Image Repository:Tag",
+		"ops.tar_new_name":           "New Container Name",
+		"ops.tar_confirm_export":     "Export to Local Disk",
+		"ops.tar_confirm_import":     "Import from Local Disk",
+		"ops.tar_confirm_commit":     "Commit Image",
+		"ops.tar_confirm_rename":     "Rename",
+	})
+
+	mergeCatalog("zh-TW", map[string]string{
+		"term.ctx_copy":          "複製選取內容",
+		"term.ctx_copy_screen":   "複製螢幕文字",
+		"term.ctx_paste":         "貼上",
+		"term.ctx_clear":         "清除螢幕",
+		"menu.split_up":          "向上分割視窗",
+		"menu.split_down":        "向下分割視窗",
+		"menu.split_left":        "向左分割視窗",
+		"menu.split_right":       "向右分割視窗",
+		"explorer.new_folder":    "新建資料夾",
+		"explorer.edit_conn":     "自訂顯示名稱 / 資料夾…",
+		"explorer.move_folder":   "移動到資料夾",
+		"ops.perm_title":         "Unix Socket 權限不足 (Permission Denied)",
+		"ops.btn_sudo_elevate":   "使用 sudo 提權連線",
+		"ops.btn_import_tar":     "匯入 (.tar)",
+		"ops.btn_export_tar":     "匯出 (.tar)",
+		"ops.btn_more":           "更多 ▾",
+	})
+
+	mergeCatalog("ja", map[string]string{
+		"term.ctx_copy":          "選択範囲をコピー",
+		"term.ctx_copy_screen":   "画面テキストをコピー",
+		"term.ctx_paste":         "貼り付け",
+		"term.ctx_clear":         "画面をクリア",
+		"menu.split_up":          "上にウィンドウを分割",
+		"menu.split_down":        "下にウィンドウを分割",
+		"menu.split_left":        "左にウィンドウを分割",
+		"menu.split_right":       "右にウィンドウを分割",
+		"explorer.new_folder":    "新規フォルダ",
+		"explorer.edit_conn":     "表示名とフォルダを編集…",
+		"explorer.move_folder":   "フォルダへ移動",
+		"ops.perm_title":         "Unix ソケットの権限が不足しています",
+		"ops.btn_sudo_elevate":   "sudo 権限昇格で接続",
+		"ops.btn_import_tar":     "インポート (.tar)",
+		"ops.btn_export_tar":     "エクスポート (.tar)",
+		"ops.btn_more":           "詳細 ▾",
+	})
+}

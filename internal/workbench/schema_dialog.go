@@ -1,0 +1,1338 @@
+/**
+ * @file schema_dialog.go
+ * @brief Schema-driven categorized New Connection dialog with custom display name and target folder picker.
+ * @ingroup workbench
+ */
+package workbench
+
+import (
+	"crypto/tls"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"myterm/pkg/framer"
+	"myterm/pkg/mydesk"
+	"myterm/pkg/protocol"
+)
+
+// NewConnDialogState holds reactive signals for the Schema-driven "New Connection" dialog,
+// organized into 4 clean protocol categories (Remote Shell | Graphical Desktop | File Transfer | Raw Packet)
+// plus capability-gated tabs (Connection | Framing & CRC | Proxy & TLS) inside an unclamped 680px DialogBase.
+type NewConnDialogState struct {
+	App *AppState
+	Reg *protocol.ProtocolRegistry
+
+	SelectedCategory *ui.Signal[string] // "shell", "desktop", "vfs", "raw"
+	ActiveSection    *ui.Signal[string] // "basic", "framing", "proxy"
+	SessionTitle     *ui.Signal[string]
+	TargetFolder     *ui.Signal[string]
+	SelectedDriver   *ui.Signal[string]
+	SelectedScheme   *ui.Signal[string]
+	InitialView       *ui.Signal[string]
+	SaveBookmark      *ui.Signal[bool]
+	EditingBookmarkID *ui.Signal[string] // Non-empty when editing an existing saved Bookmark
+	ValidationErr     *ui.Signal[string]
+
+	// Transport Chaining (Direct / SOCKS5 / Active SSH Session Jump / TLS Wrapper)
+	ProxyMode     *ui.Signal[string] // "direct", "socks5", or "ssh-tab:<tabID>"
+	SOCKS5Addr    *ui.Signal[string]
+	SOCKS5User    *ui.Signal[string]
+	SOCKS5Pass    *ui.Signal[string]
+	WrapTLS       *ui.Signal[bool]
+	TLSSkipVerify *ui.Signal[bool]
+
+	SerialPicker *SerialPickerState
+
+	strSignals   map[string]*ui.Signal[string]
+	boolSignals  map[string]*ui.Signal[bool]
+	framerSchema protocol.ConfigSchema
+}
+
+func NewConnDialogStateFor(reg *protocol.ProtocolRegistry) *NewConnDialogState {
+	drivers := reg.List()
+	firstDriver := ""
+	firstScheme := ""
+	for _, m := range drivers {
+		if m.Name == "ssh" {
+			firstDriver = m.Name
+			if len(m.Schemes) > 0 {
+				firstScheme = m.Schemes[0]
+			}
+			break
+		}
+	}
+	if firstDriver == "" && len(drivers) > 0 {
+		firstDriver = drivers[0].Name
+		if len(drivers[0].Schemes) > 0 {
+			firstScheme = drivers[0].Schemes[0]
+		}
+	}
+	initCaps := CapabilitiesForDriver(firstDriver, firstScheme)
+	initFam := FamilyForDriver(firstDriver)
+
+	st := &NewConnDialogState{
+		Reg:              reg,
+		SelectedCategory: ui.NewSignal(string(initFam)),
+		ActiveSection:    ui.NewSignal("basic"),
+		SessionTitle:     ui.NewSignal(""),
+		TargetFolder:     ui.NewSignal(""),
+		SelectedDriver:   ui.NewSignal(firstDriver),
+		SelectedScheme:   ui.NewSignal(firstScheme),
+		InitialView:       ui.NewSignal(string(initCaps.DefaultView)),
+		SaveBookmark:      ui.NewSignal(true),
+		EditingBookmarkID: ui.NewSignal(""),
+		ValidationErr:     ui.NewSignal(""),
+		ProxyMode:        ui.NewSignal("direct"),
+		SOCKS5Addr:       ui.NewSignal("127.0.0.1:1080"),
+		SOCKS5User:       ui.NewSignal(""),
+		SOCKS5Pass:       ui.NewSignal(""),
+		WrapTLS:          ui.NewSignal(false),
+		TLSSkipVerify:    ui.NewSignal(true),
+		SerialPicker:     NewSerialPickerState(),
+		strSignals:       make(map[string]*ui.Signal[string]),
+		boolSignals:      make(map[string]*ui.Signal[bool]),
+		framerSchema:     framer.Schema(),
+	}
+
+	for _, meta := range drivers {
+		if drv, ok := reg.DriverByName(meta.Name); ok {
+			st.initSchemaSignals(meta.Name, drv.Schema())
+		}
+	}
+	st.initSchemaSignals("framer", st.framerSchema)
+	return st
+}
+
+// SelectCategory switches the connection category pill and selects its primary driver
+// so Remote Shells, Graphical Desktop, File Transfer, and Raw Sockets stay cleanly separated.
+func (d *NewConnDialogState) SelectCategory(fam ConnFamily) {
+	d.SelectedCategory.Set(string(fam))
+	d.ValidationErr.Set("")
+	drivers := DriversInFamily(d.Reg, fam)
+	if len(drivers) == 0 {
+		return
+	}
+	curDrv := d.SelectedDriver.Peek()
+	if FamilyForDriver(curDrv) != fam {
+		d.SelectedDriver.Set(drivers[0])
+		if drv, ok := d.Reg.DriverByName(drivers[0]); ok && len(drv.Meta().Schemes) > 0 {
+			d.SelectedScheme.Set(drv.Meta().Schemes[0])
+		}
+	}
+}
+
+func (d *NewConnDialogState) initSchemaSignals(ns string, schema protocol.ConfigSchema) {
+	for _, f := range schema.Fields {
+		k := ns + ":" + f.Key
+		if f.Type == protocol.FieldBool {
+			defBool, _ := f.Default.(bool)
+			d.boolSignals[k] = ui.NewSignal(defBool)
+		} else {
+			defStr := ""
+			if f.Default != nil {
+				defStr = fmt.Sprint(f.Default)
+			}
+			d.strSignals[k] = ui.NewSignal(defStr)
+		}
+	}
+}
+
+func (d *NewConnDialogState) strSig(ns, key string) *ui.Signal[string] {
+	k := ns + ":" + key
+	if sig, ok := d.strSignals[k]; ok {
+		return sig
+	}
+	sig := ui.NewSignal("")
+	d.strSignals[k] = sig
+	return sig
+}
+
+func (d *NewConnDialogState) boolSig(ns, key string) *ui.Signal[bool] {
+	k := ns + ":" + key
+	if sig, ok := d.boolSignals[k]; ok {
+		return sig
+	}
+	sig := ui.NewSignal(false)
+	d.boolSignals[k] = sig
+	return sig
+}
+
+func (d *NewConnDialogState) SnapshotConfig(ns string, schema protocol.ConfigSchema) protocol.ConfigMap {
+	cfg := make(protocol.ConfigMap, len(schema.Fields))
+	for _, f := range schema.Fields {
+		if f.Type == protocol.FieldBool {
+			cfg[f.Key] = d.boolSig(ns, f.Key).Get()
+		} else {
+			val := strings.TrimSpace(d.strSig(ns, f.Key).Get())
+			if val != "" {
+				cfg[f.Key] = val
+			}
+		}
+	}
+	return cfg
+}
+
+func (d *NewConnDialogState) activeCapabilities() SessionCapabilities {
+	drvName := d.SelectedDriver.Get()
+	scheme := d.SelectedScheme.Get()
+	if drv, ok := d.Reg.DriverByName(drvName); ok {
+		scheme = resolveValidScheme(drv.Meta().Schemes, scheme)
+	}
+	exp := d.App != nil && d.App.ExperimentalEnabled()
+	return FilterCapabilitiesForMode(CapabilitiesForDriver(drvName, scheme), exp)
+}
+
+
+// ResetForNewConnection scrubs all previously typed connection parameters, credentials, proxy options,
+// serial picker inputs, titles, and validation errors back to clean schema defaults so opening the
+// New Connection dialog never suffers from stale-field pollution from an earlier session or bookmark edit.
+func (d *NewConnDialogState) ResetForNewConnection(targetFolder string) {
+	if d == nil || d.Reg == nil {
+		return
+	}
+	drivers := d.Reg.List()
+	firstDriver := ""
+	firstScheme := ""
+	for _, m := range drivers {
+		if drv, ok := d.Reg.DriverByName(m.Name); ok {
+			d.resetSchemaDefaults(m.Name, drv.Schema())
+		}
+		if m.Name == "ssh" {
+			firstDriver = m.Name
+			if len(m.Schemes) > 0 {
+				firstScheme = m.Schemes[0]
+			}
+		}
+	}
+	if firstDriver == "" && len(drivers) > 0 {
+		firstDriver = drivers[0].Name
+		if len(drivers[0].Schemes) > 0 {
+			firstScheme = drivers[0].Schemes[0]
+		}
+	}
+	d.resetSchemaDefaults("framer", d.framerSchema)
+
+	initCaps := CapabilitiesForDriver(firstDriver, firstScheme)
+	initFam := FamilyForDriver(firstDriver)
+	d.EditingBookmarkID.Set("")
+	d.ValidationErr.Set("")
+	d.SelectedCategory.Set(string(initFam))
+	d.SelectedDriver.Set(firstDriver)
+	d.SelectedScheme.Set(firstScheme)
+	d.InitialView.Set(string(initCaps.DefaultView))
+	d.ActiveSection.Set("basic")
+	d.SessionTitle.Set("")
+	d.TargetFolder.Set(NormalizeFolderPath(targetFolder))
+	d.SaveBookmark.Set(true)
+	d.ProxyMode.Set("direct")
+	d.SOCKS5Addr.Set("127.0.0.1:1080")
+	d.SOCKS5User.Set("")
+	d.SOCKS5Pass.Set("")
+	d.WrapTLS.Set(false)
+	d.TLSSkipVerify.Set(true)
+
+	if d.App != nil {
+		mgr := d.App.ensureMyDeskRelayMgr()
+		mgr.NewConnMode.Set(myDeskModeRelayID)
+		d.App.SyncSelectedRelayIntoNewConnDraft(d)
+	}
+	if sp := d.SerialPicker; sp != nil {
+		sp.TargetMode.Set("local")
+		sp.RemoteHost.Set("")
+		sp.RemotePort.Set("22")
+		sp.RemoteUser.Set("root")
+		sp.RemotePass.Set("")
+		sp.RemoteKeyFile.Set("")
+		sp.UseSudo.Set(false)
+		sp.ManualPathOpen.Set(false)
+	}
+}
+
+// OpenNewConnectionDialog resets all draft fields to clean defaults (pre-targeting the active focused Explorer folder if drilled in) and opens the New Connection modal.
+func (a *AppState) OpenNewConnectionDialog() {
+	if a != nil {
+		if focusVal := strings.TrimSpace(a.ExplorerFocusFolderSignal().Peek()); focusVal != "" {
+			fp, fam, isProto := DecodeExplorerFocus(focusVal)
+			if isProto {
+				a.OpenNewConnectionDialogInFolderAndFamily(fp, fam)
+				return
+			}
+			a.OpenNewConnectionDialogInFolder(fp)
+			return
+		}
+	}
+	a.OpenNewConnectionDialogInFolder("")
+}
+
+// OpenNewConnectionDialogInFolder resets all draft fields to clean defaults, pre-selects `folder`, and opens the New Connection modal.
+func (a *AppState) OpenNewConnectionDialogInFolder(folder string) {
+	if a == nil {
+		return
+	}
+	a.KeyringState().ConnBoundKeyringID.Set("")
+	if a.DraftState != nil {
+		a.DraftState.ResetForNewConnection(folder)
+	}
+	a.NewConnOpen.Set(true)
+}
+
+func (d *NewConnDialogState) resetSchemaDefaults(ns string, schema protocol.ConfigSchema) {
+	for _, f := range schema.Fields {
+		if f.Type == protocol.FieldBool {
+			defBool, _ := f.Default.(bool)
+			d.boolSig(ns, f.Key).Set(defBool)
+		} else {
+			defStr := ""
+			if f.Default != nil {
+				defStr = fmt.Sprint(f.Default)
+			}
+			d.strSig(ns, f.Key).Set(defStr)
+		}
+	}
+}
+
+func (d *NewConnDialogState) populateSchemaFromMap(ns string, schema protocol.ConfigSchema, cfg protocol.ConfigMap) {
+	d.resetSchemaDefaults(ns, schema)
+	for _, f := range schema.Fields {
+		raw, exists := cfg[f.Key]
+		if !exists || raw == nil {
+			continue
+		}
+		if f.Type == protocol.FieldBool {
+			d.boolSig(ns, f.Key).Set(cfg.Bool(f.Key))
+		} else {
+			d.strSig(ns, f.Key).Set(cfg.String(f.Key))
+		}
+	}
+}
+
+// OpenEditConnectionDialog loads all saved protocol parameters, credentials, view mode, folder,
+// and framing settings from an existing Bookmark into the Multi-Protocol Connection Dialog for in-place editing.
+func (a *AppState) OpenEditConnectionDialog(bm Bookmark) bool {
+	if a == nil || a.DraftState == nil || bm.ID == "" || bm.URI == "shell://local" {
+		return false
+	}
+	d := a.DraftState
+	scheme, parsedCfg, err := protocol.ParseURI(bm.URI)
+	if err != nil {
+		a.StatusBanner.Set("Cannot parse saved connection URI: " + err.Error())
+		return false
+	}
+	drv, ok := d.Reg.DriverByScheme(scheme)
+	if !ok {
+		a.StatusBanner.Set("Unknown protocol scheme in bookmark: " + scheme)
+		return false
+	}
+	drvName := drv.Meta().Name
+	schema := drv.Schema()
+
+	d.populateSchemaFromMap(drvName, schema, parsedCfg)
+	if len(bm.FramerCfg) > 0 {
+		d.populateSchemaFromMap("framer", d.framerSchema, bm.FramerCfg)
+	} else {
+		d.resetSchemaDefaults("framer", d.framerSchema)
+	}
+
+	if drvName == "serial" && d.SerialPicker != nil {
+		if strings.EqualFold(scheme, "serial-ssh") {
+			d.SerialPicker.TargetMode.Set("custom-ssh")
+			d.SerialPicker.RemoteHost.Set(parsedCfg.String("host"))
+			if p := parsedCfg.String("port"); p != "" {
+				d.SerialPicker.RemotePort.Set(p)
+			} else {
+				d.SerialPicker.RemotePort.Set("22")
+			}
+			if u := parsedCfg.String("user"); u != "" {
+				d.SerialPicker.RemoteUser.Set(u)
+			}
+			d.SerialPicker.RemotePass.Set(parsedCfg.String("password"))
+			d.SerialPicker.RemoteKeyFile.Set(parsedCfg.String("key_file"))
+			d.SerialPicker.UseSudo.Set(parsedCfg.Bool("sudo"))
+		} else {
+			d.SerialPicker.TargetMode.Set("local")
+			d.SerialPicker.UseSudo.Set(false)
+		}
+	}
+
+	fam := FamilyForDriver(drvName)
+	caps := CapabilitiesForDriver(drvName, scheme)
+	d.SelectedCategory.Set(string(fam))
+	d.SelectedDriver.Set(drvName)
+	d.SelectedScheme.Set(scheme)
+	d.InitialView.Set(string(caps.SanitizeView(bm.DefaultMode)))
+	d.SessionTitle.Set(bm.Name)
+	d.TargetFolder.Set(NormalizeFolderPath(bm.Folder))
+	d.SaveBookmark.Set(true)
+	d.ProxyMode.Set("direct")
+	d.WrapTLS.Set(false)
+	d.ActiveSection.Set("basic")
+	d.ValidationErr.Set("")
+	a.KeyringState().ConnBoundKeyringID.Set(strings.TrimSpace(parsedCfg.String("keyring_id")))
+	if drvName == "mydesk" {
+		mgr := a.ensureMyDeskRelayMgr()
+		rAddr := mydesk.NormalizeRelayAddr(parsedCfg.String("relay"))
+		if rAddr != "" {
+			mgr.NewConnMode.Set(myDeskModeRelayID)
+			for _, srv := range mgr.Servers.Peek() {
+				if strings.EqualFold(srv.Addr, rAddr) {
+					mgr.SelectedConnectRelayID.Set(srv.ID)
+					break
+				}
+			}
+		} else {
+			mgr.NewConnMode.Set(myDeskModeLANDirect)
+		}
+	}
+	d.EditingBookmarkID.Set(bm.ID)
+	a.NewConnOpen.Set(true)
+	return true
+}
+
+// RenderNewConnectionDialog mounts the spacious 680px categorized multi-protocol connection creator using ui.DialogBase.
+func RenderNewConnectionDialog(app *AppState) {
+	d := app.DraftState
+
+	MountNewConnS3ReactiveSync(d)
+
+	// Keep SelectedCategory automatically aligned whenever SelectedDriver is set programmatically!
+	ui.Effect(func() {
+		drvName := d.SelectedDriver.Get()
+		wantFam := string(FamilyForDriver(drvName))
+		if d.SelectedCategory.Peek() != wantFam {
+			d.SelectedCategory.Set(wantFam)
+		}
+	})
+	// Automatically scrub all draft fields whenever the dialog closes (Submit, Cancel, Close, or Esc)
+	// so subsequent New Connection launches NEVER retain stale host/credentials/folder pollution!
+	wasDialogOpen := false
+	ui.Effect(func() {
+		openNow := app.NewConnOpen.Get()
+		if wasDialogOpen && !openNow {
+			d.ResetForNewConnection("")
+		}
+		wasDialogOpen = openNow
+	})
+
+	smartPasteSig := ui.NewSignal("")
+
+	ui.DialogBase(app.NewConnOpen, func(backdrop, panel ui.Element) {
+		backdrop.Style(
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Padding(16),
+			s.Background(s.RGBA(0, 0, 0, 0.56)),
+		)
+		connFrame := ApplyResizableStudioPanelStyle(app, panel, "conn.title", 820, 0)
+		panel.Style(
+			s.Overflow(s.Clip),
+			s.Shadow(s.BoxShadow{Y: 16, Blur: 42, Color: s.RGBA(0, 0, 0, 0.38)}),
+		)
+
+		ui.Column().Style(s.Gap(8), s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
+			// Header row with title + ISO 9241-115 progressive-disclosure info popover + close button
+			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Text(func() string {
+						if d.EditingBookmarkID.Get() != "" {
+							return app.T("conn.edit_title")
+						}
+						return app.T("conn.title")
+					}).Style(s.FontSize(15.5), s.FontWeight(s.Semibold), s.SingleLine(true))
+					InfoHelpPopover(app, func() string {
+						if d.EditingBookmarkID.Get() != "" {
+							return app.T("conn.edit_subtitle")
+						}
+						if !app.ExperimentalEnabled() {
+							return app.T("conn.subtitle_std")
+						}
+						return app.T("conn.subtitle")
+					})
+				})
+				ui.Dynamic(func() {
+					isMax := connFrame.Maximized.Get()
+					ic := IconMaximize
+					tip := app.TP("dialog.maximize_tip")
+					if isMax {
+						ic = IconWinRestore
+						tip = app.TP("dialog.restore_tip")
+					}
+					GhostIconButton(ic, tip, isMax, func() {
+						connFrame.Maximized.Update(func(v bool) bool { return !v })
+					})
+				})
+				ui.ButtonBase().
+					Label(app.T("conn.close")).
+					Tooltip(app.TP("conn.close") + " (Esc)").
+					OnClick(func() {
+						d.ValidationErr.Set("")
+						d.EditingBookmarkID.Set("")
+						app.NewConnOpen.Set(false)
+					}).
+					Style(
+						s.Width(26),
+						s.Height(26),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Radius(4),
+						s.TextColor(s.Palette.TextMuted),
+						s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+						s.Cursor(s.CursorPointer),
+					).
+					Children(func() {
+						ui.Icon(IconClose).Style(s.Width(12), s.Height(12))
+					})
+			})
+
+			// 1-Line Smart CLI / URI Quick-Parse Bar (ISO 9241-115:2024 low-friction input)
+			ui.Show(func() bool { return d.EditingBookmarkID.Get() == "" }, func() {
+				applySmart := func() {
+					raw := strings.TrimSpace(smartPasteSig.Peek())
+					if raw == "" {
+						return
+					}
+					if ApplySmartConnectionToDraft(d, raw) {
+						smartPasteSig.Set("")
+						app.StatusBanner.Set(app.TP("conn.smart_parsed_msg"))
+					}
+				}
+				ErgonomicSearchInput(
+					app,
+					smartPasteSig,
+					func() string { return app.T("conn.smart_paste_ph") },
+					applySmart,
+					func() {
+						ui.Show(func() bool { return strings.TrimSpace(smartPasteSig.Get()) != "" }, func() {
+							GhostPillButton(app.T("conn.smart_apply_btn"), app.TP("conn.smart_apply_btn"), true, applySmart)
+						})
+					},
+				)
+			})
+
+			// Connection Category Bar (Core 4 families in Standard Mode; all 6 families when Experimental is enabled)
+			ui.Dynamic(func() {
+				families := app.VisibleConnFamilies()
+				curCat := ConnFamily(d.SelectedCategory.Get())
+				ui.Row().Style(
+					s.Gap(4),
+					s.Padding(3),
+					s.Radius(4),
+					s.Background(s.Palette.Background),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Border),
+					s.Width(s.Fill),
+				).Children(func() {
+					for _, famItem := range families {
+						fam := famItem
+						active := curCat == fam
+						bg := s.Transparent
+						hoverBg := s.Palette.SurfaceHover
+						fg := s.Palette.TextMuted
+						weight := s.Regular
+						if active {
+							bg = s.Hex(FamilyBadgeHex(fam))
+							hoverBg = bg
+							fg = s.RGB(255, 255, 255)
+							weight = s.Semibold
+						}
+						lbl := app.T(FamilyShortKey(fam))
+						ui.ButtonBase().
+							Label(lbl).
+							Tooltip(app.TP(FamilyTitleKey(fam))).
+							OnClick(func() {
+								d.SelectCategory(fam)
+							}).
+							Style(
+								s.Grow(1),
+								s.Basis(0),
+								s.Height(26),
+								s.Padding(0, 6),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Radius(3),
+								s.Background(bg),
+								s.Hover(s.Background(hoverBg)),
+								s.Cursor(s.CursorPointer),
+							).
+							Children(func() {
+								ui.Text(lbl).Style(s.FontSize(11.5), s.FontWeight(weight), s.TextColor(fg), s.SingleLine(true))
+							})
+					}
+				})
+			})
+
+			// Smart Conditional Selector Row: hides redundant single-option `URI Scheme` or `Initial View` columns
+			ui.Dynamic(func() {
+				_ = app.Locale.Get()
+				fam := ConnFamily(d.SelectedCategory.Get())
+				driverNames := DriversInFamily(d.Reg, fam)
+				if len(driverNames) == 0 {
+					for _, m := range d.Reg.List() {
+						driverNames = append(driverNames, m.Name)
+					}
+				}
+				drvName := d.SelectedDriver.Get()
+				drv, hasDrv := d.Reg.DriverByName(drvName)
+				var schemes []string
+				if hasDrv {
+					schemes = drv.Meta().Schemes
+					if len(schemes) > 0 && resolveValidScheme(schemes, d.SelectedScheme.Peek()) != d.SelectedScheme.Peek() {
+						d.SelectedScheme.Set(schemes[0])
+					}
+				}
+				caps := d.activeCapabilities()
+				allowed := caps.AllowedViewStrings()
+				if !caps.SupportsView(ViewMode(d.InitialView.Peek())) {
+					d.InitialView.Set(string(caps.DefaultView))
+				}
+				showScheme := len(schemes) > 1
+				showInitView := len(allowed) > 1
+
+				ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
+					ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+						ui.Text(func() string { return app.T("conn.driver") }).
+							Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						ui.SelectNamed(d.SelectedDriver, driverNames, DriverHumanLabel).Style(s.Width(s.Fill))
+					})
+					if showScheme {
+						ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+							ui.Text(func() string { return app.T("conn.scheme") }).
+								Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+							ui.SelectNamed(d.SelectedScheme, schemes, func(sc string) string {
+								return sc + "://"
+							}).Style(s.Width(s.Fill))
+						})
+					}
+					if showInitView {
+						ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+							ui.Text(func() string { return app.T("conn.init_view") }).
+								Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+							ui.SelectNamed(d.InitialView, allowed, func(v string) string {
+								return viewModeDisplayLabel(ViewMode(v))
+							}).Style(s.Width(s.Fill))
+						})
+					}
+				})
+			})
+
+			// Capability-Gated Section Switcher (Connection | Framing & CRC [only when AllowFraming] | Proxy & TLS / SSH Jump)
+			ui.Dynamic(func() {
+				caps := d.activeCapabilities()
+				allowProxy := !strings.EqualFold(caps.Scheme, "serial") && !strings.EqualFold(caps.Scheme, "serial-ssh")
+				curSec := d.ActiveSection.Peek()
+				if curSec == "framing" && !caps.AllowFraming {
+					d.ActiveSection.Set("basic")
+				} else if curSec == "proxy" && !allowProxy {
+					d.ActiveSection.Set("basic")
+				}
+
+				ui.Row().Style(
+					s.Gap(4),
+					s.Padding(3),
+					s.Radius(4),
+					s.Background(s.Palette.Background),
+					s.Width(s.Fill),
+				).Children(func() {
+					renderDialogTabChip(d.ActiveSection, "basic", func() string { return app.T("conn.tab_basic") })
+					if caps.AllowFraming {
+						renderDialogTabChip(d.ActiveSection, "framing", func() string { return app.T("conn.tab_framing") })
+					}
+					if allowProxy {
+						renderDialogTabChip(d.ActiveSection, "proxy", func() string { return app.T("conn.tab_proxy") })
+					}
+				})
+			})
+
+			// Active Tab Form Content (viewport-adaptive flex scroll so header & footer never clip on small windows or zoomed UI)
+			ui.ScrollView().Style(s.Grow(1), s.Shrink(1), s.MinHeight(120), s.MaxHeight(365), s.Width(s.Fill)).Children(func() {
+				ui.Column().Style(s.Gap(10), s.Padding(2, 10, 6, 2), s.Width(s.Fill)).Children(func() {
+					ui.Dynamic(func() {
+						lang := app.Locale.Get()
+						caps := d.activeCapabilities()
+						sec := d.ActiveSection.Get()
+
+						switch {
+						case sec == "framing" && caps.AllowFraming:
+							fSnap := d.SnapshotConfig("framer", d.framerSchema)
+							renderSchemaSectionResponsive(d, "framer", d.framerSchema, fSnap, lang)
+
+						case sec == "proxy" && !strings.EqualFold(caps.Scheme, "serial") && !strings.EqualFold(caps.Scheme, "serial-ssh"):
+							renderProxyAndTLSSection(app, d)
+
+						default:
+							ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
+								ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+									ui.Text(func() string { return app.T("conn.display_name") }).
+										Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+									ui.TextInput(d.SessionTitle).
+										Placeholder(app.TP("conn.display_name_ph")).
+										Style(s.Width(s.Fill))
+								})
+								ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+									ui.Text(func() string { return app.T("conn.target_folder") }).
+										Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+									RenderConnectionFolderSelector(app, d.TargetFolder)
+								})
+							})
+
+							drvName := d.SelectedDriver.Get()
+							if drvName == "serial" {
+								RenderSerialHardwarePickerSection(app, d, lang)
+								return
+							}
+							if drvName == "s3" {
+								RenderNewConnS3PresetHelper(app, d)
+							}
+							if drvName == "mydesk" {
+								RenderNewConnMyDeskDiscoveryHelper(app, d)
+							}
+							RenderNewConnKeyringBar(app, d, drvName)
+							drv, ok := d.Reg.DriverByName(drvName)
+							if !ok {
+								return
+							}
+							schema := drv.Schema()
+							snap := d.SnapshotConfig(drvName, schema)
+							if drvName == "mydesk" && app.ensureMyDeskRelayMgr().NewConnMode.Get() == myDeskModeRelayID {
+								renderMyDeskRelayIDFormCompact(d, schema, lang)
+							} else {
+								renderSchemaSectionResponsive(d, drvName, schema, snap, lang)
+							}
+						}
+					})
+				})
+			})
+
+			// Live Canonical Session URI Preview Bar
+			ui.Dynamic(func() {
+				drvName := d.SelectedDriver.Get()
+				drv, ok := d.Reg.DriverByName(drvName)
+				if !ok {
+					return
+				}
+				schema := drv.Schema()
+				snap := d.SnapshotConfig(drvName, schema)
+				if krID := strings.TrimSpace(app.KeyringState().ConnBoundKeyringID.Get()); krID != "" && DriverSupportsKeyringCredentials(drvName) {
+					snap["keyring_id"] = krID
+				}
+				if drvName == "mydesk" {
+					mgr := app.ensureMyDeskRelayMgr()
+					_ = mgr.NewConnMode.Get()
+					_ = mgr.SelectedConnectRelayID.Get()
+					_ = mgr.Servers.Get()
+					normalizeMyDeskDialogSnapshot(app, snap)
+				}
+				scheme := resolveValidScheme(drv.Meta().Schemes, d.SelectedScheme.Get())
+				if drvName == "serial" && d.SerialPicker != nil {
+					_ = d.SerialPicker.TargetMode.Get()
+					_ = d.SerialPicker.RemoteHost.Get()
+					_ = d.SerialPicker.RemotePort.Get()
+					_ = d.SerialPicker.RemoteUser.Get()
+					_ = d.SerialPicker.UseSudo.Get()
+					scheme, _ = app.SyncSerialRemoteConfigIntoSnapshot(d, snap)
+				}
+				previewURI := formatConnectionPreviewURI(scheme, snap, &schema)
+
+				ui.Column().Style(
+					s.Padding(7, 12),
+					s.Radius(4),
+					s.Background(s.Palette.Background),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Border),
+					s.Gap(2),
+					s.Width(s.Fill),
+				).Children(func() {
+					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+						ui.Text(func() string { return app.T("conn.uri_preview") }).
+							Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+						GhostPillButton(app.T("conn.copy_uri"), previewURI, false, func() {
+							app.CopyTextToClipboard(previewURI)
+							app.StatusBanner.Set(app.TP("conn.copied_uri"))
+						})
+					})
+					ui.Text(previewURI).
+						Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(s.Palette.Accent), s.SingleLine(true))
+				})
+			})
+
+			ui.Show(func() bool { return d.ValidationErr.Get() != "" }, func() {
+				ui.Text(d.ValidationErr).Style(s.FontSize(12), s.TextColor(s.Palette.Danger))
+			})
+
+			ui.Divider()
+
+			// Spacious Non-Colliding Footer (supports both Create Mode and In-Place Edit Mode!)
+			ui.Dynamic(func() {
+				isEdit := d.EditingBookmarkID.Get() != ""
+				ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(16), s.Width(s.Fill)).Children(func() {
+					if isEdit {
+						ui.Spacer()
+					} else {
+						ui.Checkbox(d.SaveBookmark, app.T("conn.save_vault"))
+					}
+
+					ui.Row().Style(s.Gap(8), s.Shrink(0)).Children(func() {
+						ui.Button(app.T("conn.cancel")).OnClick(func() {
+							d.ValidationErr.Set("")
+							d.EditingBookmarkID.Set("")
+							app.NewConnOpen.Set(false)
+						})
+						if isEdit {
+							ui.Button(app.T("conn.save_only")).OnClick(func() {
+								submitConnectionDialog(app, d, false)
+							})
+							ui.PrimaryButton(app.T("conn.save_and_connect")).OnClick(func() {
+								submitConnectionDialog(app, d, true)
+							})
+						} else {
+							ui.PrimaryButton(app.T("conn.connect")).OnClick(func() {
+								submitNewConnection(app, d)
+							})
+						}
+					})
+				})
+			})
+		})
+	})
+}
+
+func renderProxyAndTLSSection(app *AppState, d *NewConnDialogState) {
+	ui.Column().Style(s.Gap(11), s.Width(s.Fill)).Children(func() {
+		ui.Dynamic(func() {
+			proxyOpts := []string{"direct", "socks5"}
+			for _, tab := range app.Tabs.Get() {
+				if tab.ProtoSess != nil && tab.CapabilitiesPeek().AllowSSHTunnel {
+					if _, isTun := tab.ProtoSess.(protocol.TunnelSession); isTun {
+						proxyOpts = append(proxyOpts, "ssh-tab:"+tab.ID)
+					}
+				}
+			}
+			ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+				ui.Text(func() string { return app.T("conn.upstream_proxy") }).
+					Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+				ui.Select(d.ProxyMode, proxyOpts).Style(s.Width(s.Fill))
+			})
+		})
+
+		ui.Show(func() bool { return d.ProxyMode.Get() == "socks5" }, func() {
+			ui.Column().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
+				RenderSOCKS5KeyringPicker(app, d)
+				ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
+				flexField(app.T("conn.socks5_addr"), func() {
+					ui.TextInput(d.SOCKS5Addr).Placeholder("127.0.0.1:1080").Style(s.Width(s.Fill))
+				})
+				flexField(app.T("conn.socks5_user"), func() {
+					ui.TextInput(d.SOCKS5User).Style(s.Width(s.Fill))
+				})
+				flexField(app.T("conn.socks5_pass"), func() {
+					ui.TextInput(d.SOCKS5Pass).Password(true).Style(s.Width(s.Fill))
+				})
+				})
+			})
+		})
+
+		ui.Row().Style(s.Gap(18), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+			ui.Checkbox(d.WrapTLS, app.T("conn.wrap_tls"))
+			ui.Show(d.WrapTLS, func() {
+				ui.Checkbox(d.TLSSkipVerify, app.T("conn.tls_skip_verify"))
+			})
+		})
+	})
+}
+
+// formatConnectionPreviewURI formats a clean, directly round-trippable canonical URI for the preview bar
+// (displaying `mydesk://804-612-937?relay=...` instead of `mydesk://lan:21119?device_id=804-612-937...` in Relay mode).
+func formatConnectionPreviewURI(scheme string, snap protocol.ConfigMap, schema *protocol.ConfigSchema) string {
+	if strings.EqualFold(scheme, "mydesk") {
+		devID := strings.TrimSpace(snap.String("device_id"))
+		host := strings.TrimSpace(snap.String("host"))
+		if devID != "" && (host == "" || strings.EqualFold(host, "lan")) {
+			previewCfg := make(protocol.ConfigMap, len(snap))
+			for k, v := range snap {
+				previewCfg[k] = v
+			}
+			previewCfg["host"] = mydesk.FormatCanonicalDeviceID(devID)
+			delete(previewCfg, "port")
+			delete(previewCfg, "device_id")
+			return protocol.FormatURI(scheme, previewCfg, false, schema)
+		}
+	}
+	return protocol.FormatURI(scheme, snap, false, schema)
+}
+
+// renderMyDeskRelayIDFormCompact renders the MyDesk Relay + Device-ID fields in a tight 2-column grid
+// (`device_id | password`, `max_fps | quality_mode`, `resolution | transport`, `view_only`) without
+// redundant section headers so 100% of `New Connection -> MyDesk` fits above the fold with zero scrolling.
+func renderMyDeskRelayIDFormCompact(d *NewConnDialogState, schema protocol.ConfigSchema, lang string) {
+	byKey := make(map[string]protocol.FieldSpec, len(schema.Fields))
+	for _, f := range schema.Fields {
+		byKey[f.Key] = f
+	}
+	renderPair := func(k1, k2 string) {
+		f1, ok1 := byKey[k1]
+		f2, ok2 := byKey[k2]
+		if ok1 && ok2 {
+			ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
+				renderScalarOrSelectCell(d, "mydesk", f1, lang, true)
+				renderScalarOrSelectCell(d, "mydesk", f2, lang, true)
+			})
+		} else if ok1 {
+			renderScalarOrSelectCell(d, "mydesk", f1, lang, false)
+		} else if ok2 {
+			renderScalarOrSelectCell(d, "mydesk", f2, lang, false)
+		}
+	}
+	ui.Column().Style(s.Gap(7), s.Width(s.Fill)).Children(func() {
+		renderPair("device_id", "password")
+		renderPair("max_fps", "quality_mode")
+		renderPair("resolution", "transport")
+		if fViewOnly, ok := byKey["view_only"]; ok {
+			renderBoolFieldRow(d, "mydesk", fViewOnly, lang)
+		}
+	})
+}
+
+func renderSchemaSectionResponsive(
+	d *NewConnDialogState,
+	ns string,
+	schema protocol.ConfigSchema,
+	snap protocol.ConfigMap,
+	lang string,
+) {
+	var visible []protocol.FieldSpec
+	for _, field := range schema.Fields {
+		if field.VisibleWhen.Evaluate(snap) {
+			visible = append(visible, field)
+		}
+	}
+
+	ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+		ui.Text(TranslateSchemaLabel(lang, schema.Title)).
+			Style(s.FontSize(13), s.FontWeight(s.Semibold))
+
+		lastGroup := ""
+		i := 0
+		for i < len(visible) {
+			f1 := visible[i]
+			if f1.Group != "" && f1.Group != lastGroup {
+				lastGroup = f1.Group
+				ui.Text(TranslateSchemaLabel(lang, f1.Group)).Style(
+					s.FontSize(10.5),
+					s.FontWeight(s.Bold),
+					s.TextColor(s.Palette.Accent),
+					s.Padding(4, 0, 0, 0),
+				)
+			}
+			if f1.Type == protocol.FieldBool {
+				renderBoolFieldRow(d, ns, f1, lang)
+				i++
+				continue
+			}
+			if f1.Type == protocol.FieldFilePath {
+				renderScalarOrSelectCell(d, ns, f1, lang, false)
+				i++
+				continue
+			}
+			if i+1 < len(visible) &&
+				visible[i+1].Type != protocol.FieldBool &&
+				visible[i+1].Type != protocol.FieldFilePath &&
+				(visible[i+1].Group == "" || visible[i+1].Group == f1.Group) {
+				f2 := visible[i+1]
+				ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
+					renderScalarOrSelectCell(d, ns, f1, lang, true)
+					renderScalarOrSelectCell(d, ns, f2, lang, true)
+				})
+				i += 2
+				continue
+			}
+			renderScalarOrSelectCell(d, ns, f1, lang, false)
+			i++
+		}
+	})
+}
+
+func formatFieldLabel(f protocol.FieldSpec, lang string) string {
+	lbl := TranslateSchemaLabel(lang, f.Label)
+	if f.Required {
+		lbl += " *"
+	}
+	return lbl
+}
+
+func renderBoolFieldRow(d *NewConnDialogState, ns string, f protocol.FieldSpec, lang string) {
+	label := formatFieldLabel(f, lang)
+	ui.Row().Style(
+		s.Justify(s.SpaceBetween),
+		s.Align(s.Center),
+		s.Width(s.Fill),
+		s.Padding(5, 10),
+		s.Radius(4),
+		s.Background(s.Palette.Background),
+	).Children(func() {
+		ui.Text(label).Style(s.FontSize(12))
+		ui.Switch(d.boolSig(ns, f.Key), "").Label(f.Label)
+	})
+}
+
+func renderScalarOrSelectCell(d *NewConnDialogState, ns string, f protocol.FieldSpec, lang string, inRow bool) {
+	label := formatFieldLabel(f, lang)
+	col := ui.Column().Style(s.Gap(4))
+	if inRow {
+		col.Style(s.Grow(1), s.Basis(0), s.MinWidth(0))
+	} else {
+		col.Style(s.Width(s.Fill))
+	}
+	col.Children(func() {
+		if f.Type == protocol.FieldFilePath && d.App != nil && ns == "ssh" && f.Key == "key_path" {
+			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+				ui.Text(label).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				GhostPillButton(d.App.T("conn.manage_keys_btn"), d.App.TP("sshkey.title"), false, func() {
+					d.App.OpenSSHKeyManager()
+				})
+			})
+		} else {
+			ui.Text(label).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+		}
+		if f.Type == protocol.FieldFilePath && d.App != nil {
+			exts, quick := DiscoverQuickFilesForField(ns, f.Key)
+			RenderFileDropAndBrowseField(d.App, d.strSig(ns, f.Key), PickerOpenFile, "", exts, quick, nil)
+			return
+		}
+		if f.Type == protocol.FieldSelect {
+			opts := make([]string, 0, len(f.Options))
+			labelByVal := make(map[string]string, len(f.Options))
+			for _, o := range f.Options {
+				opts = append(opts, o.Value)
+				if o.Label != "" {
+					labelByVal[o.Value] = o.Label
+				} else {
+					labelByVal[o.Value] = o.Value
+				}
+			}
+			ui.SelectNamed(d.strSig(ns, f.Key), opts, func(val string) string {
+				if lbl, ok := labelByVal[val]; ok {
+					return TranslateSchemaLabel(lang, lbl)
+				}
+				return val
+			}).Style(s.Width(s.Fill))
+			return
+		}
+		sig := d.strSig(ns, f.Key)
+		inp := ui.TextInput(sig)
+		if f.Type == protocol.FieldSecret {
+			inp.Password(true)
+		}
+		if f.Placeholder != "" {
+			inp.Placeholder(f.Placeholder)
+		} else if f.Description != "" {
+			inp.Placeholder(f.Description)
+		}
+		if f.Type == protocol.FieldInt || f.Type == protocol.FieldFloat {
+			inp.Keyboard(ui.KeyboardNumber)
+		}
+		if f.Key == "host" {
+			inp.OnPaste(func(pasted string) bool {
+				clean := strings.TrimSpace(pasted)
+				if strings.ContainsAny(clean, " @/") || strings.Count(clean, ":") == 1 || strings.HasPrefix(clean, "[") {
+					if ApplySmartConnectionToDraft(d, clean) {
+						return true
+					}
+				}
+				return false
+			})
+		}
+		if d.App != nil {
+			inp.OnSubmit(func() {
+				submitConnectionDialog(d.App, d, true)
+			})
+		}
+		inp.Style(s.Width(s.Fill), s.MinWidth(0))
+	})
+}
+
+func labeledFlexControl(labelFn func() string, controlFn func()) {
+	ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+		ui.Text(labelFn).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+		controlFn()
+	})
+}
+
+func resolveValidScheme(schemes []string, current string) string {
+	for _, sc := range schemes {
+		if sc == current {
+			return current
+		}
+	}
+	if len(schemes) > 0 {
+		return schemes[0]
+	}
+	return current
+}
+
+func submitNewConnection(app *AppState, d *NewConnDialogState) {
+	submitConnectionDialog(app, d, true)
+}
+
+func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow bool) {
+	drvName := d.SelectedDriver.Peek()
+	drv, ok := d.Reg.DriverByName(drvName)
+	if !ok {
+		d.ValidationErr.Set("Unknown protocol driver: " + drvName)
+		return
+	}
+
+	schema := drv.Schema()
+	rawCfg := d.SnapshotConfig(drvName, schema)
+	scheme := resolveValidScheme(drv.Meta().Schemes, d.SelectedScheme.Peek())
+	var boundSerialSSH *protocol.SSHSession
+	if drvName == "serial" && d.SerialPicker != nil {
+		scheme, boundSerialSSH = app.SyncSerialRemoteConfigIntoSnapshot(d, rawCfg)
+		if scheme == "serial-ssh" && strings.TrimSpace(rawCfg.String("host")) == "" && boundSerialSSH == nil {
+			d.ValidationErr.Set("Please specify a remote SSH host for remote serial port connection")
+			return
+		}
+	}
+	if drvName == "mydesk" {
+		normalizeMyDeskDialogSnapshot(app, rawCfg)
+		if strings.TrimSpace(rawCfg.String("host")) == "" && strings.TrimSpace(rawCfg.String("device_id")) == "" {
+			d.ActiveSection.Set("basic")
+			d.ValidationErr.Set(app.TP("conn.mydesk_need_target"))
+			return
+		}
+	}
+	caps := CapabilitiesForDriver(drvName, scheme)
+
+	normCfg, err := schema.ValidateAndNormalize(rawCfg)
+	if err != nil {
+		d.ActiveSection.Set("basic")
+		d.ValidationErr.Set(err.Error())
+		return
+	}
+
+	var framerRaw protocol.ConfigMap
+	if caps.AllowFraming {
+		framerRaw = d.SnapshotConfig("framer", d.framerSchema)
+		if _, err := framer.BuildFromConfig(framerRaw); err != nil {
+			d.ActiveSection.Set("framing")
+			d.ValidationErr.Set(err.Error())
+			return
+		}
+	}
+
+	var mws []protocol.TransportMiddleware
+	pMode := d.ProxyMode.Peek()
+	if !strings.EqualFold(scheme, "serial") && !strings.EqualFold(scheme, "serial-ssh") {
+		if pMode == "socks5" {
+			addr := strings.TrimSpace(d.SOCKS5Addr.Peek())
+			var auth *protocol.SOCKS5Auth
+			if u := strings.TrimSpace(d.SOCKS5User.Peek()); u != "" {
+				auth = &protocol.SOCKS5Auth{Username: u, Password: d.SOCKS5Pass.Peek()}
+			}
+			mws = append(mws, protocol.SOCKS5Middleware(addr, auth))
+		} else if strings.HasPrefix(pMode, "ssh-tab:") {
+			mws = append(mws, resolveJumpMiddlewares(app, pMode)...)
+		}
+		if d.WrapTLS.Peek() {
+			mws = append(mws, protocol.TLSMiddleware(&tls.Config{
+				InsecureSkipVerify: d.TLSSkipVerify.Peek(),
+				MinVersion:         tls.VersionTLS12,
+			}))
+		}
+	}
+
+	if krID := strings.TrimSpace(app.KeyringState().ConnBoundKeyringID.Peek()); krID != "" && DriverSupportsKeyringCredentials(drvName) {
+		normCfg["keyring_id"] = krID
+		delete(normCfg, "password")
+		delete(normCfg, "passphrase")
+		delete(normCfg, "private_key_pem")
+		delete(normCfg, "secret_access_key")
+	}
+	uri := protocol.FormatURI(scheme, normCfg, true, &schema)
+	title := strings.TrimSpace(d.SessionTitle.Peek())
+	if title == "" {
+		if scheme == "serial-ssh" {
+			title = fmt.Sprintf("%s @ %s", normCfg.String("path"), normCfg.String("host"))
+		} else if scheme == "mydesk" {
+			if devID := strings.TrimSpace(normCfg.String("device_id")); devID != "" && (normCfg.String("host") == "" || normCfg.String("host") == "lan") {
+				title = "MyDesk · " + devID
+			} else if h := strings.TrimSpace(normCfg.String("host")); h != "" {
+				title = "MyDesk · " + h
+			} else {
+				title = "MyDesk"
+			}
+		} else if ep := CompactEndpoint(uri); ep != "" {
+			title = ep
+		} else if h := normCfg.String("host"); h != "" {
+			title = h
+		} else {
+			title = normCfg.String("path")
+		}
+	}
+	mode := caps.SanitizeView(ViewMode(d.InitialView.Peek()))
+	_ = FamilyForDriver(drvName)
+	badgeHex := ProtocolAccentHexForURI(uri)
+
+	editID := strings.TrimSpace(d.EditingBookmarkID.Peek())
+	if editID != "" {
+		targetFold := NormalizeFolderPath(d.TargetFolder.Peek())
+		if targetFold != "" {
+			app.CreateBookmarkFolder(targetFold)
+		}
+		cur := app.Bookmarks.Peek()
+		next := make([]Bookmark, len(cur))
+		var oldURI, oldName string
+		found := false
+		for i, existing := range cur {
+			if existing.ID == editID {
+				oldURI = existing.URI
+				oldName = existing.Name
+				existing.Name = title
+				existing.Folder = targetFold
+				existing.Group = drv.Meta().Category
+				existing.URI = uri
+				existing.BadgeHex = badgeHex
+				existing.DefaultMode = mode
+				existing.FramerCfg = framerRaw
+				found = true
+			}
+			next[i] = existing
+		}
+		if found {
+			app.Bookmarks.Set(next)
+			for _, tab := range app.Tabs.Peek() {
+				if tab.RawURI == oldURI && tab.Title.Peek() == oldName {
+					tab.Title.Set(title)
+				}
+			}
+			_ = app.SaveVault()
+			app.StatusBanner.Set(fmt.Sprintf(app.TP("conn.saved_banner_fmt"), title))
+		}
+	} else if d.SaveBookmark.Peek() {
+		targetFold := NormalizeFolderPath(d.TargetFolder.Peek())
+		if targetFold != "" {
+			app.CreateBookmarkFolder(targetFold)
+		}
+		cur := app.Bookmarks.Peek()
+		bm := Bookmark{
+			ID:          fmt.Sprintf("bm-custom-%d-%d", len(cur)+1, app.tabSeq.Add(1)),
+			Name:        title,
+			Folder:      targetFold,
+			Group:       drv.Meta().Category,
+			URI:         uri,
+			BadgeHex:    badgeHex,
+			DefaultMode: mode,
+			FramerCfg:   framerRaw,
+		}
+		next := make([]Bookmark, len(cur)+1)
+		copy(next, cur)
+		next[len(cur)] = bm
+		app.Bookmarks.Set(next)
+		_ = app.SaveVault()
+	}
+
+	d.ValidationErr.Set("")
+	d.EditingBookmarkID.Set("")
+	app.NewConnOpen.Set(false)
+	if !connectNow {
+		return
+	}
+
+
+
+	app.OpenProtocolSessionWithBoundSSHAsync(title, uri, badgeHex, mode, framerRaw, mws, boundSerialSSH)
+}
+
+func normalizeMyDeskDialogSnapshot(app *AppState, cfg protocol.ConfigMap) {
+	if cfg == nil {
+		return
+	}
+	host := strings.TrimSpace(cfg.String("host"))
+	devID := strings.TrimSpace(cfg.String("device_id"))
+	pw := strings.TrimSpace(cfg.String("password"))
+
+	// Support pasting combined "842-195-637 / Password" into either Host or Device ID
+	if strings.Contains(host, " / ") {
+		parts := strings.SplitN(host, " / ", 2)
+		host = strings.TrimSpace(parts[0])
+		if pw == "" {
+			pw = strings.TrimSpace(parts[1])
+			cfg["password"] = pw
+		}
+		cfg["host"] = host
+	}
+	if strings.Contains(devID, " / ") {
+		parts := strings.SplitN(devID, " / ", 2)
+		devID = strings.TrimSpace(parts[0])
+		if pw == "" {
+			pw = strings.TrimSpace(parts[1])
+			cfg["password"] = pw
+		}
+		cfg["device_id"] = devID
+	}
+
+	// Support host:port entered directly into host
+	if host != "" && !strings.HasPrefix(host, "[") {
+		if hOnly, pStr, sErr := net.SplitHostPort(host); sErr == nil && hOnly != "" && pStr != "" {
+			if pNum, pErr := strconv.Atoi(pStr); pErr == nil && pNum > 0 && pNum <= 65535 {
+				host = hOnly
+				cfg["host"] = host
+				cfg["port"] = pNum
+			}
+		}
+	}
+
+	// If a 9-digit Device ID was typed into Host while Device ID is blank, promote it to device_id
+	if devID == "" && mydesk.IsNineDigitDeviceID(host) {
+		devID = mydesk.FormatCanonicalDeviceID(host)
+		host = ""
+		cfg["device_id"] = devID
+		cfg["host"] = ""
+	} else if devID != "" && mydesk.IsNineDigitDeviceID(devID) {
+		devID = mydesk.FormatCanonicalDeviceID(devID)
+		cfg["device_id"] = devID
+	}
+
+	// In Relay Device-ID mode, always bind the selected saved Relay Server when connecting by Device ID
+	if app != nil && app.MyDeskUI != nil {
+		mgr := app.ensureMyDeskRelayMgr()
+		if mgr.NewConnMode.Peek() == myDeskModeRelayID && devID != "" {
+			host = ""
+			cfg["host"] = "lan"
+			if srv, ok := app.ResolveMyDeskRelayByIDOrDefault(mgr.SelectedConnectRelayID.Peek()); ok {
+				cfg["relay"] = srv.Addr
+				if srv.Token != "" {
+					cfg["relay_token"] = srv.Token
+				} else {
+					delete(cfg, "relay_token")
+				}
+			}
+		}
+	}
+
+	// Allow Device-ID-only connection without typing an IP address
+	if host == "" && devID != "" {
+		cfg["host"] = "lan"
+		if strings.TrimSpace(cfg.String("relay")) == "" && app != nil && app.MyDeskUI != nil {
+			if srv, ok := app.ResolveMyDeskRelayByIDOrDefault(app.ensureMyDeskRelayMgr().SelectedConnectRelayID.Peek()); ok {
+				cfg["relay"] = srv.Addr
+				if strings.TrimSpace(cfg.String("relay_token")) == "" && srv.Token != "" {
+					cfg["relay_token"] = srv.Token
+				}
+			} else if fallbackRelay := mydesk.NormalizeRelayAddr(app.MyDeskUI.RelayAddr.Peek()); fallbackRelay != "" {
+				cfg["relay"] = fallbackRelay
+				if strings.TrimSpace(cfg.String("relay_token")) == "" {
+					if tok := strings.TrimSpace(app.MyDeskUI.RelayToken.Peek()); tok != "" {
+						cfg["relay_token"] = tok
+					}
+				}
+			}
+		}
+	}
+	if rawRelay := strings.TrimSpace(cfg.String("relay")); rawRelay != "" {
+		cfg["relay"] = mydesk.NormalizeRelayAddr(rawRelay)
+	}
+}

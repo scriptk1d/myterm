@@ -1,0 +1,26 @@
+name: Feature Request
+description: Propose a new protocol, workbench tool, UI improvement, or capability.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use Case & Motivation
+      description: What workflow or problem would this feature solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this working in myterm or mydeskd.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives / References
+      description: Any relevant specs, RFCs, or existing tools for comparison.

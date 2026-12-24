@@ -1,0 +1,806 @@
+/**
+ * @file crypto.go
+ * @brief End-to-end authenticated key exchange (`X25519 ECDH` + `HKDF-SHA256` + Mutual `HMAC-SHA256` proof),
+ *        wire status code reporting (`MRDP-102/200/401/403/408/409/426/429`), capability negotiation (`ProtoCaps`),
+ *        and `ChaCha20-Poly1305` AEAD record stream framing for the `myterm` Remote Desktop Protocol (`MRDP v1`).
+ *        Even when traffic traverses an untrusted public NAT relay server, screen frames, clipboard contents,
+ *        and mouse/keyboard inputs remain end-to-end encrypted between Host and Client.
+ * @ingroup mydesk
+ */
+package mydesk
+
+import (
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/chacha20poly1305"
+	"golang.org/x/crypto/hkdf"
+
+	"myterm/pkg/sysfallback"
+)
+
+const (
+	mrdpWireMagic       = "MRDP\x00\x01"
+	maxEncryptedPayload = 32 * 1024 * 1024
+)
+
+// Encrypted channel message type tags.
+const (
+	MsgFramePatch    uint8 = 0x01 // Server -> Client: full keyframe or dirty 64x64 tile delta batch
+	MsgFrameAck      uint8 = 0x02 // Client -> Server: [frameSeq(8B) || clientEchoNano(8B)]
+	MsgPointer       uint8 = 0x03 // Client -> Server: [x(2B) || y(2B) || buttonMask(1B)]
+	MsgKey           uint8 = 0x04 // Client -> Server: [keysym(4B) || scancode(2B) || down(1B)]
+	MsgClipboard     uint8 = 0x05 // Bidirectional: UTF-8 clipboard text (<= 2 MB)
+	MsgSpecialKey    uint8 = 0x06 // Client -> Server: combo name ("ctrl+alt+del", "alt+tab", "meta")
+	MsgPing          uint8 = 0x07 // Bidirectional keepalive & RTT probe [unixNano(8B)]
+	MsgPong          uint8 = 0x08 // Bidirectional keepalive echo [unixNano(8B)]
+	MsgForceKey      uint8 = 0x09 // Client -> Server: request immediate full keyframe refresh
+	MsgServerInfo    uint8 = 0x0A // Server -> Client: [permFlags(1B) || width(2B) || height(2B)]
+	MsgDisplayList   uint8 = 0x0B // Server -> Client: JSON DisplayListPayload (monitors, active quality/FPS)
+	MsgControlUpdate uint8 = 0x0C // Client -> Server: JSON ControlUpdatePayload (live monitor/quality/FPS switch)
+	MsgCursorPos     uint8 = 0x0D // Server -> Client: 13-byte out-of-band hardware pointer position [flags(1B)|x(2B)|y(2B)|shapeID(8B)]
+	MsgCursorShape   uint8 = 0x0E // Server -> Client: Zstd-compressed RGBA hardware pointer sprite [shapeID(8B)|w(2B)|h(2B)|hotX(2B)|hotY(2B)|zstd]
+
+	MsgVFSReq  uint8 = 0x10 // Client -> Server: multiplexed E2EE VFS request
+	MsgVFSResp uint8 = 0x11 // Server -> Client: multiplexed E2EE VFS response
+
+	MsgShellOpen     uint8 = 0x20 // Bidirectional: open interactive PTY channel / open-ack
+	MsgShellData     uint8 = 0x21 // Bidirectional: `[chanID(4B) || rawVTBytes]`
+	MsgShellResize   uint8 = 0x22 // Client -> Server: `[chanID(4B) || cols(2B) || rows(2B)]`
+	MsgShellClose    uint8 = 0x23 // Bidirectional: `[chanID(4B) || optionalErrUTF8]`
+	MsgShellExecReq  uint8 = 0x24 // Client -> Server: one-shot command execution request
+	MsgShellExecResp uint8 = 0x25 // Server -> Client: one-shot command execution response
+
+	MsgClipFilesOffer   uint8 = 0x30 // Bidirectional: JSON ClipFilesOfferPayload advertising copied files/folders
+	MsgClipFilePullReq  uint8 = 0x31 // Bidirectional: JSON ClipFilePullReq requesting file chunk
+	MsgClipFilePullResp uint8 = 0x32 // Bidirectional: JSON ClipFilePullResp returning file chunk
+	MsgHostStatus       uint8 = 0x34 // Server -> Client: JSON HostStatusPayload (Windows UIPI / UAC elevation status)
+	MsgElevationReq     uint8 = 0x35
+	MsgDisconnect       uint8 = 0x36 // Bidirectional graceful disconnect reason // Client -> Server: JSON ElevationReqPayload (request Host UAC helper / modifier reset)
+)
+
+// Server capability permission bits carried in byte 0 of `MsgServerInfo`.
+const (
+	ServerInfoFlagInput uint8 = 1 << 0 // Mouse, keyboard, and clipboard injection permitted
+	ServerInfoFlagFiles uint8 = 1 << 1 // E2EE VFS file browsing & transfer permitted
+	ServerInfoFlagShell uint8 = 1 << 2 // E2EE remote PTY terminal & command execution permitted
+)
+
+// DisplayOption describes a physical or virtual monitor available on the MyDesk Host.
+type DisplayOption struct {
+	ID      string `json:"id"` // e.g. "screen:primary", "screen:all", "screen:0"
+	Label   string `json:"label"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+	Primary bool   `json:"primary"`
+}
+
+// DisplayListPayload advertises available Host monitors, supported OS resolution modes, and active encoder parameters over E2EE.
+type DisplayListPayload struct {
+	Displays         []DisplayOption  `json:"displays"`
+	ActiveDisplay    string           `json:"active_display"`
+	QualityMode      string           `json:"quality_mode"`
+	TargetFPS        int              `json:"target_fps"`
+	StreamResolution string           `json:"stream_resolution,omitempty"`
+	PhysicalWidth    int              `json:"physical_width,omitempty"`
+	PhysicalHeight   int              `json:"physical_height,omitempty"`
+	CaptureBackend   string           `json:"capture_backend,omitempty"`
+	HostModes        []ResolutionMode `json:"host_modes,omitempty"`
+	LastModeError    string           `json:"last_mode_error,omitempty"`
+}
+
+// ControlUpdatePayload allows a connected Viewer to dynamically switch target monitor, stream resolution, host OS resolution, quality, or FPS.
+type ControlUpdatePayload struct {
+	SourceDisplay    string `json:"source_display,omitempty"`
+	QualityMode      string `json:"quality_mode,omitempty"`
+	MaxFPS           int    `json:"max_fps,omitempty"`
+	StreamResolution string `json:"stream_resolution,omitempty"`
+	HostResolution   string `json:"host_resolution,omitempty"`
+}
+
+// ErrAuthenticationFailed indicates an invalid access password or tampered handshake proof.
+var ErrAuthenticationFailed = errors.New("mydesk: authentication failed (invalid access password)")
+
+// ErrRateLimited indicates repeated failed authentication attempts triggered temporary anti-brute-force protection.
+var ErrRateLimited = errors.New("mydesk: too many failed authentication attempts; cooldown active")
+
+// ErrConnectionRejected indicates that the local Host user declined an incoming connection approval prompt.
+var ErrConnectionRejected = errors.New("mydesk: connection rejected by remote host user")
+
+// ErrHostBusySingleSession indicates that the remote Host already has an active viewer session and multi-viewer mode is disabled.
+var ErrHostBusySingleSession = errors.New("mydesk: remote host already has an active session (multiple simultaneous connections are disabled on host)")
+
+// ServerBanner carries non-sensitive public metadata sent during the MRDP v1 key-exchange preamble.
+type ServerBanner struct {
+	DeviceID  string `json:"device_id"`
+	Hostname  string `json:"hostname"`
+	OS        string `json:"os"`
+	Arch      string `json:"arch"`
+	ProtoCaps uint32 `json:"proto_caps,omitempty"`
+}
+
+// ClientBanner carries viewer preferences and wire capability flags sent after X25519 key agreement.
+type ClientBanner struct {
+	ClientName  string `json:"client_name"`
+	ViewOnly    bool   `json:"view_only"`
+	QualityMode string `json:"quality_mode"` // "auto", "lossless", "balanced", "low_bandwidth"
+	MaxFPS      int    `json:"max_fps"`
+	Resolution  string `json:"resolution,omitempty"`
+	ProtoCaps   uint32 `json:"proto_caps,omitempty"`
+}
+
+// HandshakeOutcome summarizes negotiated session parameters after mutual E2EE verification.
+type HandshakeOutcome struct {
+	ServerBanner  ServerBanner
+	ClientBanner  ClientBanner
+	NegotiatedCap uint32
+	AllowInput    bool
+	InitPermFlags uint8
+	InitWidth     int
+	InitHeight    int
+	Fingerprint   string // Short SHA-256 E2EE channel binding fingerprint
+}
+
+// ServerHandshakePolicy configures rate-limit, single-viewer busy gating, and interactive operator approval callbacks.
+type ServerHandshakePolicy struct {
+	IsRateLimited func() bool
+	RejectBusy    func() bool
+	Approve       func(ClientBanner) (approved bool, timedOut bool, forceViewOnly bool, grantedFlags uint8)
+}
+
+// EncryptedConn wraps a stream connection (direct TCP/UDP or public-relay spliced tunnel)
+// with directional `ChaCha20-Poly1305` AEAD ciphers and strict monotonic 64-bit sequence nonces.
+type EncryptedConn struct {
+	raw     net.Conn
+	send    cipher.AEAD
+	recv    cipher.AEAD
+	writeMu sync.Mutex
+	readMu  sync.Mutex
+	sendSeq uint64
+	recvSeq uint64
+}
+
+// Close closes the underlying transport stream.
+func (c *EncryptedConn) Close() error {
+	if c == nil || c.raw == nil {
+		return nil
+	}
+	return c.raw.Close()
+}
+
+// RemoteAddr returns the remote network address of the underlying connection.
+func (c *EncryptedConn) RemoteAddr() net.Addr {
+	if c == nil || c.raw == nil {
+		return nil
+	}
+	return c.raw.RemoteAddr()
+}
+
+// SetReadDeadline sets the read deadline on the underlying connection.
+func (c *EncryptedConn) SetReadDeadline(t time.Time) error {
+	if c == nil || c.raw == nil {
+		return nil
+	}
+	return c.raw.SetReadDeadline(t)
+}
+
+// SetWriteDeadline sets the write deadline on the underlying connection.
+func (c *EncryptedConn) SetWriteDeadline(t time.Time) error {
+	if c == nil || c.raw == nil {
+		return nil
+	}
+	return c.raw.SetWriteDeadline(t)
+}
+
+// WriteMessage encrypts and authenticates `(msgType, payload)` as a single AEAD record.
+func (c *EncryptedConn) WriteMessage(msgType uint8, payload []byte) error {
+	if len(payload) > maxEncryptedPayload {
+		return fmt.Errorf("mydesk: payload length %d exceeds limit", len(payload))
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	seq := c.sendSeq
+	c.sendSeq++
+
+	var nonce [chacha20poly1305.NonceSize]byte
+	binary.BigEndian.PutUint64(nonce[4:12], seq)
+
+	var hdr [5]byte
+	hdr[0] = msgType
+	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(payload)))
+
+	cipherLen := len(payload) + c.send.Overhead()
+	frame := make([]byte, 5+cipherLen)
+	copy(frame[0:5], hdr[:])
+	c.send.Seal(frame[5:5], nonce[:], payload, hdr[:])
+
+	return writeFull(c.raw, frame)
+}
+
+// ReadMessage reads, verifies, and decrypts the next AEAD record from the stream.
+func (c *EncryptedConn) ReadMessage() (uint8, []byte, error) {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+
+	var hdr [5]byte
+	if _, err := io.ReadFull(c.raw, hdr[:]); err != nil {
+		return 0, nil, err
+	}
+	msgType := hdr[0]
+	plainLen := int(binary.BigEndian.Uint32(hdr[1:5]))
+	if plainLen < 0 || plainLen > maxEncryptedPayload {
+		return 0, nil, fmt.Errorf("mydesk: invalid record length %d", plainLen)
+	}
+
+	cipherBuf := make([]byte, plainLen+c.recv.Overhead())
+	if _, err := io.ReadFull(c.raw, cipherBuf); err != nil {
+		return 0, nil, err
+	}
+
+	seq := c.recvSeq
+	c.recvSeq++
+
+	var nonce [chacha20poly1305.NonceSize]byte
+	binary.BigEndian.PutUint64(nonce[4:12], seq)
+
+	plain, err := c.recv.Open(cipherBuf[:0], nonce[:], cipherBuf, hdr[:])
+	if err != nil {
+		return 0, nil, fmt.Errorf("mydesk: AEAD authentication failed: %w", err)
+	}
+	return msgType, plain, nil
+}
+
+func deriveSessionKeys(ecdhSecret, serverSalt, clientSalt []byte, accessPassword string) (authKey, s2cKey, c2sKey []byte, fingerprint string, err error) {
+	saltHash := sha256.New()
+	saltHash.Write(serverSalt)
+	saltHash.Write(clientSalt)
+	saltHash.Write([]byte("MRDP-V1-ACCESS:"))
+	saltHash.Write([]byte(strings.TrimSpace(accessPassword)))
+	combinedSalt := saltHash.Sum(nil)
+
+	kdf := hkdf.New(sha256.New, ecdhSecret, combinedSalt, []byte("myterm-mydesk-e2ee-v1"))
+	material := make([]byte, 96+16)
+	if _, err := io.ReadFull(kdf, material); err != nil {
+		return nil, nil, nil, "", err
+	}
+	fp := fmt.Sprintf("%02X%02X-%02X%02X-%02X%02X", material[96], material[97], material[98], material[99], material[100], material[101])
+	return material[0:32], material[32:64], material[64:96], fp, nil
+}
+
+func computeAuthMAC(authKey []byte, role string, pubA, pubB, saltA, saltB []byte) []byte {
+	mac := hmac.New(sha256.New, authKey)
+	mac.Write([]byte(role))
+	mac.Write(pubA)
+	mac.Write(pubB)
+	mac.Write(saltA)
+	mac.Write(saltB)
+	return mac.Sum(nil)
+}
+
+// PerformServerHandshake runs the Host side of the MRDP v1 X25519 + Mutual HMAC + ChaCha20-Poly1305 handshake.
+func PerformServerHandshake(
+	conn net.Conn,
+	banner ServerBanner,
+	accessPassword string,
+	hostAllowsInput bool,
+	initW, initH int,
+) (*EncryptedConn, HandshakeOutcome, error) {
+	return PerformServerHandshakeWithGate(conn, banner, accessPassword, hostAllowsInput, initW, initH, nil)
+}
+
+// PerformServerHandshakeWithGate verifies E2EE password possession first and then optionally invokes
+// `approvalGate` (when local user consent is required) before granting session establishment.
+func PerformServerHandshakeWithGate(
+	conn net.Conn,
+	banner ServerBanner,
+	accessPassword string,
+	hostAllowsInput bool,
+	initW, initH int,
+	approvalGate func(ClientBanner) (approved bool, forceViewOnly bool),
+) (*EncryptedConn, HandshakeOutcome, error) {
+	var initMask uint8
+	if hostAllowsInput {
+		initMask |= ServerInfoFlagInput
+	}
+	var policyGate func(ClientBanner) (bool, bool, uint8)
+	if approvalGate != nil {
+		policyGate = func(cb ClientBanner) (bool, bool, uint8) {
+			ok, vo := approvalGate(cb)
+			return ok, vo, initMask
+		}
+	}
+	return PerformServerHandshakeWithPolicy(conn, banner, accessPassword, initMask, initW, initH, nil, policyGate)
+}
+
+// PerformServerHandshakeWithPolicy runs the Host side of the MRDP v1 mutual handshake with optional
+// post-password single-session concurrency gating (`rejectBusyFn`) and interactive capability approval (`policyGate`).
+func PerformServerHandshakeWithPolicy(
+	conn net.Conn,
+	banner ServerBanner,
+	accessPassword string,
+	defaultPermFlags uint8,
+	initW, initH int,
+	rejectBusyFn func() bool,
+	policyGate func(ClientBanner) (approved bool, forceViewOnly bool, grantedFlags uint8),
+) (*EncryptedConn, HandshakeOutcome, error) {
+	var pol ServerHandshakePolicy
+	pol.RejectBusy = rejectBusyFn
+	if policyGate != nil {
+		pol.Approve = func(cb ClientBanner) (bool, bool, bool, uint8) {
+			ok, vo, gr := policyGate(cb)
+			return ok, false, vo, gr
+		}
+	}
+	return PerformServerHandshakeWithPolicyV2(conn, banner, accessPassword, defaultPermFlags, initW, initH, pol)
+}
+
+// PerformServerHandshakeWithPolicyV2 executes the MRDP v1 mutual handshake with structured status codes:
+//   - `0x02` (`MRDP-429`) when per-IP anti-brute-force rate limiting is active
+//   - `0x00` (`MRDP-401`) when access password HMAC verification fails
+//   - `0x04` (`MRDP-409`) when single-session exclusive mode rejects concurrent viewers
+//   - `0x10` (`MRDP-102`) intermediate pending-approval notification (when client advertises `ProtoCapStatusV2`)
+//   - `0x03` (`MRDP-403`) when the host operator clicks Reject
+//   - `0x05` (`MRDP-408`) when the 30s approval window expires without operator response
+//   - `0x01` (`MRDP-200`) when mutually authenticated and approved
+func PerformServerHandshakeWithPolicyV2(
+	conn net.Conn,
+	banner ServerBanner,
+	accessPassword string,
+	defaultPermFlags uint8,
+	initW, initH int,
+	policy ServerHandshakePolicy,
+) (*EncryptedConn, HandshakeOutcome, error) {
+	var out HandshakeOutcome
+	out.ServerBanner = banner
+
+	_ = conn.SetDeadline(time.Now().Add(12 * time.Second))
+	defer func() { _ = conn.SetDeadline(time.Time{}) }()
+
+	curve := ecdh.X25519()
+	srvPriv, err := curve.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, out, err
+	}
+	srvPub := srvPriv.PublicKey().Bytes()
+	var srvSalt [32]byte
+	if _, err := io.ReadFull(rand.Reader, srvSalt[:]); err != nil {
+		return nil, out, err
+	}
+	bannerJSON, _ := json.Marshal(banner)
+
+	// 1. Send ServerHello: Magic(6) + srvPub(32) + srvSalt(32) + bannerLen(2) + bannerJSON
+	hello := make([]byte, 6+32+32+2+len(bannerJSON))
+	copy(hello[0:6], mrdpWireMagic)
+	copy(hello[6:38], srvPub)
+	copy(hello[38:70], srvSalt[:])
+	binary.BigEndian.PutUint16(hello[70:72], uint16(len(bannerJSON)))
+	copy(hello[72:], bannerJSON)
+	if err := writeFull(conn, hello); err != nil {
+		return nil, out, ClassifyProtocolError(err, "handshake", "", false)
+	}
+
+	// 2. Read ClientAuth: cliPub(32) + cliSalt(32) + cliMAC(32) + bannerLen(2) + cliBannerJSON
+	var cliFixed [32 + 32 + 32 + 2]byte
+	if _, err := io.ReadFull(conn, cliFixed[:]); err != nil {
+		return nil, out, ClassifyProtocolError(err, "handshake", "", false)
+	}
+	cliPubBytes := cliFixed[0:32]
+	cliSalt := cliFixed[32:64]
+	cliMAC := cliFixed[64:96]
+	cbLen := int(binary.BigEndian.Uint16(cliFixed[96:98]))
+	if cbLen < 0 || cbLen > 8192 {
+		return nil, out, NewProtocolError(StatusProtocolMismatch, "handshake", "", "mydesk: invalid client banner size", nil)
+	}
+	cbRaw := make([]byte, cbLen)
+	if cbLen > 0 {
+		if _, err := io.ReadFull(conn, cbRaw); err != nil {
+			return nil, out, ClassifyProtocolError(err, "handshake", "", false)
+		}
+		_ = json.Unmarshal(cbRaw, &out.ClientBanner)
+	}
+	out.NegotiatedCap = banner.ProtoCaps & out.ClientBanner.ProtoCaps
+
+	// Per-IP anti-brute-force rate limit check: respond explicitly with `0x02` (`MRDP-429`) instead of dropping silently!
+	if policy.IsRateLimited != nil && policy.IsRateLimited() {
+		_ = writeFull(conn, []byte{wireStatusRateLimited})
+		return nil, out, NewProtocolError(StatusRateLimited, "auth", "", ErrRateLimited.Error(), ErrRateLimited)
+	}
+
+	cliPub, err := curve.NewPublicKey(cliPubBytes)
+	if err != nil {
+		return nil, out, NewProtocolError(StatusProtocolMismatch, "handshake", "", fmt.Sprintf("mydesk: invalid client X25519 key: %v", err), err)
+	}
+	shared, err := srvPriv.ECDH(cliPub)
+	if err != nil {
+		return nil, out, NewProtocolError(StatusProtocolMismatch, "handshake", "", fmt.Sprintf("mydesk: X25519 ECDH failed: %v", err), err)
+	}
+
+	authKey, s2cKey, c2sKey, fp, err := deriveSessionKeys(shared, srvSalt[:], cliSalt, accessPassword)
+	if err != nil {
+		return nil, out, err
+	}
+	expectedCliMAC := computeAuthMAC(authKey, "client-auth-v1", srvPub, cliPubBytes, srvSalt[:], cliSalt)
+	if !hmac.Equal(cliMAC, expectedCliMAC) {
+		_ = writeFull(conn, []byte{wireStatusAuthFailed})
+		return nil, out, NewProtocolError(StatusAuthFailed, "auth", "", ErrAuthenticationFailed.Error(), ErrAuthenticationFailed)
+	}
+
+	// Single-session exclusive mode gate (evaluated strictly AFTER password verification so unauthenticated probes learn nothing,
+	// and BEFORE queuing interactive approval banners so the local operator is not interrupted during an active session).
+	if policy.RejectBusy != nil && policy.RejectBusy() {
+		_ = writeFull(conn, []byte{wireStatusHostBusy})
+		return nil, out, NewProtocolError(StatusHostBusy, "policy", "", ErrHostBusySingleSession.Error(), ErrHostBusySingleSession)
+	}
+
+	out.ClientBanner.ClientName = sysfallback.SanitizePeerDisplayString(out.ClientBanner.ClientName, 64)
+	out.ClientBanner.QualityMode = sysfallback.SanitizePeerDisplayString(out.ClientBanner.QualityMode, 32)
+	out.ClientBanner.Resolution = sysfallback.SanitizePeerDisplayString(out.ClientBanner.Resolution, 32)
+
+	permFlags := defaultPermFlags
+	if policy.Approve != nil {
+		_ = conn.SetDeadline(time.Now().Add(35 * time.Second))
+		if (out.ClientBanner.ProtoCaps & ProtoCapStatusV2) != 0 {
+			_ = writeFull(conn, []byte{wireStatusApprovalPending})
+		}
+		approved, timedOut, forceViewOnly, granted := policy.Approve(out.ClientBanner)
+		if !approved {
+			if timedOut {
+				stByte := wireStatusApprovalTimeout
+				if (out.ClientBanner.ProtoCaps & ProtoCapStatusV2) == 0 {
+					stByte = wireStatusRejected
+				}
+				_ = writeFull(conn, []byte{stByte})
+				return nil, out, NewProtocolError(StatusApprovalTimeout, "approval", "", ErrApprovalTimeout.Error(), ErrApprovalTimeout)
+			}
+			_ = writeFull(conn, []byte{wireStatusRejected})
+			return nil, out, NewProtocolError(StatusRejected, "approval", "", ErrConnectionRejected.Error(), ErrConnectionRejected)
+		}
+		if forceViewOnly {
+			out.ClientBanner.ViewOnly = true
+		}
+		permFlags = granted
+	}
+	if out.ClientBanner.ViewOnly {
+		permFlags = 0
+	}
+
+	// 3. Mutual authentication proof back to Client + initial capability bitmask
+	out.InitPermFlags = permFlags
+	out.AllowInput = (permFlags & ServerInfoFlagInput) != 0
+	out.InitWidth = max(1, initW)
+	out.InitHeight = max(1, initH)
+	out.Fingerprint = fp
+
+	srvMAC := computeAuthMAC(authKey, "server-auth-v1", cliPubBytes, srvPub, cliSalt, srvSalt[:])
+	var resp [1 + 32 + 5]byte
+	resp[0] = wireStatusOK
+	copy(resp[1:33], srvMAC)
+	resp[33] = permFlags
+	binary.BigEndian.PutUint16(resp[34:36], uint16(min(65535, out.InitWidth)))
+	binary.BigEndian.PutUint16(resp[36:38], uint16(min(65535, out.InitHeight)))
+	if err := writeFull(conn, resp[:]); err != nil {
+		return nil, out, ClassifyProtocolError(err, "handshake", "", false)
+	}
+
+	sendAEAD, err := chacha20poly1305.New(s2cKey)
+	if err != nil {
+		return nil, out, err
+	}
+	recvAEAD, err := chacha20poly1305.New(c2sKey)
+	if err != nil {
+		return nil, out, err
+	}
+	return &EncryptedConn{
+		raw:  conn,
+		send: sendAEAD,
+		recv: recvAEAD,
+	}, out, nil
+}
+
+// PerformClientHandshake runs the Viewer side of the MRDP v1 X25519 + Mutual HMAC + ChaCha20-Poly1305 handshake.
+func PerformClientHandshake(
+	conn net.Conn,
+	cliBanner ClientBanner,
+	accessPassword string,
+) (*EncryptedConn, HandshakeOutcome, error) {
+	return PerformClientHandshakeWithProgress(conn, cliBanner, accessPassword, nil)
+}
+
+// PerformClientHandshakeWithProgress runs the Viewer side of the MRDP v1 handshake and notifies `onProgress`
+// whenever intermediate wire progress statuses (such as `MRDP-102` pending remote operator approval) arrive.
+func PerformClientHandshakeWithProgress(
+	conn net.Conn,
+	cliBanner ClientBanner,
+	accessPassword string,
+	onProgress func(code StatusCode, detail string),
+) (*EncryptedConn, HandshakeOutcome, error) {
+	var out HandshakeOutcome
+	out.ClientBanner = cliBanner
+
+	_ = conn.SetDeadline(time.Now().Add(12 * time.Second))
+	defer func() { _ = conn.SetDeadline(time.Time{}) }()
+
+	peerAddr := ""
+	if conn != nil && conn.RemoteAddr() != nil {
+		peerAddr = conn.RemoteAddr().String()
+	}
+	// 1. Read 6-byte ServerHello wire magic first so short non-MyDesk banners (SSH 21B, VNC 12B, HTTP) fail immediately with MRDP-426!
+	var srvFixed [6 + 32 + 32 + 2]byte
+	if _, err := io.ReadFull(conn, srvFixed[0:6]); err != nil {
+		return nil, out, ClassifyProtocolError(err, "handshake", peerAddr, false)
+	}
+	if string(srvFixed[0:6]) != mrdpWireMagic {
+		detail := describeUnexpectedWireMagic(srvFixed[0:6])
+		return nil, out, NewProtocolError(StatusProtocolMismatch, "handshake", peerAddr, detail, errors.New(detail))
+	}
+	if _, err := io.ReadFull(conn, srvFixed[6:]); err != nil {
+		return nil, out, ClassifyProtocolError(err, "handshake", peerAddr, false)
+	}
+	srvPubBytes := srvFixed[6:38]
+	srvSalt := srvFixed[38:70]
+	sbLen := int(binary.BigEndian.Uint16(srvFixed[70:72]))
+	if sbLen < 0 || sbLen > 8192 {
+		detail := "mydesk: invalid server banner size"
+		return nil, out, NewProtocolError(StatusProtocolMismatch, "handshake", "", detail, errors.New(detail))
+	}
+	if sbLen > 0 {
+		sbRaw := make([]byte, sbLen)
+		if _, err := io.ReadFull(conn, sbRaw); err != nil {
+			return nil, out, ClassifyProtocolError(err, "handshake", "", false)
+		}
+		_ = json.Unmarshal(sbRaw, &out.ServerBanner)
+		out.ServerBanner.Hostname = sysfallback.SanitizePeerDisplayString(out.ServerBanner.Hostname, 64)
+		out.ServerBanner.DeviceID = sysfallback.SanitizePeerDisplayString(out.ServerBanner.DeviceID, 32)
+		out.ServerBanner.OS = sysfallback.SanitizePeerDisplayString(out.ServerBanner.OS, 24)
+		out.ServerBanner.Arch = sysfallback.SanitizePeerDisplayString(out.ServerBanner.Arch, 24)
+	}
+	out.NegotiatedCap = out.ServerBanner.ProtoCaps & cliBanner.ProtoCaps
+
+	curve := ecdh.X25519()
+	srvPub, err := curve.NewPublicKey(srvPubBytes)
+	if err != nil {
+		return nil, out, NewProtocolError(StatusProtocolMismatch, "handshake", "", fmt.Sprintf("mydesk: invalid server X25519 key: %v", err), err)
+	}
+	cliPriv, err := curve.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, out, err
+	}
+	cliPub := cliPriv.PublicKey().Bytes()
+	var cliSalt [32]byte
+	if _, err := io.ReadFull(rand.Reader, cliSalt[:]); err != nil {
+		return nil, out, err
+	}
+
+	shared, err := cliPriv.ECDH(srvPub)
+	if err != nil {
+		return nil, out, NewProtocolError(StatusProtocolMismatch, "handshake", "", fmt.Sprintf("mydesk: X25519 ECDH failed: %v", err), err)
+	}
+	authKey, s2cKey, c2sKey, fp, err := deriveSessionKeys(shared, srvSalt, cliSalt[:], accessPassword)
+	if err != nil {
+		return nil, out, err
+	}
+
+	// 2. Send ClientAuth
+	cliMAC := computeAuthMAC(authKey, "client-auth-v1", srvPubBytes, cliPub, srvSalt, cliSalt[:])
+	cbJSON, _ := json.Marshal(cliBanner)
+	msg := make([]byte, 32+32+32+2+len(cbJSON))
+	copy(msg[0:32], cliPub)
+	copy(msg[32:64], cliSalt[:])
+	copy(msg[64:96], cliMAC)
+	binary.BigEndian.PutUint16(msg[96:98], uint16(len(cbJSON)))
+	copy(msg[98:], cbJSON)
+	if err := writeFull(conn, msg); err != nil {
+		return nil, out, ClassifyProtocolError(err, "handshake", "", false)
+	}
+
+	// 3. Read ServerAuth verification (handle optional `0x10` MRDP-102 pending-approval progress heartbeat first)
+	_ = conn.SetDeadline(time.Now().Add(35 * time.Second))
+	var status [1]byte
+	if _, err := io.ReadFull(conn, status[:]); err != nil {
+		return nil, out, ClassifyProtocolError(err, "handshake", "", false)
+	}
+	if status[0] == wireStatusApprovalPending {
+		if onProgress != nil {
+			onProgress(StatusApprovalPending, "Password verified; waiting for remote host operator approval (30s window)...")
+		}
+		_ = conn.SetDeadline(time.Now().Add(35 * time.Second))
+		if _, err := io.ReadFull(conn, status[:]); err != nil {
+			return nil, out, ClassifyProtocolError(err, "approval", "", false)
+		}
+	}
+
+	switch status[0] {
+	case wireStatusOK:
+		// proceed to verify mutual server MAC
+	case wireStatusRateLimited:
+		return nil, out, NewProtocolError(StatusRateLimited, "auth", "", ErrRateLimited.Error(), ErrRateLimited)
+	case wireStatusRejected:
+		return nil, out, NewProtocolError(StatusRejected, "approval", "", ErrConnectionRejected.Error(), ErrConnectionRejected)
+	case wireStatusHostBusy:
+		return nil, out, NewProtocolError(StatusHostBusy, "policy", "", ErrHostBusySingleSession.Error(), ErrHostBusySingleSession)
+	case wireStatusApprovalTimeout:
+		return nil, out, NewProtocolError(StatusApprovalTimeout, "approval", "", ErrApprovalTimeout.Error(), ErrApprovalTimeout)
+	default:
+		return nil, out, NewProtocolError(StatusAuthFailed, "auth", "", ErrAuthenticationFailed.Error(), ErrAuthenticationFailed)
+	}
+
+	var srvVerify [32 + 5]byte
+	if _, err := io.ReadFull(conn, srvVerify[:]); err != nil {
+		return nil, out, ClassifyProtocolError(err, "handshake", "", false)
+	}
+	expectedSrvMAC := computeAuthMAC(authKey, "server-auth-v1", cliPub, srvPubBytes, cliSalt[:], srvSalt)
+	if !hmac.Equal(srvVerify[0:32], expectedSrvMAC) {
+		detail := "mydesk: mutual server authentication failed (possible relay MITM)"
+		return nil, out, NewProtocolError(StatusProtocolMismatch, "handshake", "", detail, errors.New(detail))
+	}
+
+	out.InitPermFlags = srvVerify[32]
+	out.AllowInput = (out.InitPermFlags & ServerInfoFlagInput) != 0
+	out.InitWidth = int(binary.BigEndian.Uint16(srvVerify[33:35]))
+	out.InitHeight = int(binary.BigEndian.Uint16(srvVerify[35:37]))
+	out.Fingerprint = fp
+
+	recvAEAD, err := chacha20poly1305.New(s2cKey)
+	if err != nil {
+		return nil, out, err
+	}
+	sendAEAD, err := chacha20poly1305.New(c2sKey)
+	if err != nil {
+		return nil, out, err
+	}
+	return &EncryptedConn{
+		raw:  conn,
+		send: sendAEAD,
+		recv: recvAEAD,
+	}, out, nil
+}
+
+func describeUnexpectedWireMagic(prefix []byte) string {
+	p := string(prefix)
+	switch {
+	case strings.HasPrefix(p, "MRLY"):
+		return "mydesk: unrecognized protocol magic (connected to Public Relay Hub port 21118 instead of Host Direct port 21119)"
+	case strings.HasPrefix(p, "SSH-"):
+		return "mydesk: unrecognized protocol magic (target port is running SSH instead of MyDesk port 21119)"
+	case strings.HasPrefix(p, "RFB "):
+		return "mydesk: unrecognized protocol magic (target port is running VNC/RFB instead of MyDesk port 21119)"
+	case strings.HasPrefix(p, "HTTP"):
+		return "mydesk: unrecognized protocol magic (target port is running HTTP instead of MyDesk port 21119)"
+	default:
+		return "mydesk: unrecognized protocol magic (not an MRDP v1 endpoint; verify MyDesk Direct port 21119)"
+	}
+}
+
+// GenerateDeviceID generates a formatted 9-digit device identifier (`XXX-XXX-XXX`).
+func GenerateDeviceID() string {
+	var digits [9]byte
+	for i := range digits {
+		minDigit := int64(0)
+		span := int64(10)
+		if i == 0 {
+			minDigit = 1
+			span = 9
+		}
+		n, err := rand.Int(rand.Reader, big.NewInt(span))
+		if err != nil {
+			digits[i] = byte('1' + (i % 9))
+		} else {
+			digits[i] = byte('0' + minDigit + n.Int64())
+		}
+	}
+	return fmt.Sprintf("%s-%s-%s", string(digits[0:3]), string(digits[3:6]), string(digits[6:9]))
+}
+
+// NormalizeDeviceID canonicalizes a user-entered Device ID by stripping hyphens, underscores, and spaces.
+// Any string containing IPv4/DNS dots (`.`), port/IPv6 colons (`:`), URI slashes (`/`), or `@` is rejected (`""`)
+// so network addresses (such as `172.20.5.150`) can never be misclassified as a 9-digit Device ID.
+func NormalizeDeviceID(id string) string {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" || strings.ContainsAny(trimmed, ".:/@[]") {
+		return ""
+	}
+	var sb strings.Builder
+	for _, r := range trimmed {
+		if r == '-' || r == ' ' || r == '_' {
+			continue
+		}
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			sb.WriteRune(r)
+		} else {
+			return ""
+		}
+	}
+	return strings.ToLower(sb.String())
+}
+
+// GenerateAccessPassword generates a strong 10-character unambiguous alphanumeric access password.
+func GenerateAccessPassword() string {
+	const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+	out := make([]byte, 10)
+	for i := range out {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(alphabet))))
+		if err != nil {
+			out[i] = alphabet[(i*7+3)%len(alphabet)]
+		} else {
+			out[i] = alphabet[n.Int64()]
+		}
+	}
+	return string(out)
+}
+
+func writeFull(w io.Writer, buf []byte) error {
+	for len(buf) > 0 {
+		n, err := w.Write(buf)
+		if err != nil {
+			return err
+		}
+		buf = buf[n:]
+	}
+	return nil
+}
+
+// authRateLimiter enforces per-IP failed authentication throttling against brute-force attempts.
+type authRateLimiter struct {
+	mu       sync.Mutex
+	failures map[string][]time.Time
+}
+
+func newAuthRateLimiter() *authRateLimiter {
+	return &authRateLimiter{failures: make(map[string][]time.Time)}
+}
+
+func (rl *authRateLimiter) isBlocked(remoteIP string) bool {
+	if rl == nil || remoteIP == "" {
+		return false
+	}
+	now := time.Now()
+	cutoff := now.Add(-30 * time.Second)
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	prev := rl.failures[remoteIP]
+	kept := prev[:0]
+	for _, ts := range prev {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) == 0 {
+		delete(rl.failures, remoteIP)
+		return false
+	}
+	rl.failures[remoteIP] = kept
+	return len(kept) >= 6
+}
+
+func (rl *authRateLimiter) recordFailure(remoteIP string) {
+	if rl == nil || remoteIP == "" {
+		return
+	}
+	rl.mu.Lock()
+	rl.failures[remoteIP] = append(rl.failures[remoteIP], time.Now())
+	rl.mu.Unlock()
+}
+
+func (rl *authRateLimiter) reset(remoteIP string) {
+	if rl == nil || remoteIP == "" {
+		return
+	}
+	rl.mu.Lock()
+	delete(rl.failures, remoteIP)
+	rl.mu.Unlock()
+}

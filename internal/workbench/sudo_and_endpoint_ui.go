@@ -1,0 +1,370 @@
+/**
+ * @file sudo_and_endpoint_ui.go
+ * @brief Compact URL-free endpoint label formatters (`CompactEndpoint` / `CompactTabLabel`) and
+ *        unified interactive Sudo Password Intercept Modal (`RenderSudoPromptDialog`).
+ * @ingroup workbench
+ */
+package workbench
+
+import (
+	"net/url"
+	"strings"
+	"sync"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// CompactEndpoint formats a connection URI into a short, human-friendly endpoint string (such as `r00t@172.16.7.205`
+// or `/dev/ttyACM0`) without `scheme://`, `:••••••••` password masks, or long `?key=value` query parameters.
+func CompactEndpoint(rawURI string) string {
+	trimmed := strings.TrimSpace(rawURI)
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.Contains(trimmed, "://") {
+		return trimmed
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		if q := strings.IndexByte(trimmed, '?'); q > 0 {
+			return trimmed[:q]
+		}
+		return trimmed
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "shell", "local":
+		return "Local Shell"
+	case "serial":
+		dev := strings.TrimSpace(u.Path)
+		if dev == "" {
+			dev = strings.TrimSpace(u.Host)
+		}
+		if baud := strings.TrimSpace(u.Query().Get("baud")); baud != "" {
+			return dev + " (" + baud + ")"
+		}
+		return dev
+	case "mydesk":
+		dev := strings.Trim(u.Path, "/")
+		host := u.Hostname()
+		if dev != "" && host != "" {
+			return dev + " @ " + host
+		}
+		if dev != "" {
+			return dev
+		}
+		if qRelay := strings.TrimSpace(u.Query().Get("relay")); qRelay != "" && host != "" {
+			return host + " @ " + qRelay
+		}
+	case "s3", "s3s":
+		bkt := strings.Trim(u.Path, "/")
+		host := u.Hostname()
+		if bkt != "" && host != "" {
+			return bkt + " · " + host
+		}
+		if bkt != "" {
+			return bkt
+		}
+		return host
+	}
+
+	host := u.Hostname()
+	port := u.Port()
+	user := ""
+	if u.User != nil {
+		user = strings.TrimSpace(u.User.Username())
+	}
+	defPort := map[string]string{
+		"ssh": "22", "sftp": "22", "scp": "22",
+		"rdp": "3389", "vnc": "5900", "mydesk": "21119",
+		"ftp": "21", "ftps": "990",
+		"http": "80", "ws": "80", "webdav": "80",
+		"https": "443", "wss": "443", "webdavs": "443",
+		"telnet": "23",
+	}[scheme]
+
+	hostPort := host
+	if hostPort == "" {
+		hostPort = strings.Trim(u.Path, "/")
+	}
+	if port != "" && port != defPort {
+		if strings.Contains(hostPort, ":") && !strings.HasPrefix(hostPort, "[") {
+			hostPort = "[" + hostPort + "]:" + port
+		} else {
+			hostPort = hostPort + ":" + port
+		}
+	}
+	if user != "" && hostPort != "" {
+		return user + "@" + hostPort
+	}
+	return hostPort
+}
+
+// CompactTabLabel returns a concise, single-line title + endpoint label for `tab` (never exposing query strings or raw URLs).
+func (a *AppState) CompactTabLabel(tab *TabSession) string {
+	if tab == nil {
+		return "Local Shell"
+	}
+	title := strings.TrimSpace(tab.Title.Peek())
+	if tab.IsLocalTerm || strings.TrimSpace(tab.RawURI) == "" {
+		if title != "" {
+			return title
+		}
+		return "Local Shell"
+	}
+	ep := CompactEndpoint(tab.RawURI)
+	if title == "" || strings.Contains(title, "://") {
+		if ep != "" {
+			return ep
+		}
+		return title
+	}
+	if ep == "" || strings.EqualFold(title, ep) || strings.Contains(ep, title) {
+		if ep != "" {
+			return ep
+		}
+		return title
+	}
+	return title + " · " + ep
+}
+
+// CompactTabLabelReactive is the reactive signal-subscribing counterpart of CompactTabLabel.
+func (a *AppState) CompactTabLabelReactive(tab *TabSession) string {
+	if tab == nil {
+		return "Local Shell"
+	}
+	title := strings.TrimSpace(tab.Title.Get())
+	if tab.IsLocalTerm || strings.TrimSpace(tab.RawURI) == "" {
+		if title != "" {
+			return title
+		}
+		return "Local Shell"
+	}
+	ep := CompactEndpoint(tab.RawURI)
+	if title == "" || strings.Contains(title, "://") {
+		if ep != "" {
+			return ep
+		}
+		return title
+	}
+	if ep == "" || strings.EqualFold(title, ep) || strings.Contains(ep, title) {
+		if ep != "" {
+			return ep
+		}
+		return title
+	}
+	return title + " · " + ep
+}
+
+// IsSudoPasswordRequiredError reports whether an error or stderr string indicates that `sudo` requires interactive password entry.
+func IsSudoPasswordRequiredError(msg string) bool {
+	low := strings.ToLower(strings.TrimSpace(msg))
+	if low == "" {
+		return false
+	}
+	return strings.Contains(low, "a password is required") ||
+		strings.Contains(low, "password is required") ||
+		strings.Contains(low, "a terminal is required to read the password") ||
+		strings.Contains(low, "no tty present") ||
+		strings.Contains(low, "[sudo] password") ||
+		strings.Contains(low, "[myterm_sudo_pw]") ||
+		strings.Contains(low, "sorry, try again") ||
+		strings.Contains(low, "incorrect password")
+}
+
+// SudoPromptUIState holds reactive state for the unified Sudo Privilege Escalation Intercept Modal.
+type SudoPromptUIState struct {
+	Open            *ui.Signal[bool]
+	TargetLabel     *ui.Signal[string]
+	CommandPreview  *ui.Signal[string]
+	ErrorBanner     *ui.Signal[string]
+	PasswordInput   *ui.Signal[string]
+	RememberSession *ui.Signal[bool]
+
+	mu       sync.Mutex
+	tabID    string
+	onSubmit func(password string)
+}
+
+// NewSudoPromptUIState constructs reactive state for the Sudo Password Intercept Modal.
+func NewSudoPromptUIState() *SudoPromptUIState {
+	return &SudoPromptUIState{
+		Open:            ui.NewSignal(false),
+		TargetLabel:     ui.NewSignal(""),
+		CommandPreview:  ui.NewSignal(""),
+		ErrorBanner:     ui.NewSignal(""),
+		PasswordInput:   ui.NewSignal(""),
+		RememberSession: ui.NewSignal(true),
+	}
+}
+
+// CachedSessionSudoPassword returns any in-memory sudo password previously remembered on `tab` during this session.
+func (a *AppState) CachedSessionSudoPassword(tab *TabSession) string {
+	if tab == nil || tab.OpsState == nil || tab.OpsState.SudoPassword == nil {
+		return ""
+	}
+	return tab.OpsState.SudoPassword.Peek()
+}
+
+// SetCachedSessionSudoPassword stores or clears `tab`'s in-memory sudo password (never persisted to disk).
+func (a *AppState) SetCachedSessionSudoPassword(tab *TabSession, pw string) {
+	if tab == nil {
+		return
+	}
+	if tab.OpsState == nil {
+		tab.OpsState = NewOpsManagerState()
+	}
+	tab.OpsState.SudoPassword.Set(pw)
+}
+
+// RequestSudoPasswordModal opens the Sudo Password Intercept Modal and invokes `onConfirm(password)` once submitted.
+func (a *AppState) RequestSudoPasswordModal(tab *TabSession, commandPreview, errDetail string, onConfirm func(password string)) {
+	if a == nil || a.SudoUI == nil {
+		return
+	}
+	st := a.SudoUI
+	target := a.CompactTabLabel(tab)
+	tabID := ""
+	if tab != nil {
+		tabID = tab.ID
+	}
+
+	st.mu.Lock()
+	st.tabID = tabID
+	st.onSubmit = onConfirm
+	st.mu.Unlock()
+
+	st.TargetLabel.Set(target)
+	st.CommandPreview.Set(strings.TrimSpace(commandPreview))
+	cleanErr := strings.TrimSpace(errDetail)
+	if len(cleanErr) > 180 {
+		cleanErr = cleanErr[:180] + "…"
+	}
+	st.ErrorBanner.Set(cleanErr)
+	st.PasswordInput.Set("")
+	st.Open.Set(true)
+}
+
+// SubmitSudoPasswordModal validates the entered password, optionally caches it in session RAM, and executes the queued callback.
+func (a *AppState) SubmitSudoPasswordModal() bool {
+	if a == nil || a.SudoUI == nil {
+		return false
+	}
+	st := a.SudoUI
+	pw := st.PasswordInput.Peek()
+	if pw == "" {
+		st.ErrorBanner.Set(a.TP("sudo.err_empty"))
+		return false
+	}
+
+	st.mu.Lock()
+	tabID := st.tabID
+	cb := st.onSubmit
+	st.onSubmit = nil
+	st.mu.Unlock()
+
+	st.PasswordInput.Set("")
+	st.Open.Set(false)
+
+	if tabID != "" {
+		if tab := a.findTabByIDPeek(tabID); tab != nil {
+			if st.RememberSession.Peek() {
+				a.SetCachedSessionSudoPassword(tab, pw)
+			}
+		}
+	}
+	if cb != nil {
+		cb(pw)
+	}
+	return true
+}
+
+// RenderSudoPromptDialog mounts the top-layer Sudo Password Intercept Modal dialog.
+func RenderSudoPromptDialog(app *AppState) {
+	if app == nil || app.SudoUI == nil {
+		return
+	}
+	st := app.SudoUI
+
+	cancelFn := func() {
+		st.mu.Lock()
+		st.onSubmit = nil
+		st.mu.Unlock()
+		st.PasswordInput.Set("")
+		st.Open.Set(false)
+	}
+
+	ui.DialogBase(st.Open, func(backdrop, panel ui.Element) {
+		backdrop.Style(
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Padding(20),
+			s.Background(s.RGBA(0, 0, 0, 0.64)),
+		)
+		ApplyResizableStudioPanelStyle(app, panel, "sudo.title", 480, 0)
+		panel.Style(s.Overflow(s.Clip)).Children(func() {
+			ui.Dynamic(func() {
+				_ = app.Locale.Get()
+				target := st.TargetLabel.Get()
+				cmdStr := st.CommandPreview.Get()
+
+				ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
+					// Header
+					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Gap(8)).Children(func() {
+						ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+							ui.Icon(IconLock).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.Warning), s.Shrink(0))
+							ui.Text(app.T("sudo.title")).Style(s.FontSize(14), s.FontWeight(s.Bold), s.SingleLine(true))
+							InfoHelpPopover(app, func() string { return app.T("sudo.subtitle") })
+						})
+						RenderStudioHeaderRightControls(app, "sudo.title", 480, 0, app.TP("about.close"), cancelFn)
+					})
+
+					// Compact Target & Command Card
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.Padding(8, 10),
+						s.Gap(4),
+						s.Radius(5),
+						s.Background(s.Palette.Background),
+						s.BorderWidth(1),
+						s.BorderColor(s.Palette.Border),
+					).Children(func() {
+						if target != "" {
+							ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+								ui.Text(app.T("sudo.target_lbl")+":").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
+								ui.Text(target).Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), s.SingleLine(true))
+							})
+						}
+						if cmdStr != "" {
+							ui.Text("$ "+cmdStr).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Text), s.SingleLine(true))
+						}
+					})
+
+					ui.Show(func() bool { return st.ErrorBanner.Get() != "" }, func() {
+						ui.Text(st.ErrorBanner).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Danger), s.SingleLine(true))
+					})
+
+					ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+						ui.Text(app.T("sudo.pw_lbl")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+						ui.TextInput(st.PasswordInput).
+							Password(true).
+							Placeholder(app.T("sudo.pw_ph")).
+							OnSubmit(func() { app.SubmitSudoPasswordModal() }).
+							Style(s.Width(s.Fill)).
+							Focus()
+					})
+
+					ui.Checkbox(st.RememberSession, app.T("sudo.remember_sess"))
+
+					ui.Row().Style(s.Justify(s.End), s.Align(s.Center), s.Gap(8), s.Width(s.Fill), s.Padding(4, 0, 0, 0)).Children(func() {
+						ui.Button(app.T("sudo.cancel")).OnClick(cancelFn)
+						ui.PrimaryButton(app.T("sudo.authorize")).OnClick(func() {
+							app.SubmitSudoPasswordModal()
+						})
+					})
+				})
+			})
+		})
+	})
+}

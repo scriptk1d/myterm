@@ -1,0 +1,567 @@
+/*
+ * test_relay.c - End-to-end verification suite for mydesk_relay (mrly v1).
+ *
+ * Copyright (c) 2026 scriptk1d
+ * Licensed under the MIT NO Anthropic License.
+ */
+
+#include "mydesk_relay.h"
+#include "mydesk_plat.h"
+#include "mydesk_crypto.h"
+#include "mydesk_json.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void hex_encode16(const uint8_t in[16], char out[33]) {
+    static const char hex[] = "0123456789abcdef";
+    size_t i;
+    for (i = 0; i < 16; i++) {
+        out[i * 2] = hex[(in[i] >> 4) & 0x0Fu];
+        out[i * 2 + 1] = hex[in[i] & 0x0Fu];
+    }
+    out[32] = '\0';
+}
+
+static md_sock_t relay_handshake(uint16_t port, uint8_t role, const char *id_str,
+                                 const char *token, uint8_t *out_status) {
+    md_sock_t s = md_tcp_dial("127.0.0.1", port, 3000);
+    uint8_t hdr[7] = { 'M', 'R', 'L', 'Y', 0x00, 0x01, role };
+    uint8_t chal[16];
+    uint8_t id_len = (uint8_t)strlen(id_str);
+    uint8_t mac[32];
+
+    assert(s != MD_INVALID_SOCK);
+    md_sock_set_timeout(s, 5000);
+    assert(md_sock_write_full(s, hdr, sizeof(hdr)) == 0);
+    assert(md_sock_read_full(s, chal, sizeof(chal)) == 0);
+    assert(md_sock_write_full(s, &id_len, 1) == 0);
+    assert(md_sock_write_full(s, (const uint8_t *)id_str, id_len) == 0);
+    md_compute_relay_token_mac(token, chal, role, id_str, mac);
+    assert(md_sock_write_full(s, mac, sizeof(mac)) == 0);
+    if (out_status != NULL) {
+        assert(md_sock_read_full(s, out_status, 1) == 0);
+    }
+    return s;
+}
+
+typedef struct host_relay_arg {
+    uint16_t    port;
+    const char *token;
+    md_sock_t   ctrl;
+    size_t      bytes_to_echo;
+} host_relay_arg_t;
+
+static void *host_tcp_splice_thread(void *arg) {
+    host_relay_arg_t *ha = (host_relay_arg_t *)arg;
+    uint8_t wake[17];
+    char sid_hex[33];
+    uint8_t status = 0;
+    md_sock_t ds;
+    uint8_t *buf;
+    size_t total = 0;
+
+    assert(md_sock_read_full(ha->ctrl, wake, sizeof(wake)) == 0);
+    assert(wake[0] == MD_RELAY_CTRL_WAKE);
+    hex_encode16(wake + 1, sid_hex);
+
+    ds = relay_handshake(ha->port, MD_RELAY_ROLE_ACCEPT_SESSION, sid_hex,
+                         ha->token, &status);
+    assert(status == MD_RELAY_STATUS_OK);
+
+    buf = (uint8_t *)malloc(65536);
+    assert(buf != NULL);
+    while (total < ha->bytes_to_echo) {
+        int n = md_sock_read_some(ds, buf, 65536);
+        assert(n > 0);
+        assert(md_sock_write_full(ds, buf, (size_t)n) == 0);
+        total += (size_t)n;
+    }
+    free(buf);
+    md_sock_close(ds);
+    return NULL;
+}
+
+typedef struct p2p_host_arg {
+    uint16_t    port;
+    const char *token;
+    md_sock_t   ctrl;
+    uint8_t     expected_decision;
+    size_t      fallback_bytes;
+} p2p_host_arg_t;
+
+static void *host_p2p_thread(void *arg) {
+    p2p_host_arg_t *pa = (p2p_host_arg_t *)arg;
+    uint8_t op = 0;
+    uint8_t sid[16];
+    uint8_t len_hdr[2];
+    uint16_t offer_len;
+    char offer[256];
+    char sid_hex[33];
+    uint8_t status = 0;
+    md_sock_t ds;
+    const char *ans = "{\"cands\":[\"127.0.0.1:40002\"]}";
+    uint16_t ans_len = (uint16_t)strlen(ans);
+    uint8_t ans_hdr[2];
+    uint8_t decision = 0;
+
+    assert(md_sock_read_full(pa->ctrl, &op, 1) == 0);
+    assert(op == MD_RELAY_CTRL_WAKE_P2P);
+    assert(md_sock_read_full(pa->ctrl, sid, 16) == 0);
+    assert(md_sock_read_full(pa->ctrl, len_hdr, 2) == 0);
+    offer_len = md_be16_read(len_hdr);
+    assert(offer_len < sizeof(offer));
+    assert(md_sock_read_full(pa->ctrl, (uint8_t *)offer, offer_len) == 0);
+    offer[offer_len] = '\0';
+    assert(strstr(offer, "127.0.0.1:40001") != NULL);
+
+    hex_encode16(sid, sid_hex);
+    ds = relay_handshake(pa->port, MD_RELAY_ROLE_ACCEPT_P2P, sid_hex,
+                         pa->token, &status);
+    assert(status == MD_RELAY_STATUS_OK);
+
+    md_be16_write(ans_hdr, ans_len);
+    assert(md_sock_write_full(ds, ans_hdr, 2) == 0);
+    assert(md_sock_write_full(ds, (const uint8_t *)ans, ans_len) == 0);
+
+    assert(md_sock_read_full(ds, &decision, 1) == 0);
+    assert(decision == pa->expected_decision);
+
+    if (decision == MD_RELAY_P2P_COMMIT_FALLBACK_TCP) {
+        uint8_t *buf = (uint8_t *)malloc(pa->fallback_bytes);
+        assert(buf != NULL);
+        assert(md_sock_read_full(ds, buf, pa->fallback_bytes) == 0);
+        assert(md_sock_write_full(ds, buf, pa->fallback_bytes) == 0);
+        free(buf);
+    }
+    md_sock_close(ds);
+    return NULL;
+}
+
+typedef struct pt_tcp_host_arg {
+    uint16_t    port;
+    const char *token;
+    md_sock_t   ctrl;
+} pt_tcp_host_arg_t;
+
+static void *pt_tcp_host_thread(void *arg) {
+    pt_tcp_host_arg_t *pa = (pt_tcp_host_arg_t *)arg;
+    uint8_t wake[17];
+    char sid_hex[33];
+    uint8_t status = 0;
+    md_sock_t ds;
+    uint8_t buf[64];
+
+    assert(md_sock_read_full(pa->ctrl, wake, sizeof(wake)) == 0);
+    assert(wake[0] == MD_RELAY_PORT_TUN_CTRL_OPEN_TCP);
+    hex_encode16(wake + 1, sid_hex);
+
+    ds = relay_handshake(pa->port, MD_RELAY_ROLE_ACCEPT_PORT_STREAM, sid_hex,
+                         pa->token, &status);
+    assert(status == MD_RELAY_STATUS_OK);
+
+    assert(md_sock_read_full(ds, buf, 11) == 0);
+    assert(memcmp(buf, "hello-tcp-!", 11) == 0);
+    assert(md_sock_write_full(ds, (const uint8_t *)"world-tcp-!", 11) == 0);
+    md_sock_close(ds);
+    return NULL;
+}
+
+int main(void) {
+    md_relay_server_t *rs;
+    md_relay_config_t cfg;
+    md_relay_snapshot_t snap;
+    uint16_t port = 0;
+    const char *token = "super-secret-relay-token";
+    uint8_t status = 0;
+    md_sock_t bad_s;
+    md_sock_t host_ctrl;
+
+    rs = md_relay_create();
+    assert(rs != NULL);
+    memset(&cfg, 0, sizeof(cfg));
+    snprintf(cfg.bind_host, sizeof(cfg.bind_host), "%s", "127.0.0.1");
+    cfg.port = 0; /* ephemeral */
+    snprintf(cfg.relay_token, sizeof(cfg.relay_token), "%s", token);
+    cfg.enable_udp_stun = 1;
+    cfg.enable_port_tunnels = 1;
+    cfg.max_sessions = 0;
+
+    assert(md_relay_start(rs, &cfg, &port) == 0);
+    assert(port > 0);
+    printf("Relay started on 127.0.0.1:%u\n", (unsigned)port);
+
+    /* Test 1: Auth challenge-response */
+    bad_s = relay_handshake(port, MD_RELAY_ROLE_REGISTER_HOST, "abc123456",
+                            "wrong-token", &status);
+    assert(status == MD_RELAY_STATUS_UNAUTHORIZED);
+    md_sock_close(bad_s);
+    printf("[PASS] Test 1a: Wrong token rejected with 0x02\n");
+
+    host_ctrl = relay_handshake(port, MD_RELAY_ROLE_REGISTER_HOST, "abc-123-456",
+                                token, &status);
+    assert(status == MD_RELAY_STATUS_OK);
+    printf("[PASS] Test 1b: Valid token accepted with 0x01\n");
+
+    /* Test 2a: Ping/Pong */
+    {
+        uint8_t ping = MD_RELAY_CTRL_PING;
+        uint8_t pong = 0;
+        assert(md_sock_write_full(host_ctrl, &ping, 1) == 0);
+        assert(md_sock_read_full(host_ctrl, &pong, 1) == 0);
+        assert(pong == MD_RELAY_CTRL_PONG);
+        printf("[PASS] Test 2a: Host Ping/Pong (0x10/0x11)\n");
+    }
+
+    /* Test 2b: Pure TCP rendezvous + 1 MB full-duplex payload splicing */
+    {
+        const size_t payload_len = 1024u * 1024u;
+        uint8_t *tx = (uint8_t *)malloc(payload_len);
+        uint8_t *rx = (uint8_t *)malloc(payload_len);
+        size_t i;
+        host_relay_arg_t ha;
+        md_thread_t ht;
+        md_sock_t cli;
+        uint8_t cli_status = 0;
+
+        assert(tx != NULL && rx != NULL);
+        for (i = 0; i < payload_len; i++) {
+            tx[i] = (uint8_t)((i * 131u + 17u) & 0xFFu);
+        }
+
+        ha.port = port;
+        ha.token = token;
+        ha.ctrl = host_ctrl;
+        ha.bytes_to_echo = payload_len;
+        assert(md_thread_create(&ht, host_tcp_splice_thread, &ha) == 0);
+
+        cli = relay_handshake(port, MD_RELAY_ROLE_CONNECT_CLIENT, "abc123456",
+                              token, &cli_status);
+        assert(cli_status == MD_RELAY_STATUS_OK);
+
+        assert(md_sock_write_full(cli, tx, payload_len) == 0);
+        assert(md_sock_read_full(cli, rx, payload_len) == 0);
+        assert(memcmp(tx, rx, payload_len) == 0);
+
+        md_sock_close(cli);
+        md_thread_join(ht);
+        free(tx);
+        free(rx);
+        printf("[PASS] Test 2b: Pure TCP rendezvous + 1 MB full-duplex splice\n");
+    }
+
+    /* Test 3a: P2P rendezvous with 0x01 UDP commit */
+    {
+        p2p_host_arg_t pa;
+        md_thread_t pt;
+        md_sock_t cli;
+        uint8_t cli_status = 0;
+        const char *offer = "{\"cands\":[\"127.0.0.1:40001\"]}";
+        uint16_t olen = (uint16_t)strlen(offer);
+        uint8_t ohdr[2];
+        uint8_t sid[16];
+        uint8_t ahdr[2];
+        uint16_t alen;
+        char ans[256];
+        uint8_t commit = MD_RELAY_P2P_COMMIT_USE_UDP;
+
+        pa.port = port;
+        pa.token = token;
+        pa.ctrl = host_ctrl;
+        pa.expected_decision = MD_RELAY_P2P_COMMIT_USE_UDP;
+        pa.fallback_bytes = 0;
+        assert(md_thread_create(&pt, host_p2p_thread, &pa) == 0);
+
+        cli = relay_handshake(port, MD_RELAY_ROLE_CONNECT_P2P, "abc123456",
+                              token, &cli_status);
+        assert(cli_status == MD_RELAY_STATUS_OK);
+        md_be16_write(ohdr, olen);
+        assert(md_sock_write_full(cli, ohdr, 2) == 0);
+        assert(md_sock_write_full(cli, (const uint8_t *)offer, olen) == 0);
+
+        assert(md_sock_read_full(cli, sid, 16) == 0);
+        assert(md_sock_read_full(cli, ahdr, 2) == 0);
+        alen = md_be16_read(ahdr);
+        assert(alen < sizeof(ans));
+        assert(md_sock_read_full(cli, (uint8_t *)ans, alen) == 0);
+        ans[alen] = '\0';
+        assert(strstr(ans, "127.0.0.1:40002") != NULL);
+
+        assert(md_sock_write_full(cli, &commit, 1) == 0);
+        md_sock_close(cli);
+        md_thread_join(pt);
+        printf("[PASS] Test 3a: P2P rendezvous + UDP commit (0x01)\n");
+    }
+
+    /* Test 3b: P2P rendezvous with 0x02 TCP fallback splicing */
+    {
+        const size_t fblen = 64u * 1024u;
+        uint8_t *tx = (uint8_t *)malloc(fblen);
+        uint8_t *rx = (uint8_t *)malloc(fblen);
+        size_t i;
+        p2p_host_arg_t pa;
+        md_thread_t pt;
+        md_sock_t cli;
+        uint8_t cli_status = 0;
+        const char *offer = "{\"cands\":[\"127.0.0.1:40001\"]}";
+        uint16_t olen = (uint16_t)strlen(offer);
+        uint8_t ohdr[2];
+        uint8_t sid[16];
+        uint8_t ahdr[2];
+        uint16_t alen;
+        char ans[256];
+        uint8_t commit = MD_RELAY_P2P_COMMIT_FALLBACK_TCP;
+
+        assert(tx != NULL && rx != NULL);
+        for (i = 0; i < fblen; i++) {
+            tx[i] = (uint8_t)((i * 73u + 5u) & 0xFFu);
+        }
+
+        pa.port = port;
+        pa.token = token;
+        pa.ctrl = host_ctrl;
+        pa.expected_decision = MD_RELAY_P2P_COMMIT_FALLBACK_TCP;
+        pa.fallback_bytes = fblen;
+        assert(md_thread_create(&pt, host_p2p_thread, &pa) == 0);
+
+        cli = relay_handshake(port, MD_RELAY_ROLE_CONNECT_P2P, "abc123456",
+                              token, &cli_status);
+        assert(cli_status == MD_RELAY_STATUS_OK);
+        md_be16_write(ohdr, olen);
+        assert(md_sock_write_full(cli, ohdr, 2) == 0);
+        assert(md_sock_write_full(cli, (const uint8_t *)offer, olen) == 0);
+
+        assert(md_sock_read_full(cli, sid, 16) == 0);
+        assert(md_sock_read_full(cli, ahdr, 2) == 0);
+        alen = md_be16_read(ahdr);
+        assert(alen < sizeof(ans));
+        assert(md_sock_read_full(cli, (uint8_t *)ans, alen) == 0);
+        ans[alen] = '\0';
+        assert(strstr(ans, "127.0.0.1:40002") != NULL);
+
+        assert(md_sock_write_full(cli, &commit, 1) == 0);
+        assert(md_sock_write_full(cli, tx, fblen) == 0);
+        assert(md_sock_read_full(cli, rx, fblen) == 0);
+        assert(memcmp(tx, rx, fblen) == 0);
+
+        md_sock_close(cli);
+        md_thread_join(pt);
+        free(tx);
+        free(rx);
+        printf("[PASS] Test 3b: P2P rendezvous + TCP fallback splice (0x02)\n");
+    }
+
+    /* Test 4: Single-port UDP STUN */
+    {
+        uint16_t cli_udp_port = 0;
+        md_sock_t us = md_udp_bind("127.0.0.1", 0, 0, &cli_udp_port);
+        uint8_t req[19];
+        uint8_t resp[128];
+        char dest[64];
+        char from[64];
+        int n;
+
+        assert(us != MD_INVALID_SOCK);
+        req[0] = 'M';
+        req[1] = 'U';
+        req[2] = MD_RELAY_UDP_PKT_STUN_REQ;
+        assert(md_rand_bytes(req + 3, 16) == 0);
+
+        snprintf(dest, sizeof(dest), "127.0.0.1:%u", (unsigned)port);
+        assert(md_udp_sendto_str(us, req, sizeof(req), dest) == 0);
+
+        n = md_udp_recvfrom(us, resp, sizeof(resp) - 1, from, sizeof(from), 2000);
+        assert(n > 19);
+        assert(resp[0] == 'M' && resp[1] == 'U' && resp[2] == MD_RELAY_UDP_PKT_STUN_RESP);
+        assert(memcmp(resp + 3, req + 3, 16) == 0);
+        resp[n] = '\0';
+        assert(strstr((const char *)(resp + 19), "127.0.0.1:") != NULL);
+        printf("[PASS] Test 4: UDP STUN response -> %s\n", (const char *)(resp + 19));
+        md_sock_close(us);
+    }
+
+    /* Test 5a: Public Raw TCP Port Penetration */
+    {
+        md_sock_t pt_ctrl;
+        uint8_t pt_status = 0;
+        char resp_json[256];
+        size_t resp_len = 0;
+        int ok = 0;
+        int64_t assigned = 0;
+        pt_tcp_host_arg_t pa;
+        md_thread_t ht;
+        md_sock_t ext;
+        uint8_t rx[16];
+
+        pt_ctrl = relay_handshake(port, MD_RELAY_ROLE_REGISTER_PORT_TUNNEL,
+                                  "abc123456", token, &pt_status);
+        assert(pt_status == MD_RELAY_STATUS_OK);
+        assert(md_write_len16_json(pt_ctrl,
+            "{\"name\":\"web\",\"protocol\":\"tcp\",\"remote_port\":0}") == 0);
+        assert(md_read_len16_json(pt_ctrl, resp_json, sizeof(resp_json), &resp_len) == 0);
+        assert(md_json_get_bool(resp_json, resp_len, "ok", &ok) == 0 && ok == 1);
+        assert(md_json_get_int64(resp_json, resp_len, "assigned_port", &assigned) == 0 && assigned > 0);
+
+        pa.port = port;
+        pa.token = token;
+        pa.ctrl = pt_ctrl;
+        assert(md_thread_create(&ht, pt_tcp_host_thread, &pa) == 0);
+
+        ext = md_tcp_dial("127.0.0.1", (uint16_t)assigned, 3000);
+        assert(ext != MD_INVALID_SOCK);
+        assert(md_sock_write_full(ext, (const uint8_t *)"hello-tcp-!", 11) == 0);
+        assert(md_sock_read_full(ext, rx, 11) == 0);
+        assert(memcmp(rx, "world-tcp-!", 11) == 0);
+
+        md_sock_close(ext);
+        md_thread_join(ht);
+        md_sock_close(pt_ctrl);
+        printf("[PASS] Test 5a: Public Raw TCP Port Penetration (port %lld)\n",
+               (long long)assigned);
+    }
+
+    /* Test 5b: Public Raw UDP Port Penetration */
+    {
+        md_sock_t pt_ctrl;
+        uint8_t pt_status = 0;
+        char resp_json[256];
+        size_t resp_len = 0;
+        int ok = 0;
+        int64_t assigned = 0;
+        uint16_t ext_port = 0;
+        md_sock_t ext_udp;
+        char dest[64];
+        uint8_t op = 0;
+        uint8_t addr_len = 0;
+        char sender[128];
+        uint8_t dlen_hdr[2];
+        uint16_t dlen = 0;
+        uint8_t payload[64];
+        uint8_t reply_pkt[256];
+        char from[64];
+        int n;
+
+        pt_ctrl = relay_handshake(port, MD_RELAY_ROLE_REGISTER_PORT_TUNNEL,
+                                  "abc123456", token, &pt_status);
+        assert(pt_status == MD_RELAY_STATUS_OK);
+        assert(md_write_len16_json(pt_ctrl,
+            "{\"name\":\"dns\",\"protocol\":\"udp\",\"remote_port\":0}") == 0);
+        assert(md_read_len16_json(pt_ctrl, resp_json, sizeof(resp_json), &resp_len) == 0);
+        assert(md_json_get_bool(resp_json, resp_len, "ok", &ok) == 0 && ok == 1);
+        assert(md_json_get_int64(resp_json, resp_len, "assigned_port", &assigned) == 0 && assigned > 0);
+
+        ext_udp = md_udp_bind("127.0.0.1", 0, 0, &ext_port);
+        assert(ext_udp != MD_INVALID_SOCK);
+        snprintf(dest, sizeof(dest), "127.0.0.1:%u", (unsigned)assigned);
+        assert(md_udp_sendto_str(ext_udp, (const uint8_t *)"ping-udp", 8, dest) == 0);
+
+        assert(md_sock_read_full(pt_ctrl, &op, 1) == 0);
+        assert(op == MD_RELAY_PORT_TUN_CTRL_UDP_DATA);
+        assert(md_sock_read_full(pt_ctrl, &addr_len, 1) == 0);
+        assert(addr_len > 0 && addr_len < sizeof(sender));
+        assert(md_sock_read_full(pt_ctrl, (uint8_t *)sender, addr_len) == 0);
+        sender[addr_len] = '\0';
+        assert(md_sock_read_full(pt_ctrl, dlen_hdr, 2) == 0);
+        dlen = md_be16_read(dlen_hdr);
+        assert(dlen == 8);
+        assert(md_sock_read_full(pt_ctrl, payload, dlen) == 0);
+        assert(memcmp(payload, "ping-udp", 8) == 0);
+
+        /* Echo back with modified payload */
+        reply_pkt[0] = MD_RELAY_PORT_TUN_CTRL_UDP_DATA;
+        reply_pkt[1] = addr_len;
+        memcpy(reply_pkt + 2, sender, addr_len);
+        md_be16_write(reply_pkt + 2 + addr_len, 8);
+        memcpy(reply_pkt + 4 + addr_len, "pong-udp", 8);
+        assert(md_sock_write_full(pt_ctrl, reply_pkt, 4u + addr_len + 8u) == 0);
+
+        n = md_udp_recvfrom(ext_udp, payload, sizeof(payload), from, sizeof(from), 2000);
+        assert(n == 8 && memcmp(payload, "pong-udp", 8) == 0);
+
+        md_sock_close(ext_udp);
+        md_sock_close(pt_ctrl);
+        printf("[PASS] Test 5b: Public Raw UDP Port Penetration (port %lld)\n",
+               (long long)assigned);
+    }
+
+    /* Test 6: Role 0x08 Authenticated Online Device-ID Discovery & Presence Query */
+    {
+        char qjson[4096];
+        int target_online = -1;
+        int rc;
+
+        qjson[0] = '\0';
+        rc = md_relay_query_devices("127.0.0.1", port, "wrong-token",
+                                    "abc-123-456", &target_online, qjson, sizeof(qjson));
+        assert(rc == -2);
+        assert(target_online == 0);
+        assert(qjson[0] == '\0');
+
+        /* Register a numeric 9-digit device ID as well to verify canonical sorting & formatting */
+        {
+            uint8_t st2 = 0;
+            md_sock_t h2 = relay_handshake(port, MD_RELAY_ROLE_REGISTER_HOST, "804-612-937",
+                                           token, &st2);
+            assert(st2 == MD_RELAY_STATUS_OK);
+
+            rc = md_relay_query_devices("127.0.0.1", port, token,
+                                        "804-612-937", &target_online, qjson, sizeof(qjson));
+            assert(rc == 0);
+            assert(target_online == 1);
+            assert(strstr(qjson, "\"ok\":true") != NULL);
+            assert(strstr(qjson, "\"target_online\":true") != NULL);
+            assert(strstr(qjson, "\"804-612-937\"") != NULL);
+            assert(strstr(qjson, "\"online_count\":2") != NULL);
+
+            rc = md_relay_query_devices("127.0.0.1", port, token,
+                                        "999-888-777", &target_online, qjson, sizeof(qjson));
+            assert(rc == 0);
+            assert(target_online == 0);
+            assert(strstr(qjson, "\"target_online\":false") != NULL);
+
+            rc = md_relay_query_devices("127.0.0.1", port, token,
+                                        NULL, &target_online, qjson, sizeof(qjson));
+            assert(rc == 0);
+            assert(target_online == 0);
+            assert(strstr(qjson, "\"804-612-937\"") != NULL);
+
+            md_sock_close(h2);
+            md_sleep_ms(60);
+        }
+        printf("[PASS] Test 6: Role 0x08 Authenticated Online Device-ID Discovery & Presence Query\n");
+    }
+
+    md_relay_get_snapshot(rs, &snap);
+    printf("Snapshot: running=%d listen=%s udp=%d online_hosts=%u total_sessions=%llu p2p_sessions=%llu bytes_relayed=%llu\n",
+           snap.running, snap.listen_addr, snap.udp_enabled,
+           snap.online_hosts, (unsigned long long)snap.total_sessions,
+           (unsigned long long)snap.p2p_sessions,
+           (unsigned long long)snap.total_bytes_relayed);
+    assert(snap.online_hosts == 1);
+    assert(snap.total_sessions >= 4);
+    assert(snap.p2p_sessions == 1);
+    assert(snap.total_bytes_relayed >= (1024u * 1024u * 2u));
+
+    /* Test 7: md_relay_stop() delivers immediate EOF (<= 100 ms) to parked role 0x01 host */
+    {
+        uint64_t t0_ms = md_now_mono_ms();
+        uint64_t elapsed_ms;
+        uint8_t b = 0;
+        int n;
+        md_sock_set_timeout(host_ctrl, 1000U);
+        md_relay_stop(rs);
+        n = md_sock_read_some(host_ctrl, &b, 1U);
+        elapsed_ms = md_now_mono_ms() - t0_ms;
+        assert(n <= 0);
+        assert(elapsed_ms <= 100U);
+        printf("[PASS] Test 7: md_relay_stop() delivered immediate EOF to parked host in %llu ms\n",
+               (unsigned long long)elapsed_ms);
+    }
+
+    md_sock_close(host_ctrl);
+    md_relay_destroy(rs);
+    printf("ALL RELAY TESTS PASSED!\n");
+    return 0;
+}
