@@ -23,7 +23,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve release tag & semantic version
         id: meta
@@ -46,7 +46,7 @@ jobs:
           echo "Building myterm ${TAG} (version=${VER})"
 
       - name: Set up Go toolchain
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           check-latest: true
@@ -70,14 +70,14 @@ jobs:
           go run ./scripts/build_agents.go -tier all -out release-agent-assets
 
       - name: Upload Core embedded agent payloads for desktop packagers
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: internal-core-prebuilt-agents
           path: core-prebuilt-agents/*.gz
           if-no-files-found: error
 
       - name: Upload all 17 standalone agent payloads for Release mirror
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-remote-agents
           path: release-agent-assets/*
@@ -93,17 +93,17 @@ jobs:
         arch: [amd64, arm64]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go toolchain
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           check-latest: true
           cache: true
 
       - name: Stage embedded core multi-arch fileless agents
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: internal-core-prebuilt-agents
           path: pkg/remoteagent/prebuilt
@@ -127,7 +127,7 @@ jobs:
           ls -lh release-assets/
 
       - name: Upload Linux release assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-linux-${{ matrix.arch }}
           path: release-assets/*
@@ -167,17 +167,17 @@ jobs:
             archive: "zip"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go toolchain
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           check-latest: true
           cache: true
 
       - name: Stage embedded core multi-arch fileless agents
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: internal-core-prebuilt-agents
           path: pkg/remoteagent/prebuilt
@@ -205,7 +205,7 @@ jobs:
           ls -lh release-assets/
 
       - name: Upload standalone multi-arch archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-standalone-${{ matrix.goos }}-${{ matrix.goarch }}
           path: release-assets/*
@@ -221,17 +221,17 @@ jobs:
         arch: [amd64, arm64]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go toolchain
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           check-latest: true
           cache: true
 
       - name: Stage embedded core multi-arch fileless agents
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: internal-core-prebuilt-agents
           path: pkg/remoteagent/prebuilt
@@ -263,7 +263,7 @@ jobs:
           Get-ChildItem release-assets
 
       - name: Upload Windows release assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-windows-${{ matrix.arch }}
           path: release-assets/*
@@ -275,17 +275,17 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go toolchain
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           check-latest: true
           cache: true
 
       - name: Stage embedded core multi-arch fileless agents
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: internal-core-prebuilt-agents
           path: pkg/remoteagent/prebuilt
@@ -339,7 +339,7 @@ jobs:
           ls -lh release-assets/
 
       - name: Upload macOS release assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-macos-all
           path: release-assets/*
@@ -351,7 +351,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install cross-compilers for Linux arm64, riscv64 & Windows x86_64
         run: |
@@ -371,7 +371,7 @@ jobs:
           ls -lh release-assets/
 
       - name: Upload mydeskd Linux & Windows binaries
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-mydeskd-linux-windows
           path: release-assets/*
@@ -385,10 +385,10 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download all platform & remote-agent release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-*
           path: all-release-assets
