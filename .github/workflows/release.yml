@@ -270,19 +270,9 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    name: Package macOS (${{ matrix.arch }} — .app & .dmg)
+    name: Package macOS & mydeskd (arm64 / amd64 / universal)
     needs: prepare
-    runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            suffix: arm64
-          - arch: amd64
-            suffix: amd64
-          - arch: universal
-            suffix: universal
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -300,45 +290,58 @@ jobs:
           name: internal-core-prebuilt-agents
           path: pkg/remoteagent/prebuilt
 
-      - name: Build macOS .app bundle & .dmg disk image (darwin/${{ matrix.arch }})
+      - name: Build macOS .app bundles & .dmg disk images (arm64 / amd64 / universal)
         env:
           CGO_ENABLED: "0"
         run: |
           VER="${{ needs.prepare.outputs.version }}"
-          ARCH="${{ matrix.arch }}"
-          SUFFIX="${{ matrix.suffix }}"
           sed -i '' "s/^var AppVersion = \".*\"/var AppVersion = \"${VER}\"/" internal/workbench/about_view.go
-
-          go tool mygo build \
-            -platform "darwin/${ARCH}" \
-            -version "${VER}" \
-            -sign "-" \
-            -skip-notarize \
-            -o dist
-
           mkdir -p release-assets
-          OUT_DIR="dist/darwin-${ARCH}"
-          for dmg in "${OUT_DIR}"/*.dmg; do
-            [ -e "$dmg" ] || continue
-            base="$(basename "$dmg")"
-            if [ "$ARCH" = "universal" ] && [[ "$base" != *universal* ]]; then
-              cp "$dmg" "release-assets/myterm-${VER}-macos-universal.dmg"
-            else
-              cp "$dmg" "release-assets/$base"
+
+          for ARCH in arm64 amd64 universal; do
+            echo "=== Building darwin/${ARCH} ==="
+            go tool mygo build \
+              -platform "darwin/${ARCH}" \
+              -version "${VER}" \
+              -sign "-" \
+              -skip-notarize \
+              -o dist
+
+            OUT_DIR="dist/darwin-${ARCH}"
+            for dmg in "${OUT_DIR}"/*.dmg; do
+              [ -e "$dmg" ] || continue
+              base="$(basename "$dmg")"
+              if [ "$ARCH" = "universal" ] && [[ "$base" != *universal* ]]; then
+                cp "$dmg" "release-assets/myterm-${VER}-macos-universal.dmg"
+              else
+                cp "$dmg" "release-assets/$base"
+              fi
+            done
+
+            if [ -d "${OUT_DIR}/myterm.app" ]; then
+              ditto -c -k --sequesterRsrc --keepParent \
+                "${OUT_DIR}/myterm.app" \
+                "release-assets/myterm-${VER}-macos-${ARCH}.app.zip"
             fi
           done
+          ls -lh release-assets/
 
-          if [ -d "${OUT_DIR}/myterm.app" ]; then
-            ditto -c -k --sequesterRsrc --keepParent \
-              "${OUT_DIR}/myterm.app" \
-              "release-assets/myterm-${VER}-macos-${SUFFIX}.app.zip"
-          fi
+      - name: Cross-compile Zero-Dep C11 mydeskd (macOS arm64 / amd64 / universal)
+        run: |
+          TAG="${{ needs.prepare.outputs.tag }}"
+          make -C mydesk-c clang-darwin-arm64 clang-darwin-x86_64
+          cp mydesk-c/build/mydeskd-darwin-arm64 "release-assets/mydeskd-${TAG}-darwin-arm64"
+          cp mydesk-c/build/mydeskd-darwin-amd64 "release-assets/mydeskd-${TAG}-darwin-amd64"
+          lipo -create \
+            mydesk-c/build/mydeskd-darwin-arm64 \
+            mydesk-c/build/mydeskd-darwin-amd64 \
+            -output "release-assets/mydeskd-${TAG}-darwin-universal"
           ls -lh release-assets/
 
       - name: Upload macOS release assets
         uses: actions/upload-artifact@v4
         with:
-          name: release-macos-${{ matrix.suffix }}
+          name: release-macos-all
           path: release-assets/*
           if-no-files-found: error
 
@@ -374,37 +377,9 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
-  build-mydeskd-macos:
-    name: Build Zero-Dep C11 mydeskd (macOS arm64 & x86_64)
-    needs: prepare
-    runs-on: macos-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Cross-compile mydeskd for macOS Apple Silicon & Intel
-        run: |
-          TAG="${{ needs.prepare.outputs.tag }}"
-          make -C mydesk-c clang-darwin-arm64 clang-darwin-x86_64
-          mkdir -p release-assets
-          cp mydesk-c/build/mydeskd-darwin-arm64 "release-assets/mydeskd-${TAG}-darwin-arm64"
-          cp mydesk-c/build/mydeskd-darwin-amd64 "release-assets/mydeskd-${TAG}-darwin-amd64"
-          lipo -create \
-            mydesk-c/build/mydeskd-darwin-arm64 \
-            mydesk-c/build/mydeskd-darwin-amd64 \
-            -output "release-assets/mydeskd-${TAG}-darwin-universal"
-          ls -lh release-assets/
-
-      - name: Upload mydeskd macOS binaries
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-mydeskd-macos
-          path: release-assets/*
-          if-no-files-found: error
-
   publish-release:
     name: Generate Checksums & Publish GitHub Release
-    needs: [prepare, build-linux, build-standalone-multiarch, build-windows, build-macos, build-mydeskd, build-mydeskd-macos]
+    needs: [prepare, build-linux, build-standalone-multiarch, build-windows, build-macos, build-mydeskd]
     runs-on: ubuntu-latest
     permissions:
       contents: write
