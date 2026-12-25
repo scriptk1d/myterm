@@ -44,16 +44,17 @@ type HardwareCursorFrame struct {
 // DesktopCaptureResult bundles a captured desktop frame with optional DXGI zero-stall idle status,
 // kernel move-rect motion hints, capture backend identifier, and out-of-band hardware cursor metadata.
 type DesktopCaptureResult struct {
-	RGBA      *image.RGBA
-	JPEG      []byte
-	Width     int
-	Height    int
-	Origin    image.Point
-	Title     string
-	Backend   string // "dxgi", "gdi", "x11", "coregraphics", "wayland"
-	Unchanged bool   // true when DXGI reports 0 desktop pixel updates since the previous frame
-	MoveRects []CapturedMoveRect
-	Cursor    *HardwareCursorFrame
+	RGBA          *image.RGBA
+	JPEG          []byte
+	Width         int
+	Height        int
+	Origin        image.Point
+	LogicalBounds image.Rectangle // Optional global logical-point display bounds (e.g. macOS Retina 2x Quartz displays)
+	Title         string
+	Backend       string // "dxgi", "gdi", "x11", "coregraphics", "wayland"
+	Unchanged     bool   // true when DXGI reports 0 desktop pixel updates since the previous frame
+	MoveRects     []CapturedMoveRect
+	Cursor        *HardwareCursorFrame
 }
 
 var (

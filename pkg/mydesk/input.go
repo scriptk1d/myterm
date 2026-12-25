@@ -43,6 +43,27 @@ type OriginAwareInjector interface {
 	SetCaptureOrigin(originX, originY int)
 }
 
+// CaptureGeometryAwareInjector is optionally implemented by OS input injectors that must map
+// physical-pixel framebuffer coordinates `[0..frameW-1, 0..frameH-1]` into global logical display
+// coordinates `[originX..originX+logicalW, originY..originY+logicalH]` (e.g. macOS Retina HiDPI).
+type CaptureGeometryAwareInjector interface {
+	SetCaptureGeometry(originX, originY, logicalW, logicalH, frameW, frameH int)
+}
+
+// MapCapturePixelToLogicalPoint converts a physical framebuffer pixel `(x, y)` inside `[0..frameW-1, 0..frameH-1]`
+// into a floating-point global logical coordinate inside `[originX..originX+logicalW, originY..originY+logicalH]`.
+// When logical/frame sizes are unset or identical (1x display), it returns `(originX + x, originY + y)`.
+func MapCapturePixelToLogicalPoint(x, y, originX, originY, logicalW, logicalH, frameW, frameH int) (float64, float64) {
+	if logicalW > 0 && logicalH > 0 && frameW > 0 && frameH > 0 && (logicalW != frameW || logicalH != frameH) {
+		cx := max(0, min(frameW-1, x))
+		cy := max(0, min(frameH-1, y))
+		lx := float64(originX) + (float64(cx)+0.5)*float64(logicalW)/float64(frameW)
+		ly := float64(originY) + (float64(cy)+0.5)*float64(logicalH)/float64(frameH)
+		return lx, ly
+	}
+	return float64(originX + x), float64(originY + y)
+}
+
 // UIPIAwareInjector is optionally implemented by Windows OS input injectors to report when Win32 `SendInput`
 // was rejected by User Interface Privilege Isolation (e.g. foreground `Taskmgr.exe` or elevated admin window).
 type UIPIAwareInjector interface {

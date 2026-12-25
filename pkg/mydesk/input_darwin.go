@@ -3,7 +3,8 @@
 /**
  * @file input_darwin.go
  * @brief Zero-CGO macOS Quartz `CoreGraphics` (`osascript -l JavaScript` persistent JXA worker)
- *        and `pbcopy` / `pbpaste` input injector for `pkg/mydesk`.
+ *        and `pbcopy` / `pbpaste` input injector for `pkg/mydesk`, with Retina HiDPI backing-pixel
+ *        to global logical-point mapping (`SetCaptureGeometry`).
  * @ingroup mydesk
  */
 package mydesk
@@ -12,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os/exec"
 	"strings"
 	"sync"
@@ -44,6 +46,10 @@ while (true) {
         var btn = parseInt(p[4], 10);
         var ev = $.CGEventCreateMouseEvent($(), evType, pt, btn);
         $.CGEventPost($.kCGHIDEventTap, ev);
+      } else if (p[0] === 'W') {
+        var dy = parseInt(p[1], 10);
+        var sev = $.CGEventCreateScrollWheelEvent($(), $.kCGScrollEventUnitLine, 1, dy);
+        $.CGEventPost($.kCGHIDEventTap, sev);
       } else if (p[0] === 'K') {
         var kc = parseInt(p[1], 10);
         var down = p[2] === '1';
@@ -60,14 +66,50 @@ type darwinInputInjector struct {
 	cmd         *exec.Cmd
 	stdin       io.WriteCloser
 	prevButtons uint8
-	lastX       int
-	lastY       int
+	originX     int
+	originY     int
+	logicalW    int
+	logicalH    int
+	frameW      int
+	frameH      int
+	hasLast     bool
+	lastGX      float64
+	lastGY      float64
 	clipCache   string
 }
 
 // NewOSInputInjector creates a zero-CGO macOS Quartz CoreGraphics input injector.
 func NewOSInputInjector(_ string) InputInjector {
 	return &darwinInputInjector{}
+}
+
+// SetCaptureOrigin sets the global Quartz logical origin of the active captured display.
+func (inj *darwinInputInjector) SetCaptureOrigin(originX, originY int) {
+	inj.mu.Lock()
+	if inj.originX != originX || inj.originY != originY {
+		inj.originX = originX
+		inj.originY = originY
+		inj.hasLast = false
+	}
+	inj.mu.Unlock()
+}
+
+// SetCaptureGeometry configures the mapping from captured backing-pixel frame dimensions
+// (`frameW x frameH`) onto global Quartz logical display coordinates (`originX, originY, logicalW, logicalH`).
+func (inj *darwinInputInjector) SetCaptureGeometry(originX, originY, logicalW, logicalH, frameW, frameH int) {
+	inj.mu.Lock()
+	if inj.originX != originX || inj.originY != originY ||
+		inj.logicalW != logicalW || inj.logicalH != logicalH ||
+		inj.frameW != frameW || inj.frameH != frameH {
+		inj.originX = originX
+		inj.originY = originY
+		inj.logicalW = logicalW
+		inj.logicalH = logicalH
+		inj.frameW = frameW
+		inj.frameH = frameH
+		inj.hasLast = false
+	}
+	inj.mu.Unlock()
 }
 
 func (inj *darwinInputInjector) Close() error {
@@ -112,30 +154,59 @@ func (inj *darwinInputInjector) ensureWorkerLocked() error {
 	return nil
 }
 
+func (inj *darwinInputInjector) writeLineLocked(line string) {
+	if err := inj.ensureWorkerLocked(); err != nil {
+		return
+	}
+	if _, err := io.WriteString(inj.stdin, line); err != nil {
+		inj.closeLocked()
+		if rErr := inj.ensureWorkerLocked(); rErr == nil {
+			_, _ = io.WriteString(inj.stdin, line)
+		}
+	}
+}
+
 func (inj *darwinInputInjector) MoveAndButton(x, y int, buttonMask uint8) error {
 	inj.mu.Lock()
 	defer inj.mu.Unlock()
-	if err := inj.ensureWorkerLocked(); err != nil {
-		return nil
-	}
-	// kCGEventMouseMoved=5, kCGEventLeftMouseDown=1, kCGEventLeftMouseUp=2, kCGEventRightMouseDown=3, kCGEventRightMouseUp=4, kCGEventLeftMouseDragged=6
-	if x != inj.lastX || y != inj.lastY {
-		evType := 5
-		if (buttonMask & remotedesk.ButtonLeft) != 0 {
-			evType = 6
+	gx, gy := MapCapturePixelToLogicalPoint(x, y, inj.originX, inj.originY, inj.logicalW, inj.logicalH, inj.frameW, inj.frameH)
+
+	// kCGEventLeftMouseDown=1, kCGEventLeftMouseUp=2, kCGEventRightMouseDown=3, kCGEventRightMouseUp=4,
+	// kCGEventMouseMoved=5, kCGEventLeftMouseDragged=6, kCGEventRightMouseDragged=7,
+	// kCGEventOtherMouseDown=25, kCGEventOtherMouseUp=26, kCGEventOtherMouseDragged=27
+	if !inj.hasLast || math.Abs(gx-inj.lastGX) > 0.01 || math.Abs(gy-inj.lastGY) > 0.01 {
+		evType, btn := 5, 0
+		switch {
+		case (buttonMask & remotedesk.ButtonLeft) != 0:
+			evType, btn = 6, 0
+		case (buttonMask & remotedesk.ButtonRight) != 0:
+			evType, btn = 7, 1
+		case (buttonMask & remotedesk.ButtonMiddle) != 0:
+			evType, btn = 27, 2
 		}
-		_, _ = fmt.Fprintf(inj.stdin, "M %d %d %d 0\n", x, y, evType)
-		inj.lastX, inj.lastY = x, y
+		inj.writeLineLocked(fmt.Sprintf("M %.2f %.2f %d %d\n", gx, gy, evType, btn))
+		inj.lastGX, inj.lastGY = gx, gy
+		inj.hasLast = true
 	}
 	if (buttonMask&remotedesk.ButtonLeft) != 0 && (inj.prevButtons&remotedesk.ButtonLeft) == 0 {
-		_, _ = fmt.Fprintf(inj.stdin, "M %d %d 1 0\n", x, y)
+		inj.writeLineLocked(fmt.Sprintf("M %.2f %.2f 1 0\n", gx, gy))
 	} else if (buttonMask&remotedesk.ButtonLeft) == 0 && (inj.prevButtons&remotedesk.ButtonLeft) != 0 {
-		_, _ = fmt.Fprintf(inj.stdin, "M %d %d 2 0\n", x, y)
+		inj.writeLineLocked(fmt.Sprintf("M %.2f %.2f 2 0\n", gx, gy))
 	}
 	if (buttonMask&remotedesk.ButtonRight) != 0 && (inj.prevButtons&remotedesk.ButtonRight) == 0 {
-		_, _ = fmt.Fprintf(inj.stdin, "M %d %d 3 1\n", x, y)
+		inj.writeLineLocked(fmt.Sprintf("M %.2f %.2f 3 1\n", gx, gy))
 	} else if (buttonMask&remotedesk.ButtonRight) == 0 && (inj.prevButtons&remotedesk.ButtonRight) != 0 {
-		_, _ = fmt.Fprintf(inj.stdin, "M %d %d 4 1\n", x, y)
+		inj.writeLineLocked(fmt.Sprintf("M %.2f %.2f 4 1\n", gx, gy))
+	}
+	if (buttonMask&remotedesk.ButtonMiddle) != 0 && (inj.prevButtons&remotedesk.ButtonMiddle) == 0 {
+		inj.writeLineLocked(fmt.Sprintf("M %.2f %.2f 25 2\n", gx, gy))
+	} else if (buttonMask&remotedesk.ButtonMiddle) == 0 && (inj.prevButtons&remotedesk.ButtonMiddle) != 0 {
+		inj.writeLineLocked(fmt.Sprintf("M %.2f %.2f 26 2\n", gx, gy))
+	}
+	if (buttonMask & remotedesk.ButtonWheelUp) != 0 {
+		inj.writeLineLocked("W 3\n")
+	} else if (buttonMask & remotedesk.ButtonWheelDown) != 0 {
+		inj.writeLineLocked("W -3\n")
 	}
 	inj.prevButtons = buttonMask & (remotedesk.ButtonLeft | remotedesk.ButtonMiddle | remotedesk.ButtonRight)
 	return nil
@@ -148,14 +219,11 @@ func (inj *darwinInputInjector) Key(keysym uint32, _ uint16, down bool) error {
 	if !ok {
 		return nil
 	}
-	if err := inj.ensureWorkerLocked(); err != nil {
-		return nil
-	}
 	d := 0
 	if down {
 		d = 1
 	}
-	_, _ = fmt.Fprintf(inj.stdin, "K %d %d\n", kc, d)
+	inj.writeLineLocked(fmt.Sprintf("K %d %d\n", kc, d))
 	return nil
 }
 

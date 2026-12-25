@@ -2209,7 +2209,13 @@ func (s *HostServer) grabSingleFrameEx() (
 		s.mu.RLock()
 		inp := s.input
 		s.mu.RUnlock()
-		if oa, ok := inp.(OriginAwareInjector); ok && oa != nil {
+		if ga, ok := inp.(CaptureGeometryAwareInjector); ok && ga != nil {
+			ga.SetCaptureGeometry(
+				res.Origin.X, res.Origin.Y,
+				res.LogicalBounds.Dx(), res.LogicalBounds.Dy(),
+				res.Width, res.Height,
+			)
+		} else if oa, ok := inp.(OriginAwareInjector); ok && oa != nil {
 			oa.SetCaptureOrigin(res.Origin.X, res.Origin.Y)
 		}
 		if uacP := s.activeUACProxy(); uacP != nil {

@@ -333,14 +333,37 @@ func (c *HostScreenCapturer) CaptureDesktopEx(sourceMode string, jpegQuality int
 	// Fallback to Wayland / CLI / macOS JPEG path
 	_ = monIdx
 	rgba, jpg, w, h, orig, ttl, err := c.captureLegacyFallback(sourceMode, jpegQuality, targetKey, crop, label, monIdx, origin)
+	var logicalBounds image.Rectangle
+	if runtime.GOOS == "darwin" {
+		if crop.Dx() > 0 && crop.Dy() > 0 {
+			logicalBounds = crop
+			orig = crop.Min
+		} else if targetKey == "all" {
+			var union image.Rectangle
+			for _, m := range c.Displays() {
+				if m.Bounds.Dx() > 0 && m.Bounds.Dy() > 0 {
+					if union.Empty() {
+						union = m.Bounds
+					} else {
+						union = union.Union(m.Bounds)
+					}
+				}
+			}
+			logicalBounds = union
+			if !union.Empty() {
+				orig = union.Min
+			}
+		}
+	}
 	return DesktopCaptureResult{
-		RGBA:    rgba,
-		JPEG:    jpg,
-		Width:   w,
-		Height:  h,
-		Origin:  orig,
-		Title:   ttl,
-		Backend: "fallback",
+		RGBA:          rgba,
+		JPEG:          jpg,
+		Width:         w,
+		Height:        h,
+		Origin:        orig,
+		LogicalBounds: logicalBounds,
+		Title:         ttl,
+		Backend:       "fallback",
 	}, err
 }
 

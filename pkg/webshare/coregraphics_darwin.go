@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,15 +22,31 @@ import (
 	"github.com/ebitengine/purego"
 )
 
+type cgPoint struct {
+	X float64
+	Y float64
+}
+
+type cgSize struct {
+	Width  float64
+	Height float64
+}
+
+type cgRect struct {
+	Origin cgPoint
+	Size   cgSize
+}
+
 var (
 	cgInitOnce sync.Once
 	cgInitErr  error
 
-	cgMainDisplayID          func() uint32
-	cgGetActiveDisplayList   func(maxDisplays uint32, activeDisplays *uint32, displayCount *uint32) int32
-	cgDisplayPixelsWide      func(display uint32) uintptr
-	cgDisplayPixelsHigh      func(display uint32) uintptr
-	cgDisplayCreateImage     func(displayID uint32) uintptr
+	cgMainDisplayID        func() uint32
+	cgGetActiveDisplayList func(maxDisplays uint32, activeDisplays *uint32, displayCount *uint32) int32
+	cgDisplayBounds        func(display uint32) cgRect
+	cgDisplayPixelsWide    func(display uint32) uintptr
+	cgDisplayPixelsHigh    func(display uint32) uintptr
+	cgDisplayCreateImage   func(displayID uint32) uintptr
 	cgImageRelease           func(image uintptr)
 	cgImageGetWidth          func(image uintptr) uintptr
 	cgImageGetHeight         func(image uintptr) uintptr
@@ -67,6 +84,7 @@ func ensureCoreGraphicsLoaded() error {
 
 		purego.RegisterLibFunc(&cgMainDisplayID, cgLib, "CGMainDisplayID")
 		purego.RegisterLibFunc(&cgGetActiveDisplayList, cgLib, "CGGetActiveDisplayList")
+		purego.RegisterLibFunc(&cgDisplayBounds, cgLib, "CGDisplayBounds")
 		purego.RegisterLibFunc(&cgDisplayPixelsWide, cgLib, "CGDisplayPixelsWide")
 		purego.RegisterLibFunc(&cgDisplayPixelsHigh, cgLib, "CGDisplayPixelsHigh")
 		purego.RegisterLibFunc(&cgDisplayCreateImage, cgLib, "CGDisplayCreateImage")
@@ -103,18 +121,35 @@ func activeMacDisplayIDs() ([]uint32, uint32, error) {
 	return ids[:min(int(count), len(ids))], mainID, nil
 }
 
+func macDisplayLogicalBounds(dID uint32) image.Rectangle {
+	if cgDisplayBounds != nil {
+		b := cgDisplayBounds(dID)
+		x := int(math.Round(b.Origin.X))
+		y := int(math.Round(b.Origin.Y))
+		w := int(math.Round(b.Size.Width))
+		h := int(math.Round(b.Size.Height))
+		if w > 0 && h > 0 {
+			return image.Rect(x, y, x+w, y+h)
+		}
+	}
+	w := int(cgDisplayPixelsWide(dID))
+	h := int(cgDisplayPixelsHigh(dID))
+	if w > 0 && h > 0 {
+		return image.Rect(0, 0, w, h)
+	}
+	return image.Rectangle{}
+}
+
 func discoverNativePlatformMonitors() []HostDisplay {
 	ids, mainID, err := activeMacDisplayIDs()
 	if err != nil || len(ids) == 0 {
 		return nil
 	}
 	out := make([]HostDisplay, 0, len(ids))
-	curX := 0
 	hasPrimary := false
 	for idx, dID := range ids {
-		w := int(cgDisplayPixelsWide(dID))
-		h := int(cgDisplayPixelsHigh(dID))
-		if w <= 0 || h <= 0 {
+		bounds := macDisplayLogicalBounds(dID)
+		if bounds.Dx() <= 0 || bounds.Dy() <= 0 {
 			continue
 		}
 		isPrimary := dID == mainID
@@ -125,10 +160,9 @@ func discoverNativePlatformMonitors() []HostDisplay {
 			ID:      fmt.Sprintf("screen:%d", idx),
 			Index:   idx,
 			Name:    fmt.Sprintf("Display-%d", idx+1),
-			Bounds:  image.Rect(curX, 0, curX+w, h),
+			Bounds:  bounds,
 			Primary: isPrimary,
 		})
-		curX += w
 	}
 	if len(out) > 0 && !hasPrimary {
 		out[0].Primary = true
@@ -144,34 +178,29 @@ type nativePlatformGrabber struct {
 
 func (g *nativePlatformGrabber) Close() {}
 
-func (g *nativePlatformGrabber) CaptureRGBA(targetKey string, _ image.Rectangle) (*image.RGBA, image.Point, bool, error) {
+func (g *nativePlatformGrabber) captureDisplay(targetKey string) (*image.RGBA, image.Rectangle, bool, error) {
 	ids, mainID, err := activeMacDisplayIDs()
 	if err != nil || len(ids) == 0 {
 		// Fall back cleanly to `/usr/sbin/screencapture` CLI path if CoreGraphics symbols are unavailable
-		return nil, image.Point{}, false, nil
+		return nil, image.Rectangle{}, false, nil
 	}
 
 	chosenID := mainID
-	origin := image.Point{}
 	key := strings.TrimSpace(strings.ToLower(targetKey))
 	if key != "" && key != "primary" && key != "all" {
 		if idx, convErr := strconv.Atoi(key); convErr == nil && idx >= 0 && idx < len(ids) {
 			chosenID = ids[idx]
-			curX := 0
-			for i := 0; i < idx; i++ {
-				curX += int(cgDisplayPixelsWide(ids[i]))
-			}
-			origin.X = curX
 		}
 	}
 	if chosenID == 0 {
 		chosenID = ids[0]
 	}
+	logicalBounds := macDisplayLogicalBounds(chosenID)
 
 	cgImg := cgDisplayCreateImage(chosenID)
 	if cgImg == 0 {
 		// Screen Recording TCC permission not yet granted or headless session -> let CLI fallback attempt/report
-		return nil, origin, false, nil
+		return nil, logicalBounds, false, nil
 	}
 	defer cgImageRelease(cgImg)
 
@@ -181,23 +210,23 @@ func (g *nativePlatformGrabber) CaptureRGBA(targetKey string, _ image.Rectangle)
 	bpp := int(cgImageGetBitsPerPixel(cgImg))
 	bInfo := cgImageGetBitmapInfo(cgImg)
 	if w <= 0 || h <= 0 || bpp != 32 || bpr < w*4 {
-		return nil, origin, false, nil
+		return nil, logicalBounds, false, nil
 	}
 
 	prov := cgImageGetDataProvider(cgImg)
 	if prov == 0 {
-		return nil, origin, false, nil
+		return nil, logicalBounds, false, nil
 	}
 	cfData := cgDataProviderCopyData(prov)
 	if cfData == 0 {
-		return nil, origin, false, nil
+		return nil, logicalBounds, false, nil
 	}
 	defer cfRelease(cfData)
 
 	ptr := cfDataGetBytePtr(cfData)
 	dataLen := cfDataGetLength(cfData)
 	if ptr == nil || dataLen < (h-1)*bpr+w*4 {
-		return nil, origin, false, nil
+		return nil, logicalBounds, false, nil
 	}
 
 	rawBytes := unsafe.Slice(ptr, dataLen)
@@ -213,22 +242,28 @@ func (g *nativePlatformGrabber) CaptureRGBA(targetKey string, _ image.Rectangle)
 	g.mu.Unlock()
 
 	if convErr != nil || rgba == nil {
-		return nil, origin, false, nil
+		return nil, logicalBounds, false, nil
 	}
-	return rgba, origin, true, nil
+	return rgba, logicalBounds, true, nil
 }
 
-func (g *nativePlatformGrabber) CaptureEx(targetKey string, hint image.Rectangle, _ bool) (DesktopCaptureResult, bool, error) {
-	rgba, origin, ok, err := g.CaptureRGBA(targetKey, hint)
+func (g *nativePlatformGrabber) CaptureRGBA(targetKey string, _ image.Rectangle) (*image.RGBA, image.Point, bool, error) {
+	rgba, logicalBounds, ok, err := g.captureDisplay(targetKey)
+	return rgba, logicalBounds.Min, ok, err
+}
+
+func (g *nativePlatformGrabber) CaptureEx(targetKey string, _ image.Rectangle, _ bool) (DesktopCaptureResult, bool, error) {
+	rgba, logicalBounds, ok, err := g.captureDisplay(targetKey)
 	if !ok || err != nil || rgba == nil {
-		return DesktopCaptureResult{Origin: origin}, ok, err
+		return DesktopCaptureResult{Origin: logicalBounds.Min, LogicalBounds: logicalBounds}, ok, err
 	}
 	b := rgba.Bounds()
 	return DesktopCaptureResult{
-		RGBA:    rgba,
-		Width:   b.Dx(),
-		Height:  b.Dy(),
-		Origin:  origin,
-		Backend: "coregraphics",
+		RGBA:          rgba,
+		Width:         b.Dx(),
+		Height:        b.Dy(),
+		Origin:        logicalBounds.Min,
+		LogicalBounds: logicalBounds,
+		Backend:       "coregraphics",
 	}, true, nil
 }
