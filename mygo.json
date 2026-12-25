@@ -27,7 +27,8 @@
   "windows": {
     "displayName": "myterm",
     "installDirName": "myterm",
-    "icon": "assets/icon.ico"
+    "icon": "assets/icon.ico",
+    "installerInclude": "scripts/windows_installer_hooks.nsh"
   },
   "macos": {
     "minimumSystemVersion": "13.0",

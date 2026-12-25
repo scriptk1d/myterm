@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/ja"
@@ -270,6 +271,26 @@ func main() {
 
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {
 		if !hasVisibleWindows {
+			if changed, newBin := updater.HasInstalledBinaryChangedSinceStartup(); changed && newBin != "" {
+				if !appState.ActiveRemoteActivitySummary().HasActive() {
+					if err := updater.SpawnDetachedRelaunchAfterPIDExit(os.Getpid(), newBin, nil); err == nil {
+						appState.PostUI(func() {
+							appState.ConfirmDisconnectAndQuit()
+							go func() {
+								time.Sleep(500 * time.Millisecond)
+								os.Exit(0)
+							}()
+						})
+						return
+					}
+				} else {
+					appState.PostUI(func() {
+						appState.RestoreFromSystemTray()
+						appState.StatusBanner.Set("[Update] A newer myterm binary was installed on disk — restart myterm to switch to the updated version.")
+					})
+					return
+				}
+			}
 			appState.PostUI(func() {
 				appState.RestoreFromSystemTray()
 			})

@@ -93,8 +93,9 @@ type EnvProbe struct {
 // DetectRuntimeEnvironment inspects the live host process and OS package managers to determine how myterm is installed.
 func DetectRuntimeEnvironment() RuntimeEnv {
 	exe, _ := os.Executable()
+	exe = CleanExecutablePath(exe)
 	if realExe, err := filepath.EvalSymlinks(exe); err == nil && strings.TrimSpace(realExe) != "" {
-		exe = realExe
+		exe = CleanExecutablePath(realExe)
 	}
 	osRel, _ := os.ReadFile("/etc/os-release")
 	var pfDirs []string

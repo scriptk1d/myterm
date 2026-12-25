@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -60,6 +61,7 @@ type UpdaterUIState struct {
 	Applying         *ui.Signal[bool]
 	ApplyError       *ui.Signal[string]
 	SudoPassword     *ui.Signal[string]
+	TargetInstallDir *ui.Signal[string]
 
 	inFlight   atomic.Bool
 	dlMu       sync.Mutex
@@ -69,6 +71,7 @@ type UpdaterUIState struct {
 	// Optional unit-test overrides (nil in production).
 	CheckConfigOverride      *updater.Config
 	PrivilegedRunnerOverride func(ctx context.Context, script string, sudoPassword string) (string, error)
+	ApplyUpdateOverride      func(ctx context.Context, dl updater.DownloadedUpdate, opts updater.ApplyOptions) (updater.ApplyResult, error)
 	RelaunchOverride         func(binPath string, args []string) error
 }
 
@@ -89,6 +92,7 @@ func newUpdaterUIState() *UpdaterUIState {
 		Applying:          ui.NewSignal(false),
 		ApplyError:        ui.NewSignal(""),
 		SudoPassword:      ui.NewSignal(""),
+		TargetInstallDir:  ui.NewSignal(""),
 	}
 }
 
@@ -112,6 +116,9 @@ func (a *AppState) ApplyCheckResultToUpdaterState(res updater.Result) {
 	u.DownloadError.Set("")
 	u.ApplyError.Set("")
 	u.Downloaded.Set(nil)
+	if origDir := strings.TrimSpace(res.Env.TargetDir); origDir != "" && origDir != "." {
+		u.TargetInstallDir.Set(origDir)
+	}
 	if len(res.Candidates) > 0 {
 		u.SelectedCand.Set(res.Candidates[0])
 		u.ChoiceConfirmed.Set(!res.NeedsAssetChoice)
@@ -266,6 +273,9 @@ func (a *AppState) StartUpdateCandidateDownload(cand updater.CandidateAsset) {
 			}
 			dlCopy := dl
 			u.Downloaded.Set(&dlCopy)
+			if origDir := updater.ResolveEffectiveInstallDir(dlCopy, updater.ApplyOptions{}); origDir != "" {
+				u.TargetInstallDir.Set(origDir)
+			}
 			u.SudoPassword.Set("")
 			u.ApplyError.Set("")
 			u.RestartModalOpen.Set(true)
@@ -290,9 +300,16 @@ func (a *AppState) CancelUpdateDownload() {
 	u.Downloading.Set(false)
 }
 
-// ExecuteInstallAndRestartUpdate applies the downloaded package (portable extraction, RPM/DEB upgrade,
-// macOS bundle replacement, or Windows installer) and restarts myterm cleanly.
+// ExecuteInstallAndRestartUpdate applies the downloaded package directly into the user's original
+// (or user-edited) installation directory and restarts myterm cleanly.
 func (a *AppState) ExecuteInstallAndRestartUpdate() {
+	a.ExecuteInstallAndRestartUpdateWithMode(false)
+}
+
+// ExecuteInstallAndRestartUpdateWithMode applies the downloaded package (or, when interactiveSetup is true
+// on Windows NSIS/MSI packages, launches the interactive Setup Wizard pre-filled with TargetInstallDir so
+// the user can review or choose any installation folder in the native installer) and exits myterm cleanly.
+func (a *AppState) ExecuteInstallAndRestartUpdateWithMode(interactiveSetup bool) {
 	if a == nil {
 		return
 	}
@@ -307,8 +324,13 @@ func (a *AppState) ExecuteInstallAndRestartUpdate() {
 	u.Applying.Set(true)
 	u.ApplyError.Set("")
 	sudoPw := u.SudoPassword.Peek()
+	targetDir := strings.TrimSpace(u.TargetInstallDir.Peek())
 	dlSnap := *dl
+	if targetDir == "" {
+		targetDir = updater.ResolveEffectiveInstallDir(dlSnap, updater.ApplyOptions{})
+	}
 	privOverride := u.PrivilegedRunnerOverride
+	applyOverride := u.ApplyUpdateOverride
 	relaunchOverride := u.RelaunchOverride
 
 	go func() {
@@ -316,10 +338,39 @@ func (a *AppState) ExecuteInstallAndRestartUpdate() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 
-		applyRes, err := updater.ApplyUpdate(ctx, dlSnap, updater.ApplyOptions{
+		// Stop Windows LocalSystem MyDesk Service (`myterm-mydesk-svc`) BEFORE replacing or installing myterm.exe
+		// so SYSTEM never holds an exclusive image lock during portable .zip rename or NSIS upgrade.
+		if (a.MyDeskUI != nil && a.MyDeskUI.WinServiceRunning.Peek()) || a.queryMyDeskWinServiceStatus().Running {
+			_ = a.stopMyDeskWinService()
+			a.PostUI(func() {
+				if a.MyDeskUI != nil {
+					a.MyDeskUI.WinServiceRunning.Set(false)
+				}
+			})
+			svcDeadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(svcDeadline) {
+				if !a.queryMyDeskWinServiceStatus().Running {
+					break
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+
+		applyOpts := updater.ApplyOptions{
 			SudoPassword:     sudoPw,
+			TargetInstallDir: targetDir,
+			InteractiveSetup: interactiveSetup,
 			PrivilegedRunner: privOverride,
-		})
+		}
+		var (
+			applyRes updater.ApplyResult
+			err      error
+		)
+		if applyOverride != nil {
+			applyRes, err = applyOverride(ctx, dlSnap, applyOpts)
+		} else {
+			applyRes, err = updater.ApplyUpdate(ctx, dlSnap, applyOpts)
+		}
 
 		a.PostUI(func() {
 			u.Applying.Set(false)
@@ -335,7 +386,7 @@ func (a *AppState) ExecuteInstallAndRestartUpdate() {
 				if relaunchOverride != nil {
 					rErr = relaunchOverride(applyRes.RelaunchBin, applyRes.RelaunchArgs)
 				} else {
-					rErr = updater.SpawnDetachedRelaunch(applyRes.RelaunchBin, applyRes.RelaunchArgs)
+					rErr = updater.SpawnDetachedRelaunchAfterPIDExit(os.Getpid(), applyRes.RelaunchBin, applyRes.RelaunchArgs)
 				}
 				if rErr != nil {
 					u.RestartModalOpen.Set(true)
@@ -343,7 +394,14 @@ func (a *AppState) ExecuteInstallAndRestartUpdate() {
 					return
 				}
 			}
+			isTestHarness := relaunchOverride != nil || applyOverride != nil || a.OnQuitConfirmedHook != nil
 			a.ConfirmDisconnectAndQuit()
+			if !isTestHarness {
+				go func() {
+					time.Sleep(600 * time.Millisecond)
+					os.Exit(0)
+				}()
+			}
 		})
 	}()
 }
@@ -953,9 +1011,8 @@ func RenderUpdaterModals(app *AppState) {
 			s.Padding(16),
 			s.Background(s.RGBA(0, 0, 0, 0.58)),
 		)
+		ApplyResizableStudioPanelStyle(app, panel, "upd.picker_title", 510, 0)
 		panel.Style(
-			s.Width(500),
-			s.MaxWidth(s.Percent(94)),
 			s.Padding(16, 18),
 			s.Radius(8),
 			s.Background(s.Palette.Surface),
@@ -1060,9 +1117,8 @@ func RenderUpdaterModals(app *AppState) {
 			s.Padding(16),
 			s.Background(s.RGBA(0, 0, 0, 0.60)),
 		)
+		ApplyResizableStudioPanelStyle(app, panel, "upd.restart_modal_title", 530, 0)
 		panel.Style(
-			s.Width(486),
-			s.MaxWidth(s.Percent(94)),
 			s.Padding(16, 18),
 			s.Radius(8),
 			s.Background(s.Palette.Surface),
@@ -1079,6 +1135,13 @@ func RenderUpdaterModals(app *AppState) {
 			}
 			applying := upd.Applying.Get()
 			applyErr := upd.ApplyError.Get()
+			curTargetDir := upd.TargetInstallDir.Get()
+			origDir := updater.ResolveEffectiveInstallDir(*dl, updater.ApplyOptions{})
+			isWindowsDirConfigurable := dl.Env.GOOS == "windows" ||
+				dl.Format == updater.FormatWinSetup ||
+				dl.Format == updater.FormatWinMSI ||
+				dl.Format == updater.FormatPortableZip
+			hasSetupWizard := dl.Format == updater.FormatWinSetup || dl.Format == updater.FormatWinMSI
 
 			actionDesc := app.T("upd.restart_installer_desc")
 			targetPathNote := ""
@@ -1089,9 +1152,11 @@ func RenderUpdaterModals(app *AppState) {
 				actionDesc = app.T("upd.restart_deb_desc")
 			case updater.FormatPortableTar, updater.FormatStandaloneTar, updater.FormatPortableZip, updater.FormatAppImage:
 				actionDesc = app.T("upd.restart_portable_desc")
-				targetPathNote = dl.Env.TargetDir
-				if dl.Format == updater.FormatAppImage && dl.Env.AppImagePath != "" {
-					targetPathNote = dl.Env.AppImagePath
+				if !isWindowsDirConfigurable {
+					targetPathNote = dl.Env.TargetDir
+					if dl.Format == updater.FormatAppImage && dl.Env.AppImagePath != "" {
+						targetPathNote = dl.Env.AppImagePath
+					}
 				}
 			}
 
@@ -1120,7 +1185,7 @@ func RenderUpdaterModals(app *AppState) {
 						ui.Text("v" + dl.Version + " · " + dl.Asset.Name).
 							Style(s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent))
 						if dl.SHA256Verified {
-							ui.Text("✓ " + app.T("upd.sha256_verified")).Style(
+							ui.Text("[OK] " + app.T("upd.sha256_verified")).Style(
 								s.Font("monospace"),
 								s.FontSize(9.5),
 								s.TextColor(s.Palette.Success),
@@ -1151,6 +1216,42 @@ func RenderUpdaterModals(app *AppState) {
 					)
 				}
 
+				// Windows Installation Directory Selector: defaults strictly to the user's original folder (`origDir`),
+				// while allowing direct path editing, graphical Browse..., or launching the interactive Setup Wizard.
+				if isWindowsDirConfigurable {
+					ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+						ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(6), s.Width(s.Fill)).Children(func() {
+							ui.Text(app.T("upd.win_dir_label")).Style(s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
+							if origDir != "" && strings.TrimSpace(curTargetDir) != origDir {
+								GhostPillButton(app.T("upd.btn_orig_dir"), origDir, !applying, func() {
+									if !applying {
+										upd.TargetInstallDir.Set(origDir)
+									}
+								})
+							}
+						})
+						ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+							ui.TextInput(upd.TargetInstallDir).
+								Placeholder(app.TF("upd.win_dir_ph")).
+								Style(s.Font("monospace"), s.FontSize(11), s.Grow(1), s.MinWidth(0))
+							ui.Button(app.T("upd.btn_browse_dir")).OnClick(func() {
+								if !applying {
+									seedDir := strings.TrimSpace(upd.TargetInstallDir.Peek())
+									if seedDir == "" {
+										seedDir = origDir
+									}
+									app.OpenVisualFilePicker(PickerOpenDir, app.TP("upd.win_dir_label"), seedDir, nil, func(chosen string) {
+										if strings.TrimSpace(chosen) != "" {
+											upd.TargetInstallDir.Set(chosen)
+										}
+									})
+								}
+							})
+						})
+						ui.Text(app.T("upd.win_dir_hint")).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
+					})
+				}
+
 				// Inline Sudo Password Input (with right-side open/closed eye toggle) when installing .rpm/.deb on Linux as non-root
 				if updater.RequiresLinuxRootInstall(*dl) && upd.PrivilegedRunnerOverride == nil || (dl.Format == updater.FormatRPM || dl.Format == updater.FormatDEB) {
 					ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
@@ -1179,10 +1280,17 @@ func RenderUpdaterModals(app *AppState) {
 							}(filepath.Dir(dl.LocalPath))
 						}
 					})
-					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 						if !applying {
 							ui.Button(app.T("upd.btn_later")).OnClick(func() {
 								upd.RestartModalOpen.Set(false)
+							})
+						}
+						if hasSetupWizard && !applying {
+							ui.Button(app.T("upd.btn_open_wizard")).OnClick(func() {
+								if !upd.Applying.Peek() {
+									app.ExecuteInstallAndRestartUpdateWithMode(true)
+								}
 							})
 						}
 						btnLbl := app.T("upd.btn_restart_now")

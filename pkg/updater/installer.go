@@ -1,11 +1,12 @@
-// Copyright (c) 2026 scriptk1d. MIT NO Anthropic License.
+// SPDX-License-Identifier: LicenseRef-MIT-No-Anthropic AND LicenseRef-MITNC-1.1
+// Copyright (c) 2026 scriptk1d
 
 /**
  * @file installer.go
  * @brief In-app streaming package downloader with SHA-256 verification, cross-platform installer
  *        (Linux RPM/DEB via root/sudo/pkexec, AppImage & Portable .tar.gz/.zip atomic replacement,
- *        macOS .app.zip/.dmg replacement, Windows NSIS Setup & Portable .zip self-update),
- *        and detached process relauncher.
+ *        macOS .app.zip/.dmg replacement, Windows NSIS Setup & Portable .zip self-update preserving
+ *        the original or user-selected directory), and detached PID-exit process relauncher.
  * @ingroup updater
  */
 package updater
@@ -28,6 +29,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,9 +59,15 @@ type DownloadedUpdate struct {
 	Env            RuntimeEnv
 }
 
-// ApplyOptions configures privilege escalation and test hooks during ApplyUpdate.
+// ApplyOptions configures target directory preservation, interactive wizard launch, privilege escalation, and test hooks.
 type ApplyOptions struct {
 	SudoPassword string
+	// TargetInstallDir overrides the target installation folder on Windows / portable updates.
+	// When empty, ApplyUpdate defaults strictly to dl.Env.TargetDir (the user's existing original directory).
+	TargetInstallDir string
+	// InteractiveSetup launches the Windows NSIS/MSI installer UI interactively (without /S, pre-filled with
+	// TargetInstallDir via unquoted /D=) so the user can choose or browse for any target directory in the wizard.
+	InteractiveSetup bool
 	// PrivilegedRunner overrides root/pkexec/sudo execution in unit tests.
 	PrivilegedRunner func(ctx context.Context, script string, sudoPassword string) (string, error)
 }
@@ -78,10 +86,57 @@ func CleanupStaleUpdateArtifacts() {
 	if err != nil || strings.TrimSpace(exe) == "" {
 		return
 	}
-	_ = os.Remove(exe + ".old")
-	if realExe, rErr := filepath.EvalSymlinks(exe); rErr == nil && realExe != "" && realExe != exe {
-		_ = os.Remove(realExe + ".old")
+	clean := CleanExecutablePath(exe)
+	_ = os.Remove(clean + ".old")
+	if realExe, rErr := filepath.EvalSymlinks(clean); rErr == nil && realExe != "" && realExe != clean {
+		_ = os.Remove(CleanExecutablePath(realExe) + ".old")
 	}
+}
+
+// NormalizeWindowsInstallDir cleans a Windows installation directory path while preserving drive roots
+// and trimming trailing path separators (required by NSIS `/D=<path>`).
+func NormalizeWindowsInstallDir(raw string) string {
+	s := strings.TrimSpace(strings.Trim(raw, `"`))
+	if s == "" || s == "." {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "/", `\`)
+	for len(s) > 3 && strings.HasSuffix(s, `\`) {
+		s = strings.TrimSuffix(s, `\`)
+	}
+	if len(s) == 2 && s[1] == ':' {
+		s += `\`
+	}
+	return s
+}
+
+// ResolveEffectiveInstallDir returns the user-chosen TargetInstallDir when non-empty, otherwise the user's
+// original installation directory (`dl.Env.TargetDir` / `filepath.Dir(dl.Env.ExecutablePath)`).
+// It never substitutes a hardcoded `%LOCALAPPDATA%\Programs\myterm` path.
+func ResolveEffectiveInstallDir(dl DownloadedUpdate, opts ApplyOptions) string {
+	isWin := dl.Env.GOOS == "windows" || dl.Format == FormatWinSetup || dl.Format == FormatWinMSI || strings.Contains(dl.Env.ExecutablePath, `\`)
+	for _, cand := range []string{opts.TargetInstallDir, dl.Env.TargetDir} {
+		trimmed := strings.TrimSpace(cand)
+		if trimmed == "" || trimmed == "." {
+			continue
+		}
+		if isWin {
+			return NormalizeWindowsInstallDir(trimmed)
+		}
+		return filepath.Clean(trimmed)
+	}
+	cleanExe := CleanExecutablePath(dl.Env.ExecutablePath)
+	if cleanExe == "" || cleanExe == "." {
+		return ""
+	}
+	if isWin {
+		idx := strings.LastIndexAny(cleanExe, `\/`)
+		if idx > 0 {
+			return NormalizeWindowsInstallDir(cleanExe[:idx])
+		}
+		return ""
+	}
+	return filepath.Dir(cleanExe)
 }
 
 // ParseSHA256Sums parses a standard `sha256sum` manifest (`<64-hex>  <filename>`) and looks up assetName.
@@ -96,7 +151,7 @@ func ParseSHA256Sums(manifest string, assetName string) (string, bool) {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) < 2 || len(fields[0]) != 64 {
+		if len(fields[0]) != 64 || len(fields) < 2 {
 			continue
 		}
 		hashHex := strings.ToLower(fields[0])
@@ -322,11 +377,11 @@ func ApplyUpdate(ctx context.Context, dl DownloadedUpdate, opts ApplyOptions) (A
 	case FormatAppImage:
 		return applyLinuxAppImage(dl)
 	case FormatPortableTar, FormatStandaloneTar:
-		return applyPortableTarGz(dl)
+		return applyPortableTarGz(dl, opts)
 	case FormatPortableZip:
-		return applyPortableZip(dl)
+		return applyPortableZip(dl, opts)
 	case FormatWinSetup, FormatWinMSI:
-		return applyWindowsInstaller(dl)
+		return applyWindowsInstaller(dl, opts)
 	case FormatMacAppZip:
 		return applyMacAppZip(ctx, dl)
 	case FormatDMG:
@@ -374,19 +429,37 @@ func applyLinuxDEB(ctx context.Context, dl DownloadedUpdate, opts ApplyOptions) 
 	}, nil
 }
 
-func resolveInstalledLinuxBinary(prevExe string) string {
-	for _, cand := range []string{prevExe, "/usr/bin/myterm", "/usr/local/bin/myterm"} {
+// ResolveLinuxSystemPackageBinaryWithStat resolves the authoritative Linux binary after a .deb or .rpm upgrade.
+// System package locations (/usr/bin/myterm and /opt/myterm/myterm) take strict precedence over prevExe so
+// upgrading from an older standalone binary (or a "/opt/myterm/myterm (deleted)" /proc/self/exe path) always
+// relaunches the newly installed system package binary.
+func ResolveLinuxSystemPackageBinaryWithStat(prevExe string, isExecFn func(string) bool) string {
+	cleanPrev := CleanExecutablePath(prevExe)
+	for _, cand := range []string{"/usr/bin/myterm", "/opt/myterm/myterm", cleanPrev, "/usr/local/bin/myterm"} {
 		if strings.TrimSpace(cand) == "" {
 			continue
 		}
-		if st, err := os.Stat(cand); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+		if isExecFn != nil && isExecFn(cand) {
 			return cand
+		}
+	}
+	return cleanPrev
+}
+
+func resolveInstalledLinuxBinary(prevExe string) string {
+	chosen := ResolveLinuxSystemPackageBinaryWithStat(prevExe, func(cand string) bool {
+		st, err := os.Stat(cand)
+		return err == nil && !st.IsDir() && st.Mode()&0o111 != 0
+	})
+	if chosen != "" {
+		if st, err := os.Stat(chosen); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			return chosen
 		}
 	}
 	if p, ok := sysfallback.LookupHostBinary("myterm"); ok {
 		return p
 	}
-	return prevExe
+	return CleanExecutablePath(prevExe)
 }
 
 func runLinuxPrivilegedScript(ctx context.Context, script string, opts ApplyOptions) (string, error) {
@@ -452,7 +525,7 @@ func formatInstallErr(stage, out string, err error) error {
 func applyLinuxAppImage(dl DownloadedUpdate) (ApplyResult, error) {
 	target := strings.TrimSpace(dl.Env.AppImagePath)
 	if target == "" {
-		target = strings.TrimSpace(dl.Env.ExecutablePath)
+		target = CleanExecutablePath(dl.Env.ExecutablePath)
 	}
 	if target == "" {
 		return ApplyResult{}, errors.New("cannot determine target AppImage path")
@@ -471,12 +544,35 @@ func applyLinuxAppImage(dl DownloadedUpdate) (ApplyResult, error) {
 	}, nil
 }
 
-func applyPortableTarGz(dl DownloadedUpdate) (ApplyResult, error) {
-	targetExe := strings.TrimSpace(dl.Env.ExecutablePath)
-	if targetExe == "" || targetExe == "." {
-		return ApplyResult{}, errors.New("cannot resolve current portable executable path")
+func resolvePortableTargetExecutable(dl DownloadedUpdate, opts ApplyOptions) (targetDir string, targetExe string, err error) {
+	origExe := CleanExecutablePath(dl.Env.ExecutablePath)
+	exeBase := filepath.Base(origExe)
+	if exeBase == "" || exeBase == "." || exeBase == "/" || exeBase == `\` {
+		if dl.Env.GOOS == "windows" || runtime.GOOS == "windows" {
+			exeBase = "myterm.exe"
+		} else {
+			exeBase = "myterm"
+		}
 	}
-	targetDir := filepath.Dir(targetExe)
+	if customDir := strings.TrimSpace(opts.TargetInstallDir); customDir != "" && customDir != "." {
+		targetDir = filepath.Clean(customDir)
+		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+			return "", "", fmt.Errorf("create target install directory %s: %w", targetDir, err)
+		}
+		return targetDir, filepath.Join(targetDir, exeBase), nil
+	}
+	if origExe == "" || origExe == "." {
+		return "", "", errors.New("cannot resolve current portable executable path")
+	}
+	targetDir = filepath.Dir(origExe)
+	return targetDir, origExe, nil
+}
+
+func applyPortableTarGz(dl DownloadedUpdate, opts ApplyOptions) (ApplyResult, error) {
+	targetDir, targetExe, err := resolvePortableTargetExecutable(dl, opts)
+	if err != nil {
+		return ApplyResult{}, err
+	}
 
 	f, err := os.Open(dl.LocalPath)
 	if err != nil {
@@ -510,7 +606,6 @@ func applyPortableTarGz(dl DownloadedUpdate) (ApplyResult, error) {
 		if entryBase != "myterm" && entryBase != "myterm.exe" {
 			continue
 		}
-		// Skip tiny wrapper files or icons if any
 		if hdr.Size < 1024 {
 			continue
 		}
@@ -542,12 +637,11 @@ func applyPortableTarGz(dl DownloadedUpdate) (ApplyResult, error) {
 	}, nil
 }
 
-func applyPortableZip(dl DownloadedUpdate) (ApplyResult, error) {
-	targetExe := strings.TrimSpace(dl.Env.ExecutablePath)
-	if targetExe == "" || targetExe == "." {
-		return ApplyResult{}, errors.New("cannot resolve current portable executable path")
+func applyPortableZip(dl DownloadedUpdate, opts ApplyOptions) (ApplyResult, error) {
+	targetDir, targetExe, err := resolvePortableTargetExecutable(dl, opts)
+	if err != nil {
+		return ApplyResult{}, err
 	}
-	targetDir := filepath.Dir(targetExe)
 
 	zr, err := zip.OpenReader(dl.LocalPath)
 	if err != nil {
@@ -621,7 +715,6 @@ func atomicReplaceExecutable(stagedNew, targetExe string) error {
 		}
 	}
 	if err := os.Rename(stagedNew, targetExe); err != nil {
-		// Roll back!
 		_ = os.Rename(oldPath, targetExe)
 		return fmt.Errorf("activate updated executable %s: %w", targetExe, err)
 	}
@@ -658,7 +751,6 @@ func applyMacAppZip(ctx context.Context, dl DownloadedUpdate) (ApplyResult, erro
 		_ = xCmd.Run()
 	}
 
-	// If running as a bare portable binary outside a .app bundle, replace the portable binary directly!
 	if dl.Env.AppBundlePath == "" && dl.Env.DirWritable && dl.Env.ExecutablePath != "" {
 		innerBin := filepath.Join(stagedApp, "Contents", "MacOS", "myterm")
 		tmpNew := dl.Env.ExecutablePath + ".update.new"
@@ -772,7 +864,6 @@ func replaceMacAppBundle(ctx context.Context, srcApp, destApp string, dirWritabl
 		return nil
 	}
 
-	// Non-writable /Applications -> invoke native macOS Security Authorization dialog via osascript
 	osaBin, ok := sysfallback.LookupHostBinary("osascript")
 	if !ok {
 		return errors.New("osascript unavailable for /Applications elevation")
@@ -793,41 +884,137 @@ func replaceMacAppBundle(ctx context.Context, srcApp, destApp string, dirWritabl
 	return nil
 }
 
-func applyWindowsInstaller(dl DownloadedUpdate) (ApplyResult, error) {
+// BuildWindowsInstallerPowerShell builds the detached PowerShell upgrade orchestrator for Windows NSIS / MSI updates.
+// Key guarantees:
+// 1. Never arbitrarily forces `%LOCALAPPDATA%\Programs\myterm`: always passes the user's original directory
+//    (or custom directory chosen in the update modal) via NSIS's unquoted trailing `/D=<TargetDir>` parameter,
+//    or opens the interactive NSIS Setup Wizard (`interactiveSetup == true`, without `/S`) pre-filled with `<TargetDir>`
+//    so the user can review or choose any installation folder.
+// 2. Waits for the outgoing GUI PID to exit AND stops `myterm-mydesk-svc` (`LocalSystem` service) first.
+// 3. During direct in-place upgrades (`interactiveSetup == false`), pre-renames `<TargetDir>\myterm.exe` -> `myterm.exe.old`
+//    before running NSIS `/S /D=<TargetDir>`, then verifies the brand-new `myterm.exe` exists on disk (escalating via
+//    `-Verb RunAs` if UAC is required and restoring `myterm.exe.old` if canceled) so NSIS can never silently skip `myterm.exe`.
+// 4. Synchronizes `myterm-mydesk-svc` `binPath` if installed and restarts it if previously active.
+func BuildWindowsInstallerPowerShell(
+	pid int,
+	format PackageFormat,
+	installerPath string,
+	targetInstallDir string,
+	interactiveSetup bool,
+	fallbackRelaunchExe string,
+) string {
+	psEsc := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	cleanTargetDir := NormalizeWindowsInstallDir(targetInstallDir)
+
+	var ps strings.Builder
+	// 1. Wait for outgoing GUI PID to terminate completely so single-instance mutex & file handles close.
+	fmt.Fprintf(&ps, "for ($i = 0; $i -lt 80; $i++) { if (-not (Get-Process -Id %d -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 150 }; ", pid)
+
+	// 2. Resolve target installation directory (strictly preserving user's chosen/original directory; never forcing %LOCALAPPDATA%\Programs\myterm).
+	fmt.Fprintf(&ps, "$targetDir = %s; ", psEsc(cleanTargetDir))
+	ps.WriteString("if (-not $targetDir) { try { $regDir = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\io.github.scriptk1d.myterm' -Name 'InstallLocation' -ErrorAction SilentlyContinue).InstallLocation; if ($regDir) { $targetDir = $regDir.Trim().Trim('\"') } } catch {} }; ")
+	if strings.TrimSpace(fallbackRelaunchExe) != "" {
+		fmt.Fprintf(&ps, "if (-not $targetDir) { $targetDir = Split-Path -Parent %s }; ", psEsc(fallbackRelaunchExe))
+	}
+	ps.WriteString("if ($targetDir -and $targetDir.Length -gt 3) { $targetDir = $targetDir.TrimEnd('\\') }; ")
+
+	// 3. Stop LocalSystem myterm-mydesk-svc if running so Session 0 never holds an image lock on myterm.exe.
+	ps.WriteString("$svc = Get-Service -Name 'myterm-mydesk-svc' -ErrorAction SilentlyContinue; ")
+	ps.WriteString("$svcInstalled = ($null -ne $svc); ")
+	ps.WriteString("$restartSvc = ($svcInstalled -and ($svc.Status -eq 'Running' -or $svc.StartType -eq 'Automatic')); ")
+	ps.WriteString("if ($svcInstalled -and $svc.Status -ne 'Stopped') { ")
+	ps.WriteString("try { Stop-Service -Name 'myterm-mydesk-svc' -Force -ErrorAction Stop } catch { ")
+	ps.WriteString("try { Start-Process -FilePath 'sc.exe' -ArgumentList @('stop','myterm-mydesk-svc') -Verb RunAs -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue } catch {} }; ")
+	ps.WriteString("for ($w = 0; $w -lt 40; $w++) { $s2 = Get-Service -Name 'myterm-mydesk-svc' -ErrorAction SilentlyContinue; if (-not $s2 -or $s2.Status -eq 'Stopped') { break }; Start-Sleep -Milliseconds 150 } }; ")
+
+	if format == FormatWinMSI {
+		if interactiveSetup {
+			fmt.Fprintf(&ps, "$msiArgs = @('/i', %s); if ($targetDir) { $msiArgs += ('INSTALLDIR=\"' + $targetDir + '\"') }; $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Wait -PassThru; ", psEsc(installerPath))
+		} else {
+			fmt.Fprintf(&ps, "$msiArgs = @('/i', %s, '/passive', '/norestart'); if ($targetDir) { $msiArgs += ('INSTALLDIR=\"' + $targetDir + '\"') }; $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Wait -PassThru; ", psEsc(installerPath))
+		}
+	} else if interactiveSetup {
+		// Interactive NSIS Setup Wizard: pass unquoted trailing /D=<targetDir> WITHOUT /S so MUI_PAGE_DIRECTORY
+		// opens pre-filled with the user's original/chosen directory and lets them confirm or browse freely.
+		ps.WriteString("$wizArgs = if ($targetDir) { '/D=' + $targetDir } else { '' }; ")
+		fmt.Fprintf(&ps, "if ($wizArgs) { $p = Start-Process -FilePath %s -ArgumentList $wizArgs -Wait -PassThru } else { $p = Start-Process -FilePath %s -Wait -PassThru }; ",
+			psEsc(installerPath), psEsc(installerPath))
+	} else {
+		// Direct upgrade into $targetDir: pre-rename existing myterm.exe -> myterm.exe.old so NSIS `/S` can never
+		// silently skip overwriting myterm.exe, and pass unquoted trailing `/S /D=<targetDir>`.
+		ps.WriteString("$needsAdmin = $false; $expectedExe = ''; $oldExe = ''; ")
+		ps.WriteString("if ($targetDir) { ")
+		ps.WriteString("if (-not (Test-Path -LiteralPath $targetDir)) { try { New-Item -ItemType Directory -Path $targetDir -Force -ErrorAction Stop | Out-Null } catch { $needsAdmin = $true } }; ")
+		ps.WriteString("$expectedExe = Join-Path $targetDir 'myterm.exe'; $oldExe = $expectedExe + '.old'; ")
+		ps.WriteString("if (Test-Path -LiteralPath $oldExe) { try { Remove-Item -LiteralPath $oldExe -Force -ErrorAction Stop } catch {} }; ")
+		ps.WriteString("if (Test-Path -LiteralPath $expectedExe) { ")
+		ps.WriteString("$moved = $false; for ($r = 0; $r -lt 25; $r++) { try { Move-Item -LiteralPath $expectedExe -Destination $oldExe -Force -ErrorAction Stop; $moved = $true; break } catch [System.UnauthorizedAccessException] { $needsAdmin = $true; break } catch { Start-Sleep -Milliseconds 150 } }; ")
+		ps.WriteString("if (-not $moved) { $needsAdmin = $true } } }; ")
+
+		ps.WriteString("$silentArgs = if ($targetDir) { '/S /D=' + $targetDir } else { '/S' }; ")
+		fmt.Fprintf(&ps, "$p = $null; if (-not $needsAdmin) { try { $p = Start-Process -FilePath %s -ArgumentList $silentArgs -Wait -PassThru -ErrorAction Stop } catch { $needsAdmin = $true } }; ", psEsc(installerPath))
+		ps.WriteString("$ok = (-not $needsAdmin -and $null -ne $p -and $p.ExitCode -eq 0 -and (-not $expectedExe -or (Test-Path -LiteralPath $expectedExe))); ")
+		fmt.Fprintf(&ps, "if (-not $ok) { try { $p = Start-Process -FilePath %s -ArgumentList $silentArgs -Verb RunAs -Wait -PassThru -ErrorAction Stop } catch {} }; ", psEsc(installerPath))
+		ps.WriteString("$ok = ($null -ne $p -and $p.ExitCode -eq 0 -and (-not $expectedExe -or (Test-Path -LiteralPath $expectedExe))); ")
+		fmt.Fprintf(&ps, "if (-not $ok) { if ($oldExe -and (Test-Path -LiteralPath $oldExe) -and -not (Test-Path -LiteralPath $expectedExe)) { try { Move-Item -LiteralPath $oldExe -Destination $expectedExe -Force -ErrorAction SilentlyContinue } catch {} }; $wizArgs = if ($targetDir) { '/D=' + $targetDir } else { '' }; if ($wizArgs) { Start-Process -FilePath %s -ArgumentList $wizArgs -Wait | Out-Null } else { Start-Process -FilePath %s -Wait | Out-Null } }; ",
+			psEsc(installerPath), psEsc(installerPath))
+		ps.WriteString("if ($oldExe -and $expectedExe -and (Test-Path -LiteralPath $expectedExe) -and (Test-Path -LiteralPath $oldExe)) { Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue }; ")
+	}
+
+	// 4. Resolve final installed myterm.exe path (preferring $targetDir\myterm.exe, then updated HKCU InstallLocation).
+	ps.WriteString("$finalExe = ''; ")
+	if !interactiveSetup {
+		ps.WriteString("if ($targetDir) { $cand = Join-Path $targetDir 'myterm.exe'; if (Test-Path -LiteralPath $cand) { $finalExe = $cand } }; ")
+	}
+	ps.WriteString("if (-not $finalExe) { try { $instLoc = (Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\io.github.scriptk1d.myterm' -Name 'InstallLocation' -ErrorAction SilentlyContinue).InstallLocation; if ($instLoc) { $cand = Join-Path ($instLoc.Trim().Trim('\"')) 'myterm.exe'; if (Test-Path -LiteralPath $cand) { $finalExe = $cand } } } catch {} }; ")
+	if interactiveSetup {
+		ps.WriteString("if (-not $finalExe -and $targetDir) { $cand = Join-Path $targetDir 'myterm.exe'; if (Test-Path -LiteralPath $cand) { $finalExe = $cand } }; ")
+	}
+	if strings.TrimSpace(fallbackRelaunchExe) != "" {
+		fmt.Fprintf(&ps, "if (-not $finalExe -and (Test-Path -LiteralPath %s)) { $finalExe = %s }; ", psEsc(fallbackRelaunchExe), psEsc(fallbackRelaunchExe))
+	}
+
+	// 5. Synchronize myterm-mydesk-svc binary path (if installed & directory moved) and restart if previously running.
+	ps.WriteString("if ($svcInstalled -and $finalExe) { ")
+	ps.WriteString("$pd = if ($env:ProgramData) { $env:ProgramData } else { 'C:\\ProgramData' }; ")
+	ps.WriteString("$cfg = Join-Path $pd 'myterm\\mydesk_service.json'; ")
+	ps.WriteString("$wantPath = '\"' + $finalExe + '\" --mydesk-service-run --mydesk-service-config \"' + $cfg + '\"'; ")
+	ps.WriteString("$wmiSvc = Get-CimInstance Win32_Service -Filter \"Name='myterm-mydesk-svc'\" -ErrorAction SilentlyContinue; ")
+	ps.WriteString("if ($wmiSvc -and $wmiSvc.PathName -and ($wmiSvc.PathName.Trim() -ne $wantPath)) { ")
+	ps.WriteString("try { Start-Process -FilePath $finalExe -ArgumentList @('--mydesk-service-install','--mydesk-service-config',$cfg) -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue } catch {}; $restartSvc = $false } }; ")
+	ps.WriteString("if ($restartSvc) { try { Start-Service -Name 'myterm-mydesk-svc' -ErrorAction Stop } catch { ")
+	ps.WriteString("try { Start-Process -FilePath 'sc.exe' -ArgumentList @('start','myterm-mydesk-svc') -Verb RunAs -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue } catch {} } }; ")
+
+	// 6. Relaunch myterm.exe automatically after direct upgrades (interactive NSIS wizard has its own Finish Page Run checkbox).
+	if !interactiveSetup {
+		ps.WriteString("if ($finalExe) { Start-Process -FilePath $finalExe }")
+	}
+	return ps.String()
+}
+
+func applyWindowsInstaller(dl DownloadedUpdate, opts ApplyOptions) (ApplyResult, error) {
 	if runtime.GOOS != "windows" {
 		return ApplyResult{}, errors.New("Windows installer can only be executed on Windows")
 	}
 	pid := os.Getpid()
-	relaunchExe := strings.TrimSpace(dl.Env.ExecutablePath)
+	relaunchExe := CleanExecutablePath(dl.Env.ExecutablePath)
+	targetDir := ResolveEffectiveInstallDir(dl, opts)
 	installerPath := dl.LocalPath
 
-	// Spawn a detached hidden PowerShell updater that waits for current PID to release file locks,
-	// executes the NSIS/MSI installer, and relaunches myterm.exe automatically.
-	psEsc := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-	var ps strings.Builder
-	fmt.Fprintf(&ps, "for ($i = 0; $i -lt 60; $i++) { if (-not (Get-Process -Id %d -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 250 }; ", pid)
-	if dl.Format == FormatWinMSI {
-		fmt.Fprintf(&ps, "$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', %s, '/passive', '/norestart') -Wait -PassThru; ", psEsc(installerPath))
-	} else {
-		fmt.Fprintf(&ps, "try { $p = Start-Process -FilePath %s -ArgumentList '/S' -Wait -PassThru -ErrorAction Stop } catch { $p = Start-Process -FilePath %s -Verb RunAs -Wait -PassThru }; ", psEsc(installerPath), psEsc(installerPath))
-	}
-	if relaunchExe != "" {
-		fmt.Fprintf(&ps, "if (Test-Path -LiteralPath %s) { Start-Process -FilePath %s }", psEsc(relaunchExe), psEsc(relaunchExe))
-	}
-
+	psScript := BuildWindowsInstallerPowerShell(pid, dl.Format, installerPath, targetDir, opts.InteractiveSetup, relaunchExe)
 	if psBin, ok := sysfallback.ResolveHostPowerShell(); ok {
-		enc := sysfallback.EncodePowerShellUTF16LEBase64(ps.String())
+		enc := sysfallback.EncodePowerShellUTF16LEBase64(psScript)
 		cmd := exec.Command(psBin, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc)
 		sysfallback.HideSubprocessWindow(cmd)
 		if err := cmd.Start(); err == nil {
 			return ApplyResult{
 				ExternalAsync: true,
-				Summary:       "Launched Windows installer " + filepath.Base(installerPath),
+				Summary:       "Launched Windows installer " + filepath.Base(installerPath) + " -> " + targetDir,
 			}, nil
 		}
 	}
 
-	// Direct fallback: launch installer executable directly
+	// Direct fallback without PowerShell: launch interactive installer (no /S so user can confirm/choose directory).
 	cmd := exec.Command(installerPath)
 	sysfallback.HideSubprocessWindow(cmd)
 	if err := cmd.Start(); err != nil {
@@ -839,14 +1026,74 @@ func applyWindowsInstaller(dl DownloadedUpdate) (ApplyResult, error) {
 	}, nil
 }
 
-// SpawnDetachedRelaunch starts the updated binary as an independent OS process before the old instance exits.
+// BuildPOSIXWaitPIDAndExecScript returns a POSIX sh snippet that waits for waitPID ($1) to exit before
+// exec'ing the updated binary ($2) with remaining arguments ($@), preventing single-instance D-Bus/app-lock races.
+func BuildPOSIXWaitPIDAndExecScript() string {
+	return `wpid="$1"; shift; bin="$1"; shift; i=0; while [ "$i" -lt 150 ] && kill -0 "$wpid" 2>/dev/null; do sleep 0.08 2>/dev/null || sleep 1; i=$((i + 1)); done; exec "$bin" "$@"`
+}
+
+// SpawnDetachedRelaunchAfterPIDExit spawns an independent detached helper that waits for waitPID to terminate
+// completely (releasing single-instance D-Bus / Mutex / NSApplication locks) before launching binPath.
+func SpawnDetachedRelaunchAfterPIDExit(waitPID int, binPath string, args []string) error {
+	clean := CleanExecutablePath(binPath)
+	if clean == "" {
+		return errors.New("empty relaunch binary path")
+	}
+	if waitPID <= 0 {
+		return SpawnDetachedRelaunch(clean, args)
+	}
+
+	if runtime.GOOS == "windows" {
+		psEsc := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+		var ps strings.Builder
+		fmt.Fprintf(&ps, "for ($i = 0; $i -lt 100; $i++) { if (-not (Get-Process -Id %d -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 120 }; ", waitPID)
+		if len(args) == 0 {
+			fmt.Fprintf(&ps, "Start-Process -FilePath %s", psEsc(clean))
+		} else {
+			var qArgs []string
+			for _, a := range args {
+				qArgs = append(qArgs, psEsc(a))
+			}
+			fmt.Fprintf(&ps, "Start-Process -FilePath %s -ArgumentList @(%s)", psEsc(clean), strings.Join(qArgs, ","))
+		}
+		if psBin, ok := sysfallback.ResolveHostPowerShell(); ok {
+			enc := sysfallback.EncodePowerShellUTF16LEBase64(ps.String())
+			cmd := exec.Command(psBin, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc)
+			sysfallback.HideSubprocessWindow(cmd)
+			return cmd.Start()
+		}
+		return SpawnDetachedRelaunch(clean, args)
+	}
+
+	shBin := sysfallback.ResolveHostShCommand()
+	if strings.TrimSpace(shBin) == "" {
+		shBin = "/bin/sh"
+	}
+	shArgs := make([]string, 0, 5+len(args))
+	shArgs = append(shArgs, "-c", BuildPOSIXWaitPIDAndExecScript(), "myterm-relaunch", strconv.Itoa(waitPID), clean)
+	shArgs = append(shArgs, args...)
+
+	cmd := exec.Command(shBin, shArgs...)
+	sysfallback.HideSubprocessWindow(cmd)
+	configureDetachedSession(cmd)
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	if wd, err := os.Getwd(); err == nil && wd != "" {
+		cmd.Dir = wd
+	}
+	return cmd.Start()
+}
+
+// SpawnDetachedRelaunch starts binPath as an independent detached OS process.
 func SpawnDetachedRelaunch(binPath string, args []string) error {
-	clean := strings.TrimSpace(binPath)
+	clean := CleanExecutablePath(binPath)
 	if clean == "" {
 		return errors.New("empty relaunch binary path")
 	}
 	cmd := exec.Command(clean, args...)
 	sysfallback.HideSubprocessWindow(cmd)
+	configureDetachedSession(cmd)
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil
