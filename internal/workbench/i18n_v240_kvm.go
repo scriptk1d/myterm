@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: LicenseRef-MIT-No-Anthropic AND LicenseRef-MITNC-1.1
+// Copyright (c) 2026 scriptk1d
+
+/**
+ * @file i18n_v240_kvm.go
+ * @brief Four-locale (zh-CN, zh-TW, en, ja) localization catalog for pure-Go KVM / Libvirt virtualization management,
+ *        New Connection live VM picker, embedded VNC / VIR_NET_STREAM serial console / Guest SSH jump,
+ *        SPICE dual-mode compatibility, hardware editor, live ISO hot-mount, snapshots, and Quick-Create VM Wizard.
+ * @ingroup workbench
+ */
+package workbench
+
+func init() {
+	rows := map[string][4]string{
+		// Driver & Menu entries
+		"kvm.driver_label":       {"libvirt (KVM / QEMU 虚拟机直连与管控)", "libvirt (KVM / QEMU 虛擬機直連與管控)", "libvirt (KVM / QEMU VM Direct & Studio)", "libvirt (KVM / QEMU 仮想マシン直結・管理)"},
+		"kvm.menu_studio":        {"KVM 虚拟化管理器 (Libvirt)…", "KVM 虛擬化管理器 (Libvirt)…", "KVM Virtualization Manager (Libvirt)…", "KVM 仮想化マネージャー (Libvirt)…"},
+		"kvm.studio_tab_title":   {"KVM 虚拟化", "KVM 虛擬化", "KVM Studio", "KVM 仮想化"},
+		"kvm.open_studio_btn":    {"KVM 虚拟化工作台", "KVM 虛擬化工作台", "KVM Studio", "KVM ワークベンチ"},
+		"kvm.badge":              {"KVM", "KVM", "KVM", "KVM"},
+
+		// New Connection KVM Live Picker
+		"kvm.conn_host_source":   {"宿主机连接方式", "宿主機連線方式", "Hypervisor Connection", "ハイパーバイザ接続方式"},
+		"kvm.host_local_sys":     {"本机 Libvirt (qemu:///system)", "本機 Libvirt (qemu:///system)", "Local Libvirt (qemu:///system)", "ローカル Libvirt (qemu:///system)"},
+		"kvm.host_local_sess":    {"本机用户态 (qemu:///session)", "本機使用者態 (qemu:///session)", "Local Session (qemu:///session)", "ローカルセッション (qemu:///session)"},
+		"kvm.host_saved_ssh":     {"复用已存 SSH 宿主机书签", "複用已存 SSH 宿主機書籤", "Saved SSH Host Bookmark", "保存済み SSH ホストブックマーク"},
+		"kvm.host_custom_ssh":    {"自定义远程 SSH 宿主机", "自訂遠端 SSH 宿主機", "Custom Remote SSH Host", "カスタムリモート SSH ホスト"},
+		"kvm.saved_ssh_pick":     {"选择 SSH 宿主机书签", "選擇 SSH 宿主機書籤", "Select SSH Bookmark", "SSH ブックマークを選択"},
+		"kvm.no_ssh_bookmarks":   {"暂无已保存的 SSH 书签，请切换到自定义远程 SSH", "暫無已儲存的 SSH 書籤，請切換到自訂遠端 SSH", "No saved SSH bookmarks; use Custom Remote SSH", "保存済み SSH がありません。カスタム SSH を使用してください"},
+		"kvm.ssh_host_lbl":       {"宿主机 IP / 域名", "宿主機 IP / 網域", "SSH Host / IP", "SSH ホスト / IP"},
+		"kvm.ssh_port_lbl":       {"SSH 端口", "SSH 連接埠", "SSH Port", "SSH ポート"},
+		"kvm.ssh_user_lbl":       {"SSH 用户名", "SSH 使用者名稱", "SSH Username", "SSH ユーザー名"},
+		"kvm.ssh_pass_lbl":       {"SSH 密码 (或留空用密钥/密钥环)", "SSH 密碼 (或留空用金鑰/金鑰環)", "SSH Password (or Key/Keyring)", "SSH パスワード (または鍵/キーリング)"},
+		"kvm.fetch_vms_btn":      {"探测虚拟机列表", "探測虛擬機清單", "Fetch VM List", "VM 一覧を取得"},
+		"kvm.fetching_vms":       {"正在通过 Libvirt RPC 枚举虚拟机…", "正在透過 Libvirt RPC 列舉虛擬機…", "Querying VMs via Libvirt RPC…", "Libvirt RPC で VM を取得中…"},
+		"kvm.target_vm_lbl":      {"连接目标 (整机工作台或指定虚拟机)", "連線目標 (整機工作台或指定虛擬機)", "Target (Full Host Studio or Specific VM)", "接続対象 (ホスト全体または特定の VM)"},
+		"kvm.target_whole_host":  {"[整机管理] 打开宿主机 KVM 虚拟化工作台", "[整機管理] 開啟宿主機 KVM 虛擬化工作台", "[Host Studio] Open Hypervisor KVM Workbench", "[ホスト管理] KVM 仮想化ワークベンチを開く"},
+		"kvm.vm_manual_ph":       {"可直接输入虚拟机名称，或点击上方探测列表", "可直接輸入虛擬機名稱，或點擊上方探測清單", "Type VM domain name or click Fetch VM List", "VM 名を入力するか一覧を取得"},
+		"kvm.default_view_lbl":   {"进入方式", "進入方式", "Entry View Mode", "接続ビュー"},
+		"kvm.view_auto":          {"智能自动 (内嵌 VNC / Guest SSH 跳板 / 串口终端)", "智慧自動 (內嵌 VNC / Guest SSH 跳板 / 序列埠終端)", "Smart Auto (VNC / Guest SSH Jump / Serial)", "自動判別 (内蔵 VNC / Guest SSH / シリアル)"},
+		"kvm.view_vnc":           {"内嵌图形桌面 (VNC over SSH 隧道)", "內嵌圖形桌面 (VNC over SSH 通道)", "Embedded Graphical Desktop (VNC Tunnel)", "内蔵デスクトップ (SSH VNC トンネル)"},
+		"kvm.view_console":       {"带外串口救援控制台 (Libvirt Stream)", "帶外序列埠救援主控台 (Libvirt Stream)", "Out-of-Band Serial Console (Libvirt Stream)", "帯域外シリアルコンソール (Libvirt Stream)"},
+		"kvm.view_ssh":           {"宿主机跳板直连客户机 SSH + SFTP", "宿主機跳板直連客體機 SSH + SFTP", "Guest OS SSH + SFTP via Host Jump", "ホスト経由ゲスト SSH + SFTP 直結"},
+		"kvm.view_studio":        {"打开虚拟机配置与快照中心", "開啟虛擬機設定與快照中心", "Open VM Hardware & Snapshot Studio", "VM 設定・スナップショット管理を開く"},
+		"kvm.autostart_on_open":  {"目标虚拟机未开机时自动启动", "目標虛擬機未開機時自動啟動", "Auto-start VM on connect if shut off", "停止中の場合は接続時に自動起動"},
+		"kvm.guest_user_lbl":     {"客户机 SSH 账号 (跳板模式可选)", "客體機 SSH 帳號 (跳板模式可選)", "Guest SSH User (for SSH Jump)", "ゲスト SSH ユーザー (任意)"},
+
+		// Top HUD & Workspace Quick Actions
+		"kvm.btn_vnc":            {"图形界面", "圖形介面", "VNC Desktop", "VNC 画面"},
+		"kvm.btn_console":        {"串口终端", "序列埠終端", "Serial Console", "シリアル端末"},
+		"kvm.btn_guest_ssh":      {"SSH 跳板连入", "SSH 跳板連入", "Guest SSH", "ゲスト SSH"},
+		"kvm.btn_iso_mount":      {"挂载/换盘 ISO", "掛載/換碟 ISO", "Mount ISO", "ISO マウント"},
+		"kvm.btn_config_snap":    {"配置与快照", "設定與快照", "Config & Snapshots", "設定・スナップショット"},
+		"kvm.btn_power_menu":     {"电源控制", "電源控制", "VM Power", "電源操作"},
+		"kvm.btn_new_vm":         {"+ 新建虚拟机", "+ 新建虛擬機", "+ New VM", "+ 新規 VM"},
+
+		// Lifecycle actions
+		"kvm.act_start":          {"启动开机", "啟動開機", "Start VM", "起動"},
+		"kvm.act_shutdown":       {"正常关机 (ACPI)", "正常關機 (ACPI)", "ACPI Shutdown", "シャットダウン (ACPI)"},
+		"kvm.act_destroy":        {"强制断电 (Destroy)", "強制斷電 (Destroy)", "Force Power Off", "強制電源オフ"},
+		"kvm.act_reboot":         {"重启 (ACPI)", "重啟 (ACPI)", "Reboot", "再起動"},
+		"kvm.act_reset":          {"硬件强制复位 (Reset)", "硬體強制復位 (Reset)", "Hard Reset", "ハードリセット"},
+		"kvm.act_pause":          {"暂停挂起 (Pause)", "暫停掛起 (Pause)", "Pause (Suspend)", "一時停止"},
+		"kvm.act_resume":         {"恢复运行 (Resume)", "恢復執行 (Resume)", "Resume", "再開"},
+		"kvm.act_managed_save":   {"休眠保存到磁盘", "休眠儲存至磁碟", "Hibernate (Managed Save)", "ハイバネート保存"},
+		"kvm.act_undefine":       {"删除虚拟机定义", "刪除虛擬機定義", "Delete / Undefine VM", "VM 定義を削除"},
+		"kvm.act_autostart_on":   {"设为宿主机开机自启", "設為宿主機開機自啟", "Enable Host Autostart", "ホスト起動時の自動起動を有効化"},
+		"kvm.act_autostart_off":  {"取消宿主机开机自启", "取消宿主機開機自啟", "Disable Host Autostart", "ホスト起動時の自動起動を無効化"},
+
+		// Studio Tabs & Inspector Sections
+		"kvm.tab_overview":       {"概览与状态", "概覽與狀態", "Overview", "概要・状態"},
+		"kvm.tab_compute":        {"CPU 与内存", "CPU 與記憶體", "CPU & Memory", "CPU・メモリ"},
+		"kvm.tab_storage":        {"磁盘与 ISO 光驱", "磁碟與 ISO 光碟機", "Disks & CD-ROM ISO", "ディスク・ISO"},
+		"kvm.tab_network":        {"网卡与端口映射", "網卡與連接埠映射", "NICs & Port Forward", "NIC・ポート転送"},
+		"kvm.tab_display":        {"显示与控制台", "顯示與主控台", "Display & Console", "画面・コンソール"},
+		"kvm.tab_snapshots":      {"快照时间线", "快照時間軸", "Snapshots", "スナップショット"},
+		"kvm.tab_xml":            {"Domain XML 源码", "Domain XML 原始碼", "Domain XML", "Domain XML"},
+
+		// Overview & Compute Fields
+		"kvm.host_summary_fmt":   {"宿主机: %s · %s · %d 核 · %.1f GiB 内存 · Socket: %s", "宿主機: %s · %s · %d 核 · %.1f GiB 記憶體 · Socket: %s", "Host: %s · %s · %d CPUs · %.1f GiB RAM · Socket: %s", "ホスト: %s · %s · %d CPU · %.1f GiB RAM · Socket: %s"},
+		"kvm.empty_vms":          {"当前宿主机暂无已定义的 KVM/QEMU 虚拟机，点击右上角「+ 新建虚拟机」即可创建。", "目前宿主機暫無已定義的 KVM/QEMU 虛擬機，點擊右上角「+ 新建虛擬機」即可建立。", "No KVM/QEMU domains defined on this host. Click '+ New VM' to create one.", "このホストには KVM/QEMU VM がありません。「+ 新規 VM」から作成できます。"},
+		"kvm.lbl_state":          {"运行状态", "執行狀態", "Power State", "電源状態"},
+		"kvm.lbl_uuid":           {"虚拟机 UUID", "虛擬機 UUID", "Domain UUID", "ドメイン UUID"},
+		"kvm.lbl_arch_machine":   {"架构与芯片组", "架構與晶片組", "Arch & Machine", "アーキテクチャ・チップセット"},
+		"kvm.lbl_firmware":       {"引导固件", "引導韌體", "Firmware", "ファームウェア"},
+		"kvm.lbl_guest_ip":       {"客户机内网 IP", "客體機內網 IP", "Guest IP Address", "ゲスト内部 IP"},
+		"kvm.lbl_autostart":      {"随宿主机自启", "隨宿主機自啟", "Autostart with Host", "ホスト起動時に自動起動"},
+		"kvm.lbl_vcpu_cur":       {"当前分配 vCPU 核数", "目前分配 vCPU 核數", "Allocated vCPUs", "割り当て vCPU 数"},
+		"kvm.lbl_vcpu_max":       {"最大热插拔 vCPU 上限", "最大熱插拔 vCPU 上限", "Max vCPUs", "最大 vCPU 上限"},
+		"kvm.lbl_cpu_mode":       {"CPU 指令集模式", "CPU 指令集模式", "CPU Mode", "CPU モード"},
+		"kvm.lbl_mem_cur_mib":    {"当前内存 (MiB)", "目前記憶體 (MiB)", "Current Memory (MiB)", "現在のメモリ (MiB)"},
+		"kvm.lbl_mem_max_mib":    {"最大内存上限 (MiB)", "最大記憶體上限 (MiB)", "Max Memory (MiB)", "最大メモリ (MiB)"},
+		"kvm.lbl_boot_order":     {"启动引导顺序 (逗号分隔: hd,cdrom,network)", "啟動引導順序 (逗號分隔: hd,cdrom,network)", "Boot Order (hd,cdrom,network)", "起動順序 (hd,cdrom,network)"},
+		"kvm.lbl_boot_menu":      {"开启 BIOS/UEFI 启动菜单 (Boot Menu)", "開啟 BIOS/UEFI 啟動選單 (Boot Menu)", "Enable Interactive BIOS/UEFI Boot Menu", "BIOS/UEFI ブートメニューを有効化"},
+		"kvm.btn_apply_compute":  {"保存计算与引导配置", "儲存計算與引導設定", "Apply Compute & Boot Config", "計算・起動設定を適用"},
+		"kvm.compute_saved_ok":   {"[OK] 已更新虚拟机 CPU、内存与引导配置", "[OK] 已更新虛擬機 CPU、記憶體與引導設定", "[OK] Updated VM CPU, memory, and boot configuration", "[OK] VM の CPU・メモリ・起動設定を更新しました"},
+
+		// Storage & Live CD-ROM ISO Hot-Mount
+		"kvm.cdrom_section":      {"虚拟光驱 (CD-ROM) · 支持运行态实时热挂载与换盘", "虛擬光碟機 (CD-ROM) · 支援執行態即時熱掛載與換碟", "Virtual CD-ROM · Live ISO Hot-Mount & Eject", "仮想 CD-ROM · 稼働中ライブ ISO マウント/イジェクト"},
+		"kvm.iso_path_ph":        {"宿主机 ISO 路径 (如 /var/lib/libvirt/images/ubuntu.iso)", "宿主機 ISO 路徑 (如 /var/lib/libvirt/images/ubuntu.iso)", "Host ISO path (e.g. /var/lib/libvirt/images/ubuntu.iso)", "ホスト上の ISO パス (例: /var/lib/libvirt/images/ubuntu.iso)"},
+		"kvm.btn_browse_host":    {"浏览宿主机文件…", "瀏覽宿主機檔案…", "Browse Host Files…", "ホストファイルを参照…"},
+		"kvm.btn_mount_iso":      {"热挂载 / 换盘", "熱掛載 / 換碟", "Mount / Swap ISO", "ISO をマウント"},
+		"kvm.btn_eject_iso":      {"弹出光盘", "退出光碟", "Eject ISO", "イジェクト"},
+		"kvm.iso_mounted_ok":     {"[OK] 已挂载 ISO 镜像: %s", "[OK] 已掛載 ISO 映像: %s", "[OK] Mounted ISO image: %s", "[OK] ISO イメージをマウントしました: %s"},
+		"kvm.iso_ejected_ok":     {"[OK] 已安全弹出虚拟光驱镜像", "[OK] 已安全退出虛擬光碟機映像", "[OK] Ejected virtual CD-ROM media", "[OK] 仮想 CD-ROM をイジェクトしました"},
+		"kvm.disks_section":      {"虚拟磁盘卷与存储池", "虛擬磁碟卷與儲存集區", "Virtual Disks & Storage Pools", "仮想ディスクとストレージプール"},
+		"kvm.btn_add_disk":       {"+ 创建并挂载新磁盘", "+ 建立並掛載新磁碟", "+ Create & Attach Disk", "+ 新規ディスク作成・接続"},
+		"kvm.btn_attach_exist":   {"附加已有磁盘文件", "附加已有磁碟檔案", "Attach Existing Disk", "既存ディスクを接続"},
+		"kvm.btn_detach_disk":    {"卸载磁盘", "卸載磁碟", "Detach", "取り外す"},
+		"kvm.new_vol_pool":       {"目标存储池", "目標儲存集區", "Storage Pool", "ストレージプール"},
+		"kvm.new_vol_name":       {"新磁盘卷文件名", "新磁碟卷檔案名", "Volume Filename", "ボリューム名"},
+		"kvm.new_vol_size_gb":    {"容量 (GiB)", "容量 (GiB)", "Capacity (GiB)", "容量 (GiB)"},
+		"kvm.new_vol_bus":        {"总线类型", "匯流排類型", "Disk Bus", "バス種別"},
+
+		// Network & Port Forward
+		"kvm.nics_section":       {"虚拟网卡 (NIC) · 支持运行态插拔网线与端口转发", "虛擬網卡 (NIC) · 支援執行態插拔網路線與連接埠轉發", "Virtual NICs · Live Link State & Port Forwarding", "仮想 NIC · リンク状態切替とポート転送"},
+		"kvm.btn_link_up":        {"插上网线 (Up)", "插上網路線 (Up)", "Plug Link Up", "リンク有効化"},
+		"kvm.btn_link_down":      {"拔掉网线 (Down)", "拔掉網路線 (Down)", "Unplug Link Down", "リンク切断"},
+		"ops.sudo_elevate_btn":    {"使用 sudo 提权连接", "使用 sudo 提權連線", "Elevate with sudo", "sudo で昇格接続"},
+		"kvm.lbl_nic_source":     {"网络或网桥名称", "網路或網橋名稱", "Network / Bridge Name", "ネットワーク / ブリッジ名"},
+		"kvm.btn_add_nic":        {"+ 添加网卡", "+ 新增網卡", "+ Add NIC", "+ NIC を追加"},
+		"kvm.btn_remove_nic":     {"移除", "移除", "Remove", "削除"},
+		"kvm.btn_fwd_port":       {"转发客户机端口到本地", "轉發客體機連接埠到本機", "Forward Guest Port Locally", "ゲストポートをローカル転送"},
+		"kvm.fwd_local_port":     {"本地监听端口", "本機監聽連接埠", "Local Port", "ローカルポート"},
+		"kvm.fwd_guest_port":     {"客户机目标端口", "客體機目標連接埠", "Guest Port", "ゲストポート"},
+		"kvm.fwd_started_fmt":    {"[OK] 已建立 SSH 本地端口转发 127.0.0.1:%s -> %s:%s", "[OK] 已建立 SSH 本機連接埠轉發 127.0.0.1:%s -> %s:%s", "[OK] Active local port forward 127.0.0.1:%s -> %s:%s", "[OK] ローカルポート転送を開始 127.0.0.1:%s -> %s:%s"},
+
+		// Display & Dual-Mode SPICE Compatibility
+		"kvm.spice_compat_title": {"检测到 SPICE 图形协议虚拟机", "偵測到 SPICE 圖形協定虛擬機", "SPICE Graphics Virtual Machine Detected", "SPICE グラフィックス VM を検出"},
+		"kvm.spice_compat_desc":  {"该虚拟机当前仅配置了 SPICE 图形协议。你可以选择一键为其附加内嵌 VNC 图形通道并在 myterm 画布中直接打开，或通过 SSH 安全回环隧道直接拉起本地 virt-viewer / remote-viewer 客户端：", "該虛擬機目前僅設定了 SPICE 圖形協定。你可以選擇一鍵為其附加內嵌 VNC 圖形通道並在 myterm 畫布中直接開啟，或透過 SSH 安全回環通道直接拉起本機 virt-viewer / remote-viewer 用戶端：", "This VM currently defines SPICE graphics only. You can either attach an embedded VNC channel in 1 click to view inside myterm, or open an encrypted SSH loopback tunnel and launch local virt-viewer / remote-viewer:", "この VM は現在 SPICE のみ設定されています。ワンクリックで内蔵 VNC チャネルを追加して myterm 内で開くか、SSH ローカルトンネル経由で virt-viewer / remote-viewer を起動できます:"},
+		"kvm.btn_enable_vnc":     {"一键附加内嵌 VNC 通道并打开 (推荐)", "一鍵附加內嵌 VNC 通道並開啟 (推薦)", "Enable Embedded VNC Channel & Open (Recommended)", "内蔵 VNC チャネルを有効化して開く (推奨)"},
+		"kvm.btn_spice_viewer":   {"SSH 隧道转发并拉起本地 virt-viewer", "SSH 通道轉發並拉起本機 virt-viewer", "Tunnel SPICE via SSH & Launch Local virt-viewer", "SSH トンネル経由で virt-viewer を起動"},
+		"kvm.spice_tunnel_ok":    {"[OK] SPICE 安全隧道已就绪 (%s)，已尝试拉起外部客户端并复制地址", "[OK] SPICE 安全通道已就緒 (%s)，已嘗試拉起外部用戶端並複製位址", "[OK] SPICE loopback tunnel active (%s); launched viewer & copied URI", "[OK] SPICE トンネル開始 (%s)・クライアント起動＆URIコピー完了"},
+		"kvm.vnc_enabled_reboot": {"[OK] 已写入内嵌 VNC 图形通道；运行中虚拟机重启后即可生效内嵌画面", "[OK] 已寫入內嵌 VNC 圖形通道；執行中虛擬機重啟後即可生效內嵌畫面", "[OK] Embedded VNC channel enabled; reboot the running VM to activate live VNC port", "[OK] 内蔵 VNC チャネルを追加しました。稼働中 VM は再起動後に有効になります"},
+		"kvm.btn_reboot_open_vnc":{"立即重启并进入内嵌 VNC", "立即重啟並進入內嵌 VNC", "Reboot Now & Open Embedded VNC", "今すぐ再起動して内蔵 VNC を開く"},
+
+		// Snapshots Timeline
+		"kvm.snap_name_ph":       {"快照名称 (如 clean-install)", "快照名稱 (如 clean-install)", "Snapshot name (e.g. clean-install)", "スナップショット名 (例: clean-install)"},
+		"kvm.snap_desc_ph":       {"备注说明 (可选)", "備註說明 (可選)", "Description (optional)", "説明 (任意)"},
+		"kvm.btn_create_snap":    {"+ 创建快照", "+ 建立快照", "+ Take Snapshot", "+ スナップショット作成"},
+		"kvm.btn_revert_snap":    {"回滚到此快照", "回滾至此快照", "Revert", "この状態に復元"},
+		"kvm.btn_delete_snap":    {"删除", "刪除", "Delete", "削除"},
+		"kvm.empty_snaps":        {"暂无虚拟机快照，可在上方输入名称一键创建状态检查点。", "暫無虛擬機快照，可在上方輸入名稱一鍵建立狀態檢查點。", "No snapshots yet. Enter a name above to create a checkpoint.", "スナップショットはまだありません。上から作成できます。"},
+
+		// Domain XML & Myers Diff
+		"kvm.btn_xml_diff":       {"预览变更差异 (Diff)", "預覽變更差異 (Diff)", "Preview XML Diff", "変更差分 (Diff) を表示"},
+		"kvm.btn_xml_save":       {"保存并写入 Libvirt (DefineXML)", "儲存並寫入 Libvirt (DefineXML)", "Save & Apply Domain XML", "保存して Libvirt に適用"},
+		"kvm.btn_xml_reload":     {"重新拉取最新 XML", "重新拉取最新 XML", "Reload Live XML", "最新の XML を再取得"},
+		"kvm.xml_saved_ok":       {"[OK] Domain XML 已通过 Libvirt DefineXML 原子生效", "[OK] Domain XML 已透過 Libvirt DefineXML 原子生效", "[OK] Domain XML applied via Libvirt DefineXML", "[OK] Domain XML を Libvirt DefineXML で適用しました"},
+
+		// Quick Create VM Wizard & Remote Host File Picker
+		"kvm.wiz_title":          {"快速新建 KVM 虚拟机向导", "快速新建 KVM 虛擬機精靈", "Quick Create KVM Virtual Machine Wizard", "新規 KVM 仮想マシン作成ウィザード"},
+		"kvm.wiz_subtitle":       {"自动配置 VirtIO 高性能磁盘/网卡、USB 绝对坐标平板指针、内嵌 VNC 图形通道、带外串口与 QEMU Guest Agent。", "自動設定 VirtIO 高效能磁碟/網卡、USB 絕對座標平板指標、內嵌 VNC 圖形通道、帶外序列埠與 QEMU Guest Agent。", "Automatically configures VirtIO disk/NIC, zero-drift USB tablet pointer, embedded VNC, PTY serial console, and QEMU Guest Agent.", "VirtIO ディスク/NIC、USB タブレット、内蔵 VNC、シリアルコンソール、QEMU Guest Agent を自動構成します。"},
+		"kvm.wiz_name":           {"虚拟机名称", "虛擬機名稱", "VM Name", "仮想マシン名"},
+		"kvm.wiz_arch":           {"CPU 架构", "CPU 架構", "Architecture", "アーキテクチャ"},
+		"kvm.wiz_firmware":       {"固件模式", "韌體模式", "Firmware", "ファームウェア"},
+		"kvm.wiz_disk_mode":      {"系统磁盘来源", "系統磁碟來源", "Primary Disk Source", "システムディスク"},
+		"kvm.wiz_disk_new":       {"在存储池新建 qcow2 虚拟磁盘", "在儲存集區新建 qcow2 虛擬磁碟", "Create New qcow2 Volume in Storage Pool", "ストレージプールに新規 qcow2 を作成"},
+		"kvm.wiz_disk_exist":     {"使用已有 qcow2 / raw 镜像文件", "使用已有 qcow2 / raw 映像檔案", "Use Existing qcow2 / raw Disk Image", "既存の qcow2 / raw イメージを使用"},
+		"kvm.wiz_iso_opt":        {"安装光盘 ISO 镜像 (可选，Cloud-Init 镜像可留空)", "安裝光碟 ISO 映像 (可選，Cloud-Init 映像可留空)", "Installer ISO Image (Optional)", "インストール ISO イメージ (任意)"},
+		"kvm.wiz_net_mode":       {"网络连接方式", "網路連線方式", "Network Mode", "ネットワーク接続"},
+		"kvm.wiz_start_now":      {"创建后立即开机并打开内嵌图形界面", "建立後立即開機並開啟內嵌圖形介面", "Start VM immediately and open Embedded VNC", "作成後にすぐ起動して内蔵 VNC を開く"},
+		"kvm.wiz_create_btn":     {"创建虚拟机", "建立虛擬機", "Create Virtual Machine", "仮想マシンを作成"},
+		"kvm.rpick_title":        {"浏览宿主机镜像与存储目录", "瀏覽宿主機映像與儲存目錄", "Browse Hypervisor Images & Directories", "ホスト上のイメージ・ディレクトリを参照"},
+		"kvm.rpick_select":       {"选用此文件", "選用此檔案", "Select File", "このファイルを選択"},
+	}
+
+	for key, tuple := range rows {
+		uiCatalogs["zh-CN"][key] = tuple[0]
+		uiCatalogs["zh-TW"][key] = tuple[1]
+		uiCatalogs["en"][key] = tuple[2]
+		uiCatalogs["ja"][key] = tuple[3]
+	}
+}

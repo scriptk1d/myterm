@@ -69,3 +69,18 @@ This folder preserves the comprehensive technical breakdown of all **myterm** su
 - **Per-Tab Target OS Ops Workbench (`pkg/opsprobe`, `pkg/containerctl`)**: Automatic OS detection (`linux` / `windows` / `darwin`) driving Docker/Podman/containerd/CRI/Incus/LXC/`virsh`, `systemd` / OpenRC / SysVinit / `launchd` / Windows Services, Task Scheduler, WSL, Hyper-V, Kubernetes Pods, remote `tmux` topology attach, and 5-field `crontab` management.
 - **Playbook Studio, Cluster Batch Runner & 130+ Snippets**: Multi-step runbooks (`exec`, `upload`, `download`, `wait_tcp`, `sleep`), `OSC 133` Command Blocks, `1..32`-worker parallel Cluster Batch Runner with Myers diff, and 130 bilingual (`ZH/EN`) PowerShell/Linux/PEASS-ng snippets.
 - **Session Migration & SSH Agent (`pkg/migration`, `pkg/sshagent`, `pkg/vault`)**: Import OpenSSH `config`, PuTTY `.reg`, MobaXterm `.mxtsessions`, SecureCRT `.xml`, Ansible `hosts.ini`, and CSV; built-in RAM-sealed `SSH_AUTH_SOCK` agent and `ControlMaster` SSH multiplexing.
+
+---
+
+## 7. Native Pure-Go KVM / Libvirt Virtualization Suite (`pkg/libvirt`, `libvirt://` & `libvirt+ssh://`)
+
+- **100% Pure-Go (`CGO_ENABLED=0`) Libvirt XDR RPC Engine**: Implements `virNetMessageHeader` framing and RFC 4506 XDR encoding/decoding (`REMOTE_PROGRAM = 0x20008086`, v1) directly over local Unix domain sockets or SSH `direct-streamlocal@openssh.com` channels — requiring zero `libvirt.so` C bindings and zero `virsh` CLI scraping on the hypervisor.
+- **Direct VM Access over a Single SSH Connection (Zero Public Port Exposure)**:
+  - **Tunneled Embedded GPU VNC (`RFB 3.8`)**: Connects directly to hypervisor `127.0.0.1:590x` or Unix `vnc.sock` with top KVM HUD pills (`Serial Console`, `Guest SSH`, `Config & Snapshots`, `VM Power`).
+  - **Out-of-Band Serial Console (`VIR_NET_STREAM`)**: Native `REMOTE_PROC_DOMAIN_OPEN_CONSOLE` (`201`) streaming directly into `pkg/vtterm`.
+  - **Automated Guest SSH & SFTP ProxyJump**: Discovers guest IP via Libvirt DHCP lease, QEMU Guest Agent, or host ARP table and tunnels SSH/SFTP automatically through the hypervisor session.
+- **`virt-manager`-Grade KVM Studio & Quick-Create Wizard**:
+  - Lossless token-based Domain XML surgical editor preserving PCI bus/slot/function addresses, custom QEMU command-line passthrough, and NUMA/CPU pinning while mutating vCPU, RAM, boot order, virtual NICs, and display adapters.
+  - Live CD-ROM ISO hot-mount and eject (`REMOTE_PROC_DOMAIN_UPDATE_DEVICE_FLAGS`), storage pool `qcow2` volume provisioning, live/offline VM snapshot management, and Myers Side-by-Side Domain XML diff preview.
+  - Quick-Create KVM VM Wizard supporting `x86_64` (`q35`/`pc`, `SeaBIOS`/`UEFI`) and `aarch64` (`virt`, `UEFI`) with VirtIO disk/NIC/balloon/RNG, zero-drift `<input type="tablet" bus="usb"/>`, embedded loopback VNC, PTY serial console, and `org.qemu.guest_agent.0`.
+  - Dual-Mode SPICE support: 1-click non-destructive Embedded VNC attachment alongside SPICE, or ephemeral local loopback SSH tunnel (`spice://127.0.0.1:<port>`) auto-launching local `remote-viewer` / `virt-viewer`.

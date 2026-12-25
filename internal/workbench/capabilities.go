@@ -99,6 +99,8 @@ func CapabilitiesForDriver(driverName, scheme string) SessionCapabilities {
 		return CapabilitiesForScheme("rdp")
 	case "mydesk":
 		return CapabilitiesForScheme("mydesk")
+	case "libvirt":
+		return CapabilitiesForScheme("libvirt")
 	case "sftp", "s3", "ftp", "tftp", "webdav":
 		return CapabilitiesForScheme("sftp")
 	case "serial":
@@ -161,6 +163,23 @@ func CapabilitiesForScheme(scheme string) SessionCapabilities {
 			AllowedViews:    []ViewMode{ViewModeVT},
 			AllowVT:         true,
 			AllowVFSFiler:   true,
+			AllowNetForward: true,
+			AllowLocalBar:   true,
+			AllowSyncInput:  true,
+			AllowDiskLog:    true,
+			AllowFind:       true,
+		}
+
+	case "libvirt", "libvirt+ssh":
+		return SessionCapabilities{
+			Scheme:          s,
+			DefaultView:     ViewModeDesktop,
+			AllowedViews:    []ViewMode{ViewModeDesktop, ViewModeVT},
+			IsGraphicalDesk: true,
+			AllowVT:         true,
+			AllowVFSFiler:   true,
+			AllowHostInfo:   true,
+			AllowSSHTunnel:  true,
 			AllowNetForward: true,
 			AllowLocalBar:   true,
 			AllowSyncInput:  true,

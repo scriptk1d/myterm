@@ -306,6 +306,10 @@ func TestPhase56MRDP505AndMRDP506DiagnosticFrameAndViewerOneClickRecovery(t *tes
 
 	// Optional manual screenshot 13 when MYTERM_MANUAL_SHOTS_DIR is set
 	if shotsDir := strings.TrimSpace(os.Getenv("MYTERM_MANUAL_SHOTS_DIR")); shotsDir != "" {
+		app.SetLanguage("en-US")
+		if app.IsSnippetBilingualEnabled() {
+			app.ToggleSnippetBilingualMode()
+		}
 		app.RightDockOpen.Set(true)
 		app.RightSidebarWidth.Set(388)
 		app.MovePanelToZone(PanelTunnels, ZoneRightTop)
@@ -315,6 +319,8 @@ func TestPhase56MRDP505AndMRDP506DiagnosticFrameAndViewerOneClickRecovery(t *tes
 		app.RevealPanel(PanelFiler)
 		tt.Advance(60 * time.Millisecond)
 		exportManualShot(t, tt, shotsDir, "13_mydesk_3389_console_recovery_and_toolkit.png")
+		app.SetLanguage("zh-CN")
+		tt.Advance(30 * time.Millisecond)
 	}
 
 	// Verify VFS file service remains 100% operational while GUI is in MRDP-505!
@@ -613,7 +619,14 @@ func TestPhase56FilerMultiSelectFoldersFilesClipboardZipHashHistoryClickThrough(
 
 	// Optional manual screenshot 12 when MYTERM_MANUAL_SHOTS_DIR is set!
 	if shotsDir := strings.TrimSpace(os.Getenv("MYTERM_MANUAL_SHOTS_DIR")); shotsDir != "" {
+		app.SetLanguage("en-US")
+		if app.IsSnippetBilingualEnabled() {
+			app.ToggleSnippetBilingualMode()
+		}
+		tt.Advance(60 * time.Millisecond)
 		exportManualShot(t, tt, shotsDir, "12_explorer_protocol_icons_and_filer_multiselect.png")
+		app.SetLanguage("zh-CN")
+		tt.Advance(30 * time.Millisecond)
 	}
 
 	// 2. Batch Multi-Item Download (2 recursive folders + 1 file) -> verify every nested file arrives intact!

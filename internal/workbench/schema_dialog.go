@@ -338,6 +338,29 @@ func (a *AppState) OpenEditConnectionDialog(bm Bookmark) bool {
 		d.resetSchemaDefaults("framer", d.framerSchema)
 	}
 
+	if drvName == "libvirt" {
+		if parsedLV, pErr := ParseLibvirtConnectionURI(bm.URI); pErr == nil {
+			aux := a.ensureKVMAux()
+			if parsedLV.SSHBookmarkID != "" {
+				aux.ConnHostMode.Set("saved_ssh")
+				aux.ConnSavedSSHID.Set(parsedLV.SSHBookmarkID)
+			} else if parsedLV.IsSSH {
+				aux.ConnHostMode.Set("custom_ssh")
+				aux.ConnSSHHost.Set(parsedLV.SSHHost)
+				aux.ConnSSHPort.Set(strconv.Itoa(parsedLV.SSHPort))
+				aux.ConnSSHUser.Set(parsedLV.SSHUser)
+				aux.ConnSSHPass.Set(parsedLV.SSHPassword)
+			} else if parsedLV.DriverMode == "session" {
+				aux.ConnHostMode.Set("local_session")
+			} else {
+				aux.ConnHostMode.Set("local_system")
+			}
+			aux.ConnVMTarget.Set(parsedLV.VMName)
+			aux.ConnViewMode.Set(parsedLV.View)
+			aux.ConnAutoStart.Set(parsedLV.AutoStartVM)
+			aux.ConnGuestUser.Set(parsedLV.GuestUser)
+		}
+	}
 	if drvName == "serial" && d.SerialPicker != nil {
 		if strings.EqualFold(scheme, "serial-ssh") {
 			d.SerialPicker.TargetMode.Set("custom-ssh")
@@ -684,6 +707,10 @@ func RenderNewConnectionDialog(app *AppState) {
 								RenderSerialHardwarePickerSection(app, d, lang)
 								return
 							}
+							if drvName == "libvirt" {
+								RenderNewConnLibvirtSection(app, d)
+								return
+							}
 							if drvName == "s3" {
 								RenderNewConnS3PresetHelper(app, d)
 							}
@@ -734,6 +761,19 @@ func RenderNewConnectionDialog(app *AppState) {
 					_ = d.SerialPicker.RemoteUser.Get()
 					_ = d.SerialPicker.UseSudo.Get()
 					scheme, _ = app.SyncSerialRemoteConfigIntoSnapshot(d, snap)
+				}
+				if drvName == "libvirt" {
+					aux := app.ensureKVMAux()
+					_ = aux.ConnHostMode.Get()
+					_ = aux.ConnSavedSSHID.Get()
+					_ = aux.ConnSSHHost.Get()
+					_ = aux.ConnSSHPort.Get()
+					_ = aux.ConnSSHUser.Get()
+					_ = aux.ConnVMTarget.Get()
+					_ = aux.ConnViewMode.Get()
+					_ = aux.ConnAutoStart.Get()
+					_ = aux.ConnGuestUser.Get()
+					scheme = app.SyncLibvirtNewConnIntoSnapshot(d, snap)
 				}
 				previewURI := formatConnectionPreviewURI(scheme, snap, &schema)
 
@@ -1115,6 +1155,14 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 			return
 		}
 	}
+	if drvName == "libvirt" {
+		scheme = app.SyncLibvirtNewConnIntoSnapshot(d, rawCfg)
+		if scheme == "libvirt+ssh" && strings.TrimSpace(rawCfg.String("host")) == "" && strings.TrimSpace(rawCfg.String("ssh_bookmark")) == "" {
+			d.ActiveSection.Set("basic")
+			d.ValidationErr.Set("Please specify an SSH hypervisor host or select a saved SSH bookmark")
+			return
+		}
+	}
 	if drvName == "mydesk" {
 		normalizeMyDeskDialogSnapshot(app, rawCfg)
 		if strings.TrimSpace(rawCfg.String("host")) == "" && strings.TrimSpace(rawCfg.String("device_id")) == "" {
@@ -1175,6 +1223,17 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 	if title == "" {
 		if scheme == "serial-ssh" {
 			title = fmt.Sprintf("%s @ %s", normCfg.String("path"), normCfg.String("host"))
+		} else if scheme == "libvirt" || scheme == "libvirt+ssh" {
+			vmTarget := strings.TrimSpace(normCfg.String("vm"))
+			hostDisp := strings.TrimSpace(normCfg.String("host"))
+			if hostDisp == "" || hostDisp == "local" {
+				hostDisp = "Local"
+			}
+			if vmTarget != "" {
+				title = fmt.Sprintf("KVM · %s (%s)", vmTarget, hostDisp)
+			} else {
+				title = fmt.Sprintf("KVM Studio · %s", hostDisp)
+			}
 		} else if scheme == "mydesk" {
 			if devID := strings.TrimSpace(normCfg.String("device_id")); devID != "" && (normCfg.String("host") == "" || normCfg.String("host") == "lan") {
 				title = "MyDesk · " + devID

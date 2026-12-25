@@ -4,7 +4,7 @@
 
 # myterm
 
-**100% Pure-Go, Zero-CGO Cross-Platform GPU Workbench for Multi-Protocol Terminals, S3 Object Storage, Zero-Trust E2EE Remote Desktop, KeePass/CryptoLab & Multi-Hop Tunnels**
+**100% Pure-Go, Zero-CGO Cross-Platform GPU Workbench for Multi-Protocol Terminals, Native KVM/Libvirt Virtualization, S3 Object Storage, Zero-Trust E2EE Remote Desktop, KeePass/CryptoLab & Multi-Hop Tunnels**
 
 [![CI](https://github.com/scriptk1d/myterm/actions/workflows/ci.yml/badge.svg)](https://github.com/scriptk1d/myterm/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/scriptk1d/myterm?include_prereleases&sort=semver&label=Release&color=10b981)](https://github.com/scriptk1d/myterm/releases)
@@ -19,12 +19,17 @@
 ---
 
 <p align="center">
-  <img src="./docs/images/manual/01_workbench_overview.png" alt="myterm GPU Workbench Overview" width="92%" />
+  <img src="./docs/images/manual/01_workbench_overview.png" alt="myterm GPU Workbench Overview" width="94%" />
+</p>
+
+<p align="center">
+  <img src="./docs/images/manual/19_kvm_libvirt_virtualization_studio.png" alt="Native Pure-Go KVM Libvirt Virtualization Studio" width="46.5%" />
+  <img src="./docs/images/manual/21_kvm_embedded_vnc_and_serial_console.png" alt="SSH-Tunneled Embedded KVM VNC Desktop and HUD" width="46.5%" />
 </p>
 
 ## Why myterm?
 
-`myterm` is a single-binary, zero-CGO (`CGO_ENABLED=0`) native GPU operations & security workbench built with **Go 1.27** and **MyGo (`v1.0.0-beta.13`)**. It unifies terminal multiplexing, remote file & S3 object storage, zero-trust E2EE remote desktop (`MyDesk`), VNC/RDP, packet dissection, cryptography pipelines, KeePass `.kdbx` keyrings, container/host ops, and multi-hop network tunneling in one cohesive native executable with **zero external runtime `.so` / `.dll` / `.dylib` dependencies**.
+`myterm` is a single-binary, zero-CGO (`CGO_ENABLED=0`) native GPU operations & security workbench built with **Go 1.27** and **MyGo (`v1.0.0-beta.16`)**. It unifies terminal multiplexing, remote file & S3 object storage, zero-trust E2EE remote desktop (`MyDesk`), VNC/RDP, packet dissection, cryptography pipelines, KeePass `.kdbx` keyrings, container/host ops, and multi-hop network tunneling in one cohesive native executable with **zero external runtime `.so` / `.dll` / `.dylib` dependencies**.
 
 ---
 
@@ -34,6 +39,7 @@
 | :--- | :--- | :--- |
 | **Virtual Terminal (`vtterm`)** | In-house Pure-Go ECMA-48 / VT520 / `xterm-256color` / TrueColor engine, Kitty Graphics, `OSC 7/8/52/133`, `500+` themes, `.cast` player | [Module 02](./docs/modules/02_vtterm_engine_and_terminal_ux.md) |
 | **Protocols & Serial** | SSH (`ControlMaster` mux + `SSH_AUTH_SOCK` Vault agent), SFTP, Telnet, Raw TCP/UDP, Local PTY/`ConPTY`, UART Serial + `memfd` agent | [Module 03](./docs/modules/03_protocols_ssh_and_serial_bus.md) |
+| **KVM / Libvirt (`pkg/libvirt`)** | Pure-Go Libvirt XDR RPC over local/SSH Unix socket (`0` `virsh`), tunneled Embedded VNC, `VIR_NET_STREAM` serial console, Guest SSH jump, Live ISO hot-mount, snapshots & Quick-Create VM Wizard | [Feature Guide](./docs/features/KEY_CAPABILITIES.md#7-native-pure-go-kvm--libvirt-virtualization-suite-pkglibvirt-libvirt--libvirtssh) |
 | **MyDesk & Graphical** | `X25519 + ChaCha20-Poly1305` E2EE remote desktop (`DXGI` / `CoreGraphics` / X11), 4-stage UDP P2P NAT traversal, VNC/RDP, file clipboard, `mydeskd` C11 daemon | [Module 04](./docs/modules/04_mydesk_and_graphical_remote_desktop.md) |
 | **S3 & Pro File Manager** | 10 S3 cloud presets (AWS, R2, OSS, COS, GCS, B2, MinIO…), recursive folder sync, Presigned URLs, SFTP/WebDAV/FTP, Rsync, `.tar.gz`/`.zip` | [Module 05](./docs/modules/05_storage_vfs_s3_and_file_transfer.md) |
 | **CryptoLab & KeePass** | 82-op pure-Go cryptography & encoding recipe pipeline; KDBX 3.1/4.x vault (`Argon2id/d`, `ChaCha20`, `Twofish`) with `?keyring_id=` binding & TOTP | [Feature Guide](./docs/features/KEY_CAPABILITIES.md#1-visual-cryptography--keepass-keyring-v230) |
@@ -95,7 +101,7 @@ make -C mydesk-c CC=clang test
 
 | Flag | Description |
 | :--- | :--- |
-| `--connect <uri>` | Connect immediately on launch (e.g. `ssh://user@host:22`, `s3s://account.r2.cloudflarestorage.com/bucket?vendor=r2`, `rdp://host:3389`, `mydesk://804-612-937`) |
+| `--connect <uri>` | Connect immediately on launch (e.g. `ssh://user@host:22`, `s3s://account.r2.cloudflarestorage.com/bucket?vendor=r2`, `rdp://host:3389`, `mydesk://804-612-937`, `libvirt+ssh://root@kvm-host:22/system?vm=ubuntu-2404&view=vnc`) |
 | `--mode <mode>` | Initial view mode (`vt`, `split`, `hex`, `vfs`, `desktop`) |
 | `--workdir <dir>` | Initial local shell working directory |
 | `--zoom <scale>` | Initial UI zoom multiplier or percentage (`1.25x`, `125%`) |

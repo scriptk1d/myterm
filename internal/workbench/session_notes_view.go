@@ -799,7 +799,7 @@ func renderNotesMarkdownPreviewPane(app *AppState, markdownSrc string) {
 										ui.Text(app.T("notes.copy_code")).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 									})
 
-								// Top-Right "▶ 发送到终端 ▾" Target Terminal Selector Menu Button!
+								// Top-Right "Send to Terminal" Target Terminal Selector Menu Button!
 								ui.ButtonBase().
 									Label(fmt.Sprintf("Send Code Block %d to Terminal", blockIdx)).
 									Tooltip(app.TP("notes.send_to_term_tip")).
@@ -909,7 +909,7 @@ func RenderSessionNotesDialog(app *AppState) {
 				}
 
 				ui.Column().Style(s.Gap(10), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-					// Header Row: Title + Target Subtitle | [编辑 | 分栏 | 预览] Mode Switch + Window Controls
+					// Header Row: Title + Target Subtitle | [Edit | Split | Preview] Mode Switch + Window Controls
 					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Gap(8)).Children(func() {
 						ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
 							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {

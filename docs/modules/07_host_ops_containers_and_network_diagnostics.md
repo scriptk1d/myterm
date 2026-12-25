@@ -75,3 +75,9 @@
 
 - **PowerShell 5.1 `DefaultShell`-Safe Remote Execution (`pkg/sysfallback/sysfallback.go`)**: Eliminates top-level POSIX `||` operators when probing remote Windows SSH hosts (`ExecRemoteWindowsWithFallback`), cascading cleanly in Go across `powershell.exe -EncodedCommand`, `pwsh.exe -EncodedCommand`, and `cmd.exe /d /c "..."`.
 - **Sub-250ms `.NET` Host Telemetry & Localized `netstat -ano` Process/Socket Inspector (`target_os.go`, `pkg/procman/windows_probe.go`)**: Uses `.NET` BCL (`[System.IO.DriveInfo]`, `[System.Net.NetworkInformation.NetworkInterface]`, `[System.Diagnostics.Process]`, Registry `ProcessorNameString`, and `Win32_PerfFormattedData_PerfOS_Processor`) alongside native `netstat.exe -ano` (matching English `LISTENING`, Chinese/Japanese localized listen tokens, and `:0`/`:*` foreign-port structural listen states) plus pure `cmd.exe` `wmic`/`ipconfig`/`tasklist` fallbacks.
+
+
+## 7. Pure-Go Libvirt XDR RPC & KVM Hypervisor Engine (`pkg/libvirt`)
+
+- **Zero-CGO Wire Protocol (`pkg/libvirt/xdr.go`, `pkg/libvirt/client.go`)**: Implements RFC 4506 XDR framing over `virNetMessageHeader` (`REMOTE_PROGRAM = 0x20008086`, `REMOTE_PROTOCOL_VERSION = 1`), multiplexed call/reply routing, bidirectional `VIR_NET_STREAM` (`REMOTE_PROC_DOMAIN_OPEN_CONSOLE = 201`) serial console tunneling, local Unix domain socket discovery (`/var/run/libvirt/libvirt-sock`, `/run/libvirt/virtqemud-sock`, user session sockets), SSH `direct-streamlocal@openssh.com` socket forwarding, and `sudo -S` stdio Unix-socket relay fallback.
+- **Lossless Domain XML & Hot-Plug Engine (`pkg/libvirt/xml_model.go`)**: Preserves PCI topologies, CPU pinning, and custom QEMU arguments while mutating vCPU/RAM, boot devices, live CD-ROM ISO mounts (`DOMAIN_UPDATE_DEVICE_FLAGS`), virtual NIC link state, embedded loopback VNC attachments, storage pool `qcow2` volumes, snapshots, and Quick-Create KVM domain definitions.

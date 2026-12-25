@@ -109,7 +109,7 @@ func FamilyForDriver(driverName string) ConnFamily {
 		return FamilyShell
 	case "serial":
 		return FamilySerial
-	case "mydesk", "vnc", "rdp":
+	case "mydesk", "vnc", "rdp", "libvirt":
 		return FamilyDesktop
 	case "sftp", "s3", "ftp", "tftp", "webdav":
 		return FamilyVFS
@@ -125,7 +125,7 @@ func FamilyForScheme(scheme string) ConnFamily {
 		return FamilyShell
 	case "serial", "serial-ssh":
 		return FamilySerial
-	case "mydesk", "vnc", "vncs", "rdp", "rdps":
+	case "mydesk", "vnc", "vncs", "rdp", "rdps", "libvirt", "libvirt+ssh":
 		return FamilyDesktop
 	case "sftp", "s3", "s3s", "ftp", "ftps", "tftp", "webdav", "webdavs":
 		return FamilyVFS
@@ -144,7 +144,7 @@ func DriversInFamily(reg *protocol.ProtocolRegistry, fam ConnFamily) []string {
 	preferred := map[ConnFamily][]string{
 		FamilyShell:   {"ssh", "telnet"},
 		FamilySerial:  {"serial"},
-		FamilyDesktop: {"mydesk", "rdp", "vnc"},
+		FamilyDesktop: {"mydesk", "rdp", "vnc", "libvirt"},
 		FamilyVFS:     {"sftp", "s3", "ftp", "tftp", "webdav"},
 		FamilyRaw:     {"raw-tcp", "raw-udp", "websocket", "unix-socket"},
 	}
@@ -180,6 +180,8 @@ func DriverHumanLabel(driverName string) string {
 		return "vnc (RFB 3.8 Graphical Desktop)"
 	case "rdp":
 		return "rdp (Windows / Xrdp Remote Desktop)"
+	case "libvirt":
+		return "libvirt (KVM / QEMU Virtual Machine & Studio)"
 	case "sftp":
 		return "sftp (SSH File Transfer)"
 	case "s3":
@@ -216,6 +218,8 @@ func ProtocolShortBadgeForURI(rawURI string) string {
 		return "VNC"
 	case "rdp", "rdps":
 		return "RDP"
+	case "libvirt", "libvirt+ssh":
+		return "KVM"
 	case "serial":
 		return "UART"
 	case "serial-ssh":
@@ -253,6 +257,8 @@ func ProtocolAccentHexForURI(rawURI string) string {
 		return "#38bdf8" // Windows RDP Sky Blue
 	case "vnc", "vncs":
 		return "#06b6d4" // VNC Cyan
+	case "libvirt", "libvirt+ssh":
+		return "#8b5cf6" // KVM Virtualization Violet
 	case "ssh":
 		return "#10b981" // SSH Emerald
 	case "shell", "local":
@@ -289,6 +295,8 @@ func ProtocolIconForURI(rawURI string) *ui.SVG {
 		return IconProtoRDP
 	case "vnc", "vncs":
 		return IconProtoVNC
+	case "libvirt", "libvirt+ssh":
+		return IconServer
 	case "ssh":
 		return IconTerminal
 	case "shell", "local":

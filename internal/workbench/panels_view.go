@@ -1175,8 +1175,40 @@ func renderCategorizedBookmarkRow(app *AppState, slotKey string, bm Bookmark, vi
 							})
 						}
 					}
+					if sch := ExtractURIScheme(bm.URI); sch == "libvirt" || sch == "libvirt+ssh" {
+						if parsedLV, pErr := ParseLibvirtConnectionURI(bm.URI); pErr == nil && parsedLV.VMName != "" {
+							m.Separator()
+							m.Item(app.TP("kvm.btn_vnc")).OnClick(func() {
+								app.OpenKVMDirectVMView(bm.URI, nil, parsedLV.VMName, "vnc")
+							})
+							m.Item(app.TP("kvm.btn_console")).OnClick(func() {
+								app.OpenKVMDirectVMView(bm.URI, nil, parsedLV.VMName, "console")
+							})
+							m.Item(app.TP("kvm.btn_guest_ssh")).OnClick(func() {
+								app.OpenKVMDirectVMView(bm.URI, nil, parsedLV.VMName, "ssh")
+							})
+							m.Item(app.TP("kvm.btn_config_snap")).OnClick(func() {
+								app.OpenKVMWorkbenchTab(bm.URI, nil, parsedLV.VMName)
+							})
+						}
+					}
 					if ExtractURIScheme(bm.URI) == "ssh" {
 						m.Separator()
+						m.Item(app.TP("kvm.menu_studio")).OnClick(func() {
+							if _, cfg, pErr := protocol.ParseURI(bm.URI); pErr == nil {
+								lURI := BuildCanonicalLibvirtURI(ParsedLibvirtURI{
+									Scheme:        "libvirt+ssh",
+									IsSSH:         true,
+									SSHHost:       cfg.String("host"),
+									SSHPort:       max(1, cfg.Int("port")),
+									SSHUser:       cfg.String("user"),
+									SSHBookmarkID: bm.ID,
+									KeyringID:     cfg.String("keyring_id"),
+									DriverMode:    "system",
+								})
+								app.OpenKVMWorkbenchTab(lURI, nil, "")
+							}
+						})
 						m.Item(app.TP("tmux.menu")).OnClick(func() {
 							app.OpenTmuxManagerForBookmark(bm)
 						})

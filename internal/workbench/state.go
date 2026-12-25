@@ -744,6 +744,7 @@ func NewAppState() *AppState {
 		FileConflictUI:         NewFileConflictModalState(),
 	}
 
+	RegisterLibvirtDriver(st, reg)
 	st.BindBuiltinSSHAgentApproval()
 	st.XferQueue = xferqueue.NewManager(3, func(snaps []xferqueue.TaskSnapshot) {
 		st.onTransferQueueUpdate(snaps)
@@ -1952,6 +1953,11 @@ func (a *AppState) OpenBookmark(bm Bookmark) {
 		a.OpenLocalShellTab(bm.Name, bm.BadgeHex)
 		return
 	}
+	if IsLibvirtWholeHostStudioURI(bm.URI) {
+		parsed, _ := ParseLibvirtConnectionURI(bm.URI)
+		a.OpenKVMWorkbenchTab(bm.URI, nil, parsed.VMName)
+		return
+	}
 	caps := CapabilitiesForURI(bm.URI)
 	mode := caps.SanitizeView(bm.DefaultMode)
 	var framerCfg protocol.ConfigMap
@@ -2210,6 +2216,10 @@ func (a *AppState) openProtocolSessionInternal(
 	extraMiddlewares []protocol.TransportMiddleware,
 	boundSSH *protocol.SSHSession,
 ) *TabSession {
+	if IsLibvirtWholeHostStudioURI(rawURI) {
+		parsed, _ := ParseLibvirtConnectionURI(rawURI)
+		return a.OpenKVMWorkbenchTab(rawURI, nil, parsed.VMName)
+	}
 	caps := CapabilitiesForURI(rawURI)
 	safeMode := caps.SanitizeView(defaultMode)
 	if !caps.AllowFraming {
@@ -2405,7 +2415,15 @@ func (a *AppState) openProtocolSessionInternal(
 			}
 
 			curCaps := tab.CapabilitiesPeek()
-			tab.Mode.Set(string(curCaps.SanitizeView(ViewMode(tab.Mode.Peek()))))
+			nextMode := curCaps.SanitizeView(ViewMode(tab.Mode.Peek()))
+			if sch := ExtractURIScheme(rawURI); sch == "libvirt" || sch == "libvirt+ssh" {
+				if _, isDesk := sess.(remotedesk.DesktopSession); isDesk {
+					nextMode = ViewModeDesktop
+				} else {
+					nextMode = ViewModeVT
+				}
+			}
+			tab.Mode.Set(string(nextMode))
 			tab.SessionRev.Update(func(v uint64) uint64 { return v + 1 })
 
 			tab.StateText.Set(string(sess.State()))
