@@ -22,6 +22,7 @@ import (
 
 	"myterm/pkg/mydesk"
 	"myterm/pkg/vault"
+	"myterm/pkg/webshare"
 )
 
 // MyDeskUIState holds reactive state for the MyDesk E2EE Remote Control Host, Public Relay Hub, and Quick-Connect Client.
@@ -44,6 +45,7 @@ type MyDeskUIState struct {
 	RelayToken      *ui.Signal[string]
 
 	Running          *ui.Signal[bool]
+	Authorizing      *ui.Signal[bool]
 	DirectURI        *ui.Signal[string]
 	RelayURI         *ui.Signal[string]
 	RelayConnected   *ui.Signal[bool]
@@ -106,6 +108,7 @@ func NewMyDeskUIState() *MyDeskUIState {
 		RelayAddr:        ui.NewSignal(""),
 		RelayToken:       ui.NewSignal(""),
 		Running:          ui.NewSignal(false),
+		Authorizing:      ui.NewSignal(false),
 		DirectURI:        ui.NewSignal(""),
 		RelayURI:         ui.NewSignal(""),
 		RelayConnected:   ui.NewSignal(false),
@@ -299,9 +302,91 @@ func (a *AppState) RegenerateMyDeskPassword() string {
 	a.MyDeskUI.AccessPassword.Set(pw)
 	_ = a.SaveVault()
 	if a.MyDeskUI.Running.Peek() {
-		_ = a.StartMyDeskHost()
+		a.RequestStartMyDeskHostAsync()
 	}
 	return pw
+}
+
+func (a *AppState) buildMyDeskHostConfigFromUI(u *MyDeskUIState) mydesk.HostConfig {
+	return mydesk.HostConfig{
+		BindAddr:             strings.TrimSpace(u.BindAddr.Peek()),
+		DeviceID:             strings.TrimSpace(u.DeviceID.Peek()),
+		AccessPassword:       strings.TrimSpace(u.AccessPassword.Peek()),
+		AllowInput:           u.AllowInput.Peek(),
+		AllowFiles:           u.AllowFiles.Peek(),
+		AllowShell:           u.AllowShell.Peek(),
+		RequireApproval:      u.RequireApproval.Peek(),
+		AllowMultipleViewers: u.AllowMultiViewers.Peek(),
+		AutoConsoleHandoff:   u.AutoConsoleHandoff.Peek(),
+		SharedRootDir:        strings.TrimSpace(u.SharedRootDir.Peek()),
+		SourceDisplay:        strings.TrimSpace(u.SourceDisplay.Peek()),
+		QualityMode:          strings.TrimSpace(u.QualityMode.Peek()),
+		TargetFPS:            u.TargetFPS.Peek(),
+		RelayAddr:            strings.TrimSpace(u.RelayAddr.Peek()),
+		RelayToken:           strings.TrimSpace(u.RelayToken.Peek()),
+		DisableUDP:           !u.PreferUDPP2P.Peek(),
+		DiscoveryPort:        u.DiscoveryPort,
+	}
+}
+
+func (a *AppState) applyMyDeskHostStartedUI(u *MyDeskUIState, err error) {
+	if err != nil {
+		u.Running.Set(false)
+		u.ErrorText.Set(err.Error())
+		a.StatusBanner.Set("MyDesk: " + err.Error())
+		return
+	}
+	snap := a.MyDeskHost.Snapshot()
+	u.DeviceID.Set(snap.DeviceID)
+	u.Running.Set(true)
+	u.ErrorText.Set("")
+	u.DirectURI.Set(a.MyDeskHost.DirectURI(""))
+	u.RelayURI.Set(a.MyDeskHost.RelayURI())
+	u.RelayConnected.Set(snap.RelayConnected)
+	u.ProcessElevated.Set(snap.ProcessElevated)
+	u.UACHelperActive.Set(snap.UACHelperActive)
+	u.StatsBadge.Set(formatMyDeskHostStats(snap))
+	a.StatusBanner.Set(a.TP("mydesk.started_msg") + " · ID " + snap.DeviceID)
+	_ = a.SaveVault()
+	a.ensureMyDeskPollLoop()
+}
+
+// RequestStartMyDeskHostAsync starts the MyDesk Host Server without blocking the GUI main thread
+// (critical on Linux Wayland where xdg-desktop-portal ScreenCast permission and PipeWire/GStreamer
+// negotiation must never freeze the GTK4/Wayland event loop).
+func (a *AppState) RequestStartMyDeskHostAsync() {
+	if a == nil {
+		return
+	}
+	if a.MyDeskHost == nil {
+		a.MyDeskHost = mydesk.NewHostServer()
+	}
+	if a.MyDeskUI == nil {
+		a.MyDeskUI = NewMyDeskUIState()
+	}
+	u := a.MyDeskUI
+	if u.Authorizing != nil && u.Authorizing.Peek() {
+		return
+	}
+	if !webshare.IsWaylandSession() {
+		_ = a.StartMyDeskHost()
+		return
+	}
+
+	u.stopPollLoop()
+	u.Authorizing.Set(true)
+	u.ErrorText.Set("")
+	a.StatusBanner.Set(a.TP("webshare.auth_hint"))
+	cfg := a.buildMyDeskHostConfigFromUI(u)
+	hostSrv := a.MyDeskHost
+
+	go func() {
+		_, err := hostSrv.Start(cfg)
+		a.PostUI(func() {
+			u.Authorizing.Set(false)
+			a.applyMyDeskHostStartedUI(u, err)
+		})
+	}()
 }
 
 // StartMyDeskHost starts the local MyDesk E2EE Remote Control Host Server and optional Public Relay registration.
@@ -318,50 +403,10 @@ func (a *AppState) StartMyDeskHost() error {
 	u := a.MyDeskUI
 	u.stopPollLoop()
 
-	cfg := mydesk.HostConfig{
-		BindAddr:        strings.TrimSpace(u.BindAddr.Peek()),
-		DeviceID:        strings.TrimSpace(u.DeviceID.Peek()),
-		AccessPassword:  strings.TrimSpace(u.AccessPassword.Peek()),
-		AllowInput:      u.AllowInput.Peek(),
-		AllowFiles:      u.AllowFiles.Peek(),
-		AllowShell:      u.AllowShell.Peek(),
-		RequireApproval:      u.RequireApproval.Peek(),
-		AllowMultipleViewers: u.AllowMultiViewers.Peek(),
-		AutoConsoleHandoff:   u.AutoConsoleHandoff.Peek(),
-		SharedRootDir:        strings.TrimSpace(u.SharedRootDir.Peek()),
-		SourceDisplay:   strings.TrimSpace(u.SourceDisplay.Peek()),
-		QualityMode:     strings.TrimSpace(u.QualityMode.Peek()),
-		TargetFPS:       u.TargetFPS.Peek(),
-		RelayAddr:       strings.TrimSpace(u.RelayAddr.Peek()),
-		RelayToken:      strings.TrimSpace(u.RelayToken.Peek()),
-		DisableUDP:      !u.PreferUDPP2P.Peek(),
-		DiscoveryPort:   u.DiscoveryPort,
-	}
-
-	listenAddr, err := a.MyDeskHost.Start(cfg)
-	if err != nil {
-		u.Running.Set(false)
-		u.ErrorText.Set(err.Error())
-		a.StatusBanner.Set("MyDesk: " + err.Error())
-		return err
-	}
-
-	snap := a.MyDeskHost.Snapshot()
-	u.DeviceID.Set(snap.DeviceID)
-	u.Running.Set(true)
-	u.ErrorText.Set("")
-	u.DirectURI.Set(a.MyDeskHost.DirectURI(""))
-	u.RelayURI.Set(a.MyDeskHost.RelayURI())
-	u.RelayConnected.Set(snap.RelayConnected)
-	u.ProcessElevated.Set(snap.ProcessElevated)
-	u.UACHelperActive.Set(snap.UACHelperActive)
-	_ = listenAddr
-	u.StatsBadge.Set(formatMyDeskHostStats(snap))
-	a.StatusBanner.Set(a.TP("mydesk.started_msg") + " · ID " + snap.DeviceID)
-	_ = a.SaveVault()
-
-	a.ensureMyDeskPollLoop()
-	return nil
+	cfg := a.buildMyDeskHostConfigFromUI(u)
+	_, err := a.MyDeskHost.Start(cfg)
+	a.applyMyDeskHostStartedUI(u, err)
+	return err
 }
 
 // StopMyDeskHost stops the local MyDesk Remote Control Host Server.
@@ -751,7 +796,7 @@ func (a *AppState) SelectMyDeskListenNIC(nicIP string) {
 	u.BindAddr.Set(mydesk.ReplaceBindHostPreservingPort(u.BindAddr.Peek(), nicIP, mydesk.DefaultDirectPort))
 	_ = a.SaveVault()
 	if u.Running.Peek() {
-		_ = a.StartMyDeskHost()
+		a.RequestStartMyDeskHostAsync()
 	}
 }
 
@@ -865,13 +910,14 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 		func() bool { return u.Running.Get() },
 		func() {
 			running := u.Running.Get()
+			authorizing := u.Authorizing != nil && u.Authorizing.Get()
 			lbl := app.T("mydesk.start")
 			if running {
 				lbl = app.T("mydesk.stop")
 			}
-			RenderToolkitServiceSwitch(lbl, running, false, func(next bool) {
+			RenderToolkitServiceSwitch(lbl, running, authorizing, func(next bool) {
 				if next {
-					_ = app.StartMyDeskHost()
+					app.RequestStartMyDeskHostAsync()
 				} else {
 					app.StopMyDeskHost()
 				}

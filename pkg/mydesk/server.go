@@ -390,9 +390,11 @@ func (s *HostServer) Start(cfg HostConfig) (string, error) {
 
 	if s.capturer != nil {
 		s.capturer.SetX11Display(cfg.X11Display)
-		prepCtx, prepCancel := context.WithTimeout(context.Background(), 20*time.Second)
-		_ = s.capturer.PrepareSession(prepCtx, cfg.SourceDisplay, 80)
-		prepCancel()
+		if cfg.CustomCapturer == nil {
+			prepCtx, prepCancel := context.WithTimeout(context.Background(), 95*time.Second)
+			_ = s.capturer.PrepareSession(prepCtx, cfg.SourceDisplay, 80)
+			prepCancel()
+		}
 	}
 
 	var inp InputInjector

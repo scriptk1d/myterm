@@ -58,7 +58,7 @@ func openFirstSharedLib(candidates []string) (uintptr, error) {
 		if name == "" {
 			continue
 		}
-		h, err := purego.Dlopen(name, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		h, err := purego.Dlopen(name, purego.RTLD_LAZY|purego.RTLD_LOCAL)
 		if err == nil && h != 0 {
 			return h, nil
 		}

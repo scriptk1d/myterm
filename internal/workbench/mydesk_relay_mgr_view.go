@@ -471,7 +471,7 @@ func (a *AppState) DeleteMyDeskRelayServer(id string) {
 			a.MyDeskUI.RelayAddr.Set(defSrv.Addr)
 			a.MyDeskUI.RelayToken.Set(defSrv.Token)
 			if a.MyDeskUI.Running.Peek() {
-				_ = a.StartMyDeskHost()
+				a.RequestStartMyDeskHostAsync()
 			}
 		}
 	}
@@ -535,7 +535,7 @@ func (a *AppState) UseMyDeskRelayForLocalHost(id string) {
 		a.SyncMyDeskWindowsServiceConfigIfInstalled()
 		_ = a.SaveVault()
 		if a.MyDeskUI.Running.Peek() {
-			_ = a.StartMyDeskHost()
+			a.RequestStartMyDeskHostAsync()
 		}
 		return
 	}
@@ -549,7 +549,7 @@ func (a *AppState) UseMyDeskRelayForLocalHost(id string) {
 	a.SyncMyDeskWindowsServiceConfigIfInstalled()
 	_ = a.SaveVault()
 	if a.MyDeskUI.Running.Peek() {
-		_ = a.StartMyDeskHost()
+		a.RequestStartMyDeskHostAsync()
 	}
 }
 

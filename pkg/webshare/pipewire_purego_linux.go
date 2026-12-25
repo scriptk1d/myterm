@@ -761,8 +761,15 @@ func (s *nativePipeWireStream) armStaticScreenReadyFallback() {
 	w, h := s.negWidth, s.negHeight
 	s.negMu.RUnlock()
 	if w <= 0 || h <= 0 {
-		if s.owner != nil && s.owner.streamWidth > 0 && s.owner.streamHeight > 0 {
-			w, h = s.owner.streamWidth, s.owner.streamHeight
+		if s.owner != nil {
+			s.owner.frameMu.RLock()
+			sw, sh := s.owner.streamWidth, s.owner.streamHeight
+			s.owner.frameMu.RUnlock()
+			if sw > 0 && sh > 0 {
+				w, h = sw, sh
+			} else {
+				return
+			}
 		} else {
 			return
 		}

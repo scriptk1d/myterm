@@ -886,28 +886,27 @@ type waylandPortalCapturer struct {
 	restoreToken string
 	pwFD         int
 	nodeID       uint32
-	streamPosX   int
-	streamPosY   int
-	streamHasPos bool
-	streamWidth  int
-	streamHeight int
 	pipelineName string
+	authorized   atomic.Bool
 
 	nativeStop func()
 	proc       *exec.Cmd
 	procCancel context.CancelFunc
 
-	frameMu   sync.RWMutex
-	latestJPG []byte
-	latestW   int
-	latestH   int
-	frameSeq  uint64
+	frameMu      sync.RWMutex
+	streamPosX   int
+	streamPosY   int
+	streamHasPos bool
+	streamWidth  int
+	streamHeight int
+	latestJPG    []byte
+	latestW      int
+	latestH      int
+	frameSeq     uint64
 }
 
 func (w *waylandPortalCapturer) IsAuthorized() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.dbusConn != nil && w.nodeID != 0 && (w.nativeStop != nil || w.proc != nil)
+	return w.authorized.Load()
 }
 
 func (w *waylandPortalCapturer) ResetSelection() {
@@ -957,16 +956,17 @@ func (w *waylandPortalCapturer) closeLocked() {
 		w.dbusConn.Close()
 		w.dbusConn = nil
 	}
+	w.authorized.Store(false)
 	w.sessionPath = ""
 	w.nodeID = 0
+	w.pipelineName = ""
+
+	w.frameMu.Lock()
 	w.streamPosX = 0
 	w.streamPosY = 0
 	w.streamHasPos = false
 	w.streamWidth = 0
 	w.streamHeight = 0
-	w.pipelineName = ""
-
-	w.frameMu.Lock()
 	w.latestJPG = nil
 	w.latestW = 0
 	w.latestH = 0
@@ -1147,11 +1147,13 @@ func (w *waylandPortalCapturer) AuthorizeAndStart(ctx context.Context, jpegQuali
 	w.sessionPath = sessHandle
 	w.pwFD = pwFD
 	w.nodeID = chosen.NodeID
+	w.frameMu.Lock()
 	w.streamPosX = chosen.PosX
 	w.streamPosY = chosen.PosY
 	w.streamHasPos = chosen.HasPos
 	w.streamWidth = chosen.Width
 	w.streamHeight = chosen.Height
+	w.frameMu.Unlock()
 
 	// 5. Launch continuous PipeWire -> MJPEG video stream reader BEFORE starting background D-Bus drain
 	//    so fallback engines can request a fresh `OpenPipeWireRemote` socket FD if an earlier tier closed its remote.
@@ -1159,6 +1161,7 @@ func (w *waylandPortalCapturer) AuthorizeAndStart(ctx context.Context, jpegQuali
 		w.closeLocked()
 		return err
 	}
+	w.authorized.Store(true)
 
 	// Keep D-Bus socket drained in background so xdg-desktop-portal keeps the PipeWire stream alive!
 	go func(conn *portalDBusConn) {
@@ -1377,20 +1380,9 @@ func (w *waylandPortalCapturer) startPipeWirePipelineLocked(quality int) error {
 	// shuts down the previous remote Unix stream socket at the kernel level.
 	w.refreshPipeWireFDLocked()
 
-	// Tier 2 (In-Process Zero-CLI GStreamer Engine): `libgstreamer-1.0.so.0` + `libgstapp-1.0.so.0` via `purego`
-	// (`pipewiresrc ! videoconvert ! jpegenc ! appsink`) for vendor-tiled GPU DMA-BUF modifiers without `gst-launch-1.0`.
-	gstStopFn, gstErr := startNativeGStreamerPipeWireCapturer(w, w.pwFD, w.nodeID, quality)
-	if gstErr == nil && gstStopFn != nil {
-		w.nativeStop = gstStopFn
-		w.pipelineName = "libgstreamer-1.0 (native purego)"
-		return nil
-	}
-	if gstErr != nil && !strings.Contains(gstErr.Error(), "dlopen ") {
-		diagErrs = append(diagErrs, gstErr.Error())
-		w.refreshPipeWireFDLocked()
-	}
-
-	// Tier 3 (Verified CLI Fallbacks): only runs genuinely installed PipeWire-capable GStreamer / input-demuxer tools.
+	// Tier 2 (Isolated CLI Subprocess Engine): prefer out-of-process `gst-launch-1.0` / `python3` / `ffmpeg`
+	// over in-process `dlopen(libgstreamer-1.0.so.0)` so GStreamer's VA-API / GLib state never collides with
+	// or deadlocks GTK4's main loop inside the GUI host process.
 	cands := w.buildPipeWireCandidates(quality)
 	for idx, cand := range cands {
 		if idx > 0 && cand.useFD3 {
@@ -1398,6 +1390,7 @@ func (w *waylandPortalCapturer) startPipeWirePipelineLocked(quality int) error {
 		}
 		pCtx, pCancel := context.WithCancel(context.Background())
 		cmd := exec.CommandContext(pCtx, cand.bin, cand.args...)
+		cmd.Env = append(os.Environ(), "LIBVA_MESSAGING_LEVEL=0")
 		var dupFile *os.File
 		if cand.useFD3 {
 			dupFD, err := syscall.Dup(w.pwFD)
@@ -1464,6 +1457,20 @@ func (w *waylandPortalCapturer) startPipeWirePipelineLocked(quality int) error {
 		}
 	}
 
+	// Tier 3 (In-Process Zero-CLI GStreamer Fallback): only used when no CLI GStreamer/FFmpeg binary is installed.
+	if len(cands) > 0 {
+		w.refreshPipeWireFDLocked()
+	}
+	gstStopFn, gstErr := startNativeGStreamerPipeWireCapturer(w, w.pwFD, w.nodeID, quality)
+	if gstErr == nil && gstStopFn != nil {
+		w.nativeStop = gstStopFn
+		w.pipelineName = "libgstreamer-1.0 (native purego)"
+		return nil
+	}
+	if gstErr != nil && !strings.Contains(gstErr.Error(), "dlopen ") {
+		diagErrs = append(diagErrs, gstErr.Error())
+	}
+
 	if len(diagErrs) == 0 {
 		diagErrs = append(diagErrs, "未能从 PipeWire 读取视频帧")
 	}
@@ -1524,7 +1531,9 @@ func (w *waylandPortalCapturer) pumpMJPEGStream(r io.ReadCloser, firstFrameCh ch
 					break
 				}
 				accum = rem
+				w.frameMu.RLock()
 				fw, fh := w.streamWidth, w.streamHeight
+				w.frameMu.RUnlock()
 				if cfg, cErr := jpeg.DecodeConfig(bytes.NewReader(jpg)); cErr == nil {
 					fw, fh = cfg.Width, cfg.Height
 				}
@@ -1572,10 +1581,11 @@ func (w *waylandPortalCapturer) LatestFrame() ([]byte, int, int, string, error) 
 // LatestFrameGeometry returns the compositor-reported logical bounds (`position` + `size`)
 // of the active Wayland ScreenCast Portal stream when advertised by the compositor.
 func (w *waylandPortalCapturer) LatestFrameGeometry() (image.Rectangle, bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.streamWidth > 0 && w.streamHeight > 0 {
-		return image.Rect(w.streamPosX, w.streamPosY, w.streamPosX+w.streamWidth, w.streamPosY+w.streamHeight), true
+	w.frameMu.RLock()
+	posX, posY, sw, sh := w.streamPosX, w.streamPosY, w.streamWidth, w.streamHeight
+	w.frameMu.RUnlock()
+	if sw > 0 && sh > 0 {
+		return image.Rect(posX, posY, posX+sw, posY+sh), true
 	}
 	return image.Rectangle{}, false
 }
