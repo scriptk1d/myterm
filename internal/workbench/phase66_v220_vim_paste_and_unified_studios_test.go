@@ -64,8 +64,8 @@ func TestPhase66VimPasteIsolationAndUnifiedVisualStudios(t *testing.T) {
 	app.ApplyBuiltinTheme("Dracula")
 	tt.Advance(50 * time.Millisecond)
 
-	if !tt.HasText("v2.3.2") {
-		t.Fatal("expected visible v2.3.2 version badge in workbench chrome")
+	if !tt.HasText("v" + AppVersion) {
+		t.Fatalf("expected visible v%s version badge in workbench chrome", AppVersion)
 	}
 
 	shotDir := strings.TrimSpace(os.Getenv("MYTERM_V220_SHOTS"))

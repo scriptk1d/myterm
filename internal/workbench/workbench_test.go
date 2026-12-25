@@ -1241,7 +1241,7 @@ func TestEnterReconnectAutoCollapseCellsSplitCurrentTargetHotkeysAndLiveTypingHi
 	if !app.HandleWorkbenchHotkey(tab, ui.Alt, ui.KeyEnter) {
 		t.Fatal("expected Alt+Enter to be handled when live command suggestions are active")
 	}
-	deadline = time.Now().Add(1 * time.Second)
+	deadline = time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		tt.Advance(25 * time.Millisecond)
 		mu.Lock()

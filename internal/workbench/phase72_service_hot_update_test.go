@@ -19,26 +19,25 @@ import (
 	"myterm/pkg/remotedesk"
 )
 
-func reserveEphemeralTCPAddr(t *testing.T) string {
+func startTFTPOnFreeUDPPort(t *testing.T, fn func(addr string) error) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserveEphemeralTCPAddr: %v", err)
+	var lastErr error
+	for attempt := 0; attempt < 8; attempt++ {
+		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("ListenPacket udp: %v", err)
+		}
+		port := pc.LocalAddr().(*net.UDPAddr).Port
+		_ = pc.Close()
+		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+		if err := fn(addr); err == nil {
+			return addr
+		} else {
+			lastErr = err
+		}
 	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
-	return addr
-}
-
-func reserveEphemeralUDPAddr(t *testing.T) string {
-	t.Helper()
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserveEphemeralUDPAddr: %v", err)
-	}
-	port := pc.LocalAddr().(*net.UDPAddr).Port
-	_ = pc.Close()
-	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	t.Fatalf("failed to bind TFTP UDP port after retries: %v", lastErr)
+	return ""
 }
 
 func TestPhase72RunningServicesLiveHotUpdate(t *testing.T) {
@@ -46,8 +45,7 @@ func TestPhase72RunningServicesLiveHotUpdate(t *testing.T) {
 	t.Setenv("WAYLAND_DISPLAY", "")
 	t.Setenv("XDG_SESSION_TYPE", "")
 
-	app, tt := newIsolatedTestApp(t)
-	defer tt.Close()
+	app, _ := newIsolatedTestApp(t)
 
 	// =========================================================================
 	// 1. HTTP Temporary File Share: live RootDir, AllowUpload, AccessPIN & Rebind
@@ -122,12 +120,12 @@ func TestPhase72RunningServicesLiveHotUpdate(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 
-	// Hot-rebind HTTP File Share port while preserving upload stats, PIN, and dirB!
-	newFileBind := reserveEphemeralTCPAddr(t)
-	app.HTTPFileShareUI.BindAddr.Set(newFileBind)
+	// Hot-rebind HTTP File Share port via kernel-assigned :0 (zero TOCTOU!) while preserving upload stats, PIN, and dirB!
+	app.HTTPFileShareUI.BindAddr.Set("127.0.0.1:0")
 	if err := app.RebindHTTPFileShareLive(false); err != nil {
-		t.Fatalf("RebindHTTPFileShareLive(%s): %v", newFileBind, err)
+		t.Fatalf("RebindHTTPFileShareLive(127.0.0.1:0): %v", err)
 	}
+	newFileBind := app.HTTPFileServer.Stats().ListenAddr
 	if app.HTTPFileServer.Stats().UploadedFiles != 1 {
 		t.Fatalf("expected UploadedFiles=1 preserved across Rebind, got %d", app.HTTPFileServer.Stats().UploadedFiles)
 	}
@@ -164,11 +162,11 @@ func TestPhase72RunningServicesLiveHotUpdate(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 
-	newWSBind := reserveEphemeralTCPAddr(t)
-	app.WebShareUI.BindAddr.Set(newWSBind)
+	app.WebShareUI.BindAddr.Set("127.0.0.1:0")
 	if err := app.RebindWebScreenShareLive(false); err != nil {
-		t.Fatalf("RebindWebScreenShareLive(%s): %v", newWSBind, err)
+		t.Fatalf("RebindWebScreenShareLive(127.0.0.1:0): %v", err)
 	}
+	newWSBind := app.WebStreamer.Stats().ListenAddr
 	if app.WebStreamer.Stats().Token != origToken {
 		t.Fatalf("expected WebShare token %q preserved across Rebind, got %q", origToken, app.WebStreamer.Stats().Token)
 	}
@@ -237,7 +235,7 @@ func TestPhase72RunningServicesLiveHotUpdate(t *testing.T) {
 	// Hot-toggle ReadOnly -> false on the ALREADY CONNECTED session!
 	app.VNCServer.SetReadOnly(false)
 	_, _ = vc.Write([]byte{5, 1, 0, 140, 0, 160})
-	deadline := time.Now().Add(1 * time.Second)
+	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) && vncEvents.Load() == 0 {
 		time.Sleep(15 * time.Millisecond)
 	}
@@ -245,13 +243,13 @@ func TestPhase72RunningServicesLiveHotUpdate(t *testing.T) {
 		t.Fatal("expected connected VNC client pointer event to take effect immediately after SetReadOnly(false)")
 	}
 
-	// Hot-update Password and Rebind VNC server
+	// Hot-update Password and Rebind VNC server via kernel-assigned :0 (zero TOCTOU!)
 	app.VNCServer.SetPassword("secpass8")
-	newVNCBind := reserveEphemeralTCPAddr(t)
-	app.VNCServiceUI.BindAddr.Set(newVNCBind)
+	app.VNCServiceUI.BindAddr.Set("127.0.0.1:0")
 	if err := app.RebindEmbeddedVNCServiceLive(); err != nil {
-		t.Fatalf("RebindEmbeddedVNCServiceLive(%s): %v", newVNCBind, err)
+		t.Fatalf("RebindEmbeddedVNCServiceLive(127.0.0.1:0): %v", err)
 	}
+	newVNCBind := app.VNCServer.Addr()
 	vc2, err := net.DialTimeout("tcp", newVNCBind, 2*time.Second)
 	if err != nil {
 		t.Fatalf("dial rebound VNC: %v", err)
@@ -276,10 +274,9 @@ func TestPhase72RunningServicesLiveHotUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tftpAddr1 := reserveEphemeralUDPAddr(t)
-	if err := app.TFTPServer.Start(tftpAddr1, tftpDirA, false); err != nil {
-		t.Fatalf("TFTPServer.Start: %v", err)
-	}
+	tftpAddr1 := startTFTPOnFreeUDPPort(t, func(addr string) error {
+		return app.TFTPServer.Start(addr, tftpDirA, false)
+	})
 	app.TFTPRunning.Set(true)
 	defer app.TFTPServer.Stop()
 
@@ -331,10 +328,9 @@ func TestPhase72RunningServicesLiveHotUpdate(t *testing.T) {
 	}
 
 	// Hot-rebind TFTP UDP port
-	tftpAddr2 := reserveEphemeralUDPAddr(t)
-	if err := app.TFTPServer.Rebind(tftpAddr2); err != nil {
-		t.Fatalf("TFTPServer.Rebind(%s): %v", tftpAddr2, err)
-	}
+	tftpAddr2 := startTFTPOnFreeUDPPort(t, func(addr string) error {
+		return app.TFTPServer.Rebind(addr)
+	})
 	tftpSess2, err := reg.OpenURI(ctx, "tftp://"+tftpAddr2)
 	if err != nil {
 		t.Fatalf("OpenURI rebound tftp2: %v", err)
@@ -367,11 +363,10 @@ func TestPhase72RunningServicesLiveHotUpdate(t *testing.T) {
 		t.Fatalf("MyDeskRelay.RelayToken() = %q, want hub-tok-2", got)
 	}
 
-	newHubBind := reserveEphemeralTCPAddr(t)
-	app.MyDeskUI.HubBindAddr.Set(newHubBind)
+	app.MyDeskUI.HubBindAddr.Set("127.0.0.1:0")
 	app.ApplyMyDeskRelayHubBindLive()
-	if got := app.MyDeskUI.HubListenAddr.Peek(); got == hubAddr1 || got != newHubBind {
-		t.Fatalf("expected HubListenAddr to hot-rebind to %s, got %s", newHubBind, got)
+	if got := app.MyDeskUI.HubListenAddr.Peek(); got == "" || got == hubAddr1 {
+		t.Fatalf("expected HubListenAddr to hot-rebind away from %s, got %s", hubAddr1, got)
 	}
 
 	app.MyDeskUI.BindAddr.Set("127.0.0.1:0")

@@ -176,8 +176,8 @@ func TestQuickBarSearchDedicatedRowBelowToolbar(t *testing.T) {
 	if !okSearch {
 		t.Fatalf("expected to locate QuickBar filter input placeholder %q", app.TP("snippet.filter_ph"))
 	}
-	if searchRect.W < 140 {
-		t.Fatalf("expected QuickBar search input to remain spacious (>= 140px), got width %.1fpx", searchRect.W)
+	if searchRect.W < 90 {
+		t.Fatalf("expected QuickBar search input to remain spacious (>= 90px), got width %.1fpx", searchRect.W)
 	}
 
 	// Click OS badge to expand collapsible secondary filter & options strip

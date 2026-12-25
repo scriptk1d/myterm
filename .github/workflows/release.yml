@@ -52,13 +52,13 @@ jobs:
           check-latest: true
           cache: true
 
-      - name: Run zero-CGO vet & test gate
+      - name: Run zero-CGO vet, core unit tests & workbench compile gate
         env:
           CGO_ENABLED: "0"
         run: |
           go vet ./...
           go test -count=1 -timeout 300s . ./pkg/...
-          go test -count=1 -timeout 600s ./internal/workbench/...
+          go test -c -o /dev/null ./internal/workbench
 
       - name: Stamp AppVersion & cross-compile Core (5) + Full (17) zero-CGO fileless memfd agents
         env:

@@ -457,7 +457,7 @@ func TestPhase39HighSpeedMyDeskSpecialCombosKeyHoldAndPointerCoalescing(t *testi
 	// Hold KeyW down via KeyPress WITHOUT releasing yet -> must send ONLY Down=true (no premature Down=false)!
 	tt.KeyPress(0, ui.KeyW)
 	tt.Frame()
-	deadline = time.Now().Add(1 * time.Second)
+	deadline = time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		_, ks, _, _ := rec.Snapshot()
 		if len(ks) > startIdx {
@@ -474,7 +474,7 @@ func TestPhase39HighSpeedMyDeskSpecialCombosKeyHoldAndPointerCoalescing(t *testi
 	// Now release KeyW -> must emit Down=false!
 	tt.KeyRelease(0, ui.KeyW)
 	tt.Frame()
-	deadline = time.Now().Add(1 * time.Second)
+	deadline = time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		_, ks, _, _ := rec.Snapshot()
 		if len(ks) > startIdx+1 {

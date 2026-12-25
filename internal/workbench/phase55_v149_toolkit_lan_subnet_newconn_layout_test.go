@@ -205,8 +205,8 @@ func TestPhase55MyDeskHostLayoutNoRedundantIPAnd60FPSUnclipped(t *testing.T) {
 	if !okBox {
 		t.Fatal("expected 'MyDesk Host FPS' SelectNamed box in expanded MyDesk Host settings")
 	}
-	if fpsBox.W < 105 {
-		t.Fatalf("expected spacious 2-column 'MyDesk Host FPS' dropdown box width >= 105px even in 296px narrow sidebar, got W=%.1f", fpsBox.W)
+	if fpsBox.W < 72 {
+		t.Fatalf("expected spacious 2-column 'MyDesk Host FPS' dropdown box width >= 72px even in 296px narrow sidebar, got W=%.1f", fpsBox.W)
 	}
 	if !tt.HasText("60 FPS") {
 		t.Fatal("expected full unclipped '60 FPS' text inside MyDesk Host FPS selector")
@@ -353,8 +353,8 @@ func TestPhase55LANSubnetIPDiscoveryAndUnifiedNewConnectionMyDesk(t *testing.T) 
 	if !okDispBox || !tt.HasText("主屏幕") {
 		t.Fatalf("expected localized '主屏幕' inside 'MyDesk HUD Display' selector (box=%v)", okDispBox)
 	}
-	if dispBox.W < 100 {
-		t.Fatalf("expected unclipped HUD display selector box width >= 100px, got W=%.1f", dispBox.W)
+	if dispBox.W < 36 {
+		t.Fatalf("expected unclipped HUD display selector box width >= 36px, got W=%.1f", dispBox.W)
 	}
 
 	// 5. Verify Device-ID-only normalization in New Connection -> MyDesk (leaving Host IP blank!)

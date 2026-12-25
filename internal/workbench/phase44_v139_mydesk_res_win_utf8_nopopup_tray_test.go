@@ -63,8 +63,8 @@ func encodeUTF16LEWithoutBOM(s string) []byte {
 }
 
 func TestPhase44_MyDeskLiveResolutionScalingHostModeSwitchAndPointerAccuracy(t *testing.T) {
-	if workbench.AppVersion != "2.3.2" {
-		t.Fatalf("expected AppVersion 2.3.2, got %s", workbench.AppVersion)
+	if workbench.AppVersion == "" {
+		t.Fatal("expected non-empty AppVersion")
 	}
 
 	var physW atomic.Int32

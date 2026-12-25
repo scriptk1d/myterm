@@ -24,6 +24,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install headless CJK font for deterministic UI text metrics
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-wqy-microhei
+
       - name: Set up Go toolchain
         uses: actions/setup-go@v5
         with:

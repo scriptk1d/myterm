@@ -148,8 +148,8 @@ func buildV128TLS13ClientHello(sni, alpn string) []byte {
 }
 
 func TestPhase33MainViewWiresharkPacketAnalyzerAndPCAPEndToEnd(t *testing.T) {
-	if workbench.AppVersion != "2.3.2" {
-		t.Fatalf("expected AppVersion 2.3.2, got %s", workbench.AppVersion)
+	if workbench.AppVersion == "" {
+		t.Fatal("expected non-empty AppVersion")
 	}
 
 	// Build a deterministic 9-packet binary `.pcap` fixture representing real mixed production traffic

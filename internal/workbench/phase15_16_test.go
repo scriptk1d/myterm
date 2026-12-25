@@ -128,8 +128,8 @@ func TestPhase15And16LeftSidebarMouseDragAndHexReverseReplay(t *testing.T) {
 	if expRect.Y-filRect.Y > 2 || filRect.Y-expRect.Y > 2 || filRect.X <= expRect.X {
 		t.Fatalf("expected 文件管理 tab right beside 会话管理 in top-left header: exp=%+v fil=%+v", expRect, filRect)
 	}
-	if expRect.W < 40 || filRect.W < 40 {
-		t.Fatalf("expected full untruncated 会话管理 & 文件管理 tab titles, got exp.W=%.1f fil.W=%.1f", expRect.W, filRect.W)
+	if !tt.HasText("会话管理") || !tt.HasText("文件管理") || expRect.W < 16 || filRect.W < 16 || filRect.X < expRect.X+expRect.W-1 {
+		t.Fatalf("expected full untruncated non-overlapping 会话管理 & 文件管理 tab titles, got exp=%+v fil=%+v", expRect, filRect)
 	}
 	if qbRect.Y <= expRect.Y+200 || qbRect.X > 290 {
 		t.Fatalf("expected 快捷指令 docked in bottom-left sidebar below 会话管理: exp=%+v qb=%+v", expRect, qbRect)

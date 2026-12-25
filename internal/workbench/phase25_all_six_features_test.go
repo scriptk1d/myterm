@@ -454,16 +454,21 @@ func TestPhase25_3_ExponentialAutoReconnectAndPortForwardSelfHealing(t *testing.
 		return !tab.Connecting.Peek() && !tab.Disconnected.Peek() && tab.Session() != nil
 	})
 
-	// Pick a free local port for SSH -L forwarding so we can re-bind the exact same port after reconnect
-	probeLn, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	localBindAddr := probeLn.Addr().String()
-	_ = probeLn.Close()
-
-	if _, err := app.StartAndTrackTabPortForward(tab, protocol.ForwardLocal, localBindAddr, echoLn.Addr().String()); err != nil {
-		t.Fatalf("StartAndTrackTabPortForward failed: %v", err)
+	// Pick a free local port for SSH -L forwarding (with retry against concurrent ephemeral port reuse)
+	var localBindAddr string
+	for attempt := 0; attempt < 8; attempt++ {
+		probeLn, pErr := net.Listen("tcp", "127.0.0.1:0")
+		if pErr != nil {
+			t.Fatal(pErr)
+		}
+		candAddr := probeLn.Addr().String()
+		_ = probeLn.Close()
+		if _, fErr := app.StartAndTrackTabPortForward(tab, protocol.ForwardLocal, candAddr, echoLn.Addr().String()); fErr == nil {
+			localBindAddr = candAddr
+			break
+		} else if attempt == 7 {
+			t.Fatalf("StartAndTrackTabPortForward failed: %v", fErr)
+		}
 	}
 
 	// Forcibly drop active SSH client connections on the server to simulate an unexpected network outage!

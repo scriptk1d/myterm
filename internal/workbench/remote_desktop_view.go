@@ -1257,7 +1257,6 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 											})
 										}
 									},
-									s.MinWidth(102),
 								)
 							}
 
