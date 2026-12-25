@@ -105,6 +105,7 @@ func ApplyResizableStudioPanelStyle(app *AppState, panel ui.Element, frameKey st
 		s.Background(s.Palette.Surface),
 		s.BorderWidth(1),
 		s.BorderColor(s.Palette.BorderStrong),
+		s.Overflow(s.Clip),
 		s.Dynamic(func() s.Attr {
 			if f.Maximized.Get() {
 				return s.Width(s.Percent(96))
@@ -141,61 +142,9 @@ func ApplyResizableStudioPanelStyle(app *AppState, panel ui.Element, frameKey st
 	return f
 }
 
-// RenderStudioResizeCornerGrip renders a subtle bottom-right mouse drag-to-resize grip for any studio dialog.
-func RenderStudioResizeCornerGrip(app *AppState, frameKey string, defaultW, defaultH float32) {
-	f := GetStudioWindowFrame(app, frameKey, defaultW, defaultH)
-	ui.Row().Style(s.Justify(s.End), s.Align(s.Center), s.Width(s.Fill), s.Height(10)).Children(func() {
-		ui.Box().
-			Label("Resize dialog").
-			OnPointer(func(ev ui.PointerEvent) {
-				switch ev.Kind {
-				case ui.PointerPress:
-					if ev.Button == 0 {
-						f.Maximized.Set(false)
-						f.dragActive = true
-						f.startX = ev.Window.X
-						f.startY = ev.Window.Y
-						f.origW = f.Width.Peek()
-						if f.origW <= 0 {
-							f.origW = defaultW
-						}
-						f.origH = f.Height.Peek()
-						if f.origH <= 0 {
-							if defaultH > 0 {
-								f.origH = defaultH
-							} else {
-								f.origH = 680
-							}
-						}
-					}
-				case ui.PointerMove:
-					if f.dragActive {
-						minW := float32(520)
-						if defaultW > 0 && defaultW < minW {
-							minW = max(float32(340), defaultW)
-						}
-						minH := float32(320)
-						if defaultH > 0 && defaultH < minH {
-							minH = max(float32(220), defaultH)
-						}
-						nw := min(float32(1840), max(minW, f.origW+2*(ev.Window.X-f.startX)))
-						nh := min(float32(1200), max(minH, f.origH+2*(ev.Window.Y-f.startY)))
-						f.Width.Set(nw)
-						f.Height.Set(nh)
-					}
-				case ui.PointerRelease, ui.PointerCancel:
-					f.dragActive = false
-				}
-			}).
-			Style(
-				s.Width(14),
-				s.Height(10),
-				s.Cursor(s.CursorResizeNWSE),
-				s.BorderWidth(0, 2, 2, 0),
-				s.BorderColor(s.Palette.TextMuted),
-			)
-	})
-}
+// RenderStudioResizeCornerGrip is intentionally a no-op so pop-up dialogs stay cleanly proportioned
+// without exposing a free-drag resize handle that can desync inner panel heights.
+func RenderStudioResizeCornerGrip(_ *AppState, _ string, _, _ float32) {}
 
 // RenderStudioMaximizeIconButton renders a standalone Maximize/Restore toggle icon button for custom modal headers.
 func RenderStudioMaximizeIconButton(app *AppState, frameKey string, defaultW, defaultH float32) {
@@ -509,7 +458,7 @@ func RenderSSHConfigCenterTabDialog(app *AppState) {
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "sshcenter.title", 1140, 0)
 
-		ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
+		ui.Column().Style(s.Gap(10), s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
 			RenderSSHSecurityCenterHeader(app, SSHCenterTabConfig)
 
 			// Path Selector + Rescan + Import All + Open External Migration Center Bridge
@@ -550,7 +499,8 @@ func RenderSSHConfigCenterTabDialog(app *AppState) {
 
 			// In-place parsed OpenSSH Host Entries List (matching height & style of Tabs 1, 2, 4)
 			ui.ScrollView().Style(
-				s.Height(430),
+				s.Grow(1),
+				s.MinHeight(430),
 				s.Width(s.Fill),
 				s.Padding(8, 10, 8, 8),
 				s.Radius(5),

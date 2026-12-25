@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"os/exec"
@@ -36,18 +37,71 @@ const (
 )
 
 type linuxInputInjector struct {
-	mu          sync.Mutex
+	mu              sync.Mutex
 	displayOverride string
-	conn        net.Conn
-	rootWin     uint32
-	xtestOpcode uint8
-	minKeycode  uint8
-	maxKeycode  uint8
-	keysymMap   map[uint32]uint8
-	prevButtons uint8
-	lastX       int
-	lastY       int
-	clipCache   string
+	conn            net.Conn
+	rootWin         uint32
+	rootW           int
+	rootH           int
+	xtestOpcode     uint8
+	minKeycode      uint8
+	maxKeycode      uint8
+	keysymMap       map[uint32]uint8
+	prevButtons     uint8
+	originX         int
+	originY         int
+	logicalW        int
+	logicalH        int
+	frameW          int
+	frameH          int
+	hasLast         bool
+	lastX           int
+	lastY           int
+	clipCache       string
+}
+
+// SetCaptureOrigin sets the global logical display origin of the active captured monitor.
+func (inj *linuxInputInjector) SetCaptureOrigin(originX, originY int) {
+	inj.mu.Lock()
+	if inj.originX != originX || inj.originY != originY {
+		inj.originX = originX
+		inj.originY = originY
+		inj.hasLast = false
+	}
+	inj.mu.Unlock()
+}
+
+// SetCaptureGeometry configures fully adaptive mapping from captured frame pixel dimensions
+// (`frameW x frameH`) onto OS input-space coordinates (`originX, originY, logicalW, logicalH`).
+func (inj *linuxInputInjector) SetCaptureGeometry(originX, originY, logicalW, logicalH, frameW, frameH int) {
+	inj.mu.Lock()
+	if inj.originX != originX || inj.originY != originY ||
+		inj.logicalW != logicalW || inj.logicalH != logicalH ||
+		inj.frameW != frameW || inj.frameH != frameH {
+		inj.originX = originX
+		inj.originY = originY
+		inj.logicalW = logicalW
+		inj.logicalH = logicalH
+		inj.frameW = frameW
+		inj.frameH = frameH
+		inj.hasLast = false
+	}
+	inj.mu.Unlock()
+}
+
+// ResolveLinuxPointerTarget maps a captured framebuffer pixel `(x, y)` into the Linux OS input coordinate space.
+// Priority: explicit capture logical bounds (Wayland portal `position`+`size` / X11 monitor `crop`),
+// then live X11/XWayland root geometry fallback for uncropped primary-origin streams, otherwise `(originX+x, originY+y)`.
+func ResolveLinuxPointerTarget(x, y, originX, originY, logicalW, logicalH, frameW, frameH, rootW, rootH int) (int, int) {
+	effLogW, effLogH := logicalW, logicalH
+	if (effLogW <= 0 || effLogH <= 0) && originX == 0 && originY == 0 &&
+		rootW > 0 && rootH > 0 && frameW > 0 && frameH > 0 {
+		effLogW, effLogH = rootW, rootH
+	}
+	gx, gy := MapCapturePixelToLogicalPoint(x, y, originX, originY, effLogW, effLogH, frameW, frameH)
+	tx := max(-32768, min(32767, int(math.Round(gx))))
+	ty := max(-32768, min(32767, int(math.Round(gy))))
+	return tx, ty
 }
 
 // NewOSInputInjector creates the native Linux mouse/keyboard/clipboard injector (`X11 XTEST` + Wayland fallback).
@@ -73,13 +127,15 @@ func (inj *linuxInputInjector) MoveAndButton(x, y int, buttonMask uint8) error {
 	defer inj.mu.Unlock()
 
 	if err := inj.ensureXTestLocked(); err == nil && inj.conn != nil && inj.xtestOpcode != 0 {
-		if x != inj.lastX || y != inj.lastY {
-			if err := inj.sendXTestFakeInputLocked(x11EvtMotionNotify, 0, inj.rootWin, int16(x), int16(y)); err != nil {
+		tx, ty := ResolveLinuxPointerTarget(x, y, inj.originX, inj.originY, inj.logicalW, inj.logicalH, inj.frameW, inj.frameH, inj.rootW, inj.rootH)
+		if !inj.hasLast || tx != inj.lastX || ty != inj.lastY {
+			if err := inj.sendXTestFakeInputLocked(x11EvtMotionNotify, 0, inj.rootWin, int16(tx), int16(ty)); err != nil {
 				inj.resetConnLocked()
 				return err
 			}
-			inj.lastX = x
-			inj.lastY = y
+			inj.lastX = tx
+			inj.lastY = ty
+			inj.hasLast = true
 		}
 		// Buttons 1 (Left), 2 (Middle), 3 (Right)
 		buttonMap := []struct {
@@ -117,7 +173,8 @@ func (inj *linuxInputInjector) MoveAndButton(x, y int, buttonMask uint8) error {
 		return nil
 	}
 
-	return inj.fallbackMoveAndButtonLocked(x, y, buttonMask)
+	tx, ty := ResolveLinuxPointerTarget(x, y, inj.originX, inj.originY, inj.logicalW, inj.logicalH, inj.frameW, inj.frameH, inj.rootW, inj.rootH)
+	return inj.fallbackMoveAndButtonLocked(tx, ty, buttonMask)
 }
 
 func (inj *linuxInputInjector) Key(keysym uint32, scancode uint16, down bool) error {
@@ -335,10 +392,15 @@ func (inj *linuxInputInjector) ensureXTestLocked() error {
 	pos := 32 + vendorLen + pad4(vendorLen) + numFormats*8
 
 	var chosenRoot uint32
+	var chosenW, chosenH int
 	for s := 0; s < numRoots && pos+40 <= len(body); s++ {
 		rootID := binary.LittleEndian.Uint32(body[pos : pos+4])
+		wPx := int(binary.LittleEndian.Uint16(body[pos+20 : pos+22]))
+		hPx := int(binary.LittleEndian.Uint16(body[pos+22 : pos+24]))
 		if s == screenNum || chosenRoot == 0 {
 			chosenRoot = rootID
+			chosenW = wPx
+			chosenH = hPx
 		}
 		nDepths := int(body[pos+39])
 		pos += 40
@@ -411,6 +473,8 @@ func (inj *linuxInputInjector) ensureXTestLocked() error {
 
 	inj.conn = conn
 	inj.rootWin = chosenRoot
+	inj.rootW = chosenW
+	inj.rootH = chosenH
 	inj.xtestOpcode = xtestMajor
 	inj.minKeycode = minKC
 	inj.maxKeycode = maxKC
@@ -422,9 +486,10 @@ func (inj *linuxInputInjector) fallbackMoveAndButtonLocked(x, y int, buttonMask 
 	ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
 	defer cancel()
 	if p, err := exec.LookPath("ydotool"); err == nil {
-		if x != inj.lastX || y != inj.lastY {
+		if !inj.hasLast || x != inj.lastX || y != inj.lastY {
 			_ = exec.CommandContext(ctx, p, "mousemove", "--absolute", "-x", strconv.Itoa(x), "-y", strconv.Itoa(y)).Run()
 			inj.lastX, inj.lastY = x, y
+			inj.hasLast = true
 		}
 		if (buttonMask&remotedesk.ButtonLeft) != 0 && (inj.prevButtons&remotedesk.ButtonLeft) == 0 {
 			_ = exec.CommandContext(ctx, p, "click", "0x40").Run()
@@ -435,8 +500,11 @@ func (inj *linuxInputInjector) fallbackMoveAndButtonLocked(x, y int, buttonMask 
 		return nil
 	}
 	if p, err := exec.LookPath("xdotool"); err == nil {
-		_ = exec.CommandContext(ctx, p, "mousemove", strconv.Itoa(x), strconv.Itoa(y)).Run()
-		inj.lastX, inj.lastY = x, y
+		if !inj.hasLast || x != inj.lastX || y != inj.lastY {
+			_ = exec.CommandContext(ctx, p, "mousemove", strconv.Itoa(x), strconv.Itoa(y)).Run()
+			inj.lastX, inj.lastY = x, y
+			inj.hasLast = true
+		}
 		return nil
 	}
 	return nil

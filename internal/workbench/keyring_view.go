@@ -1243,7 +1243,7 @@ func RenderKeyringStudioDialog(app *AppState) {
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "sshcenter.title", 1140, 0)
 
-		ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+		ui.Column().Style(s.Gap(8), s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
 			// Integrated 4-tab SSH Security & Keyring Center Header with Universal Import/Export Menu
 			RenderSSHSecurityCenterHeaderWithExtra(app, SSHCenterTabKeyring, func() {
 				renderKeyringUniversalImportExportMenu(app, st)
@@ -1570,13 +1570,13 @@ func (st *KeyringStudioState) entriesForExport() []keyring.Entry {
 }
 
 func renderKeyringVaultsThreeColumnBody(app *AppState, st *KeyringStudioState) {
-	ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+	ui.Column().Style(s.Gap(8), s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 		// Collapsible Inline KeePass (.kdbx) Action Card (Unlock / Create / Import / Export)
 		ui.Show(func() bool { return st.KDBXPanelMode.Get() != "" }, func() {
 			renderInlineKDBXOperationCard(app, st)
 		})
 
-		ui.Row().Style(s.Gap(10), s.Align(s.Stretch), s.Width(s.Fill), s.MinHeight(460)).Children(func() {
+		ui.Row().Style(s.Gap(10), s.Align(s.Stretch), s.Width(s.Fill), s.Grow(1), s.MinHeight(460)).Children(func() {
 			// 1. Left Column (235px): Built-in Vault & Mounted KeePass (.kdbx) Databases
 			ui.Column().Style(
 				s.Width(235), s.Shrink(0), s.Gap(6), s.Padding(8),

@@ -391,7 +391,7 @@ func RenderSSHKeyManagerDialog(app *AppState) {
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "sshcenter.title", 1140, 0)
 
-		ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
+		ui.Column().Style(s.Gap(10), s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
 			RenderSSHSecurityCenterHeader(app, SSHCenterTabKeys)
 			ui.Text(func() string { return app.T("sshkey.title") }).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
 

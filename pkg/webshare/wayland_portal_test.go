@@ -358,3 +358,66 @@ func TestExtractNextJPEGFrameStreamScanner(t *testing.T) {
 		t.Fatalf("frame 2 mismatch: ok=%v len=%d rem=%d", ok2, len(got2), len(rem2))
 	}
 }
+
+func TestWaylandPortalStreamPositionAndGeometry(t *testing.T) {
+	// Encode a(ua{sv}) with 1 stream: nodeID=42, position=(1920, 120), size=(2194, 1234)
+	var enc dbusEncoder
+	lenPos := len(enc.buf)
+	enc.buf = append(enc.buf, 0, 0, 0, 0)
+	enc.align(8)
+	start := len(enc.buf)
+
+	enc.align(8)
+	enc.writeUint32(42)
+
+	dictLenPos := len(enc.buf)
+	enc.buf = append(enc.buf, 0, 0, 0, 0)
+	enc.align(8)
+	dictStart := len(enc.buf)
+
+	// "position": (ii)(1920, 120)
+	enc.align(8)
+	enc.writeString("position")
+	enc.writeSignature("(ii)")
+	enc.align(8)
+	enc.writeUint32(1920)
+	enc.writeUint32(120)
+
+	// "size": (ii)(2194, 1234)
+	enc.align(8)
+	enc.writeString("size")
+	enc.writeSignature("(ii)")
+	enc.align(8)
+	enc.writeUint32(2194)
+	enc.writeUint32(1234)
+
+	binary.LittleEndian.PutUint32(enc.buf[dictLenPos:dictLenPos+4], uint32(len(enc.buf)-dictStart))
+	binary.LittleEndian.PutUint32(enc.buf[lenPos:lenPos+4], uint32(len(enc.buf)-start))
+
+	dec := &dbusDecoder{data: enc.buf}
+	raw, err := dec.readValue("a(ua{sv})")
+	if err != nil {
+		t.Fatalf("readValue a(ua{sv}): %v", err)
+	}
+	streams, ok := raw.([]portalStreamDesc)
+	if !ok || len(streams) != 1 {
+		t.Fatalf("unexpected streams: %#v", raw)
+	}
+	s := streams[0]
+	if s.NodeID != 42 || !s.HasPos || s.PosX != 1920 || s.PosY != 120 || s.Width != 2194 || s.Height != 1234 {
+		t.Fatalf("parsed stream mismatch: %+v", s)
+	}
+
+	cap := &waylandPortalCapturer{
+		streamPosX:   s.PosX,
+		streamPosY:   s.PosY,
+		streamHasPos: s.HasPos,
+		streamWidth:  s.Width,
+		streamHeight: s.Height,
+	}
+	got, has := cap.LatestFrameGeometry()
+	want := image.Rect(1920, 120, 1920+2194, 120+1234)
+	if !has || got != want {
+		t.Fatalf("LatestFrameGeometry mismatch: got (%v, %v), want (%v, true)", got, has, want)
+	}
+}

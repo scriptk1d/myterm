@@ -317,14 +317,20 @@ func (c *HostScreenCapturer) CaptureDesktopEx(sourceMode string, jpegQuality int
 			img, cur, xErr := c.x11.CaptureEx(x11Disp, useCrop, separateCursor)
 			if xErr == nil && img != nil {
 				b := img.Bounds()
+				logicalBounds := image.Rect(origin.X, origin.Y, origin.X+b.Dx(), origin.Y+b.Dy())
+				if useCrop.Dx() > 0 && useCrop.Dy() > 0 {
+					logicalBounds = useCrop
+					origin = useCrop.Min
+				}
 				return DesktopCaptureResult{
-					RGBA:    img,
-					Width:   b.Dx(),
-					Height:  b.Dy(),
-					Origin:  origin,
-					Title:   label,
-					Backend: "x11",
-					Cursor:  cur,
+					RGBA:          img,
+					Width:         b.Dx(),
+					Height:        b.Dy(),
+					Origin:        origin,
+					LogicalBounds: logicalBounds,
+					Title:         label,
+					Backend:       "x11",
+					Cursor:        cur,
 				}, nil
 			}
 		}
@@ -334,7 +340,20 @@ func (c *HostScreenCapturer) CaptureDesktopEx(sourceMode string, jpegQuality int
 	_ = monIdx
 	rgba, jpg, w, h, orig, ttl, err := c.captureLegacyFallback(sourceMode, jpegQuality, targetKey, crop, label, monIdx, origin)
 	var logicalBounds image.Rectangle
-	if runtime.GOOS == "darwin" {
+	backend := "fallback"
+	if IsWaylandSession() && err == nil {
+		backend = "wayland"
+		if c.wayland.IsAuthorized() {
+			if pBounds, ok := c.wayland.LatestFrameGeometry(); ok {
+				logicalBounds = pBounds
+				orig = pBounds.Min
+			}
+		}
+		if logicalBounds.Empty() && crop.Dx() > 0 && crop.Dy() > 0 && targetKey != "all" {
+			logicalBounds = crop
+			orig = crop.Min
+		}
+	} else if runtime.GOOS == "darwin" {
 		if crop.Dx() > 0 && crop.Dy() > 0 {
 			logicalBounds = crop
 			orig = crop.Min
@@ -363,7 +382,7 @@ func (c *HostScreenCapturer) CaptureDesktopEx(sourceMode string, jpegQuality int
 		Origin:        orig,
 		LogicalBounds: logicalBounds,
 		Title:         ttl,
-		Backend:       "fallback",
+		Backend:       backend,
 	}, err
 }
 

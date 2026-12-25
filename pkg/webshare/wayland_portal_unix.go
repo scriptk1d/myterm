@@ -15,6 +15,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"image"
 	"image/jpeg"
 	"io"
 	"net"
@@ -313,6 +314,9 @@ func splitSingleDBusType(sig string) (first, rest string) {
 
 type portalStreamDesc struct {
 	NodeID uint32
+	PosX   int
+	PosY   int
+	HasPos bool
 	Width  int
 	Height int
 }
@@ -428,6 +432,11 @@ func (d *dbusDecoder) readValue(sig string) (any, error) {
 				if sz, ok := props["size"].([2]int); ok {
 					desc.Width = sz[0]
 					desc.Height = sz[1]
+				}
+				if pos, ok := props["position"].([2]int); ok {
+					desc.PosX = pos[0]
+					desc.PosY = pos[1]
+					desc.HasPos = true
 				}
 			}
 			streams = append(streams, desc)
@@ -877,6 +886,9 @@ type waylandPortalCapturer struct {
 	restoreToken string
 	pwFD         int
 	nodeID       uint32
+	streamPosX   int
+	streamPosY   int
+	streamHasPos bool
 	streamWidth  int
 	streamHeight int
 	pipelineName string
@@ -947,6 +959,11 @@ func (w *waylandPortalCapturer) closeLocked() {
 	}
 	w.sessionPath = ""
 	w.nodeID = 0
+	w.streamPosX = 0
+	w.streamPosY = 0
+	w.streamHasPos = false
+	w.streamWidth = 0
+	w.streamHeight = 0
 	w.pipelineName = ""
 
 	w.frameMu.Lock()
@@ -1130,6 +1147,9 @@ func (w *waylandPortalCapturer) AuthorizeAndStart(ctx context.Context, jpegQuali
 	w.sessionPath = sessHandle
 	w.pwFD = pwFD
 	w.nodeID = chosen.NodeID
+	w.streamPosX = chosen.PosX
+	w.streamPosY = chosen.PosY
+	w.streamHasPos = chosen.HasPos
 	w.streamWidth = chosen.Width
 	w.streamHeight = chosen.Height
 
@@ -1547,4 +1567,15 @@ func (w *waylandPortalCapturer) LatestFrame() ([]byte, int, int, string, error) 
 		return nil, 0, 0, "", fmt.Errorf("Wayland PipeWire 屏幕共享尚未就绪")
 	}
 	return jpg, fw, fh, fmt.Sprintf("Wayland 电脑屏幕 (%d×%d)", fw, fh), nil
+}
+
+// LatestFrameGeometry returns the compositor-reported logical bounds (`position` + `size`)
+// of the active Wayland ScreenCast Portal stream when advertised by the compositor.
+func (w *waylandPortalCapturer) LatestFrameGeometry() (image.Rectangle, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.streamWidth > 0 && w.streamHeight > 0 {
+		return image.Rect(w.streamPosX, w.streamPosY, w.streamPosX+w.streamWidth, w.streamPosY+w.streamHeight), true
+	}
+	return image.Rectangle{}, false
 }

@@ -33,7 +33,7 @@ func init() {
 		"lock.quit_blocked_err":  {"工作台已锁定保护：禁止关闭或退出程序，请先输入密码解锁（或点击下方「最小化至托盘」在后台运行）", "工作台已鎖定保護：禁止關閉或退出程式，請先輸入密碼解鎖（或點擊下方「最小化至系統匣」在背景執行）", "Workbench is locked: exiting is disabled until unlocked (enter password to unlock, or click Minimize to Tray)", "ワークベンチはロック中です：ロック解除するまで終了できません（パスワードで解除するかトレイに最小化してください）"},
 		"lock.btn_to_tray":       {"最小化至托盘", "最小化至系統匣", "Minimize to Tray", "トレイに最小化"},
 		"lock.tray_quit_locked":  {"工作台已锁定 (请先解锁后再退出)", "工作台已鎖定 (請先解鎖後再退出)", "Workbench Locked (Unlock First to Quit)", "ロック中 (終了するにはロック解除が必要)"},
-		"dialog.maximize_tip":  {"最大化弹窗 (拖拽右下角亦可自由缩放)", "最大化彈窗 (拖曳右下角亦可自由縮放)", "Maximize Dialog (or drag bottom-right corner to resize)", "ダイアログ最大化 (右下ドラッグでサイズ変更可)"},
+		"dialog.maximize_tip":  {"最大化弹窗", "最大化彈窗", "Maximize Dialog", "ダイアログ最大化"},
 		"dialog.restore_tip":   {"还原弹窗默认尺寸", "還原彈窗預設尺寸", "Restore Default Dialog Size", "元のサイズに戻す"},
 
 		// Unified SSH Security & Keyring Center (All 4 In-Place Tabs!)
@@ -219,7 +219,7 @@ func init() {
 		"clab.term_ctx_open_popup":     {"打开选中片段加解密弹窗...", "開啟選取片段加解密彈窗...", "Open Selection Transform Popup...", "選択テキスト変換ポップアップを開く..."},
 		"clab.term_ctx_open_main":      {"在主视图密码学工作台中打开", "在主視圖密碼學工作台中開啟", "Open in Main-View Crypto Workbench", "メインビュー暗号ワークベンチで開く"},
 		"clab.quick_title":             {"终端选中片段快速编码与加解密", "終端選取片段快速編碼與加解密", "Terminal Selection Quick Encode & Crypto", "端末選択テキスト クイック変換・暗号/復号"},
-		"clab.quick_subtitle":          {"自动带入控制台选中文本 · 支持拖拽右下角或右上角最大化自由缩放 · 一键将处理结果回填至当前终端", "自動帶入主控台選取文字 · 支援自由縮放與一鍵回填至目前終端", "Pre-filled from terminal selection · Freely resizable & maximizable · 1-click paste output back into terminal", "端末の選択テキストを即時処理・サイズ変更可能・結果を端末へワンクリック送信"},
+		"clab.quick_subtitle":          {"自动带入控制台选中文本 · 一键将处理结果回填至当前终端", "自動帶入主控台選取文字 · 一鍵將處理結果回填至目前終端", "Pre-filled from terminal selection · 1-click paste output back into terminal", "端末の選択テキストを即時処理・結果を端末へワンクリック送信"},
 		"clab.quick_recapture":         {"重新提取终端选中", "重新擷取終端選取", "Recapture Selection", "選択テキスト再取得"},
 		"clab.quick_captured_ok":       {"已重新捕获当前终端选中的文本片段", "已重新擷取目前終端選取的文字片段", "Captured latest selected text from terminal", "端末の選択テキストを再取得しました"},
 		"clab.quick_promote_main":      {"转至主视图工作台打开", "轉至主視圖工作台開啟", "Open in Main View", "メインビューで開く"},
