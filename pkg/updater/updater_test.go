@@ -3,9 +3,20 @@
 package updater
 
 import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -131,5 +142,378 @@ func TestCheckLatest_RateLimitHTMLRedirectFallback(t *testing.T) {
 	})
 	if resNoRel.Status != StatusNoReleaseYet {
 		t.Fatalf("expected StatusNoReleaseYet when HTML redirects to /releases, got %q", resNoRel.Status)
+	}
+}
+
+func sampleFullReleaseAssets() []ReleaseAsset {
+	names := []string{
+		"SHA256SUMS.txt",
+		"myterm-agent-SHA256SUMS.txt",
+		"myterm-agent-linux-amd64.gz",
+		"myterm-agent-linux-arm64.gz",
+		"mydeskd-v2.4.0-linux-amd64",
+		"mydeskd-v2.4.0-darwin-arm64",
+		"PKGBUILD-linux-amd64",
+		"myterm-2.4.0-1.x86_64.rpm",
+		"myterm-2.4.0-1.aarch64.rpm",
+		"myterm_2.4.0_amd64.deb",
+		"myterm_2.4.0_arm64.deb",
+		"myterm-2.4.0-linux-amd64.tar.gz",
+		"myterm-2.4.0-linux-arm64.tar.gz",
+		"myterm-v2.4.0-linux-amd64-standalone.tar.gz",
+		"myterm-v2.4.0-linux-arm64-standalone.tar.gz",
+		"myterm-setup-2.4.0-amd64.exe",
+		"myterm-setup-2.4.0-arm64.exe",
+		"myterm-2.4.0-windows-amd64-portable.zip",
+		"myterm-2.4.0-windows-arm64-portable.zip",
+		"myterm-2.4.0-arm64.dmg",
+		"myterm-2.4.0-amd64.dmg",
+		"myterm-2.4.0-macos-universal.dmg",
+		"myterm-2.4.0-macos-arm64.app.zip",
+		"myterm-2.4.0-macos-amd64.app.zip",
+		"myterm-2.4.0-macos-universal.app.zip",
+	}
+	out := make([]ReleaseAsset, 0, len(names))
+	for _, n := range names {
+		out = append(out, ReleaseAsset{
+			Name:        n,
+			DownloadURL: "https://example.invalid/releases/" + n,
+			Size:        50 * 1024 * 1024,
+		})
+	}
+	return out
+}
+
+func TestEnvironmentDetectionAndExactAssetMatching(t *testing.T) {
+	assets := sampleFullReleaseAssets()
+
+	// 1. Linux RPM installed (`/usr/bin/myterm` owned by rpm)
+	envRPM := DetectRuntimeEnvironmentWithProbe(EnvProbe{
+		GOOS:             "linux",
+		GOARCH:           "amd64",
+		ExecutablePath:   "/usr/bin/myterm",
+		OSReleaseContent: "ID=fedora\n",
+		DirWritableFn:    func(string) bool { return false },
+		HasBinaryFn:      func(n string) bool { return n == "rpm" || n == "dnf" },
+		RunCmdFn: func(name string, args ...string) (string, error) {
+			if name == "rpm" && len(args) == 2 && args[0] == "-qf" {
+				return "myterm-2.3.1-1.x86_64", nil
+			}
+			return "", errors.New("not matched")
+		},
+	})
+	if envRPM.Method != InstallRPM || envRPM.Ambiguous {
+		t.Fatalf("expected unambiguous InstallRPM, got %+v", envRPM)
+	}
+	selRPM, _, askRPM := MatchAssetsForEnvironment(assets, envRPM)
+	if selRPM == nil || selRPM.Asset.Name != "myterm-2.4.0-1.x86_64.rpm" || askRPM {
+		t.Fatalf("expected exact RPM match without prompt, got sel=%+v ask=%v", selRPM, askRPM)
+	}
+
+	// 2. Linux DEB installed (`/usr/bin/myterm` owned by dpkg on arm64)
+	envDEB := DetectRuntimeEnvironmentWithProbe(EnvProbe{
+		GOOS:             "linux",
+		GOARCH:           "arm64",
+		ExecutablePath:   "/usr/bin/myterm",
+		OSReleaseContent: "ID=ubuntu\nID_LIKE=debian\n",
+		DirWritableFn:    func(string) bool { return false },
+		HasBinaryFn:      func(n string) bool { return n == "dpkg" || n == "apt-get" },
+		RunCmdFn: func(name string, args ...string) (string, error) {
+			if name == "dpkg" && len(args) == 2 && args[0] == "-S" {
+				return "myterm: /usr/bin/myterm", nil
+			}
+			return "", errors.New("not matched")
+		},
+	})
+	if envDEB.Method != InstallDEB || envDEB.Ambiguous {
+		t.Fatalf("expected unambiguous InstallDEB, got %+v", envDEB)
+	}
+	selDEB, _, askDEB := MatchAssetsForEnvironment(assets, envDEB)
+	if selDEB == nil || selDEB.Asset.Name != "myterm_2.4.0_arm64.deb" || askDEB {
+		t.Fatalf("expected exact arm64 DEB match without prompt, got sel=%+v ask=%v", selDEB, askDEB)
+	}
+
+	// 3. Linux Portable directory (`/home/ops/tools/myterm/myterm` writable, no rpm/dpkg package installed)
+	envPort := DetectRuntimeEnvironmentWithProbe(EnvProbe{
+		GOOS:           "linux",
+		GOARCH:         "amd64",
+		ExecutablePath: "/home/ops/tools/myterm/myterm",
+		DirWritableFn:  func(string) bool { return true },
+		HasBinaryFn:    func(string) bool { return true },
+		RunCmdFn:       func(string, ...string) (string, error) { return "", errors.New("not owned") },
+	})
+	if envPort.Method != InstallPortable || envPort.Ambiguous {
+		t.Fatalf("expected unambiguous InstallPortable, got %+v", envPort)
+	}
+	selPort, _, askPort := MatchAssetsForEnvironment(assets, envPort)
+	if selPort == nil || selPort.Format != FormatStandaloneTar || askPort {
+		t.Fatalf("expected standalone tar.gz portable match without prompt, got sel=%+v ask=%v", selPort, askPort)
+	}
+
+	// 4. Ambiguous Linux (`/usr/local/bin/myterm` not owned by rpm/dpkg) -> filters strictly to linux/arm64 & asks user!
+	envAmb := DetectRuntimeEnvironmentWithProbe(EnvProbe{
+		GOOS:             "linux",
+		GOARCH:           "arm64",
+		ExecutablePath:   "/usr/local/bin/myterm",
+		OSReleaseContent: "ID=debian\n",
+		DirWritableFn:    func(string) bool { return false },
+		HasBinaryFn:      func(n string) bool { return n == "dpkg" },
+		RunCmdFn:         func(string, ...string) (string, error) { return "", errors.New("not owned") },
+	})
+	if !envAmb.Ambiguous {
+		t.Fatalf("expected Ambiguous=true for unowned /usr/local/bin/myterm, got %+v", envAmb)
+	}
+	selAmb, candsAmb, askAmb := MatchAssetsForEnvironment(assets, envAmb)
+	if !askAmb || selAmb == nil || selAmb.Format != FormatDEB {
+		t.Fatalf("expected NeedsAssetChoice=true with DEB pre-recommended on Debian arm64, got sel=%+v ask=%v", selAmb, askAmb)
+	}
+	for _, c := range candsAmb {
+		low := strings.ToLower(c.Asset.Name)
+		if strings.Contains(low, "amd64") || strings.Contains(low, "x86_64") || strings.Contains(low, "windows") || strings.Contains(low, "macos") || strings.HasSuffix(low, ".dmg") {
+			t.Fatalf("candidate list leaked non-linux/arm64 package: %s", c.Asset.Name)
+		}
+	}
+
+	// 5. Windows NSIS Setup vs Windows Portable
+	envWinSetup := DetectRuntimeEnvironmentWithProbe(EnvProbe{
+		GOOS:             "windows",
+		GOARCH:           "amd64",
+		ExecutablePath:   `C:\Program Files\myterm\myterm.exe`,
+		ProgramFilesDirs: []string{`C:\Program Files`},
+		DirWritableFn:    func(string) bool { return false },
+		FileExistsFn:     func(p string) bool { return strings.HasSuffix(strings.ToLower(p), "uninstall.exe") },
+	})
+	selWinSetup, _, askWinSetup := MatchAssetsForEnvironment(assets, envWinSetup)
+	if selWinSetup == nil || selWinSetup.Asset.Name != "myterm-setup-2.4.0-amd64.exe" || askWinSetup {
+		t.Fatalf("expected Windows setup .exe without prompt, got sel=%+v ask=%v", selWinSetup, askWinSetup)
+	}
+
+	envWinPort := DetectRuntimeEnvironmentWithProbe(EnvProbe{
+		GOOS:             "windows",
+		GOARCH:           "amd64",
+		ExecutablePath:   `D:\Apps\myterm\myterm.exe`,
+		ProgramFilesDirs: []string{`C:\Program Files`},
+		DirWritableFn:    func(string) bool { return true },
+		FileExistsFn:     func(string) bool { return false },
+	})
+	selWinPort, _, askWinPort := MatchAssetsForEnvironment(assets, envWinPort)
+	if selWinPort == nil || selWinPort.Asset.Name != "myterm-2.4.0-windows-amd64-portable.zip" || askWinPort {
+		t.Fatalf("expected Windows portable .zip without prompt, got sel=%+v ask=%v", selWinPort, askWinPort)
+	}
+
+	// 6. macOS .app bundle on Apple Silicon
+	envMac := DetectRuntimeEnvironmentWithProbe(EnvProbe{
+		GOOS:           "darwin",
+		GOARCH:         "arm64",
+		ExecutablePath: "/Applications/myterm.app/Contents/MacOS/myterm",
+		DirWritableFn:  func(string) bool { return true },
+	})
+	selMac, _, askMac := MatchAssetsForEnvironment(assets, envMac)
+	if selMac == nil || selMac.Asset.Name != "myterm-2.4.0-macos-arm64.app.zip" || askMac {
+		t.Fatalf("expected macOS arm64 .app.zip without prompt, got sel=%+v ask=%v", selMac, askMac)
+	}
+}
+
+func TestParseConciseChangelogStripsBoilerplate(t *testing.T) {
+	raw := `## myterm v2.3.1
+
+100% Pure-Go, Zero-CGO (` + "`CGO_ENABLED=0`" + `) Cross-Platform Native GPU Multi-Protocol Terminal (` + "`pkg/vtterm`" + `), Cryptography & Encoding Workbench.
+
+- **Adaptive Cross-OS HiDPI (` + "`pkg/mydesk`" + `, ` + "`pkg/webshare`" + `)**: Automatic backing-pixel to Quartz logical-point translation on macOS Retina.
+- **Live Running-Service Hot-Updates**: Modify MyDesk Host password, quality preset, and HTTP File Share PIN live without restart.
+
+### Supported Platforms & Architectures
+- **Linux**: .deb, .rpm, .tar.gz
+- **Windows**: setup.exe, portable.zip
+
+Repository: [github.com/scriptk1d/myterm](https://github.com/scriptk1d/myterm) · Author: **scriptk1d**
+
+**Full Changelog**: https://github.com/scriptk1d/myterm/compare/v2.3.0...v2.3.1`
+
+	cl := ParseConciseChangelog(raw, "2.3.1")
+	if len(cl.Items) != 2 {
+		t.Fatalf("expected exactly 2 concise highlight items (boilerplate stripped), got %d: %+v", len(cl.Items), cl.Items)
+	}
+	if cl.Items[0].Title != "Adaptive Cross-OS HiDPI" {
+		t.Fatalf("expected package list stripped from title, got %q", cl.Items[0].Title)
+	}
+	if cl.CompareURL != "https://github.com/scriptk1d/myterm/compare/v2.3.0...v2.3.1" {
+		t.Fatalf("unexpected CompareURL: %q", cl.CompareURL)
+	}
+}
+
+func buildTestTarGzWithBinary(t *testing.T, innerPath string, payload []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{
+		Name: innerPath,
+		Mode: 0o755,
+		Size: int64(len(payload)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+	return buf.Bytes()
+}
+
+func buildTestZipWithBinary(t *testing.T, innerPath string, payload []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create(innerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	_ = zw.Close()
+	return buf.Bytes()
+}
+
+func TestDownloadVerifySHA256AndApplyPortableAndRPMDEB(t *testing.T) {
+	newBinPayload := bytes.Repeat([]byte("MYTERM_V240_NEW_BIN_"), 120) // > 1024 bytes
+	tarGzBytes := buildTestTarGzWithBinary(t, "myterm-v2.4.0-linux-amd64/myterm", newBinPayload)
+	zipBytes := buildTestZipWithBinary(t, "myterm-2.4.0-windows-amd64/myterm.exe", newBinPayload)
+	rpmBytes := []byte("FAKE_RPM_BINARY_PAYLOAD_FOR_TEST")
+
+	sumOf := func(b []byte) string {
+		h := sha256.Sum256(b)
+		return hex.EncodeToString(h[:])
+	}
+	manifest := fmt.Sprintf(
+		"%s  myterm-v2.4.0-linux-amd64-standalone.tar.gz\n%s  myterm-2.4.0-windows-amd64-portable.zip\n%s  myterm-2.4.0-1.x86_64.rpm\n",
+		sumOf(tarGzBytes), sumOf(zipBytes), sumOf(rpmBytes),
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(manifest))
+		case "/bad-SHA256SUMS.txt":
+			_, _ = w.Write([]byte(strings.Repeat("0", 64) + "  myterm-v2.4.0-linux-amd64-standalone.tar.gz\n"))
+		case "/myterm-v2.4.0-linux-amd64-standalone.tar.gz":
+			_, _ = w.Write(tarGzBytes)
+		case "/myterm-2.4.0-windows-amd64-portable.zip":
+			_, _ = w.Write(zipBytes)
+		case "/myterm-2.4.0-1.x86_64.rpm":
+			_, _ = w.Write(rpmBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Checksum mismatch MUST fail and delete temp file
+	candTar := CandidateAsset{
+		Asset: ReleaseAsset{
+			Name:        "myterm-v2.4.0-linux-amd64-standalone.tar.gz",
+			DownloadURL: srv.URL + "/myterm-v2.4.0-linux-amd64-standalone.tar.gz",
+			Size:        int64(len(tarGzBytes)),
+		},
+		Format: FormatStandaloneTar,
+	}
+	if _, err := DownloadAndVerifyAsset(context.Background(), srv.Client(), "2.4.0", candTar, srv.URL+"/bad-SHA256SUMS.txt", RuntimeEnv{}, nil); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("expected SHA-256 mismatch error, got %v", err)
+	}
+
+	// 2. Valid SHA-256 download + Portable .tar.gz in-directory replacement
+	portDir := t.TempDir()
+	portExe := filepath.Join(portDir, "myterm")
+	if err := os.WriteFile(portExe, []byte("OLD_V231_BINARY"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	portEnv := RuntimeEnv{
+		GOOS:           "linux",
+		GOARCH:         "amd64",
+		ExecutablePath: portExe,
+		TargetDir:      portDir,
+		Method:         InstallPortable,
+		DirWritable:    true,
+	}
+	dlTar, err := DownloadAndVerifyAsset(context.Background(), srv.Client(), "2.4.0", candTar, srv.URL+"/SHA256SUMS.txt", portEnv, nil)
+	if err != nil || !dlTar.SHA256Verified {
+		t.Fatalf("DownloadAndVerifyAsset tar.gz failed: err=%v verified=%v", err, dlTar.SHA256Verified)
+	}
+	applyTarRes, err := ApplyUpdate(context.Background(), dlTar, ApplyOptions{})
+	if err != nil || applyTarRes.RelaunchBin != portExe {
+		t.Fatalf("ApplyUpdate portable tar.gz failed: res=%+v err=%v", applyTarRes, err)
+	}
+	updatedBytes, err := os.ReadFile(portExe)
+	if err != nil || !bytes.Equal(updatedBytes, newBinPayload) {
+		t.Fatalf("expected portable executable replaced with new binary bytes, got len=%d err=%v", len(updatedBytes), err)
+	}
+
+	// 3. Valid SHA-256 download + Portable .zip in-directory replacement
+	winDir := t.TempDir()
+	winExe := filepath.Join(winDir, "myterm.exe")
+	if err := os.WriteFile(winExe, []byte("OLD_WIN_EXE"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	candZip := CandidateAsset{
+		Asset: ReleaseAsset{
+			Name:        "myterm-2.4.0-windows-amd64-portable.zip",
+			DownloadURL: srv.URL + "/myterm-2.4.0-windows-amd64-portable.zip",
+			Size:        int64(len(zipBytes)),
+		},
+		Format: FormatPortableZip,
+	}
+	dlZip, err := DownloadAndVerifyAsset(context.Background(), srv.Client(), "2.4.0", candZip, srv.URL+"/SHA256SUMS.txt", RuntimeEnv{
+		GOOS:           "windows",
+		GOARCH:         "amd64",
+		ExecutablePath: winExe,
+		TargetDir:      winDir,
+		Method:         InstallPortable,
+		DirWritable:    true,
+	}, nil)
+	if err != nil || !dlZip.SHA256Verified {
+		t.Fatalf("DownloadAndVerifyAsset zip failed: err=%v", err)
+	}
+	if _, err := ApplyUpdate(context.Background(), dlZip, ApplyOptions{}); err != nil {
+		t.Fatalf("ApplyUpdate portable zip failed: %v", err)
+	}
+	gotWinBytes, _ := os.ReadFile(winExe)
+	if !bytes.Equal(gotWinBytes, newBinPayload) {
+		t.Fatal("expected portable myterm.exe replaced with new payload")
+	}
+
+	// 4. RPM download + privileged package manager invocation
+	candRPM := CandidateAsset{
+		Asset: ReleaseAsset{
+			Name:        "myterm-2.4.0-1.x86_64.rpm",
+			DownloadURL: srv.URL + "/myterm-2.4.0-1.x86_64.rpm",
+			Size:        int64(len(rpmBytes)),
+		},
+		Format: FormatRPM,
+	}
+	dlRPM, err := DownloadAndVerifyAsset(context.Background(), srv.Client(), "2.4.0", candRPM, srv.URL+"/SHA256SUMS.txt", RuntimeEnv{
+		GOOS:           "linux",
+		GOARCH:         "amd64",
+		ExecutablePath: portExe,
+		Method:         InstallRPM,
+	}, nil)
+	if err != nil || !dlRPM.SHA256Verified {
+		t.Fatalf("DownloadAndVerifyAsset rpm failed: %v", err)
+	}
+	var ranScript, ranPw string
+	_, err = ApplyUpdate(context.Background(), dlRPM, ApplyOptions{
+		SudoPassword: "ops-sudo-pass",
+		PrivilegedRunner: func(_ context.Context, script, pw string) (string, error) {
+			ranScript = script
+			ranPw = pw
+			return "Upgraded myterm-2.4.0-1.x86_64.rpm", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("ApplyUpdate RPM failed: %v", err)
+	}
+	if ranPw != "ops-sudo-pass" || !strings.Contains(ranScript, "dnf upgrade -y") || !strings.Contains(ranScript, "rpm -Uvh") {
+		t.Fatalf("unexpected privileged RPM install command: pw=%q script=%q", ranPw, ranScript)
 	}
 }

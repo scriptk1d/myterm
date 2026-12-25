@@ -11,6 +11,7 @@ import (
 	"errors"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -510,6 +511,8 @@ type AppState struct {
 	SSHKeyMgr              *SSHKeyManagerState
 	NetDiag                *NetDiagUIState
 	XferQueue              *xferqueue.Manager
+	FileConflictUI         *FileConflictModalState
+	fileConflictPromptMu   sync.Mutex
 	XferUI                 *TransferQueueUIState
 	KnownHosts             *knownhosts.Store
 	HostKeyUI              *HostKeyUIState
@@ -549,6 +552,8 @@ type AppState struct {
 	agentSockMu            sync.Mutex
 	localAgentSrv          *sshagent.LocalSocketServer
 	AutoReconnectBaseDelay time.Duration
+	AutostartBaseDir       string                      // Isolated override for unit tests (empty in production = real OS user autostart)
+	WinServiceOps          MyDeskWinServiceController  // Optional test controller for Windows LocalSystem MyDesk Service
 	clipGuard              osClipboardGuard
 
 	// Active Remote Connection Close Guard & System Tray background lifecycle
@@ -736,6 +741,7 @@ func NewAppState() *AppState {
 		ExportLocalAgentSock:   ui.NewSignal(true),
 		AutoReconnectBaseDelay: time.Second,
 		CloseGuardUI:           NewCloseGuardUIState(),
+		FileConflictUI:         NewFileConflictModalState(),
 	}
 
 	st.BindBuiltinSSHAgentApproval()
@@ -1477,6 +1483,9 @@ func (a *AppState) ShutdownAll() {
 	a.StopRemoteTcpdumpDiagnostic()
 	a.StopRsyncExecution()
 	a.CloseAsciicastPlayerTerminal()
+	if a.FileConflictUI != nil {
+		a.FileConflictUI.deliverDecision(FileConflictDecision{Action: ConflictActionCancel})
+	}
 	if a.MyDeskUI != nil {
 		a.MyDeskUI.stopPollLoop()
 		a.RunOnUI(func() {
@@ -3080,6 +3089,30 @@ func (a *AppState) sendPayloadToTab(tab *TabSession, payload []byte, opts protoc
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := pkt.SendFrame(ctx, payload, opts); err != nil {
+			a.PostUI(func() {
+				a.StatusBanner.Set("Send error (" + tab.Title.Peek() + "): " + err.Error())
+			})
+		}
+		return
+	}
+	if tab.StreamFilter != nil {
+		if _, err := tab.StreamFilter.Write(payload); err != nil {
+			a.PostUI(func() {
+				a.StatusBanner.Set("Send error (" + tab.Title.Peek() + "): " + err.Error())
+			})
+		}
+		return
+	}
+	if ss, ok := ps.(protocol.StreamSession); ok {
+		if _, err := ss.Write(payload); err != nil {
+			a.PostUI(func() {
+				a.StatusBanner.Set("Send error (" + tab.Title.Peek() + "): " + err.Error())
+			})
+		}
+		return
+	}
+	if w, ok := ps.(io.Writer); ok {
+		if _, err := w.Write(payload); err != nil {
 			a.PostUI(func() {
 				a.StatusBanner.Set("Send error (" + tab.Title.Peek() + "): " + err.Error())
 			})

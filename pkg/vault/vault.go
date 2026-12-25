@@ -218,9 +218,11 @@ type AppSettings struct {
 	// General & Appearance
 	UIZoomPct            int    `json:"ui_zoom_pct,omitempty"`
 	StartupLocalShell    *bool  `json:"startup_local_shell,omitempty"`
+	LaunchAtLogin        *bool  `json:"launch_at_login,omitempty"`
 	HostRefreshSec       int    `json:"host_refresh_sec,omitempty"`
-	DefaultLogDir        string `json:"default_log_dir,omitempty"`
-	ExperimentalFeatures *bool  `json:"experimental_features,omitempty"`
+	DefaultLogDir          string `json:"default_log_dir,omitempty"`
+	ExperimentalFeatures   *bool  `json:"experimental_features,omitempty"`
+	ShowStatusBarServices  *bool  `json:"show_statusbar_services,omitempty"`
 
 	// Terminal & Protocol
 	FontFamily            string  `json:"font_family,omitempty"`

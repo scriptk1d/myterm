@@ -1180,13 +1180,15 @@ func (a *AppState) RestoreMissingBuiltInQuickCommands() int {
 	return added
 }
 
-// SnippetFolderOSAffinity classifies a snippet category folder as `"windows"`, `"posix"`, or `"any"` (cross-platform).
+// SnippetFolderOSAffinity classifies a snippet category folder as `"windows"`, `"posix"`, `"embedded"`, or `"any"` (cross-platform).
 func SnippetFolderOSAffinity(folder string) string {
 	norm := strings.TrimSpace(folder)
 	switch norm {
 	case catWinZH, catWinEN, catWinPeasZH, catWinPeasEN:
 		return "windows"
-	case catContZH, catContEN, catK8sZH, catK8sEN, catDevZH, catDevEN, catEmbZH, catEmbEN:
+	case catEmbZH, catEmbEN:
+		return "any"
+	case catContZH, catContEN, catK8sZH, catK8sEN, catDevZH, catDevEN:
 		return "any"
 	case catSysZH, catSysEN, catNetZH, catNetEN, catSecZH, catSecEN, catLogZH, catLogEN, catProcZH, catProcEN, catFileZH, catFileEN, catWebZH, catWebEN, catLinPeasZH, catLinPeasEN:
 		return "posix"
@@ -1237,6 +1239,9 @@ func IsSnippetCompatibleWithTargetOS(qc vault.QuickCommand, targetOS string) boo
 	normOS := opsprobe.NormalizeTargetOS(targetOS)
 	if normOS == "" {
 		return true
+	}
+	if normOS == "darwin" {
+		return IsSnippetCompatibleWithDarwin(qc)
 	}
 	compat := SnippetOSCompatibility(qc)
 	switch compat {
@@ -1305,6 +1310,10 @@ func MatchesSnippetTargetFilter(qc vault.QuickCommand, targetMode, activeTabOS s
 	m := strings.ToLower(strings.TrimSpace(targetMode))
 	switch m {
 	case "", "auto":
+		if strings.EqualFold(activeTabOS, "embedded") {
+			nf := strings.TrimSpace(qc.Folder)
+			return nf == catEmbZH || nf == catEmbEN || qc.IsHex || !IsBuiltInSnippetFolder(nf)
+		}
 		return IsSnippetCompatibleWithTargetOS(qc, activeTabOS)
 	case "all":
 		return true

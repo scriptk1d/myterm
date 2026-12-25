@@ -20,6 +20,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"myterm/pkg/mydesk"
 	"myterm/pkg/protocol"
 )
 
@@ -112,7 +113,8 @@ func splitTrailingLineAndCol(s string) (cleanPath string, line1 int, col1 int) {
 	return prefix1, n1, 1
 }
 
-// ResolveTabRemoteVFS returns any VFSSession attached to `tab` (multiplexed SSH SFTP, standalone SFTP/FTP, or mounted Serial VFS).
+// ResolveTabRemoteVFS returns any VFSSession attached to `tab` (multiplexed SSH SFTP, standalone SFTP/FTP,
+// mounted Serial VFS, or parent MyDesk / RDP session VFS when `tab` is a child remote terminal tab).
 func (a *AppState) ResolveTabRemoteVFS(tab *TabSession) protocol.VFSSession {
 	if tab == nil {
 		return nil
@@ -120,6 +122,7 @@ func (a *AppState) ResolveTabRemoteVFS(tab *TabSession) protocol.VFSSession {
 	tab.sessMu.RLock()
 	sb := tab.SerialBridge
 	ps := tab.ProtoSess
+	parentID := tab.BoundParentTabID
 	tab.sessMu.RUnlock()
 
 	if sb != nil && tab.SerialVFSMounted != nil && tab.SerialVFSMounted.Peek() {
@@ -128,6 +131,50 @@ func (a *AppState) ResolveTabRemoteVFS(tab *TabSession) protocol.VFSSession {
 	if ps != nil {
 		if vfs, ok := ps.(protocol.VFSSession); ok {
 			return vfs
+		}
+	}
+	if a != nil && parentID != "" {
+		for _, pTab := range a.Tabs.Peek() {
+			if pTab != nil && pTab.ID == parentID && pTab.ID != tab.ID {
+				pTab.sessMu.RLock()
+				pSess := pTab.ProtoSess
+				pTab.sessMu.RUnlock()
+				if pSess != nil {
+					if vfs, ok := pSess.(protocol.VFSSession); ok {
+						return vfs
+					}
+				}
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// ResolveTabMyDeskClient returns the backing `*mydesk.ClientSession` for either a MyDesk Desktop tab
+// or a MyDesk Remote Terminal (`mydesk-sh://`) tab bound via `BoundParentTabID`.
+func (a *AppState) ResolveTabMyDeskClient(tab *TabSession) *mydesk.ClientSession {
+	if tab == nil {
+		return nil
+	}
+	tab.sessMu.RLock()
+	ps := tab.ProtoSess
+	parentID := tab.BoundParentTabID
+	tab.sessMu.RUnlock()
+	if md, ok := ps.(*mydesk.ClientSession); ok && md != nil {
+		return md
+	}
+	if a != nil && parentID != "" {
+		for _, pTab := range a.Tabs.Peek() {
+			if pTab != nil && pTab.ID == parentID {
+				pTab.sessMu.RLock()
+				pSess := pTab.ProtoSess
+				pTab.sessMu.RUnlock()
+				if md, ok := pSess.(*mydesk.ClientSession); ok && md != nil {
+					return md
+				}
+				break
+			}
 		}
 	}
 	return nil

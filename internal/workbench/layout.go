@@ -132,7 +132,7 @@ func RenderRootView(app *AppState) {
 		if app.BMDialog != nil && (app.BMDialog.FolderModalOpen.Peek() || app.BMDialog.EditBMOpen.Peek()) {
 			return false
 		}
-		if app.SnippetDialog != nil && (app.SnippetDialog.FolderModalOpen.Peek() || app.SnippetDialog.EditOpen.Peek() || app.SnippetDialog.VarPromptOpen.Peek()) {
+		if app.SnippetDialog != nil && (app.SnippetDialog.FolderModalOpen.Peek() || app.SnippetDialog.EditOpen.Peek() || app.SnippetDialog.VarPromptOpen.Peek() || app.SnippetDialog.EditSendOpen.Peek()) {
 			return false
 		}
 		if curTab := app.ActiveTab(); curTab != nil && curTab.OpsState != nil && curTab.OpsState.TarModalOpen.Peek() {
@@ -223,6 +223,7 @@ func RenderRootView(app *AppState) {
 					RenderTunnelChainDialog(app)
 					RenderSettingsDialog(app)
 					RenderAboutDialog(app)
+					RenderUpdaterModals(app)
 					RenderCloseGuardDialog(app)
 					RenderWindowsUACElevationDialog(app)
 					RenderPasteGuardDialog(app)
@@ -230,8 +231,10 @@ func RenderRootView(app *AppState) {
 					RenderSnippetImportExportAndSubModal(app)
 					RenderSSHKeyManagerDialog(app)
 					RenderMyDeskRelayManagerModal(app)
+					RenderMyDeskIncomingApprovalModal(app)
 					SyncNetDiagTabLifecycle(app)
 					RenderTransferQueueDialog(app)
+					RenderFileConflictModal(app)
 					RenderHostKeyAlertDialog(app)
 					RenderKnownHostsManagerDialog(app)
 					RenderWorkspaceProfilesDialog(app)
@@ -433,8 +436,43 @@ func renderStatusBar(app *AppState) {
 			}
 		})
 
-		// Live active Tunnel & Chain Forwarding badge
+		// Hideable Live Active Toolkit Service Status Pills (moved from top title bar to bottom status bar!)
 		ui.Dynamic(func() {
+			_ = app.Locale.Get()
+			showServices := true
+			if app.Settings != nil && app.Settings.ShowStatusBarServices != nil {
+				showServices = app.Settings.ShowStatusBarServices.Get()
+			}
+			if !showServices {
+				return
+			}
+
+			type activeSvcPill struct {
+				label     string
+				tip       string
+				sectionID string
+			}
+			var pills []activeSvcPill
+
+			if app.WebShareUI != nil && app.WebShareUI.Running.Get() {
+				pills = append(pills, activeSvcPill{app.T("header.sharing_live"), app.TP("webshare.title"), "webshare"})
+			}
+			if app.HTTPFileShareUI != nil && app.HTTPFileShareUI.Running.Get() {
+				pills = append(pills, activeSvcPill{app.T("header.fileshare_live"), app.TP("fileshare.title"), "fileshare"})
+			}
+			if app.MyDeskUI != nil && (app.MyDeskUI.Running.Get() || app.MyDeskUI.WinServiceRunning.Get()) {
+				pills = append(pills, activeSvcPill{app.T("status.mydesk_live"), app.TP("mydesk.title"), "mydesk"})
+			}
+			if app.MyDeskUI != nil && app.MyDeskUI.HubRunning.Get() {
+				pills = append(pills, activeSvcPill{app.T("status.relayhub_live"), app.TP("toolkit.hub_title"), "mydesk_hub"})
+			}
+			if app.CFTunnelUI != nil && (len(app.CFTunnelUI.Tunnels.Get()) > 0 || len(app.CFTunnelUI.AccessItems.Get()) > 0) {
+				pills = append(pills, activeSvcPill{app.T("status.cftunnel_live"), app.TP("cftunnel.title"), "cftunnel"})
+			}
+			if app.PortTunnelUI != nil && len(app.PortTunnelUI.Snapshots.Get()) > 0 {
+				pills = append(pills, activeSvcPill{app.T("status.ptun_live"), app.TP("ptun.title"), "port_tunnel"})
+			}
+
 			activeRelays := 0
 			for _, sp := range app.RelaySnapshots.Get() {
 				if sp.State == relay.StateRunning || sp.State == relay.StateConnecting {
@@ -450,13 +488,68 @@ func renderStatusBar(app *AppState) {
 			}
 			activeRelays += len(app.TabBridgeSnaps.Get())
 			if activeRelays > 0 {
-				GhostPillButton(
+				pills = append(pills, activeSvcPill{
 					fmt.Sprintf("⇄ %s: %d", app.T("header.tunnels"), activeRelays),
 					app.TP("menu.tunnel_chain"),
-					true,
-					func() { app.RevealPanel(PanelTunnels) },
-				)
+					"relay_chain",
+				})
 			}
+			if app.ExperimentalEnabled() {
+				if app.TFTPRunning != nil && app.TFTPRunning.Get() {
+					pills = append(pills, activeSvcPill{app.T("status.tftp_live"), app.TP("tunnels.tftp_title"), "tftp"})
+				}
+				if app.VNCServiceUI != nil && app.VNCServiceUI.Running.Get() {
+					pills = append(pills, activeSvcPill{app.T("status.vnc_live"), app.TP("vncsrv.title"), "vncsrv"})
+				}
+			}
+
+			if len(pills) == 0 {
+				return
+			}
+
+			hideBarServices := func() {
+				if app.Settings != nil && app.Settings.ShowStatusBarServices != nil {
+					app.Settings.ShowStatusBarServices.Set(false)
+					_ = app.SaveVault()
+				}
+			}
+
+			ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Shrink(0)).Children(func() {
+				for _, item := range pills {
+					pl := item
+					openSec := func() {
+						app.SetToolkitSectionExpanded(pl.sectionID, true)
+						app.RevealPanel(PanelTunnels)
+					}
+					ui.Box().
+						ContextMenu(func(m *ui.Menu) {
+							m.Item(pl.tip).OnClick(openSec)
+							m.Separator()
+							m.Item(app.TP("status.hide_services")).OnClick(hideBarServices)
+						}).
+						Children(func() {
+							GhostPillButton(pl.label, pl.tip, true, openSec)
+						})
+				}
+				ui.ButtonBase().
+					Label(app.TP("status.hide_services")).
+					Tooltip(app.TP("status.hide_services")).
+					OnClick(hideBarServices).
+					Style(
+						s.Width(17),
+						s.Height(17),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Radius(3),
+						s.TextColor(s.Palette.TextMuted),
+						s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+						s.Cursor(s.CursorPointer),
+						s.Shrink(0),
+					).
+					Children(func() {
+						ui.Icon(IconEyeOff).Style(s.Width(10.5), s.Height(10.5))
+					})
+			})
 		})
 
 		ui.Dynamic(func() {

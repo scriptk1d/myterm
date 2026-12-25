@@ -11,6 +11,7 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -535,6 +536,19 @@ func RenderFilerPane(app *AppState) {
 							base = "/"
 						}
 						target := path.Join(base, sub)
+						if sub == "Desktop" {
+							stCtx, stCancel := context.WithTimeout(context.Background(), 3*time.Second)
+							_, sErr := vfs.Stat(stCtx, target)
+							stCancel()
+							if sErr != nil {
+								odCand := path.Join(base, "OneDrive", "Desktop")
+								odCtx, odCancel := context.WithTimeout(context.Background(), 3*time.Second)
+								if fi, odErr := vfs.Stat(odCtx, odCand); odErr == nil && fi.IsDir {
+									target = odCand
+								}
+								odCancel()
+							}
+						}
 						app.PostUI(func() { app.RefreshFiler(target) })
 					}()
 				} else if homeDir != "" {
@@ -1790,10 +1804,36 @@ func (a *AppState) UploadFileToFiler(localPath string) error {
 
 	fi, _ := srcFile.Stat()
 	var total int64
+	var modTime time.Time
 	if fi != nil {
 		total = fi.Size()
+		modTime = fi.ModTime()
 	}
 	baseName := filepath.Base(localPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if vfs != nil && destDir == "" {
+		if pwd, pErr := vfs.Pwd(ctx); pErr == nil && pwd != "" {
+			destDir = pwd
+		} else {
+			destDir = "/"
+		}
+	}
+	res, cErr := a.ResolveTransferFileConflict(
+		ctx, vfs, a.currentFilerTargetLabel(), destDir, baseName,
+		SourceFileMeta{Name: baseName, Size: total, ModTime: modTime},
+		false, nil,
+	)
+	if cErr != nil {
+		if errors.Is(cErr, ErrTransferCancelledByUser) {
+			return nil
+		}
+		return cErr
+	}
+	if !res.Proceed {
+		return nil
+	}
+	baseName = res.FinalName
 
 	reportUpload := func(prefix string) func(done, tot, bps int64) {
 		return func(done, tot, bps int64) {
@@ -1807,12 +1847,11 @@ func (a *AppState) UploadFileToFiler(localPath string) error {
 	}
 
 	if vfs == nil {
-		dstPath := filepath.Join(destDir, baseName)
-		dstFile, cErr := os.Create(dstPath)
+		dstFile, cErr := os.Create(res.FinalPath)
 		if cErr != nil {
 			return cErr
 		}
-		_, copyErr := CopyStreamWithProgress(context.Background(), dstFile, srcFile, 0, total, reportUpload("LOCAL"))
+		_, copyErr := CopyStreamWithProgress(ctx, dstFile, srcFile, 0, total, reportUpload("LOCAL"))
 		_ = dstFile.Close()
 		a.CompleteLiveTransferProgress("LOCAL ↑ "+baseName, total, copyErr)
 		if copyErr != nil {
@@ -1827,16 +1866,7 @@ func (a *AppState) UploadFileToFiler(localPath string) error {
 	}
 
 	protoTag := strings.ToUpper(vfs.Protocol())
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	if destDir == "" {
-		if pwd, pErr := vfs.Pwd(ctx); pErr == nil && pwd != "" {
-			destDir = pwd
-		} else {
-			destDir = "/"
-		}
-	}
-	wc, err := vfs.OpenWriter(ctx, path.Join(destDir, baseName), protocol.WriteOptions{
+	wc, err := vfs.OpenWriter(ctx, res.FinalPath, protocol.WriteOptions{
 		Perm:      0o644,
 		Overwrite: true,
 		TotalSize: total,
@@ -1872,17 +1902,20 @@ func (a *AppState) DownloadFileFromFiler(remotePath, savePath string) error {
 	baseName := path.Base(filepath.ToSlash(remotePath))
 	protoTag := "LOCAL"
 	var total int64
+	var modTime time.Time
 	var rc io.ReadCloser
 	var err error
 	if vfs == nil {
 		if fi, sErr := os.Stat(remotePath); sErr == nil {
 			total = fi.Size()
+			modTime = fi.ModTime()
 		}
 		rc, err = os.Open(remotePath)
 	} else {
 		protoTag = strings.ToUpper(vfs.Protocol())
 		if fi, sErr := vfs.Stat(ctx, remotePath); sErr == nil {
 			total = fi.Size
+			modTime = fi.ModTime
 		}
 		rc, err = vfs.OpenReader(ctx, remotePath, 0)
 	}
@@ -1890,6 +1923,23 @@ func (a *AppState) DownloadFileFromFiler(remotePath, savePath string) error {
 		return err
 	}
 	defer rc.Close()
+
+	res, cErr := a.ResolveTransferFileConflict(
+		ctx, nil, "LOCAL", filepath.Dir(savePath), filepath.Base(savePath),
+		SourceFileMeta{Name: filepath.Base(savePath), Size: total, ModTime: modTime},
+		false, nil,
+	)
+	if cErr != nil {
+		if errors.Is(cErr, ErrTransferCancelledByUser) {
+			return nil
+		}
+		return cErr
+	}
+	if !res.Proceed {
+		return nil
+	}
+	savePath = res.FinalPath
+	baseName = res.FinalName
 
 	dst, err := os.Create(savePath)
 	if err != nil {

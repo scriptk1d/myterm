@@ -616,7 +616,11 @@ func RenderSSHKeyManagerDialog(app *AppState) {
 						ui.TextInput(km.NewComment).Placeholder("ops@host").Style(s.Width(s.Fill))
 					})
 					flexField(app.T("sshkey.lbl_pass"), func() {
-						ui.TextInput(km.NewPass).Password(true).Placeholder(app.T("chain.optional")).Style(s.Width(s.Fill))
+						PasswordInputWithEye(app, km.NewPass, PasswordInputOptions{
+							Placeholder: app.T("chain.optional"),
+							Height:      28,
+							OuterStyle:  []s.Attr{s.Width(s.Fill)},
+						})
 					})
 					ui.PrimaryButton(app.T("sshkey.gen_btn")).
 						Disabled(km.Busy.Get()).

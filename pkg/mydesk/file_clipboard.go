@@ -77,10 +77,18 @@ type ClipFilePullResp struct {
 	EOF     bool   `json:"eof,omitempty"`
 }
 
+// ClipFilesReadyPayload confirms that an offered clipboard file batch has finished transferring
+// and is now live on the remote Host OS native file clipboard (ready for immediate Ctrl+V / Cmd+V).
+type ClipFilesReadyPayload struct {
+	BatchSeq uint64 `json:"batch_seq"`
+	Count    int    `json:"count,omitempty"`
+}
+
 type stagedClipSourceBatch struct {
-	seq     uint64
-	byRel   map[string]string // clean forward-slash relPath -> absolute local source file path
-	items   []ClipFileOfferItem
+	seq        uint64
+	byRel      map[string]string // clean forward-slash relPath -> absolute local source file path
+	items      []ClipFileOfferItem
+	lastRegRel string // last regular file RelPath in items order (for legacy hosts without MsgClipFilesReady)
 }
 
 // DefaultSandboxedShareDir returns a dedicated `0700` isolated directory (`<TempDir>/myterm-mydesk-share`)
@@ -232,6 +240,12 @@ func buildClipSourceBatch(seq uint64, localPaths []string) (*stagedClipSourceBat
 
 	if len(batch.items) == 0 {
 		return nil, errors.New("mydesk clipboard: no readable local files to stage")
+	}
+	for i := len(batch.items) - 1; i >= 0; i-- {
+		if !batch.items[i].IsDir {
+			batch.lastRegRel = batch.items[i].RelPath
+			break
+		}
 	}
 	return batch, nil
 }
@@ -491,6 +505,7 @@ func (c *ClientSession) SendClipboardFiles(localPaths []string) (int, error) {
 	c.clipFilesMu.Lock()
 	c.localClipSource = batch
 	c.clipFilesMu.Unlock()
+	c.lastLocalOfferSeq.Store(seq)
 
 	raw, err := json.Marshal(ClipFilesOfferPayload{
 		BatchSeq: seq,
@@ -502,7 +517,90 @@ func (c *ClientSession) SendClipboardFiles(localPaths []string) (int, error) {
 	if err := c.sendEncrypted(MsgClipFilesOffer, raw); err != nil {
 		return 0, err
 	}
+	if batch.lastRegRel == "" {
+		// Directory-only batch on legacy hosts that don't send MsgClipFilesReady
+		time.AfterFunc(80*time.Millisecond, func() {
+			c.markHostClipBatchReady(seq)
+		})
+	}
 	return len(batch.items), nil
+}
+
+// HasPendingLocalClipFilesSync reports whether a local file batch has been offered to the remote Host
+// and is still awaiting `MsgClipFilesReady` confirmation that the Host OS clipboard is populated.
+func (c *ClientSession) HasPendingLocalClipFilesSync() bool {
+	if c == nil {
+		return false
+	}
+	return c.lastLocalOfferSeq.Load() > c.lastHostReadySeq.Load()
+}
+
+// WaitLatestClipFilesReady blocks until the remote Host confirms that the latest offered local file batch
+// has been staged onto the Host OS native file clipboard (or `ctx` expires / session closes).
+func (c *ClientSession) WaitLatestClipFilesReady(ctx context.Context) bool {
+	if c == nil {
+		return false
+	}
+	target := c.lastLocalOfferSeq.Load()
+	if target == 0 || c.lastHostReadySeq.Load() >= target {
+		return true
+	}
+	for {
+		c.clipReadyMu.Lock()
+		if c.lastHostReadySeq.Load() >= target {
+			c.clipReadyMu.Unlock()
+			return true
+		}
+		ch := make(chan struct{})
+		c.clipReadyWaiters = append(c.clipReadyWaiters, ch)
+		c.clipReadyMu.Unlock()
+
+		select {
+		case <-ch:
+			if c.lastHostReadySeq.Load() >= target {
+				return true
+			}
+		case <-c.closeCh:
+			return false
+		case <-ctx.Done():
+			return c.lastHostReadySeq.Load() >= target
+		}
+	}
+}
+
+func (c *ClientSession) handleIncomingClipFilesReady(payload []byte) {
+	var ack ClipFilesReadyPayload
+	if json.Unmarshal(payload, &ack) != nil || ack.BatchSeq == 0 {
+		return
+	}
+	c.markHostClipBatchReady(ack.BatchSeq)
+}
+
+func (c *ClientSession) markHostClipBatchReady(batchSeq uint64) {
+	if c == nil || batchSeq == 0 {
+		return
+	}
+	updated := false
+	for {
+		cur := c.lastHostReadySeq.Load()
+		if batchSeq <= cur {
+			break
+		}
+		if c.lastHostReadySeq.CompareAndSwap(cur, batchSeq) {
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		return
+	}
+	c.clipReadyMu.Lock()
+	waiters := c.clipReadyWaiters
+	c.clipReadyWaiters = nil
+	c.clipReadyMu.Unlock()
+	for _, ch := range waiters {
+		close(ch)
+	}
 }
 
 // RemoteClipboardText returns the latest sanitized UTF-8 clipboard text pushed by the remote Host.
@@ -587,6 +685,22 @@ func (c *ClientSession) handleIncomingClipPullReq(payload []byte) {
 	resp := serveClipPullRequestFromBatch(&c.clipFilesMu, &c.localClipSource, payload)
 	if len(resp) > 0 {
 		_ = c.sendEncrypted(MsgClipFilePullResp, resp)
+		// Legacy Host compatibility (hosts < v2.3.2 that do not emit MsgClipFilesReady):
+		// once the final chunk (EOF) of the last regular file in the batch is served, mark ready after 80ms!
+		var req ClipFilePullReq
+		var out ClipFilePullResp
+		if json.Unmarshal(payload, &req) == nil && json.Unmarshal(resp, &out) == nil && out.EOF && out.Err == "" {
+			cleanRel, sErr := sanitizeClipRelPath(req.RelPath)
+			c.clipFilesMu.RLock()
+			isFinalFile := sErr == nil && c.localClipSource != nil && c.localClipSource.seq == req.BatchSeq && c.localClipSource.lastRegRel == cleanRel
+			c.clipFilesMu.RUnlock()
+			if isFinalFile {
+				seq := req.BatchSeq
+				time.AfterFunc(80*time.Millisecond, func() {
+					c.markHostClipBatchReady(seq)
+				})
+			}
+		}
 	}
 }
 
@@ -745,7 +859,10 @@ func (s *HostServer) handleViewerClipPullReq(v *hostViewer, payload []byte) {
 	if !s.viewerCanFiles(v) {
 		return
 	}
-	resp := serveClipPullRequestFromBatch(&s.hostClipMu, &s.activeHostClipBatch, payload)
+	var resp []byte
+	RunAsInteractiveDesktopUser(func() {
+		resp = serveClipPullRequestFromBatch(&s.hostClipMu, &s.activeHostClipBatch, payload)
+	})
 	if len(resp) > 0 {
 		_ = v.encConn.WriteMessage(MsgClipFilePullResp, resp)
 	}
@@ -831,8 +948,12 @@ func (s *HostServer) handleViewerClipFilesOffer(ctx context.Context, v *hostView
 	pullCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
-	topPaths, _, err := pullOfferedClipboardBatchToDir(pullCtx, stageRoot, offer, func(c context.Context, bSeq uint64, rel string, off int64, l int) ([]byte, bool, error) {
-		return s.pullViewerClipChunk(c, v, bSeq, rel, off, l)
+	var topPaths []string
+	var err error
+	RunAsInteractiveDesktopUser(func() {
+		topPaths, _, err = pullOfferedClipboardBatchToDir(pullCtx, stageRoot, offer, func(c context.Context, bSeq uint64, rel string, off int64, l int) ([]byte, bool, error) {
+			return s.pullViewerClipChunk(c, v, bSeq, rel, off, l)
+		})
 	})
 	if err != nil || len(topPaths) == 0 {
 		return
@@ -848,9 +969,15 @@ func (s *HostServer) handleViewerClipFilesOffer(ctx context.Context, v *hostView
 
 	if customSetter != nil {
 		_ = customSetter(topPaths)
-		return
+	} else {
+		_ = SetHostOSClipboardFiles(topPaths)
 	}
-	_ = SetHostOSClipboardFiles(topPaths)
+	if ackRaw, aErr := json.Marshal(ClipFilesReadyPayload{
+		BatchSeq: offer.BatchSeq,
+		Count:    len(topPaths),
+	}); aErr == nil {
+		_ = v.encConn.WriteMessage(MsgClipFilesReady, ackRaw)
+	}
 }
 
 func (s *HostServer) hostClipboardWatchLoop(ctx context.Context) {

@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -72,7 +71,7 @@ func (s *HostServer) handleShellOpen(v *hostViewer, payload []byte) {
 	}
 
 	shPath, shArgs := resolveDefaultHostShell()
-	workDir := s.ShellWorkingDir()
+	userTok, env, workDir, closeTok := PrepareInteractiveUserShellOptions(s.SharedRootDir())
 	cols := int(req.Cols)
 	rows := int(req.Rows)
 	if cols <= 0 {
@@ -82,17 +81,18 @@ func (s *HostServer) handleShellOpen(v *hostViewer, payload []byte) {
 		rows = 32
 	}
 
-	env := append([]string{}, os.Environ()...)
 	env = append(env, "TERM=xterm-256color", "COLORTERM=truecolor")
 
 	proc, err := pty.Start(pty.Options{
-		Path: shPath,
-		Args: shArgs,
-		Dir:  workDir,
-		Env:  env,
-		Cols: cols,
-		Rows: rows,
+		Path:      shPath,
+		Args:      shArgs,
+		Dir:       workDir,
+		Env:       env,
+		Cols:      cols,
+		Rows:      rows,
+		UserToken: userTok,
 	})
+	closeTok()
 	if err != nil {
 		sendClose(err.Error())
 		return
@@ -233,8 +233,14 @@ func (s *HostServer) handleShellExec(v *hostViewer, payload []byte) {
 		} else {
 			cmd = exec.CommandContext(ctx, sysfallback.ResolveHostShCommand(), "-c", sysfallback.PrependStandardPOSIXPath(cmdText))
 		}
+		userTok, userEnv, workDir, closeTok := PrepareInteractiveUserShellOptions(s.SharedRootDir())
+		defer closeTok()
 		sysfallback.HideSubprocessWindow(cmd)
-		cmd.Dir = s.ShellWorkingDir()
+		applyCmdUserToken(cmd, userTok)
+		cmd.Dir = workDir
+		if len(userEnv) > 0 {
+			cmd.Env = userEnv
+		}
 		out, err := cmd.CombinedOutput()
 		errStr := ""
 		if err != nil {

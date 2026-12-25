@@ -53,27 +53,33 @@ func (n *nativeMyGoTrayAdapter) Destroy() {
 
 // CloseGuardUIState holds reactive signals and system tray state for the active-connection close confirmation modal.
 type CloseGuardUIState struct {
-	Open         *ui.Signal[bool]
-	ActiveCount  *ui.Signal[int]
-	SummaryItems *ui.Signal[[]string]
-	InTray       *ui.Signal[bool]
+	Open             *ui.Signal[bool]
+	ActiveCount      *ui.Signal[int]
+	SummaryItems     *ui.Signal[[]string]
+	HasMyDeskHost    *ui.Signal[bool]
+	HasMyDeskWinSvc  *ui.Signal[bool]
+	InTray           *ui.Signal[bool]
 }
 
 // NewCloseGuardUIState initializes close-confirmation and background-tray UI state.
 func NewCloseGuardUIState() *CloseGuardUIState {
 	return &CloseGuardUIState{
-		Open:         ui.NewSignal(false),
-		ActiveCount:  ui.NewSignal(0),
-		SummaryItems: ui.NewSignalFunc([]string{}, nil),
-		InTray:       ui.NewSignal(false),
+		Open:            ui.NewSignal(false),
+		ActiveCount:     ui.NewSignal(0),
+		SummaryItems:    ui.NewSignalFunc([]string{}, nil),
+		HasMyDeskHost:   ui.NewSignal(false),
+		HasMyDeskWinSvc: ui.NewSignal(false),
+		InTray:          ui.NewSignal(false),
 	}
 }
 
 // RemoteActivitySummary aggregates all currently active remote protocol sessions, hosted desktop/web shares,
 // active port tunnels, and running file transfers that would be disrupted by quitting the application.
 type RemoteActivitySummary struct {
-	ActiveCount int
-	Items       []string
+	ActiveCount     int
+	Items           []string
+	HasMyDeskHost   bool
+	HasMyDeskWinSvc bool
 }
 
 // HasActive reports whether at least one remote connection, tunnel, hosted share, or transfer is currently active.
@@ -135,10 +141,21 @@ func (a *AppState) ActiveRemoteActivitySummary() RemoteActivitySummary {
 		}
 	}
 
-	// 2. Hosted MyDesk Remote Control Server & Public Relay Hub
+	// 2. Hosted MyDesk Remote Control Server (in-process OR Windows LocalSystem Service) & Public Relay Hub
 	if a.MyDeskHost != nil && a.MyDeskHost.IsRunning() {
 		hSnap := a.MyDeskHost.Snapshot()
+		sum.HasMyDeskHost = true
 		add(fmt.Sprintf("[MyDesk Host] %s (%d viewers)", hSnap.ListenAddr, hSnap.ActiveViewers))
+	}
+	if runtime.GOOS == "windows" || a.WinServiceOps != nil {
+		st := a.RefreshMyDeskWindowsServiceStatus()
+		if st.Running {
+			sum.HasMyDeskWinSvc = true
+			add("[MyDesk Service] LocalSystem (myterm-mydesk-svc)")
+		}
+	} else if a.MyDeskUI != nil && a.MyDeskUI.WinServiceRunning.Peek() {
+		sum.HasMyDeskWinSvc = true
+		add("[MyDesk Service] LocalSystem (myterm-mydesk-svc)")
 	}
 	if a.MyDeskRelay != nil && a.MyDeskRelay.IsRunning() {
 		add("[MyDesk Relay] Public NAT Relay Hub")
@@ -257,6 +274,8 @@ func (a *AppState) RequestApplicationClose() bool {
 	}
 	a.CloseGuardUI.ActiveCount.Set(sum.ActiveCount)
 	a.CloseGuardUI.SummaryItems.Set(sum.Items)
+	a.CloseGuardUI.HasMyDeskHost.Set(sum.HasMyDeskHost)
+	a.CloseGuardUI.HasMyDeskWinSvc.Set(sum.HasMyDeskWinSvc)
 	a.CloseGuardUI.Open.Set(true)
 	return false
 }
@@ -564,8 +583,40 @@ func (a *AppState) ShutdownAllRemoteServicesAndSessions() {
 	})
 }
 
-// ConfirmDisconnectAndQuit disconnects all active remote sessions, tunnels, and shares and exits myterm cleanly.
+// ConfirmDisconnectAndQuit disconnects all active remote sessions, tunnels, shares (including stopping the MyDesk
+// Windows LocalSystem Service if running when explicitly asked to stop & quit) and exits myterm cleanly.
 func (a *AppState) ConfirmDisconnectAndQuit() {
+	if a == nil {
+		return
+	}
+	if a.IsLockedAgainstQuit() {
+		a.NotifyQuitBlockedWhileLocked()
+		return
+	}
+	if a.MyDeskUI != nil && a.MyDeskUI.WinServiceRunning.Peek() {
+		_ = a.stopMyDeskWinService()
+		a.MyDeskUI.WinServiceRunning.Set(false)
+	}
+	a.confirmForceQuit.Store(true)
+	if a.CloseGuardUI != nil {
+		a.CloseGuardUI.Open.Set(false)
+		a.CloseGuardUI.InTray.Set(false)
+	}
+	a.ShutdownAllRemoteServicesAndSessions()
+	if a.OnQuitConfirmedHook != nil {
+		a.OnQuitConfirmedHook()
+	}
+	if w := a.Window(); w != nil {
+		w.Close()
+	}
+	if mygo.App.IsReady() {
+		mygo.App.Quit()
+	}
+}
+
+// ConfirmKeepServiceRunningAndQuit closes the myterm GUI window and exits the UI process while keeping the
+// independent Windows `LocalSystem` MyDesk Service (`myterm-mydesk-svc`) running in the background.
+func (a *AppState) ConfirmKeepServiceRunningAndQuit() {
 	if a == nil {
 		return
 	}
@@ -649,12 +700,21 @@ func RenderCloseGuardDialog(app *AppState) {
 				})
 			})
 
-			// 2. Concise Explanation
-			ui.Text(func() string { return app.T("close.guard_desc") }).Style(
-				s.FontSize(11.5),
-				s.TextColor(s.Palette.TextMuted),
-				s.Width(s.Fill),
-			)
+			// 2. Concise Explanation (customized when MyDesk Remote Control service is running!)
+			ui.Dynamic(func() {
+				_ = app.Locale.Get()
+				desc := app.T("close.guard_desc")
+				if cg.HasMyDeskWinSvc.Get() {
+					desc = app.T("close.mydesk_winsvc_desc")
+				} else if cg.HasMyDeskHost.Get() {
+					desc = app.T("close.mydesk_host_desc")
+				}
+				ui.Text(desc).Style(
+					s.FontSize(11.5),
+					s.TextColor(s.Palette.TextMuted),
+					s.Width(s.Fill),
+				)
+			})
 
 			// 3. Active Remote Connections & Tunnels Summary Box
 			ui.Column().Style(
@@ -750,13 +810,47 @@ func RenderCloseGuardDialog(app *AppState) {
 					Children(func() {
 						ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
 							ui.Icon(IconClose).Style(s.Width(11.5), s.Height(11.5))
-							ui.Text(func() string { return app.T("close.btn_disconnect_quit") }).Style(
+							ui.Text(func() string {
+								if cg.HasMyDeskWinSvc.Get() || cg.HasMyDeskHost.Get() {
+									return app.T("close.btn_stop_svc_quit")
+								}
+								return app.T("close.btn_disconnect_quit")
+							}).Style(
 								s.FontSize(11.5),
 								s.FontWeight(s.Semibold),
 								s.SingleLine(true),
 							)
 						})
 					})
+
+				ui.Show(func() bool { return cg.HasMyDeskWinSvc.Get() }, func() {
+					ui.ButtonBase().
+						Label("Keep Service Running and Quit").
+						OnClick(func() {
+							app.ConfirmKeepServiceRunningAndQuit()
+						}).
+						Style(
+							s.Height(28),
+							s.Padding(0, 14),
+							s.Radius(5),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Background(s.Palette.Success),
+							s.TextColor(s.RGB(255, 255, 255)),
+							s.Hover(s.Opacity(0.92)),
+							s.Cursor(s.CursorPointer),
+						).
+						Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
+								ui.Icon(IconShield).Style(s.Width(11.5), s.Height(11.5))
+								ui.Text(func() string { return app.T("close.btn_keep_svc_quit") }).Style(
+									s.FontSize(11.5),
+									s.FontWeight(s.Semibold),
+									s.SingleLine(true),
+								)
+							})
+						})
+				})
 
 				ui.ButtonBase().
 					Label("Run in System Tray").
@@ -777,7 +871,12 @@ func RenderCloseGuardDialog(app *AppState) {
 					Children(func() {
 						ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
 							ui.Icon(IconWinMinimize).Style(s.Width(11.5), s.Height(11.5))
-							ui.Text(func() string { return app.T("close.btn_tray") }).Style(
+							ui.Text(func() string {
+								if cg.HasMyDeskHost.Get() && !cg.HasMyDeskWinSvc.Get() {
+									return app.T("close.btn_keep_in_tray")
+								}
+								return app.T("close.btn_tray")
+							}).Style(
 								s.FontSize(11.5),
 								s.FontWeight(s.Semibold),
 								s.SingleLine(true),

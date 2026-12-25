@@ -46,7 +46,7 @@ The graphical workbench (`internal/workbench`) runs on a retained-mode GPU scene
 flowchart TB
     subgraph L1["Layer 1: Entrypoint & Native Windowing"]
         MAIN["main (CLI Flags, --mydesk-relay, --mydesk-uac-agent)"]
-        ICON["pkg/appicon + pkg/updater (RGBA Emblem, PE .syso, Online GitHub Release Updater)"]
+        ICON["pkg/appicon + pkg/updater + pkg/autostart (RGBA Emblem, PE .syso, In-App Updater, Launch-at-Login)"]
     end
 
     subgraph L2["Layer 2: 5-Zone GPU Workbench (internal/workbench)"]
@@ -97,7 +97,7 @@ Every package in `myterm` is documented in detail across eight domain-focused en
 
 | Guide | Covered Packages | Architectural Scope |
 | :--- | :--- | :--- |
-| [01: App Entry & Workbench UI](modules/01_app_entry_and_workbench_ui.md) | `main`, `pkg/appicon`, `pkg/updater`, `internal/workbench` | Startup modes (`GUI`, `--mydesk-relay`, `--mydesk-uac-agent`), 5-zone dockable GPU workbench, signal focus isolation, O(1) virtualized tables, 4-locale i18n, system tray close guard, and `ui.Tester` live GUI suite |
+| [01: App Entry & Workbench UI](modules/01_app_entry_and_workbench_ui.md) | `main`, `pkg/appicon`, `pkg/updater`, `pkg/autostart`, `internal/workbench` | Startup modes (`GUI`, `--mydesk-relay`, `--mydesk-uac-agent`), 5-zone dockable GPU workbench, signal focus isolation, O(1) virtualized tables, 4-locale i18n, cross-platform Launch-at-Login, system tray close guard, and `ui.Tester` live GUI suite |
 | [02: Virtual Terminal & Shell UX](modules/02_vtterm_engine_and_terminal_ux.md) | `pkg/vtterm`, `pkg/vtterm/internal/vt`, `pkg/vtterm/pty`, `pkg/cmdblock`, `pkg/termhighlight`, `pkg/asciicast`, `pkg/expectrule` | Pure-Go ECMA-48/VT520 state machine, soft-wrap reflow, Kitty graphics/keyboard, POSIX PTY & Windows ConPTY, `OSC 133` blocks, ANSI-safe log highlighter, `.cast` recorder/player, and `Expect -> Send` FSM |
 | [03: Protocols, SSH & Serial Bus](modules/03_protocols_ssh_and_serial_bus.md) | `pkg/protocol`, `pkg/sshconfig`, `pkg/sshkeys`, `pkg/sshagent`, `pkg/knownhosts`, `pkg/totp`, `pkg/framer`, `pkg/serialvfs`, `pkg/remoteagent`, `pkg/remoteagent/agent_src`, `scripts` | Unified `Session`/`VFSSession` contracts, ref-counted `ControlMaster` SSH multiplexing, `SSH_AUTH_SOCK` & `ForwardAgent` guard, `known_hosts` TOFU/Strict/CA, TOTP, Slicing-by-8 framers, `MYTP-1` UART VFS, and 17-target fileless `MYAG v1` agent |
 | [04: MyDesk E2EE & Remote Desktops](modules/04_mydesk_and_graphical_remote_desktop.md) | `pkg/mydesk`, `pkg/remotedesk` | `MRDP v1` E2EE handshake, `MUDP` SACK UDP & P2P NAT hole punching, `:21118` zero-trust relay, `MYDESK-LAN-1` broadcast discovery, zero-alloc `64x64` `zstd`+`JPEG` codec, E2EE VFS/PTY/file-clipboard, Windows UIPI `--mydesk-uac-agent`, VNC, and RDP (`[MS-RDPECLIP]`) |

@@ -15,6 +15,7 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -703,14 +704,36 @@ func (a *AppState) PasteFilerClipboardInto(destDir string) error {
 
 	sameFS := snap.SourceVFS == dstVFS
 	sameDir := sameFS && cleanComparableDir(snap.SourceDir) == cleanComparableDir(destDir)
+	batch := NewBatchConflictSession()
+	isBatch := len(snap.Entries) > 1
+	targetLabel := a.currentFilerTargetLabel()
 
 	var pastedPaths []string
 	for _, entry := range snap.Entries {
 		targetName := entry.Name
+		dstPath := joinTargetFSPath(dstVFS != nil, destDir, targetName)
 		if !snap.IsCut && sameDir {
 			targetName = uniqueTargetCollisionName(ctx, dstVFS, destDir, entry.Name)
+			dstPath = joinTargetFSPath(dstVFS != nil, destDir, targetName)
+		} else if !(snap.IsCut && sameFS && cleanComparableDir(entry.Path) == cleanComparableDir(dstPath)) {
+			srcSt := statTargetPath(ctx, snap.SourceVFS, entry.Path)
+			res, cErr := a.ResolveTransferFileConflict(
+				ctx, dstVFS, targetLabel, destDir, entry.Name,
+				SourceFileMeta{Name: entry.Name, Size: srcSt.Size, ModTime: srcSt.ModTime},
+				isBatch, batch,
+			)
+			if cErr != nil {
+				if errors.Is(cErr, ErrTransferCancelledByUser) {
+					break
+				}
+				return cErr
+			}
+			if !res.Proceed {
+				continue
+			}
+			targetName = res.FinalName
+			dstPath = res.FinalPath
 		}
-		dstPath := joinTargetFSPath(dstVFS != nil, destDir, targetName)
 		if snap.IsCut && sameFS && cleanComparableDir(entry.Path) == cleanComparableDir(dstPath) {
 			pastedPaths = append(pastedPaths, dstPath)
 			continue
@@ -791,12 +814,17 @@ func (a *AppState) BatchUploadLocalPaths(localPaths []string) ([]string, error) 
 	var allIDs []string
 	var firstErr error
 	uploadedLocal := 0
+	batch := NewBatchConflictSession()
+	isBatch := len(localPaths) > 1
 	for _, raw := range localPaths {
+		if batch.IsCancelled() {
+			break
+		}
 		clean := strings.TrimSpace(raw)
 		if clean == "" {
 			continue
 		}
-		ids, err := a.EnqueueFilerUpload(clean)
+		ids, err := a.enqueueFilerUploadWithBatch(clean, isBatch, batch)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -829,14 +857,19 @@ func (a *AppState) BatchDownloadItemsToLocalDir(items []FilerItem, destLocalDir 
 	var allIDs []string
 	var firstErr error
 	copiedLocal := 0
+	batch := NewBatchConflictSession()
+	isBatch := len(items) > 1
 
 	for _, it := range items {
+		if batch.IsCancelled() {
+			break
+		}
 		if it.Name == "" || it.Name == ".." {
 			continue
 		}
 		destPath := filepath.Join(destLocalDir, it.Name)
 		if isRemote {
-			ids, err := a.EnqueueFilerDownload(it.Path, destPath)
+			ids, err := a.enqueueFilerDownloadWithBatch(it.Path, destPath, isBatch, batch)
 			if err != nil {
 				if firstErr == nil {
 					firstErr = err
@@ -849,6 +882,31 @@ func (a *AppState) BatchDownloadItemsToLocalDir(items []FilerItem, destLocalDir 
 			if cleanComparableDir(it.Path) == cleanComparableDir(destPath) {
 				dup := uniqueTargetCollisionName(ctx, nil, destLocalDir, it.Name)
 				destPath = filepath.Join(destLocalDir, dup)
+			} else {
+				var itMod time.Time
+				if it.ModUnix > 0 {
+					itMod = time.Unix(it.ModUnix, 0)
+				}
+				res, cErr := a.ResolveTransferFileConflict(
+					ctx, nil, "LOCAL", destLocalDir, it.Name,
+					SourceFileMeta{Name: it.Name, Size: it.Size, ModTime: itMod},
+					isBatch, batch,
+				)
+				if cErr != nil {
+					cancel()
+					if errors.Is(cErr, ErrTransferCancelledByUser) {
+						break
+					}
+					if firstErr == nil {
+						firstErr = cErr
+					}
+					continue
+				}
+				if !res.Proceed {
+					cancel()
+					continue
+				}
+				destPath = res.FinalPath
 			}
 			err := copyTreeBetweenFS(ctx, nil, it.Path, it.IsDir, nil, destPath)
 			cancel()

@@ -943,11 +943,14 @@ func RenderMyDeskRelayManagerModal(app *AppState) {
 				ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
 					ui.Text(func() string { return app.T("mydesk.relay.field_token") }).
 						Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-					ui.TextInput(mgr.DraftToken).
-						Password(true).
-						Placeholder(app.TP("mydesk.relay.placeholder_token")).
-						OnSubmit(submitRelay).
-						Style(s.Font("monospace"), s.Width(s.Fill))
+					PasswordInputWithEye(app, mgr.DraftToken, PasswordInputOptions{
+						Placeholder: app.TP("mydesk.relay.placeholder_token"),
+						Font:        "monospace",
+						FontSize:    11,
+						Height:      28,
+						OnSubmit:    submitRelay,
+						OuterStyle:  []s.Attr{s.Width(s.Fill)},
+					})
 				})
 				ui.PrimaryButton(app.T("mydesk.relay.btn_save_test")).OnClick(submitRelay)
 			})

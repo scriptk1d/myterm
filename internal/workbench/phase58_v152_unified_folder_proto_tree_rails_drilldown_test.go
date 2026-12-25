@@ -89,7 +89,10 @@ func TestPhase58UnifiedFolderProtocolCategoriesDashedTreeRailsAndDrillDownGUI(t 
 		t.Fatalf("Click Grouped mode pill in folder modal: %v", err)
 	}
 	tt.Advance(25 * time.Millisecond)
-	// Uncheck VFS and Raw so the new folder explicitly selects [FamilyShell, FamilyDesktop]
+	// Uncheck Serial, VFS, and Raw so the new folder explicitly selects [FamilyShell, FamilyDesktop]
+	if err := tt.Click(app.T(FamilyShortKey(FamilySerial))); err != nil {
+		t.Fatalf("Click FamilySerial chip in folder modal: %v", err)
+	}
 	if err := tt.Click(app.T(FamilyShortKey(FamilyVFS))); err != nil {
 		t.Fatalf("Click FamilyVFS chip in folder modal: %v", err)
 	}

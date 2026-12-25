@@ -22,15 +22,17 @@ type ConnFamily string
 
 const (
 	FamilyAll     ConnFamily = "all"
-	FamilyShell   ConnFamily = "shell"   // SSH, Telnet, Serial, Local Shell
+	FamilyShell   ConnFamily = "shell"   // SSH, Telnet, Local Shell
+	FamilySerial  ConnFamily = "serial"  // Hardware UART / RS-232 / RS-485 / COM / ttyUSB / Serial-over-SSH
 	FamilyDesktop ConnFamily = "desktop" // MyDesk (MRDP E2EE), RDP (X.224/MCS), VNC (RFB 3.8)
 	FamilyVFS     ConnFamily = "vfs"     // SFTP, Multi-Vendor S3, FTP/FTPS, TFTP, WebDAV
 	FamilyRaw     ConnFamily = "raw"     // Raw TCP, Raw UDP, WebSocket, Unix Domain Socket
 )
 
-// AllConnFamilies lists the 4 primary connection families in display order.
+// AllConnFamilies lists the 5 primary connection families in display order.
 var AllConnFamilies = []ConnFamily{
 	FamilyShell,
+	FamilySerial,
 	FamilyDesktop,
 	FamilyVFS,
 	FamilyRaw,
@@ -40,6 +42,7 @@ var AllConnFamilies = []ConnFamily{
 var ExplorerFilterFamilies = []ConnFamily{
 	FamilyAll,
 	FamilyShell,
+	FamilySerial,
 	FamilyDesktop,
 	FamilyVFS,
 	FamilyRaw,
@@ -50,6 +53,8 @@ func FamilyTitleKey(f ConnFamily) string {
 	switch f {
 	case FamilyShell:
 		return "cat.shell_full"
+	case FamilySerial:
+		return "cat.serial_full"
 	case FamilyDesktop:
 		return "cat.desk_full"
 	case FamilyVFS:
@@ -66,6 +71,8 @@ func FamilyShortKey(f ConnFamily) string {
 	switch f {
 	case FamilyShell:
 		return "cat.shell_short"
+	case FamilySerial:
+		return "cat.serial_short"
 	case FamilyDesktop:
 		return "cat.desk_short"
 	case FamilyVFS:
@@ -82,6 +89,8 @@ func FamilyBadgeHex(f ConnFamily) string {
 	switch f {
 	case FamilyShell:
 		return "#10b981" // Emerald
+	case FamilySerial:
+		return "#a855f7" // Violet Hardware UART / Serial
 	case FamilyDesktop:
 		return "#06b6d4" // Cyan Graphical Desktop
 	case FamilyVFS:
@@ -96,8 +105,10 @@ func FamilyBadgeHex(f ConnFamily) string {
 // FamilyForDriver maps any registered driver name to its authoritative ConnFamily.
 func FamilyForDriver(driverName string) ConnFamily {
 	switch strings.ToLower(strings.TrimSpace(driverName)) {
-	case "ssh", "telnet", "serial", "shell", "local":
+	case "ssh", "telnet", "shell", "local":
 		return FamilyShell
+	case "serial":
+		return FamilySerial
 	case "mydesk", "vnc", "rdp":
 		return FamilyDesktop
 	case "sftp", "s3", "ftp", "tftp", "webdav":
@@ -110,8 +121,10 @@ func FamilyForDriver(driverName string) ConnFamily {
 // FamilyForScheme maps any URI scheme to its authoritative ConnFamily.
 func FamilyForScheme(scheme string) ConnFamily {
 	switch strings.ToLower(strings.TrimSpace(scheme)) {
-	case "ssh", "telnet", "telnets", "serial", "serial-ssh", "shell", "local":
+	case "ssh", "telnet", "telnets", "shell", "local":
 		return FamilyShell
+	case "serial", "serial-ssh":
+		return FamilySerial
 	case "mydesk", "vnc", "vncs", "rdp", "rdps":
 		return FamilyDesktop
 	case "sftp", "s3", "s3s", "ftp", "ftps", "tftp", "webdav", "webdavs":
@@ -129,7 +142,8 @@ func FamilyForURI(rawURI string) ConnFamily {
 // DriversInFamily returns the ordered list of registered driver names belonging to fam.
 func DriversInFamily(reg *protocol.ProtocolRegistry, fam ConnFamily) []string {
 	preferred := map[ConnFamily][]string{
-		FamilyShell:   {"ssh", "serial", "telnet"},
+		FamilyShell:   {"ssh", "telnet"},
+		FamilySerial:  {"serial"},
 		FamilyDesktop: {"mydesk", "rdp", "vnc"},
 		FamilyVFS:     {"sftp", "s3", "ftp", "tftp", "webdav"},
 		FamilyRaw:     {"raw-tcp", "raw-udp", "websocket", "unix-socket"},
@@ -362,6 +376,8 @@ func FamilyMiniKey(f ConnFamily) string {
 	switch f {
 	case FamilyShell:
 		return "cat.shell_mini"
+	case FamilySerial:
+		return "cat.serial_mini"
 	case FamilyDesktop:
 		return "cat.desk_mini"
 	case FamilyVFS:

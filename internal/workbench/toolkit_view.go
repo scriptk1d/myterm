@@ -74,7 +74,7 @@ func filterMatchesToolkitSection(filterVal, sectionID string) bool {
 	}
 }
 
-// RenderToolkitServiceSwitch renders a compact pill toggle switch (`34x18`) on the right side of a collapsed Toolkit item
+// RenderToolkitServiceSwitch renders a compact pill toggle switch (`28x15`) on the right side of a collapsed Toolkit item
 // so the user can turn services ON or OFF directly without expanding the detailed settings panel.
 func RenderToolkitServiceSwitch(ariaLabel string, isOn bool, isBusy bool, onToggle func(next bool)) {
 	trackBg := s.Palette.SurfaceHover
@@ -102,10 +102,10 @@ func RenderToolkitServiceSwitch(ariaLabel string, isOn bool, isBusy bool, onTogg
 			}
 		}).
 		Style(
-			s.Width(34),
-			s.Height(18),
-			s.Padding(0, 2),
-			s.Radius(9),
+			s.Width(28),
+			s.Height(15),
+			s.Padding(0, 1.5),
+			s.Radius(7.5),
 			s.Align(s.Center),
 			s.Justify(justify),
 			s.Background(trackBg),
@@ -116,9 +116,9 @@ func RenderToolkitServiceSwitch(ariaLabel string, isOn bool, isBusy bool, onTogg
 		).
 		Children(func() {
 			ui.Box().Style(
-				s.Width(12),
-				s.Height(12),
-				s.Radius(6),
+				s.Width(10),
+				s.Height(10),
+				s.Radius(5),
 				s.Background(thumbColor),
 				s.Shrink(0),
 			)
@@ -151,28 +151,43 @@ func RenderToolkitCollapsibleSection(
 		isOpen := openSig.Get() || filterMatchesToolkitSection(filterVal, sectionID)
 		isLive := isLiveFn != nil && isLiveFn()
 
-		borderCol := s.Palette.Border
+		bgCol := s.Transparent
+		borderCol := s.Transparent
+		titleWeight := s.Medium
 		if isLive {
 			borderCol = s.Palette.Success
+			titleWeight = s.Semibold
+			if isOpen {
+				bgCol = s.Palette.Background
+			} else {
+				bgCol = s.Palette.Success.Alpha(0.06)
+			}
+		} else if isOpen {
+			bgCol = s.Palette.Background
+			borderCol = s.Palette.Border
+			titleWeight = s.Semibold
 		}
 
 		ui.Column().Style(
 			s.Width(s.Fill),
 			s.MinWidth(0),
-			s.Radius(6),
-			s.Background(s.Palette.Background),
+			s.Radius(4),
+			s.Background(bgCol),
 			s.BorderWidth(1),
 			s.BorderColor(borderCol),
 		).Children(func() {
-			// Collapsed Header Bar: [Chevron + Icon + Title + LiveDot] (click to expand) | [Right Service Switch]
+			// Collapsed Header Bar (26px — unified with Explorer, Filer & QuickBar row height!):
+			// [Chevron + Icon + Title + LiveDot] (click to expand) | [Right Service Switch]
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.MinWidth(0),
-				s.Height(36),
-				s.Padding(0, 9),
-				s.Gap(6),
+				s.Height(26),
+				s.Padding(0, 6, 0, 5),
+				s.Gap(5),
 				s.Align(s.Center),
 				s.Justify(s.SpaceBetween),
+				s.Hover(s.Background(s.Palette.SurfaceHover)),
+				s.Radius(3),
 			).Children(func() {
 				chev := IconChevronRight
 				if isOpen {
@@ -198,24 +213,23 @@ func RenderToolkitCollapsibleSection(
 						s.Grow(1),
 						s.Basis(0),
 						s.MinWidth(0),
-						s.Height(32),
-						s.Gap(6),
+						s.Height(24),
+						s.Gap(5),
 						s.Align(s.Center),
 						s.Justify(s.Start),
-						s.Radius(4),
-						s.Padding(0, 2),
+						s.Radius(3),
+						s.Padding(0, 1),
 						s.Background(s.Transparent),
-						s.Hover(s.Background(s.Palette.SurfaceHover)),
 						s.Cursor(s.CursorPointer),
 					).
 					Children(func() {
-						ui.Icon(chev).Style(s.Width(10.5), s.Height(10.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
+						ui.Icon(chev).Style(s.Width(9.5), s.Height(9.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
 						if icon != nil {
-							ui.Icon(icon).Style(s.Width(13.5), s.Height(13.5), s.TextColor(s.Palette.Accent), s.Shrink(0))
+							ui.Icon(icon).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.Accent), s.Shrink(0))
 						}
 						ui.Text(title).Style(
 							s.FontSize(11.5),
-							s.FontWeight(s.Semibold),
+							s.FontWeight(titleWeight),
 							s.TextColor(s.Palette.Text),
 							s.SingleLine(true),
 							s.Grow(1),
@@ -223,8 +237,8 @@ func RenderToolkitCollapsibleSection(
 						)
 						if isLive {
 							ui.Box().Style(
-								s.Width(6),
-								s.Height(6),
+								s.Width(5.5),
+								s.Height(5.5),
 								s.Radius(3),
 								s.Background(s.Palette.Success),
 								s.Shrink(0),
@@ -245,7 +259,7 @@ func RenderToolkitCollapsibleSection(
 				ui.Column().Style(
 					s.Width(s.Fill),
 					s.MinWidth(0),
-					s.Padding(8, 10),
+					s.Padding(7, 8),
 					s.Gap(6),
 					s.BorderWidth(1, 0, 0, 0),
 					s.BorderColor(s.Palette.Border),
@@ -656,12 +670,15 @@ func RenderToolkitRelayHubBody(app *AppState) {
 				app.ApplyMyDeskRelayHubBindLive()
 			}).
 			Style(s.Font("monospace"), s.FontSize(10.5), s.Grow(3), s.Basis(0), s.MinWidth(0))
-		ui.TextInput(u.HubToken).
-			Password(true).
-			Placeholder(app.TP("mydesk.relay_token_ph")).
-			OnChange(func() { app.ApplyMyDeskRelayHubTokenLive() }).
-			OnSubmit(func() { app.ApplyMyDeskRelayHubTokenLive() }).
-			Style(s.Font("monospace"), s.FontSize(10.5), s.Grow(2), s.Basis(0), s.MinWidth(0))
+		PasswordInputWithEye(app, u.HubToken, PasswordInputOptions{
+			Placeholder: app.TP("mydesk.relay_token_ph"),
+			Font:        "monospace",
+			FontSize:    10.5,
+			Height:      28,
+			OnChange:    func() { app.ApplyMyDeskRelayHubTokenLive() },
+			OnSubmit:    func() { app.ApplyMyDeskRelayHubTokenLive() },
+			OuterStyle:  []s.Attr{s.Grow(2), s.Basis(0), s.MinWidth(0)},
+		})
 	})
 
 	ui.Show(u.HubRunning, func() {

@@ -36,12 +36,11 @@ type BookmarkManagerDialogState struct {
 }
 
 func defaultFolderProtoFamiliesMap() map[string]bool {
-	return map[string]bool{
-		string(FamilyShell):   true,
-		string(FamilyDesktop): true,
-		string(FamilyVFS):     true,
-		string(FamilyRaw):     true,
+	m := make(map[string]bool, len(AllConnFamilies))
+	for _, fam := range AllConnFamilies {
+		m[string(fam)] = true
 	}
+	return m
 }
 
 // NewBookmarkManagerDialogState constructs reactive dialog state for Explorer folder & custom display name operations.
@@ -429,7 +428,7 @@ func RenderExplorerFolderAndRenameDialogs(app *AppState) {
 			var picked []string
 			if enabled {
 				fMap := d.FolderProtoFamilies.Peek()
-				for _, fam := range []ConnFamily{FamilyShell, FamilyDesktop, FamilyVFS, FamilyRaw} {
+				for _, fam := range AllConnFamilies {
 					if fMap[string(fam)] {
 						picked = append(picked, string(fam))
 					}
@@ -519,9 +518,15 @@ func RenderExplorerFolderAndRenameDialogs(app *AppState) {
 							ui.Dynamic(func() {
 								_ = app.Locale.Get()
 								fMap := d.FolderProtoFamilies.Get()
-								allChecked := fMap[string(FamilyShell)] && fMap[string(FamilyDesktop)] && fMap[string(FamilyVFS)] && fMap[string(FamilyRaw)]
+								allChecked := true
+								for _, fam := range AllConnFamilies {
+									if !fMap[string(fam)] {
+										allChecked = false
+										break
+									}
+								}
 								ui.Row().Style(s.Gap(5), s.Wrap(true), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-									for _, famItem := range []ConnFamily{FamilyShell, FamilyDesktop, FamilyVFS, FamilyRaw} {
+									for _, famItem := range AllConnFamilies {
 										fam := famItem
 										fk := string(fam)
 										checked := fMap[fk]

@@ -49,17 +49,22 @@ type EndpointSpec struct {
 	Middlewares []protocol.TransportMiddleware
 }
 
+// DefaultMaxReconnectAttempts caps consecutive automatic pipe reconnect retries so broken endpoints
+// stop looping endlessly after 3 failed retries and wait for manual restart.
+const DefaultMaxReconnectAttempts = 3
+
 // PipeConfig defines a cross-protocol bridge pipeline between Left (Endpoint A) and Right (Endpoint B).
 type PipeConfig struct {
-	ID             string
-	Name           string
-	Left           EndpointSpec
-	Right          EndpointSpec
-	Direction      DirectionMode
-	BroadcastPeers bool          // Fan out forwarded frames to all connected clients on ServerSession endpoints
-	AutoReconnect  bool          // Automatically reconnect if either endpoint disconnects
-	ReconnectDelay time.Duration // Delay between reconnect attempts (defaults to 800ms)
-	DialTimeout    time.Duration // Per-endpoint connection timeout (defaults to 12s)
+	ID                   string
+	Name                 string
+	Left                 EndpointSpec
+	Right                EndpointSpec
+	Direction            DirectionMode
+	BroadcastPeers       bool          // Fan out forwarded frames to all connected clients on ServerSession endpoints
+	AutoReconnect        bool          // Automatically reconnect (up to MaxReconnectAttempts) if either endpoint disconnects
+	MaxReconnectAttempts int           // Maximum consecutive failed reconnect attempts (defaults to 3)
+	ReconnectDelay       time.Duration // Delay between reconnect attempts (defaults to 800ms)
+	DialTimeout          time.Duration // Per-endpoint connection timeout (defaults to 12s)
 }
 
 // RelayEvent records a single forwarded packet/frame for live Hex/Telemetry tap inspection.
@@ -285,6 +290,11 @@ func (p *Pipe) Stop() {
 func (p *Pipe) supervisorLoop(ctx context.Context, doneCh chan struct{}, firstReady chan<- error) {
 	defer close(doneCh)
 	firstAttempt := true
+	maxRetries := p.cfg.MaxReconnectAttempts
+	if maxRetries <= 0 {
+		maxRetries = DefaultMaxReconnectAttempts
+	}
+	failedRetries := 0
 
 	for {
 		if ctx.Err() != nil {
@@ -296,20 +306,27 @@ func (p *Pipe) supervisorLoop(ctx context.Context, doneCh chan struct{}, firstRe
 
 		leftSess, rightSess, err := p.openEndpoints(ctx)
 		if err != nil {
-			p.setState(StateError, err.Error())
 			if firstAttempt {
 				firstAttempt = false
+				p.setState(StateError, err.Error())
 				firstReady <- err
 				if !p.cfg.AutoReconnect {
 					return
 				}
-			}
-			if !p.cfg.AutoReconnect || !sleepContext(ctx, p.cfg.ReconnectDelay) {
-				return
+			} else {
+				failedRetries++
+				if !p.cfg.AutoReconnect || failedRetries >= maxRetries {
+					p.setState(StateError, fmt.Sprintf("auto-reconnect stopped after %d attempts: %v", failedRetries, err))
+					return
+				}
 			}
 			p.setState(StateReconnecting, err.Error())
+			if !sleepContext(ctx, p.cfg.ReconnectDelay) {
+				return
+			}
 			continue
 		}
+		failedRetries = 0
 
 		lActual := resolveActualEndpointAddr(leftSess)
 		rActual := resolveActualEndpointAddr(rightSess)

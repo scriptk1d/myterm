@@ -173,6 +173,8 @@ type ClientSession struct {
 	lastRemoteClip string
 
 	nextClipBatchSeq   atomic.Uint64
+	lastLocalOfferSeq  atomic.Uint64
+	lastHostReadySeq   atomic.Uint64
 	remoteClipBatchSeq atomic.Uint64
 	clipFilesMu        sync.RWMutex
 	localSharedDir     string
@@ -182,6 +184,8 @@ type ClientSession struct {
 	onClipFiles        func([]string)
 	clipPullMu         sync.Mutex
 	clipPullPending    map[uint64]chan ClipFilePullResp
+	clipReadyMu        sync.Mutex
+	clipReadyWaiters   []chan struct{}
 	clipProgMu         sync.RWMutex
 	clipProg           FileClipboardProgress
 
@@ -1217,6 +1221,9 @@ func (c *ClientSession) readLoop() {
 
 		case MsgClipFilePullResp:
 			c.deliverClipPullResp(payload)
+
+		case MsgClipFilesReady:
+			c.handleIncomingClipFilesReady(payload)
 
 		case MsgHostStatus:
 			var hs HostStatusPayload

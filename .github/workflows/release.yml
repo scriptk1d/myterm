@@ -29,7 +29,7 @@ jobs:
         id: meta
         run: |
           SRC_VER="$(sed -n 's/^var AppVersion = "\(.*\)"/\1/p' internal/workbench/about_view.go | head -n1)"
-          [ -n "$SRC_VER" ] || SRC_VER="2.3.1"
+          [ -n "$SRC_VER" ] || SRC_VER="2.3.2"
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             RAW_TAG="${{ inputs.tag }}"
             [ -n "$RAW_TAG" ] || RAW_TAG="v${SRC_VER}"
@@ -401,6 +401,22 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Extract concise version highlights for Release body
+        run: |
+          VER="${{ needs.prepare.outputs.version }}"
+          TAG="${{ needs.prepare.outputs.tag }}"
+          awk -v ver="## v${VER}" '
+            index($0, ver) == 1 { found=1; next }
+            found && /^## v[0-9]/ { exit }
+            found && /^---[[:space:]]*$/ { next }
+            found { print }
+          ' docs/features/RELEASE_HIGHLIGHTS.md | sed '/./,$!d' > RELEASE_BODY.md
+
+          if [ ! -s RELEASE_BODY.md ]; then
+            echo "- Release ${TAG} multi-platform packages & SHA-256 checksums." > RELEASE_BODY.md
+          fi
+          cat RELEASE_BODY.md
+
       - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -411,16 +427,4 @@ jobs:
           prerelease: ${{ contains(needs.prepare.outputs.tag, '-') }}
           make_latest: ${{ !contains(needs.prepare.outputs.tag, '-') }}
           files: all-release-assets/*
-          body: |
-            ## myterm ${{ needs.prepare.outputs.tag }}
-
-            100% Pure-Go, Zero-CGO (`CGO_ENABLED=0`) Cross-Platform Native GPU Multi-Protocol Terminal (`pkg/vtterm`), Cryptography & Encoding Workbench (`pkg/cryptolab`), KeePassXC-Compatible Keyring with Live TOTP/HOTP (`pkg/keepass`, `pkg/keyring`), MyDesk E2EE Remote Control & Public NAT Relay (`pkg/mydesk` + zero-dependency C11 `mydeskd`), Multi-Vendor S3/OSS Object Storage & E2EE Data Sync (`pkg/s3vendor`, `pkg/datasync`), Main-View Packet Dissector (`pkg/netdiag`), Graphical VNC/RDP Client, Rsync & Remote Tmux Workbench, and Multi-Hop Tunnel Chain Studio.
-
-            ### Supported Platforms & Architectures
-            - **Linux (`amd64`, `arm64`, `riscv64`, `loong64`, `386`)**: `.deb`, `.rpm`, `.tar.gz`, `PKGBUILD`, and standalone zero-CGO archives
-            - **Windows (`amd64`, `arm64`, `386`)**: `myterm-setup-*.exe` (NSIS installer), `*-portable.zip`, and standalone zero-CGO archives
-            - **macOS (`arm64` Apple Silicon, `amd64` Intel, `universal`)**: `.dmg` disk image and `.app.zip`
-            - **Standalone C11 `mydeskd` Relay & Host Daemon**: `linux-amd64`, `linux-arm64`, `linux-riscv64`, `windows-amd64.exe`, `darwin-arm64`, `darwin-amd64`, `darwin-universal`
-            - **Fileless `memfd` Remote Agent Payloads (17 OS/CPU Targets)**: `myterm-agent-<os>-<arch>.gz` + `SHA256SUMS.txt`
-
-            Repository: [github.com/scriptk1d/myterm](https://github.com/scriptk1d/myterm) · Author: **scriptk1d** ([GitHub](https://github.com/scriptk1d) · [X @scriptk1d](https://x.com/scriptk1d)) · Licenses: **[MIT NO Anthropic & MITNC-1.1](./LICENSE)**
+          body_path: RELEASE_BODY.md

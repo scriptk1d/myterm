@@ -2,7 +2,7 @@
 # Copyright (c) 2026 scriptk1d
 
 cmake_minimum_required(VERSION 3.16)
-project(mydeskd VERSION 2.3.1 LANGUAGES C)
+project(mydeskd VERSION 2.3.2 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)

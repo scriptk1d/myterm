@@ -84,9 +84,10 @@ func init() {
 	})
 }
 
-// CoreConnFamilies lists the 4 clean connection categories available in Standard Mode.
+// CoreConnFamilies lists the 5 clean connection categories available in Standard Mode.
 var CoreConnFamilies = []ConnFamily{
 	FamilyShell,
+	FamilySerial,
 	FamilyDesktop,
 	FamilyVFS,
 	FamilyRaw,
@@ -96,6 +97,7 @@ var CoreConnFamilies = []ConnFamily{
 var CoreExplorerFilterFamilies = []ConnFamily{
 	FamilyAll,
 	FamilyShell,
+	FamilySerial,
 	FamilyDesktop,
 	FamilyVFS,
 	FamilyRaw,

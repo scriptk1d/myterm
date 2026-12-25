@@ -761,24 +761,23 @@ func RenderProcessManagerDialog(app *AppState) {
 							s.BorderWidth(1),
 							s.BorderColor(s.Palette.Border),
 						).Children(func() {
-							ui.Dynamic(func() {
-								_ = app.Locale.Get()
+							resolveSelProc := func() *procman.ProcessEntry {
 								selPID, _ := strconv.Atoi(st.SelectedPID.Get())
-								var selProc *procman.ProcessEntry
-								if selPID > 0 {
-									all := st.Processes.Get()
-									for i := range all {
-										if all[i].PID == selPID {
-											selProc = &all[i]
-											break
-										}
+								if selPID <= 0 {
+									return nil
+								}
+								all := st.Processes.Get()
+								for i := range all {
+									if all[i].PID == selPID {
+										return &all[i]
 									}
 								}
+								return nil
+							}
+							ui.Dynamic(func() {
+								_ = app.Locale.Get()
+								selProc := resolveSelProc()
 								if selProc == nil {
-									ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(12, 2)).Children(func() {
-										ui.Text(app.T("proc.inspector_idle_hint")).
-											Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-									})
 									return
 								}
 								fullCmd := selProc.Command
@@ -799,10 +798,22 @@ func RenderProcessManagerDialog(app *AppState) {
 										}
 									})
 								})
-								ui.ScrollView().Style(s.Width(s.Fill), s.Height(0), s.Grow(1), s.MinHeight(0), s.PaddingRight(10)).Children(func() {
-									disp := fullCmd
-									if exePath != "" && !strings.Contains(disp, exePath) {
-										disp = disp + "\nExe: " + exePath
+							})
+							// Keep ScrollView permanently mounted outside st.Processes.Get() so auto-refresh preserves scroll offset
+							ui.ScrollView().Style(s.Width(s.Fill), s.Height(0), s.Grow(1), s.MinHeight(0), s.PaddingRight(10)).Children(func() {
+								ui.Dynamic(func() {
+									_ = app.Locale.Get()
+									selProc := resolveSelProc()
+									if selProc == nil {
+										ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(12, 2)).Children(func() {
+											ui.Text(app.T("proc.inspector_idle_hint")).
+												Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+										})
+										return
+									}
+									disp := selProc.Command
+									if selProc.ExePath != "" && !strings.Contains(disp, selProc.ExePath) {
+										disp = disp + "\nExe: " + selProc.ExePath
 									}
 									ui.Text(disp).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.Text), s.Width(s.Fill))
 								})

@@ -829,7 +829,10 @@ func renderProxyAndTLSSection(app *AppState, d *NewConnDialogState) {
 					ui.TextInput(d.SOCKS5User).Style(s.Width(s.Fill))
 				})
 				flexField(app.T("conn.socks5_pass"), func() {
-					ui.TextInput(d.SOCKS5Pass).Password(true).Style(s.Width(s.Fill))
+					PasswordInputWithEye(app, d.SOCKS5Pass, PasswordInputOptions{
+						Height:     28,
+						OuterStyle: []s.Attr{s.Width(s.Fill)},
+					})
 				})
 				})
 			})
@@ -1022,10 +1025,26 @@ func renderScalarOrSelectCell(d *NewConnDialogState, ns string, f protocol.Field
 			return
 		}
 		sig := d.strSig(ns, f.Key)
-		inp := ui.TextInput(sig)
 		if f.Type == protocol.FieldSecret {
-			inp.Password(true)
+			ph := f.Placeholder
+			if ph == "" {
+				ph = f.Description
+			}
+			var submitFn func()
+			if d.App != nil {
+				submitFn = func() {
+					submitConnectionDialog(d.App, d, true)
+				}
+			}
+			PasswordInputWithEye(d.App, sig, PasswordInputOptions{
+				Placeholder: ph,
+				Height:      28,
+				OnSubmit:    submitFn,
+				OuterStyle:  []s.Attr{s.Width(s.Fill), s.MinWidth(0)},
+			})
+			return
 		}
+		inp := ui.TextInput(sig)
 		if f.Placeholder != "" {
 			inp.Placeholder(f.Placeholder)
 		} else if f.Description != "" {

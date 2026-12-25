@@ -26,6 +26,15 @@ func hostOSClipboardSequenceNumber() (uint32, bool) {
 	return 0, false
 }
 
+func defaultClipboardStageShareDir() string {
+	return DefaultSandboxedShareDir()
+}
+
+// RunUserClipboardHelperCLI is a Windows-only user-session clipboard helper stub.
+func RunUserClipboardHelperCLI(_ string) error {
+	return nil
+}
+
 // SetHostOSClipboardFiles writes absolute file/folder paths onto the Linux (`wl-copy`/`xclip`) or macOS (`NSPasteboard`)
 // system file clipboard so native file managers (`Nautilus`, `Dolphin`, `Thunar`, `Finder`) can paste them via `Ctrl+V`/`Cmd+V`.
 func SetHostOSClipboardFiles(paths []string) error {
@@ -47,19 +56,20 @@ func SetHostOSClipboardFiles(paths []string) error {
 	switch runtime.GOOS {
 	case "darwin":
 		if osaBin, err := exec.LookPath("osascript"); err == nil {
-			// Pass paths strictly via argv (`on run argv`) so filenames never undergo AppleScript code interpolation!
-			script := `on run argv
-set fileList to {}
-repeat with p in argv
-set end of fileList to (POSIX file p)
-end repeat
-if (count of fileList) is 1 then
-set the clipboard to (item 1 of fileList)
-else
-set the clipboard to fileList
-end if
-end run`
-			args := append([]string{"-e", script}, clean...)
+			// Note: in JXA Objective-C bridging, `clearContents()` is a method (not a @property) and MUST be called with `()`
+			// before `writeObjects(arr)`, otherwise `NSPasteboard` rejects writes when owned by another app.
+			jxaScript := `ObjC.import('AppKit');
+function run(argv) {
+  var pb = $.NSPasteboard.generalPasteboard;
+  pb.clearContents();
+  var arr = $.NSMutableArray.alloc.init;
+  for (var i = 0; i < argv.length; i++) {
+    var u = $.NSURL.fileURLWithPath($(argv[i]));
+    if (u) arr.addObject(u);
+  }
+  pb.writeObjects(arr);
+}`
+			args := append([]string{"-l", "JavaScript", "-e", jxaScript}, clean...)
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, osaBin, args...)
@@ -76,6 +86,7 @@ end run`
 			gnomeLines = append(gnomeLines, u)
 		}
 		if wlPath, err := exec.LookPath("wl-copy"); err == nil && os.Getenv("WAYLAND_DISPLAY") != "" {
+			// Write gnome-copied-files / uri-list so KDE Dolphin, GNOME Nautilus, Thunar & Nemo all accept Ctrl+V!
 			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, wlPath, "--type", "text/uri-list")
@@ -95,10 +106,73 @@ end run`
 	return nil
 }
 
-// ReadHostOSClipboardFiles inspects the Linux (`wl-paste`/`xclip`) or macOS (`osascript`) system file clipboard
+// ReadHostOSClipboardFiles inspects the Linux (`wl-paste`/`xclip`) or macOS (`NSPasteboard` via JXA) system file clipboard
 // and returns local absolute file/folder paths if the clipboard currently holds copied files.
 func ReadHostOSClipboardFiles() ([]string, error) {
 	switch runtime.GOOS {
+	case "darwin":
+		if osaBin, err := exec.LookPath("osascript"); err == nil {
+			jxaRead := `ObjC.import('AppKit');
+var pb = $.NSPasteboard.generalPasteboard;
+var out = [];
+var seen = {};
+function pushPath(p) {
+  if (p && !seen[p]) { seen[p] = true; out.push(p); }
+}
+try {
+  var plist = pb.propertyListForType($('NSFilenamesPboardType'));
+  if (plist && !plist.isNil()) {
+    var jsArr = ObjC.deepUnwrap(plist);
+    if (Array.isArray(jsArr)) {
+      for (var i = 0; i < jsArr.length; i++) pushPath(jsArr[i]);
+    }
+  }
+} catch (e) {}
+if (out.length === 0) {
+  try {
+    var urls = pb.readObjectsForClassesOptions($.NSArray.arrayWithObject($.NSURL.class()), $());
+    if (urls && !urls.isNil()) {
+      var n = urls.count;
+      for (var j = 0; j < n; j++) {
+        var u = urls.objectAtIndex(j);
+        if (u && u.isFileURL) pushPath(ObjC.unwrap(u.path));
+      }
+    }
+  } catch (e2) {}
+}
+if (out.length === 0) {
+  try {
+    var rawURL = pb.stringForType($('public.file-url'));
+    if (rawURL && !rawURL.isNil()) {
+      var fu = $.NSURL.URLWithString(rawURL);
+      if (fu && fu.isFileURL) pushPath(ObjC.unwrap(fu.path));
+    }
+  } catch (e3) {}
+}
+out.join('\n');`
+			ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+			cmd := exec.CommandContext(ctx, osaBin, "-l", "JavaScript", "-e", jxaRead)
+			sysfallback.HideSubprocessWindow(cmd)
+			rawOut, rErr := cmd.Output()
+			cancel()
+			if rErr == nil && len(rawOut) > 0 {
+				var out []string
+				for _, ln := range strings.Split(strings.ReplaceAll(string(rawOut), "\r\n", "\n"), "\n") {
+					p := strings.TrimSpace(ln)
+					if p == "" {
+						continue
+					}
+					if _, sErr := os.Stat(p); sErr == nil {
+						out = append(out, filepath.Clean(p))
+					}
+					if len(out) >= maxClipOfferFiles {
+						break
+					}
+				}
+				return out, nil
+			}
+		}
+
 	case "linux":
 		if wlPaste, err := exec.LookPath("wl-paste"); err == nil && os.Getenv("WAYLAND_DISPLAY") != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)

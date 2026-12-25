@@ -46,8 +46,8 @@ func waitUntilS3Test(t *testing.T, tt *ui.Tester, desc string, cond func() bool)
 }
 
 func TestPhase31MultiVendorS3WorkbenchAndRealWorldResilienceEndToEnd(t *testing.T) {
-	if workbench.AppVersion != "2.3.1" {
-		t.Fatalf("expected AppVersion 2.3.1, got %s", workbench.AppVersion)
+	if workbench.AppVersion != "2.3.2" {
+		t.Fatalf("expected AppVersion 2.3.2, got %s", workbench.AppVersion)
 	}
 
 	// 1. Mock Multi-Bucket S3 Server supporting both full-account keys (`AK_S3_MGR`) and bucket-scoped tokens (`AK_R2_SCOPED`, 403 on ListBuckets!)
@@ -222,8 +222,8 @@ func TestPhase31MultiVendorS3WorkbenchAndRealWorldResilienceEndToEnd(t *testing.
 	if !tt.DragRegionAt(ui.Point{X: 700, Y: 14}) {
 		t.Fatal("expected unobstructed titlebar drag region at (700, 14)")
 	}
-	if len(app.VisibleConnFamiliesPeek()) != 4 {
-		t.Fatalf("expected clean 4 connection families, got %v", app.VisibleConnFamiliesPeek())
+	if len(app.VisibleConnFamiliesPeek()) != 5 {
+		t.Fatalf("expected clean 5 connection families (with Serial separated), got %v", app.VisibleConnFamiliesPeek())
 	}
 	for _, removed := range []string{"gcloud", "aws", "cf", "az", "aliyun", "tccli", "doctl", "hcloud", "gcs", "azblob"} {
 		if _, ok := app.Registry.DriverByName(removed); ok {

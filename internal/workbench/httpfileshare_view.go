@@ -424,19 +424,23 @@ func RenderHTTPFileShareCard(app *AppState) {
 								}
 							}).
 							Style(s.Font("monospace"), s.FontSize(11), s.Grow(1), s.Basis(0), s.MinWidth(0))
-						ui.TextInput(uiState.AccessPIN).
-							Placeholder(app.TP("webshare.pin_ph")).
-							OnChange(func() {
+						PasswordInputWithEye(app, uiState.AccessPIN, PasswordInputOptions{
+							Placeholder: app.TP("webshare.pin_ph"),
+							Font:        "monospace",
+							FontSize:    11,
+							Height:      28,
+							OnChange: func() {
 								if app.HTTPFileServer != nil && app.HTTPFileServer.IsRunning() {
 									app.HTTPFileServer.UpdateAccessPIN(uiState.AccessPIN.Peek())
 								}
-							}).
-							OnSubmit(func() {
+							},
+							OnSubmit: func() {
 								if app.HTTPFileServer != nil && app.HTTPFileServer.IsRunning() {
 									app.HTTPFileServer.UpdateAccessPIN(uiState.AccessPIN.Peek())
 								}
-							}).
-							Style(s.Font("monospace"), s.FontSize(11), s.Grow(1), s.Basis(0), s.MinWidth(0))
+							},
+							OuterStyle: []s.Attr{s.Grow(1), s.Basis(0), s.MinWidth(0)},
+						})
 					})
 
 					ui.Dynamic(func() {

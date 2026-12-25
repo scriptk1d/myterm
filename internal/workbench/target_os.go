@@ -49,11 +49,16 @@ func inferInitialTabTargetOSSafe(tab *TabSession) string {
 	}
 	scheme := ExtractURIScheme(tab.RawURI)
 	switch scheme {
-	case "rdp", "rdps":
+	case "rdp", "rdps", "rdp-ps":
 		return "windows"
-	case "mydesk":
+	case "mydesk", "mydesk-sh":
 		if md, ok := tab.Session().(*mydesk.ClientSession); ok && md != nil {
 			return md.RemoteOSName()
+		}
+		if tab.App != nil {
+			if md := tab.App.ResolveTabMyDeskClient(tab); md != nil {
+				return md.RemoteOSName()
+			}
 		}
 	case "ssh", "sftp":
 		if sshSess, ok := tab.Session().(*protocol.SSHSession); ok && sshSess != nil {
@@ -100,6 +105,10 @@ func DetectTargetOSFromTerminalBanner(payload []byte) string {
 		strings.Contains(s, `C:\Windows\`) ||
 		strings.Contains(s, `PS C:\`) {
 		return "windows"
+	}
+	if strings.Contains(s, "Darwin Kernel Version") ||
+		(strings.Contains(s, "Darwin ") && strings.Contains(low, "root:xnu-")) {
+		return "darwin"
 	}
 	return ""
 }

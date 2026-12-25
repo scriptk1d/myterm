@@ -123,21 +123,8 @@ func RenderCustomTitleMenuBar(app *AppState) {
 						ui.Icon(IconChevronDown).Style(s.Width(9.5), s.Height(9.5))
 					})
 
-				// 3. Right Side: Live Active Share Indicators (hidden when idle) + Subtle Chrome Icons (Settings & Lock) + Window Controls
-				ui.Dynamic(func() {
-					if app.WebShareUI != nil && app.WebShareUI.Running.Get() {
-						GhostPillButton(app.T("header.sharing_live"), app.TP("webshare.title"), true, func() {
-							app.RightDockOpen.Set(true)
-							app.RevealPanel(PanelTunnels)
-						})
-					}
-					if app.HTTPFileShareUI != nil && app.HTTPFileShareUI.Running.Get() {
-						GhostPillButton(app.T("header.fileshare_live"), app.TP("fileshare.title"), true, func() {
-							app.RightDockOpen.Set(true)
-							app.RevealPanel(PanelTunnels)
-						})
-					}
-				})
+				// 3. Right Side: Subtle Chrome Icons (Settings & Lock) + Window Controls
+				// (Active Toolkit service status pills live in the bottom status bar and can be hidden at will.)
 
 				// Subtle monochrome Settings gear icon (preserves accessible Label for keyboard/UI automation without jarring text chrome)
 				ui.ButtonBase().
@@ -586,6 +573,15 @@ func PopulatePanelsMenu(m *ui.Menu, app *AppState) {
 		})
 	}
 	m.Separator()
+	if app.Settings != nil && app.Settings.ShowStatusBarServices != nil {
+		m.Item(app.TP("settings.statusbar_services")).
+			Checked(app.Settings.ShowStatusBarServices.Peek()).
+			OnClick(func() {
+				app.Settings.ShowStatusBarServices.Update(func(v bool) bool { return !v })
+				_ = app.SaveVault()
+			})
+		m.Separator()
+	}
 	m.Item(app.TP("menu.left_dock")).Checked(app.LeftDockOpen.Peek()).Shortcut(ui.Cmd, ui.KeyB).OnClick(func() {
 		app.LeftDockOpen.Update(func(v bool) bool { return !v })
 		_ = app.SaveVault()

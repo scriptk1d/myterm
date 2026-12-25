@@ -690,7 +690,12 @@ func renderChainServiceStudioTab(app *AppState, rd *RelayDraftState) {
 						ui.TextInput(rd.ServiceAuthUser).Placeholder(app.TP("chain.optional")).Style(s.Font("monospace"), s.Width(s.Fill))
 					})
 					flexField(app.T("chain.auth_pass"), func() {
-						ui.TextInput(rd.ServiceAuthPass).Password(true).Placeholder(app.TP("chain.optional")).Style(s.Font("monospace"), s.Width(s.Fill))
+						PasswordInputWithEye(app, rd.ServiceAuthPass, PasswordInputOptions{
+							Placeholder: app.TP("chain.optional"),
+							Font:        "monospace",
+							Height:      28,
+							OuterStyle:  []s.Attr{s.Width(s.Fill)},
+						})
 					})
 				})
 			})

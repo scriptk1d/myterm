@@ -891,11 +891,10 @@ func renderHostMonitorPanelBody(app *AppState) {
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).Children(func() {
 		ui.Dynamic(func() {
-			_ = app.Locale.Get()
 			tab := app.ActiveTab()
 			if tab == nil || tab.Kind != TabKindSession {
 				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(16)).Children(func() {
-					ui.Text(app.T("outline.no_session")).
+					ui.Text(func() string { return app.T("outline.no_session") }).
 						Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 				})
 				return
@@ -906,9 +905,9 @@ func renderHostMonitorPanelBody(app *AppState) {
 				// Clean protocol-aware explanation when focused on UART / Raw TCP / UDP / VFS
 				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(18), s.Gap(6)).Children(func() {
 					ui.Icon(IconServer).Style(s.Width(20), s.Height(20), s.TextColor(s.Palette.TextMuted))
-					ui.Text(app.T("host.unsupported_title")).
+					ui.Text(func() string { return app.T("host.unsupported_title") }).
 						Style(s.FontSize(12), s.FontWeight(s.Semibold))
-					ui.Text(app.T("host.unsupported_sub")).
+					ui.Text(func() string { return app.T("host.unsupported_sub") }).
 						Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 					ui.Text(tab.StatsText).
 						Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.Accent))
@@ -916,9 +915,10 @@ func renderHostMonitorPanelBody(app *AppState) {
 				return
 			}
 
-			// Trigger initial probe once when focusing an eligible SSH / Local Shell tab with no snapshot yet
-			snap := tab.HostInfo.Get()
-			if snap.UpdatedAt == "" && !tab.HostProbing.Peek() {
+			// Trigger initial probe once when focusing an eligible SSH / Local Shell tab with no snapshot yet.
+			// Use .Peek() here so the outer ui.Dynamic NEVER subscribes to tab.HostInfo or tab.HostProbing
+			// (preventing ScrollView teardown & scroll-offset reset on periodic auto-refresh!).
+			if tab.HostInfo.Peek().UpdatedAt == "" && !tab.HostProbing.Peek() {
 				c.After(20*time.Millisecond, func() {
 					app.RefreshActiveHostTelemetry(tab)
 				})
@@ -930,6 +930,7 @@ func renderHostMonitorPanelBody(app *AppState) {
 				s.Padding(5, 8),
 				s.Gap(6),
 				s.Align(s.Center),
+				s.Shrink(0),
 				s.BorderWidth(0, 0, 1, 0),
 				s.BorderColor(s.Palette.Border),
 			).Children(func() {
@@ -945,159 +946,177 @@ func renderHostMonitorPanelBody(app *AppState) {
 					s.FontWeight(s.Bold),
 					s.TextColor(scopeColor),
 				)
-				if snap.ProbeRTTMs > 0 {
-					ui.Text(fmt.Sprintf("%d ms", snap.ProbeRTTMs)).Style(
-						s.Font("monospace"),
-						s.FontSize(10),
-						s.TextColor(s.Palette.TextMuted),
-					)
-				}
-				if app.ExperimentalEnabled() && ExtractURIScheme(tab.RawURI) == "ssh" {
-					GhostPillButton(app.T("host.open_remote_serial"), app.TP("host.remote_serial_tip"), false, func() {
-						app.OpenRemoteSerialForSSHTab(tab)
-					})
-				}
-				ui.Spacer()
-				ui.Checkbox(app.HostAutoRefresh, app.T("host.auto")).OnChange(func() {
-					_ = app.SaveVault()
+				ui.Dynamic(func() {
+					rtt := tab.HostInfo.Get().ProbeRTTMs
+					if rtt > 0 {
+						ui.Text(fmt.Sprintf("%d ms", rtt)).Style(
+							s.Font("monospace"),
+							s.FontSize(10),
+							s.TextColor(s.Palette.TextMuted),
+						)
+					}
 				})
-				GhostIconButton(IconRefresh, app.TP("host.refresh"), tab.HostProbing.Get(), func() {
-					app.RefreshActiveHostTelemetry(tab)
+				ui.Dynamic(func() {
+					_ = app.Locale.Get()
+					if app.ExperimentalEnabled() && ExtractURIScheme(tab.RawURI) == "ssh" {
+						GhostPillButton(app.T("host.open_remote_serial"), app.TP("host.remote_serial_tip"), false, func() {
+							app.OpenRemoteSerialForSSHTab(tab)
+						})
+					}
+				})
+				ui.Spacer()
+				ui.Dynamic(func() {
+					_ = app.Locale.Get()
+					ui.Checkbox(app.HostAutoRefresh, app.T("host.auto")).OnChange(func() {
+						_ = app.SaveVault()
+					})
+				})
+				ui.Dynamic(func() {
+					_ = app.Locale.Get()
+					GhostIconButton(IconRefresh, app.TP("host.refresh"), tab.HostProbing.Get(), func() {
+						app.RefreshActiveHostTelemetry(tab)
+					})
 				})
 			})
 
-			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
-				if snap.ErrorText != "" {
-					ui.Column().Style(s.Padding(12), s.Gap(6), s.Width(s.Fill)).Children(func() {
-						ui.Text(app.T("host.probe_err")).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger))
-						ui.Text(snap.ErrorText).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
-					})
-					return
-				}
-				if snap.UpdatedAt == "" {
-					ui.Column().Style(s.Padding(18), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-						ui.Text(app.T("host.loading")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
-					})
-					return
-				}
-
-				sysBadge := snap.Hostname
-				resBadge := ""
-				if snap.HasCPUPct && snap.MemTotalBytes > 0 {
-					resBadge = fmt.Sprintf("CPU %.0f%% · RAM %.0f%%", snap.CPUUsagePct, snap.MemUsedPct)
-				} else if snap.MemTotalBytes > 0 {
-					resBadge = fmt.Sprintf("RAM %.0f%%", snap.MemUsedPct)
-				}
-				diskBadge := fmt.Sprintf("%d", len(snap.Disks))
-				upNICs := 0
-				for _, n := range snap.Nets {
-					if n.State == "UP" {
-						upNICs++
+			// Permanently mounted ScrollView (mounted OUTSIDE tab.HostInfo.Get() so periodic auto-refreshes
+			// and manual refreshes preserve exact scroll position with 0.0px jump!)
+			ui.ScrollView().Style(s.Width(s.Fill), s.Height(0), s.Grow(1), s.MinHeight(0)).Children(func() {
+				ui.Dynamic(func() {
+					_ = app.Locale.Get()
+					snap := tab.HostInfo.Get()
+					if snap.ErrorText != "" {
+						ui.Column().Style(s.Padding(12), s.Gap(6), s.Width(s.Fill)).Children(func() {
+							ui.Text(app.T("host.probe_err")).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger))
+							ui.Text(snap.ErrorText).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+						})
+						return
 					}
-				}
-				netBadge := fmt.Sprintf("%d UP / %d", upNICs, len(snap.Nets))
+					if snap.UpdatedAt == "" {
+						ui.Column().Style(s.Padding(18), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+							ui.Text(app.T("host.loading")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+						})
+						return
+					}
 
-				ui.Column().Style(s.Padding(7, 10, 7, 7), s.Gap(7), s.Width(s.Fill)).Children(func() {
-					// Card 1: Collapsible Host Identity, OS, Kernel, Uptime & Load
-					renderCollapsibleHostSectionCard(app, "system", app.T("host.sec_system"), sysBadge, false, func() {
-						renderHostKVRow(app.T("host.hostname"), snap.Hostname)
-						if snap.TargetLabel != "" {
-							renderHostKVRow(app.T("host.endpoint"), snap.TargetLabel)
+					sysBadge := snap.Hostname
+					resBadge := ""
+					if snap.HasCPUPct && snap.MemTotalBytes > 0 {
+						resBadge = fmt.Sprintf("CPU %.0f%% · RAM %.0f%%", snap.CPUUsagePct, snap.MemUsedPct)
+					} else if snap.MemTotalBytes > 0 {
+						resBadge = fmt.Sprintf("RAM %.0f%%", snap.MemUsedPct)
+					}
+					diskBadge := fmt.Sprintf("%d", len(snap.Disks))
+					upNICs := 0
+					for _, n := range snap.Nets {
+						if n.State == "UP" {
+							upNICs++
 						}
-						if snap.OSRelease != "" {
-							renderHostKVRow(app.T("host.os"), snap.OSRelease)
-						}
-						if snap.KernelArch != "" && snap.KernelArch != snap.OSRelease {
-							renderHostKVRow(app.T("host.kernel"), snap.KernelArch)
-						}
-						if snap.UptimeText != "" {
-							renderHostKVRow(app.T("host.uptime"), snap.UptimeText)
-						}
-						if snap.LoadAvg != "" {
-							coresSuffix := ""
-							if snap.CPUCores > 0 {
-								coresSuffix = fmt.Sprintf(" (%dC)", snap.CPUCores)
+					}
+					netBadge := fmt.Sprintf("%d UP / %d", upNICs, len(snap.Nets))
+
+					ui.Column().Style(s.Padding(7, 10, 7, 7), s.Gap(7), s.Width(s.Fill)).Children(func() {
+						// Card 1: Collapsible Host Identity, OS, Kernel, Uptime & Load
+						renderCollapsibleHostSectionCard(app, "system", app.T("host.sec_system"), sysBadge, false, func() {
+							renderHostKVRow(app.T("host.hostname"), snap.Hostname)
+							if snap.TargetLabel != "" {
+								renderHostKVRow(app.T("host.endpoint"), snap.TargetLabel)
 							}
-							renderHostKVRow(app.T("host.load"), snap.LoadAvg+coresSuffix)
-						}
-					})
+							if snap.OSRelease != "" {
+								renderHostKVRow(app.T("host.os"), snap.OSRelease)
+							}
+							if snap.KernelArch != "" && snap.KernelArch != snap.OSRelease {
+								renderHostKVRow(app.T("host.kernel"), snap.KernelArch)
+							}
+							if snap.UptimeText != "" {
+								renderHostKVRow(app.T("host.uptime"), snap.UptimeText)
+							}
+							if snap.LoadAvg != "" {
+								coresSuffix := ""
+								if snap.CPUCores > 0 {
+									coresSuffix = fmt.Sprintf(" (%dC)", snap.CPUCores)
+								}
+								renderHostKVRow(app.T("host.load"), snap.LoadAvg+coresSuffix)
+							}
+						})
 
-					// Card 2: Collapsible CPU & Memory / Swap Usage Bars
-					renderCollapsibleHostSectionCard(app, "resources", app.T("host.sec_resources"), resBadge, false, func() {
-						if snap.HasCPUPct {
-							renderUsageMeterRow(
-								"CPU",
-								fmt.Sprintf("%.1f%%", snap.CPUUsagePct),
-								snap.CPUUsagePct,
-							)
-						} else if snap.CPUCores > 0 {
-							renderHostKVRow("CPU", fmt.Sprintf("%d Cores", snap.CPUCores))
-						}
-
-						if snap.MemTotalBytes > 0 {
-							renderUsageMeterRow(
-								app.T("host.ram"),
-								fmt.Sprintf("%s / %s (%.0f%%)",
-									formatByteCount(snap.MemUsedBytes),
-									formatByteCount(snap.MemTotalBytes),
-									snap.MemUsedPct,
-								),
-								snap.MemUsedPct,
-							)
-						}
-						if snap.SwapTotalBytes > 0 {
-							renderUsageMeterRow(
-								"Swap",
-								fmt.Sprintf("%s / %s (%.0f%%)",
-									formatByteCount(snap.SwapUsedBytes),
-									formatByteCount(snap.SwapTotalBytes),
-									snap.SwapUsedPct,
-								),
-								snap.SwapUsedPct,
-							)
-						}
-					})
-
-					// Card 3: Collapsible Disk Space
-					renderCollapsibleHostSectionCard(app, "disks", app.T("host.sec_disks"), diskBadge, false, func() {
-						if len(snap.Disks) == 0 {
-							ui.Text(app.T("host.no_disks")).
-								Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
-							return
-						}
-						for _, d := range snap.Disks {
-							disk := d
-							ui.Column().Style(s.Gap(2), s.Width(s.Fill)).Children(func() {
+						// Card 2: Collapsible CPU & Memory / Swap Usage Bars
+						renderCollapsibleHostSectionCard(app, "resources", app.T("host.sec_resources"), resBadge, false, func() {
+							if snap.HasCPUPct {
 								renderUsageMeterRow(
-									disk.Mount,
+									"CPU",
+									fmt.Sprintf("%.1f%%", snap.CPUUsagePct),
+									snap.CPUUsagePct,
+								)
+							} else if snap.CPUCores > 0 {
+								renderHostKVRow("CPU", fmt.Sprintf("%d Cores", snap.CPUCores))
+							}
+
+							if snap.MemTotalBytes > 0 {
+								renderUsageMeterRow(
+									app.T("host.ram"),
 									fmt.Sprintf("%s / %s (%.0f%%)",
-										formatByteCount(disk.UsedBytes),
-										formatByteCount(disk.TotalBytes),
-										disk.UsedPct,
+										formatByteCount(snap.MemUsedBytes),
+										formatByteCount(snap.MemTotalBytes),
+										snap.MemUsedPct,
 									),
-									disk.UsedPct,
+									snap.MemUsedPct,
 								)
-								ui.Text(fmt.Sprintf("%s · %s %s",
-									disk.Filesystem,
-									app.T("host.free"),
-									formatByteCount(disk.AvailBytes),
-								)).Style(
-									s.Font("monospace"),
-									s.FontSize(9.5),
-									s.TextColor(s.Palette.TextMuted),
-									s.SingleLine(true),
+							}
+							if snap.SwapTotalBytes > 0 {
+								renderUsageMeterRow(
+									"Swap",
+									fmt.Sprintf("%s / %s (%.0f%%)",
+										formatByteCount(snap.SwapUsedBytes),
+										formatByteCount(snap.SwapTotalBytes),
+										snap.SwapUsedPct,
+									),
+									snap.SwapUsedPct,
 								)
-							})
-						}
-					})
+							}
+						})
 
-					// Card 4: Collapsible Categorized Tree Network Interfaces & Traffic + Copy + Physical LED Blink
-					renderCollapsibleHostSectionCard(app, "network", app.T("host.sec_network"), netBadge, false, func() {
-						renderCategorizedNetworkTree(app, tab, snap)
-					})
+						// Card 3: Collapsible Disk Space
+						renderCollapsibleHostSectionCard(app, "disks", app.T("host.sec_disks"), diskBadge, false, func() {
+							if len(snap.Disks) == 0 {
+								ui.Text(app.T("host.no_disks")).
+									Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+								return
+							}
+							for _, d := range snap.Disks {
+								disk := d
+								ui.Column().Style(s.Gap(2), s.Width(s.Fill)).Children(func() {
+									renderUsageMeterRow(
+										disk.Mount,
+										fmt.Sprintf("%s / %s (%.0f%%)",
+											formatByteCount(disk.UsedBytes),
+											formatByteCount(disk.TotalBytes),
+											disk.UsedPct,
+										),
+										disk.UsedPct,
+									)
+									ui.Text(fmt.Sprintf("%s · %s %s",
+										disk.Filesystem,
+										app.T("host.free"),
+										formatByteCount(disk.AvailBytes),
+									)).Style(
+										s.Font("monospace"),
+										s.FontSize(9.5),
+										s.TextColor(s.Palette.TextMuted),
+										s.SingleLine(true),
+									)
+								})
+							}
+						})
 
-					ui.Text(app.T("host.updated") + ": " + snap.UpdatedAt).
-						Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(s.Palette.TextMuted))
+						// Card 4: Collapsible Categorized Tree Network Interfaces & Traffic + Copy + Physical LED Blink
+						renderCollapsibleHostSectionCard(app, "network", app.T("host.sec_network"), netBadge, false, func() {
+							renderCategorizedNetworkTree(app, tab, snap)
+						})
+
+						ui.Text(app.T("host.updated") + ": " + snap.UpdatedAt).
+							Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(s.Palette.TextMuted))
+					})
 				})
 			})
 		})

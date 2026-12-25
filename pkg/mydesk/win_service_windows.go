@@ -345,6 +345,48 @@ func InstallAndStartMyDeskWindowsService(cfg ServiceHostFileConfig) error {
 	return nil
 }
 
+// StopMyDeskWindowsService stops the running `myterm-mydesk-svc` Windows Service without deleting its registration,
+// allowing the unified MyDesk Remote Control toggle switch to stop and later re-start the service cleanly.
+func StopMyDeskWindowsService() error {
+	if !IsCurrentProcessElevated() {
+		st := QueryMyDeskWindowsServiceStatus()
+		if !st.Installed || !st.Running {
+			return nil
+		}
+		if err := runElevatedSelfCommandAndWait("--mydesk-service-stop", 15*time.Second); err != nil {
+			return err
+		}
+		if QueryMyDeskWindowsServiceStatus().Running {
+			return errors.New("mydesk service stop did not complete")
+		}
+		return nil
+	}
+
+	scm, _, openErr := procOpenSCManagerW.Call(0, 0, uintptr(scManagerConnect))
+	if scm == 0 {
+		return fmt.Errorf("OpenSCManagerW failed: %w", openErr)
+	}
+	defer procCloseServiceHandle.Call(scm)
+
+	svcNamePtr, _ := syscall.UTF16PtrFromString(MyDeskWindowsServiceName)
+	svc, _, _ := procOpenServiceW.Call(scm, uintptr(unsafe.Pointer(svcNamePtr)), uintptr(serviceStopAccess|serviceQueryStatus))
+	if svc == 0 {
+		return nil
+	}
+	defer procCloseServiceHandle.Call(svc)
+
+	var st winServiceStatus
+	_, _, _ = procControlService.Call(svc, uintptr(serviceControlStop), uintptr(unsafe.Pointer(&st)))
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if qr, _, _ := procQueryServiceStatus.Call(svc, uintptr(unsafe.Pointer(&st))); qr == 0 || st.dwCurrentState == serviceStopped {
+			return nil
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
+	return nil
+}
+
 // StopAndUninstallMyDeskWindowsService stops and deletes `myterm-mydesk-svc` from the Windows SCM.
 func StopAndUninstallMyDeskWindowsService() error {
 	if !IsCurrentProcessElevated() {

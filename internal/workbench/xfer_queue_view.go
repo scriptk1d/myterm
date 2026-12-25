@@ -8,7 +8,9 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -19,8 +21,8 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
-	"myterm/pkg/xferqueue"
 	"myterm/pkg/sysfallback"
+	"myterm/pkg/xferqueue"
 )
 
 // TransferQueueUIState holds reactive UI signals for the Multi-Task Transfer Queue & External Editor Watcher modal.
@@ -152,8 +154,12 @@ func (a *AppState) currentFilerTargetLabel() string {
 }
 
 // EnqueueFilerUpload enqueues a local file or recursive directory for upload into the current Filer directory
-// with automatic breakpoint continuation (`allowResume = true`).
+// with destination conflict resolution (Overwrite | Rename New | Rename Existing | Skip).
 func (a *AppState) EnqueueFilerUpload(localPath string) ([]string, error) {
+	return a.enqueueFilerUploadWithBatch(localPath, false, NewBatchConflictSession())
+}
+
+func (a *AppState) enqueueFilerUploadWithBatch(localPath string, isBatch bool, batch *BatchConflictSession) ([]string, error) {
 	if a == nil || a.XferQueue == nil {
 		return nil, fmt.Errorf("transfer queue unavailable")
 	}
@@ -168,38 +174,310 @@ func (a *AppState) EnqueueFilerUpload(localPath string) ([]string, error) {
 		}
 		cancel()
 	}
-	ids, err := a.XferQueue.EnqueueUpload(vfs, a.currentFilerTargetLabel(), localPath, destDir, true)
+	targetLabel := a.currentFilerTargetLabel()
+
+	st, err := os.Stat(localPath)
 	if err != nil {
 		a.PostUI(func() { a.StatusBanner.Set("Upload queue error: " + err.Error()) })
 		return nil, err
 	}
-	a.PostUI(func() {
-		a.StatusBanner.Set(fmt.Sprintf("Queued %d upload task(s) -> %s", len(ids), destDir))
-	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+
+	var ids []string
+	if !st.IsDir() {
+		baseName := filepath.Base(localPath)
+		res, cErr := a.ResolveTransferFileConflict(
+			ctx, vfs, targetLabel, destDir, baseName,
+			SourceFileMeta{Name: baseName, Size: st.Size(), ModTime: st.ModTime()},
+			isBatch, batch,
+		)
+		if cErr != nil {
+			if errors.Is(cErr, ErrTransferCancelledByUser) {
+				a.PostUI(func() { a.StatusBanner.Set("Transfer cancelled.") })
+				return nil, nil
+			}
+			a.PostUI(func() { a.StatusBanner.Set("Upload queue error: " + cErr.Error()) })
+			return nil, cErr
+		}
+		if !res.Proceed {
+			return nil, nil
+		}
+		id, qErr := a.XferQueue.EnqueueSingleFileUpload(vfs, targetLabel, localPath, res.FinalPath, !res.Overwrote)
+		if qErr != nil {
+			a.PostUI(func() { a.StatusBanner.Set("Upload queue error: " + qErr.Error()) })
+			return nil, qErr
+		}
+		ids = append(ids, id)
+	} else {
+		baseDirName := filepath.Base(filepath.Clean(localPath))
+		targetRoot := joinTargetFSPath(vfs != nil, destDir, baseDirName)
+		isObjectStore := vfs != nil && strings.EqualFold(vfs.Protocol(), "s3")
+		err = filepath.WalkDir(localPath, func(curPath string, d os.DirEntry, wErr error) error {
+			if wErr != nil {
+				return wErr
+			}
+			rel, rErr := filepath.Rel(localPath, curPath)
+			if rErr != nil {
+				return rErr
+			}
+			relSlash := filepath.ToSlash(rel)
+			if d.IsDir() {
+				dirDst := targetRoot
+				if relSlash != "." && relSlash != "" {
+					dirDst = joinTargetFSPath(vfs != nil, targetRoot, relSlash)
+				}
+				if vfs != nil {
+					needMkdir := !isObjectStore
+					if isObjectStore {
+						children, rdErr := os.ReadDir(curPath)
+						needMkdir = rdErr == nil && len(children) == 0
+					}
+					if needMkdir {
+						mkCtx, mkCancel := context.WithTimeout(ctx, 15*time.Second)
+						mkErr := vfs.MkdirAll(mkCtx, dirDst, 0755)
+						mkCancel()
+						if mkErr != nil && isObjectStore {
+							return mkErr
+						}
+					}
+				} else {
+					_ = os.MkdirAll(dirDst, 0755)
+				}
+				return nil
+			}
+			var fi os.FileInfo
+			if d.Type()&os.ModeSymlink != 0 {
+				stTarget, sErr := os.Stat(curPath)
+				if sErr != nil || stTarget.IsDir() {
+					return nil
+				}
+				fi = stTarget
+			} else {
+				info, iErr := d.Info()
+				if iErr != nil {
+					return nil
+				}
+				fi = info
+			}
+			parentRel := path.Dir(relSlash)
+			parentDst := targetRoot
+			if parentRel != "." && parentRel != "" && parentRel != "/" {
+				parentDst = joinTargetFSPath(vfs != nil, targetRoot, parentRel)
+			}
+			fname := filepath.Base(curPath)
+			res, cErr := a.ResolveTransferFileConflict(
+				ctx, vfs, targetLabel, parentDst, fname,
+				SourceFileMeta{Name: fname, Size: fi.Size(), ModTime: fi.ModTime()},
+				true, batch,
+			)
+			if cErr != nil {
+				return cErr
+			}
+			if !res.Proceed {
+				return nil
+			}
+			id, qErr := a.XferQueue.EnqueueSingleFileUpload(vfs, targetLabel, curPath, res.FinalPath, !res.Overwrote)
+			if qErr != nil {
+				return qErr
+			}
+			ids = append(ids, id)
+			return nil
+		})
+		if err != nil {
+			if errors.Is(err, ErrTransferCancelledByUser) {
+				a.PostUI(func() { a.StatusBanner.Set("Transfer cancelled.") })
+				return ids, nil
+			}
+			a.PostUI(func() { a.StatusBanner.Set("Upload queue error: " + err.Error()) })
+			return ids, err
+		}
+	}
+
+	if len(ids) > 0 {
+		a.PostUI(func() {
+			a.StatusBanner.Set(fmt.Sprintf("Queued %d upload task(s) -> %s", len(ids), destDir))
+		})
+	}
 	return ids, nil
 }
 
 // EnqueueFilerDownload enqueues a remote file or recursive directory from the active Filer VFS into localDestPath
-// with `.mytermpart` breakpoint continuation (`allowResume = true`).
+// with destination conflict resolution (Overwrite | Rename New | Rename Existing | Skip).
 func (a *AppState) EnqueueFilerDownload(remotePath, localDestPath string) ([]string, error) {
+	return a.enqueueFilerDownloadWithBatch(remotePath, localDestPath, false, NewBatchConflictSession())
+}
+
+func (a *AppState) enqueueFilerDownloadWithBatch(remotePath, localDestPath string, isBatch bool, batch *BatchConflictSession) ([]string, error) {
 	if a == nil || a.XferQueue == nil {
 		return nil, fmt.Errorf("transfer queue unavailable")
 	}
 	vfs := a.activeVFS
 	if vfs == nil {
-		// Local-to-local copy via queue
-		ids, err := a.XferQueue.EnqueueUpload(nil, "LOCAL", remotePath, filepath.Dir(localDestPath), true)
-		return ids, err
+		// Local-to-local copy via queue with conflict resolution
+		return a.enqueueLocalCopyWithBatch(remotePath, localDestPath, isBatch, batch)
 	}
-	ids, err := a.XferQueue.EnqueueDownload(vfs, a.currentFilerTargetLabel(), remotePath, localDestPath, true)
+	targetLabel := a.currentFilerTargetLabel()
+
+	stCtx, stCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	st, err := vfs.Stat(stCtx, remotePath)
+	stCancel()
 	if err != nil {
 		a.PostUI(func() { a.StatusBanner.Set("Download queue error: " + err.Error()) })
 		return nil, err
 	}
-	a.PostUI(func() {
-		a.StatusBanner.Set(fmt.Sprintf("Queued %d download task(s) -> %s", len(ids), localDestPath))
-	})
+	if strings.ContainsRune(localDestPath, 0) {
+		return nil, sysfallback.ErrUnsafeFileName
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+
+	var ids []string
+	if !st.IsDir {
+		base := filepath.Base(localDestPath)
+		if _, sErr := sysfallback.SanitizeSingleFileName(base); sErr != nil {
+			return nil, sErr
+		}
+		res, cErr := a.ResolveTransferFileConflict(
+			ctx, nil, "LOCAL", filepath.Dir(localDestPath), base,
+			SourceFileMeta{Name: base, Size: st.Size, ModTime: st.ModTime},
+			isBatch, batch,
+		)
+		if cErr != nil {
+			if errors.Is(cErr, ErrTransferCancelledByUser) {
+				a.PostUI(func() { a.StatusBanner.Set("Transfer cancelled.") })
+				return nil, nil
+			}
+			a.PostUI(func() { a.StatusBanner.Set("Download queue error: " + cErr.Error()) })
+			return nil, cErr
+		}
+		if !res.Proceed {
+			return nil, nil
+		}
+		id, qErr := a.XferQueue.EnqueueSingleFileDownload(vfs, targetLabel, remotePath, res.FinalPath, st.Size, !res.Overwrote)
+		if qErr != nil {
+			a.PostUI(func() { a.StatusBanner.Set("Download queue error: " + qErr.Error()) })
+			return nil, qErr
+		}
+		ids = append(ids, id)
+	} else {
+		absRoot, aErr := filepath.Abs(localDestPath)
+		if aErr != nil {
+			return nil, aErr
+		}
+		if err := os.MkdirAll(absRoot, 0755); err != nil {
+			return nil, err
+		}
+		var walkRemote func(rDir, relSub string, depth int) error
+		walkRemote = func(rDir, relSub string, depth int) error {
+			if depth > 16 {
+				return nil
+			}
+			curLocalDir, cErr := sysfallback.ConfineLocalPathWithSymlinkCheck(absRoot, relSub, false)
+			if cErr != nil {
+				return cErr
+			}
+			if err := os.MkdirAll(curLocalDir, 0755); err != nil {
+				return err
+			}
+			rdCtx, rdCancel := context.WithTimeout(ctx, 20*time.Second)
+			entries, rdErr := vfs.ReadDir(rdCtx, rDir)
+			rdCancel()
+			if rdErr != nil {
+				return rdErr
+			}
+			for _, ent := range entries {
+				if ent.Name == "" || ent.Name == "." || ent.Name == ".." {
+					continue
+				}
+				safeName, sErr := sysfallback.SanitizeSingleFileName(ent.Name)
+				if sErr != nil {
+					return fmt.Errorf("xferqueue: rejected untrusted remote entry %q: %w", ent.Name, sErr)
+				}
+				nextRel := safeName
+				if relSub != "" {
+					nextRel = relSub + "/" + safeName
+				}
+				lChild, confErr := sysfallback.ConfineLocalPathWithSymlinkCheck(absRoot, nextRel, false)
+				if confErr != nil {
+					return fmt.Errorf("xferqueue: rejected escaping destination for %q: %w", ent.Name, confErr)
+				}
+				rChild := path.Join(rDir, safeName)
+				if ent.IsDir {
+					if err := walkRemote(rChild, nextRel, depth+1); err != nil {
+						return err
+					}
+					continue
+				}
+				res, resErr := a.ResolveTransferFileConflict(
+					ctx, nil, "LOCAL", filepath.Dir(lChild), safeName,
+					SourceFileMeta{Name: safeName, Size: ent.Size, ModTime: ent.ModTime},
+					true, batch,
+				)
+				if resErr != nil {
+					return resErr
+				}
+				if !res.Proceed {
+					continue
+				}
+				id, qErr := a.XferQueue.EnqueueSingleFileDownload(vfs, targetLabel, rChild, res.FinalPath, ent.Size, !res.Overwrote)
+				if qErr != nil {
+					return qErr
+				}
+				ids = append(ids, id)
+			}
+			return nil
+		}
+		if err := walkRemote(remotePath, "", 0); err != nil {
+			if errors.Is(err, ErrTransferCancelledByUser) {
+				a.PostUI(func() { a.StatusBanner.Set("Transfer cancelled.") })
+				return ids, nil
+			}
+			a.PostUI(func() { a.StatusBanner.Set("Download queue error: " + err.Error()) })
+			return ids, err
+		}
+	}
+
+	if len(ids) > 0 {
+		a.PostUI(func() {
+			a.StatusBanner.Set(fmt.Sprintf("Queued %d download task(s) -> %s", len(ids), localDestPath))
+		})
+	}
 	return ids, nil
+}
+
+func (a *AppState) enqueueLocalCopyWithBatch(srcLocalPath, dstLocalPath string, isBatch bool, batch *BatchConflictSession) ([]string, error) {
+	st, err := os.Stat(srcLocalPath)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	if !st.IsDir() {
+		base := filepath.Base(dstLocalPath)
+		res, cErr := a.ResolveTransferFileConflict(
+			ctx, nil, "LOCAL", filepath.Dir(dstLocalPath), base,
+			SourceFileMeta{Name: base, Size: st.Size(), ModTime: st.ModTime()},
+			isBatch, batch,
+		)
+		if cErr != nil {
+			if errors.Is(cErr, ErrTransferCancelledByUser) {
+				return nil, nil
+			}
+			return nil, cErr
+		}
+		if !res.Proceed {
+			return nil, nil
+		}
+		id, qErr := a.XferQueue.EnqueueSingleFileUpload(nil, "LOCAL", srcLocalPath, res.FinalPath, false)
+		if qErr != nil {
+			return nil, qErr
+		}
+		return []string{id}, nil
+	}
+	return a.XferQueue.EnqueueUpload(nil, "LOCAL", srcLocalPath, filepath.Dir(dstLocalPath), false)
 }
 
 // OpenRemoteFileInExternalEditor stages a remote VFS file into an isolated `0700` temporary directory,

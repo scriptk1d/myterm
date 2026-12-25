@@ -4,6 +4,16 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.3.2 — Environment-Aware In-App Updater, Windows Service User De-Elevation, Host-Aware Quick Commands & Markdown Ops Notes
+
+- **Environment-Aware In-App Updater & Dependency Security Upgrade (`pkg/updater`, `about_view.go`)**: Detects RPM, DEB, AppImage, Portable `.tar.gz`/`.zip`, Windows Setup/MSI, and macOS `.app.zip`/`.dmg` deployments; downloads matching OS/arch packages in-app with SHA-256 verification, variant disambiguation picker, 1-click install & restart modal, and scrollable concise visual changelog. Upgraded all Go dependencies (`govulncheck` zero vulnerabilities).
+- **Windows `LocalSystem` Service Unified Lifecycle & Active-User De-Elevation (`pkg/mydesk`, `pkg/vtterm/pty`)**: Synchronized `myterm-mydesk-svc` state with the unified MyDesk Host toggle and exit confirmation dialog (Keep Service Running vs. Stop Service & Quit). File management (`Home`/`Desktop`/`Downloads`), VFS writes, `CF_HDROP` desktop clipboard staging (`--mydesk-user-clip`), and `ConPTY` remote terminals automatically de-elevate via `WTSQueryUserToken` to the active logged-in desktop user while retaining `SYSTEM` screen capture and UAC input privileges.
+- **Bidirectional MyDesk File/Folder Clipboard, Drag-Drop & File Conflict Dialog (`pkg/mydesk`, `pkg/xferqueue`)**: End-to-end encrypted desktop & `mydesk-sh://` remote terminal file/folder copy-paste (`MsgClipFilesReady` barrier, stale-clipboard drop protection), plus interactive destination collision dialog supporting **Overwrite**, **Rename New File**, **Rename Existing Target File**, Skip, and batch apply.
+- **Host-Aware Quick Commands & Executable Markdown Ops Notes (`snippet_host_adapter.go`, `session_notes_view.go`)**: Automatic target-OS detection (`Linux` / `Windows` / `macOS` / `Embedded Serial`) with live POSIX ↔ PowerShell and Linux GNU ↔ macOS BSD command syntax translation, double-click run, inline `Edit Before Send` & `Send Without Enter` actions, and Markdown Ops Notes (`Edit` / `Split` / `Preview`) with per-code-block **`Send to Terminal ▾`** target selector.
+- **Workbench Ergonomics & Cross-Platform Autostart (`pkg/autostart`, `remote_desktop_view.go`, `host_monitor.go`, `ops_manager.go`)**: Uniform `24px` Remote Desktop toolbar pills, `0.0px` scroll-preserving `Host Info` (`主机状态`) live auto-refresh, `virsh -c qemu:///system` system KVM virtual machine discovery & sudo lifecycle controls, global incoming connection approval popup, password visibility eye toggle across all secret fields, 5-category protocol classification (`Serial / UART` separated), 3-attempt auto-reconnect cap, hideable status-bar service indicators, and cross-platform Launch-at-Login (`Windows`, `Linux`, `macOS`).
+
+---
+
 ## v2.3.1 — Adaptive Cross-OS HiDPI Remote Desktop, Native Wayland Portal Control & Live Service Hot-Updates
 
 - **Adaptive Cross-OS HiDPI & Fractional-Scale Coordinate Mapping (`pkg/mydesk`, `pkg/webshare`)**: Automatic backing-pixel to Quartz logical-point translation on macOS Retina & multi-monitor layouts (`CGDisplayBounds`), and live Wayland `ScreenCast` stream logical geometry / XWayland root-screen auto-adaptation on Linux fractional scaling (125% / 150% / 175% / 200%).

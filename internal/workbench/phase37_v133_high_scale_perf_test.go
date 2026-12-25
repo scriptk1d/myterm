@@ -32,8 +32,8 @@ import (
 )
 
 func TestPhase37HighScaleVirtualizationZeroAllocFilterAndFastSocketRefreshEndToEnd(t *testing.T) {
-	if workbench.AppVersion != "2.3.1" {
-		t.Fatalf("expected AppVersion 2.3.1, got %s", workbench.AppVersion)
+	if workbench.AppVersion != "2.3.2" {
+		t.Fatalf("expected AppVersion 2.3.2, got %s", workbench.AppVersion)
 	}
 	// 1. Verify zero-allocation ASCII & Unicode fallback ContainsFoldFast correctness
 	if !workbench.ContainsFoldFast("docker.gitea.com/Gitea:Latest-Rootless", "gitea:latest") {

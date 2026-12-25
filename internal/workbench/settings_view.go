@@ -18,6 +18,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"myterm/pkg/autostart"
 	"myterm/pkg/dataprotect"
 	"myterm/pkg/vault"
 )
@@ -33,9 +34,11 @@ type WorkbenchSettings struct {
 	// Tab 1: General & Appearance
 	UIZoomStr            *ui.Signal[string] // "85", "95", "100", "110", "125"
 	StartupLocalShell    *ui.Signal[bool]
+	LaunchAtLogin        *ui.Signal[bool]
 	HostRefreshStr       *ui.Signal[string] // "2", "3", "5", "10"
-	DefaultLogDir        *ui.Signal[string]
-	ExperimentalFeatures *ui.Signal[bool]
+	DefaultLogDir         *ui.Signal[string]
+	ExperimentalFeatures  *ui.Signal[bool]
+	ShowStatusBarServices *ui.Signal[bool]
 
 	// Tab 2: Terminal & Protocol
 	FontFamily       *ui.Signal[string]
@@ -111,9 +114,11 @@ func NewWorkbenchSettings() *WorkbenchSettings {
 
 		UIZoomStr:            ui.NewSignal("100"),
 		StartupLocalShell:    ui.NewSignal(true),
+		LaunchAtLogin:        ui.NewSignal(false),
 		HostRefreshStr:       ui.NewSignal("3"),
-		DefaultLogDir:        ui.NewSignal(defaultLogDir),
-		ExperimentalFeatures: ui.NewSignal(false),
+		DefaultLogDir:         ui.NewSignal(defaultLogDir),
+		ExperimentalFeatures:  ui.NewSignal(false),
+		ShowStatusBarServices: ui.NewSignal(true),
 
 		FontFamily:       ui.NewSignal("JetBrains Mono"),
 		FontSizeStr:      ui.NewSignal("13.5"),
@@ -174,8 +179,10 @@ func NewWorkbenchSettings() *WorkbenchSettings {
 func (ws *WorkbenchSettings) ResetToDefaults() {
 	ws.UIZoomStr.Set("100")
 	ws.StartupLocalShell.Set(true)
+	ws.LaunchAtLogin.Set(false)
 	ws.HostRefreshStr.Set("3")
 	ws.ExperimentalFeatures.Set(false)
+	ws.ShowStatusBarServices.Set(true)
 	ws.FontFamily.Set("JetBrains Mono")
 	ws.FontSizeStr.Set("13.5")
 	ws.LineHeightStr.Set("1.18")
@@ -244,6 +251,7 @@ func (ws *WorkbenchSettings) ToVaultSettings() *vault.AppSettings {
 	clipClr, _ := strconv.Atoi(ws.ClipboardClearStr.Peek())
 
 	startupShell := ws.StartupLocalShell.Peek()
+	launchLogin := ws.LaunchAtLogin.Peek()
 	blink := ws.CursorBlink.Peek()
 	copySel := ws.CopyOnSelect.Peek()
 	autoLog := ws.AutoStartDiskLog.Peek()
@@ -264,6 +272,7 @@ func (ws *WorkbenchSettings) ToVaultSettings() *vault.AppSettings {
 	guardDanger := ws.GuardDangerousPaste.Peek()
 	osc52 := ws.AllowOSC52Write.Peek()
 	expFeat := ws.ExperimentalFeatures.Peek()
+	showSvc := ws.ShowStatusBarServices.Peek()
 	remKC := ws.RememberMasterKeychain.Peek()
 	logTS := ws.LogLineTimestamps.Peek()
 	rotMB, _ := strconv.Atoi(strings.TrimSpace(ws.LogRotateMaxMBStr.Peek()))
@@ -271,9 +280,11 @@ func (ws *WorkbenchSettings) ToVaultSettings() *vault.AppSettings {
 	return &vault.AppSettings{
 		UIZoomPct:             zoom,
 		StartupLocalShell:     &startupShell,
+		LaunchAtLogin:         &launchLogin,
 		HostRefreshSec:        hostSec,
 		DefaultLogDir:         strings.TrimSpace(ws.DefaultLogDir.Peek()),
 		ExperimentalFeatures:  &expFeat,
+		ShowStatusBarServices: &showSvc,
 		FontFamily:            ws.FontFamily.Peek(),
 		FontSize:              fontSz,
 		LineHeight:            lineH,
@@ -321,6 +332,9 @@ func (ws *WorkbenchSettings) ApplyFromVaultSettings(vs *vault.AppSettings) {
 	if vs.StartupLocalShell != nil {
 		ws.StartupLocalShell.Set(*vs.StartupLocalShell)
 	}
+	if vs.LaunchAtLogin != nil {
+		ws.LaunchAtLogin.Set(*vs.LaunchAtLogin)
+	}
 	if vs.HostRefreshSec >= 1 && vs.HostRefreshSec <= 60 {
 		ws.HostRefreshStr.Set(strconv.Itoa(vs.HostRefreshSec))
 	}
@@ -331,6 +345,11 @@ func (ws *WorkbenchSettings) ApplyFromVaultSettings(vs *vault.AppSettings) {
 		ws.ExperimentalFeatures.Set(*vs.ExperimentalFeatures)
 	} else {
 		ws.ExperimentalFeatures.Set(false)
+	}
+	if vs.ShowStatusBarServices != nil {
+		ws.ShowStatusBarServices.Set(*vs.ShowStatusBarServices)
+	} else {
+		ws.ShowStatusBarServices.Set(true)
 	}
 	if vs.FontFamily != "" {
 		ws.FontFamily.Set(vs.FontFamily)
@@ -627,6 +646,43 @@ func (a *AppState) ApplyTerminalSettingsLive() {
 	if c != nil {
 		c.SetZoom(float32(zoomPct) / 100.0)
 	}
+}
+
+// AutostartConfig builds the active cross-platform autostart.Config (honoring AutostartBaseDir in isolated unit tests).
+func (a *AppState) AutostartConfig() autostart.Config {
+	if a == nil {
+		return autostart.Config{}
+	}
+	return autostart.Config{
+		BaseDir: strings.TrimSpace(a.AutostartBaseDir),
+	}
+}
+
+// SyncLaunchAtLoginStateFromOS synchronizes Settings.LaunchAtLogin with the live OS startup entry (or refreshes its executable path).
+func (a *AppState) SyncLaunchAtLoginStateFromOS() {
+	if a == nil || a.Settings == nil {
+		return
+	}
+	cfg := a.AutostartConfig()
+	if on, err := autostart.IsEnabledWithConfig(cfg); err == nil {
+		a.Settings.LaunchAtLogin.Set(on)
+		if on {
+			// Refresh executable path in case portable binary or .app moved since registration
+			_ = autostart.SetEnabledWithConfig(true, cfg)
+		}
+	}
+}
+
+// SetLaunchAtLogin registers or unregisters OS login autostart across Windows, macOS, and Linux and persists the preference.
+func (a *AppState) SetLaunchAtLogin(enable bool) error {
+	if a == nil || a.Settings == nil {
+		return nil
+	}
+	if err := autostart.SetEnabledWithConfig(enable, a.AutostartConfig()); err != nil {
+		return err
+	}
+	a.Settings.LaunchAtLogin.Set(enable)
+	return a.SaveVault()
 }
 
 // SetOrRotateMasterPassword enables AES-256-GCM Vault encryption or rotates an existing Master Password.
@@ -937,7 +993,7 @@ func RenderSettingsDialog(app *AppState) {
 			})
 
 			// Scrollable Active Tab Content
-			ui.ScrollView().Style(s.Height(435), s.Width(s.Fill)).Children(func() {
+			ui.ScrollView().Style(s.Height(510), s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Gap(12), s.Padding(2, 10, 8, 2), s.Width(s.Fill)).Children(func() {
 					ui.Dynamic(func() {
 						_ = app.Locale.Get()
@@ -1092,9 +1148,27 @@ func renderSettingsGeneralTab(app *AppState, ws *WorkbenchSettings) {
 		renderSettingToggleRow(app.CompactHeaderMode, app.T("settings.compact_hdr"), func() {
 			_ = app.SaveVault()
 		})
+		renderSettingToggleRow(ws.ShowStatusBarServices, app.T("settings.statusbar_services"), func() {
+			_ = app.SaveVault()
+		})
 	})
 
 	renderSettingsSectionCard(app.T("settings.sec_workspace"), func() {
+		renderSettingToggleRow(ws.LaunchAtLogin, app.T("settings.launch_at_login"), func() {
+			next := ws.LaunchAtLogin.Peek()
+			if err := app.SetLaunchAtLogin(next); err != nil {
+				ws.LaunchAtLogin.Set(!next)
+				ws.FeedbackOK.Set(false)
+				ws.Feedback.Set(err.Error())
+				return
+			}
+			ws.FeedbackOK.Set(true)
+			if next {
+				ws.Feedback.Set(app.TP("settings.autostart_enabled_msg"))
+			} else {
+				ws.Feedback.Set(app.TP("settings.autostart_disabled_msg"))
+			}
+		})
 		renderSettingToggleRow(ws.StartupLocalShell, app.T("settings.startup_shell"), func() {
 			_ = app.SaveVault()
 		})
@@ -1374,17 +1448,17 @@ func renderSettingsSecurityTab(app *AppState, ws *WorkbenchSettings) {
 				})
 				if app.MasterPassword != "" {
 					flexField(app.T("settings.cur_master_pw"), func() {
-						ui.TextInput(ws.CurrentMasterPw).
-							Password(true).
-							Placeholder("••••••••").
-							Style(s.Width(s.Fill))
+						PasswordInputWithEye(app, ws.CurrentMasterPw, PasswordInputOptions{
+							Placeholder: "••••••••",
+							OuterStyle:  []s.Attr{s.Width(s.Fill)},
+						})
 					})
 				}
 				flexField(app.T("settings.new_master_pw"), func() {
-					ui.TextInput(ws.NewMasterPw).
-						Password(true).
-						Placeholder("Min 4 chars (14+ recommended)").
-						Style(s.Width(s.Fill))
+					PasswordInputWithEye(app, ws.NewMasterPw, PasswordInputOptions{
+						Placeholder: "Min 4 chars (14+ recommended)",
+						OuterStyle:  []s.Attr{s.Width(s.Fill)},
+					})
 				})
 			})
 
@@ -1545,10 +1619,10 @@ func renderSettingsDataAndBackupTab(app *AppState, ws *WorkbenchSettings) {
 		})
 		ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
 			ui.Text(app.T("settings.backup_pass")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-			ui.TextInput(ws.BackupPassInput).
-				Password(true).
-				Placeholder("AES-256-GCM passphrase (optional)").
-				Style(s.Width(s.Fill))
+			PasswordInputWithEye(app, ws.BackupPassInput, PasswordInputOptions{
+				Placeholder: "AES-256-GCM passphrase (optional)",
+				OuterStyle:  []s.Attr{s.Width(s.Fill)},
+			})
 		})
 
 		ui.Row().Style(s.Gap(16), s.Wrap(true), s.Width(s.Fill)).Children(func() {

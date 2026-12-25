@@ -197,6 +197,39 @@ func (m *Manager) signalWorker() {
 	}
 }
 
+// EnqueueSingleFileUpload schedules a single local file for upload to an explicit destination file path `remoteDestFilePath`
+// (allowing renamed target filenames when resolving destination collisions).
+func (m *Manager) EnqueueSingleFileUpload(vfs protocol.VFSSession, targetLabel, localFilePath, remoteDestFilePath string, allowResume bool) (string, error) {
+	st, err := os.Stat(localFilePath)
+	if err != nil {
+		return "", err
+	}
+	if st.IsDir() {
+		return "", errors.New("xferqueue: EnqueueSingleFileUpload requires a regular file")
+	}
+	id := m.addSingleJob(vfs, DirUpload, targetLabel, localFilePath, remoteDestFilePath, st.Size(), allowResume)
+	return id, nil
+}
+
+// EnqueueSingleFileDownload schedules a single remote VFS file for download to an explicit local file path `localDestFilePath`.
+func (m *Manager) EnqueueSingleFileDownload(vfs protocol.VFSSession, targetLabel, remoteFilePath, localDestFilePath string, totalSize int64, allowResume bool) (string, error) {
+	if vfs == nil {
+		return "", errors.New("xferqueue: remote VFS session is nil")
+	}
+	if strings.ContainsRune(localDestFilePath, 0) {
+		return "", sysfallback.ErrUnsafeFileName
+	}
+	base := filepath.Base(localDestFilePath)
+	if _, sErr := sysfallback.SanitizeSingleFileName(base); sErr != nil {
+		return "", sErr
+	}
+	if !allowResume {
+		_ = os.Remove(localDestFilePath + ".mytermpart")
+	}
+	id := m.addSingleJob(vfs, DirDownload, targetLabel, localDestFilePath, remoteFilePath, totalSize, allowResume)
+	return id, nil
+}
+
 // EnqueueUpload schedules a local file or recursive local directory for upload to `remoteDestDir` on `vfs`.
 // If `vfs` is nil, performs a local filesystem queued copy into `remoteDestDir`.
 func (m *Manager) EnqueueUpload(vfs protocol.VFSSession, targetLabel, localPath, remoteDestDir string, allowResume bool) ([]string, error) {

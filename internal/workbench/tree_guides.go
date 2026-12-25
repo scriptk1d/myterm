@@ -444,6 +444,7 @@ func sanitizeProtoFamilies(fams []string) []string {
 	}
 	valid := map[string]bool{
 		string(FamilyShell):   true,
+		string(FamilySerial):  true,
 		string(FamilyDesktop): true,
 		string(FamilyVFS):     true,
 		string(FamilyRaw):     true,
@@ -457,7 +458,7 @@ func sanitizeProtoFamilies(fams []string) []string {
 			out = append(out, k)
 		}
 	}
-	if len(out) >= 4 {
+	if len(out) >= len(AllConnFamilies) {
 		return nil
 	}
 	return out
@@ -531,6 +532,8 @@ func (a *AppState) OpenNewConnectionDialogInFolderAndFamily(folderPath string, f
 	}
 	drv, sch := "ssh", "ssh"
 	switch fam {
+	case FamilySerial:
+		drv, sch = "serial", "serial"
 	case FamilyDesktop:
 		drv, sch = "mydesk", "mydesk"
 	case FamilyVFS:

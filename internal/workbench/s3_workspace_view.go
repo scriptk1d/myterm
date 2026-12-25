@@ -9,6 +9,7 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -310,9 +311,33 @@ func uploadLocalPathToVFSWorkbenchWithCallback(
 	s3Prog := S3TransferProgressState(st)
 	// Case 1: Single File Upload
 	if !fi.IsDir() {
-		remoteTarget := path.Join(curDir, baseName)
 		st.StatusText.Set("Uploading " + baseName + " …")
 		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+			defer cancel()
+
+			res, cErr := app.ResolveTransferFileConflict(
+				ctx, vfs, strings.ToUpper(vfs.Protocol()), curDir, baseName,
+				SourceFileMeta{Name: baseName, Size: fi.Size(), ModTime: fi.ModTime()},
+				false, nil,
+			)
+			if cErr != nil {
+				if errors.Is(cErr, ErrTransferCancelledByUser) {
+					app.PostUI(func() { st.StatusText.Set("Upload cancelled.") })
+					finish(nil)
+					return
+				}
+				app.PostUI(func() { st.ErrorText.Set(cErr.Error()) })
+				finish(cErr)
+				return
+			}
+			if !res.Proceed {
+				finish(nil)
+				return
+			}
+			remoteTarget := res.FinalPath
+			dispName := res.FinalName
+
 			f, err := os.Open(cleanLocal)
 			if err != nil {
 				app.PostUI(func() { st.ErrorText.Set("Local read error: " + err.Error()) })
@@ -321,32 +346,30 @@ func uploadLocalPathToVFSWorkbenchWithCallback(
 			}
 			defer f.Close()
 
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-			defer cancel()
 			wc, err := vfs.OpenWriter(ctx, remoteTarget, protocol.WriteOptions{Overwrite: true, TotalSize: fi.Size()})
 			if err != nil {
-				app.CompleteLiveTransferProgress("S3 ↑ "+baseName, fi.Size(), err, s3Prog)
+				app.CompleteLiveTransferProgress("S3 ↑ "+dispName, fi.Size(), err, s3Prog)
 				app.PostUI(func() { st.ErrorText.Set(err.Error()) })
 				finish(err)
 				return
 			}
-			n, cErr := CopyStreamWithProgress(ctx, wc, f, 0, fi.Size(), func(done, tot, bps int64) {
-				app.UpdateLiveTransferProgress("S3 ↑ "+baseName, done, tot, bps, s3Prog)
+			n, copyErr := CopyStreamWithProgress(ctx, wc, f, 0, fi.Size(), func(done, tot, bps int64) {
+				app.UpdateLiveTransferProgress("S3 ↑ "+dispName, done, tot, bps, s3Prog)
 			})
 			closeErr := wc.Close()
-			if cErr == nil {
-				cErr = closeErr
+			if copyErr == nil {
+				copyErr = closeErr
 			}
-			app.CompleteLiveTransferProgress("S3 ↑ "+baseName, max(fi.Size(), n), cErr, s3Prog)
+			app.CompleteLiveTransferProgress("S3 ↑ "+dispName, max(fi.Size(), n), copyErr, s3Prog)
 			app.PostUI(func() {
-				if cErr != nil {
-					st.ErrorText.Set("Upload failed: " + cErr.Error())
+				if copyErr != nil {
+					st.ErrorText.Set("Upload failed: " + copyErr.Error())
 					return
 				}
-				st.StatusText.Set(fmt.Sprintf("Uploaded %s (%s)", baseName, formatByteCount(uint64(max(int64(0), n)))))
+				st.StatusText.Set(fmt.Sprintf("Uploaded %s (%s)", dispName, formatByteCount(uint64(max(int64(0), n)))))
 				refreshS3WorkbenchTab(app, st, vfs, curDir, false)
 			})
-			finish(cErr)
+			finish(copyErr)
 		}()
 		return
 	}
@@ -448,6 +471,34 @@ func uploadLocalPathToVFSWorkbenchWithCallback(
 		var firstErr error
 		var errMu sync.Mutex
 
+		batch := NewBatchConflictSession()
+		var resolvedItems []fileUploadItem
+		for _, item := range filesToUpload {
+			res, rErr := app.ResolveTransferFileConflict(
+				ctx, vfs, strings.ToUpper(vfs.Protocol()), path.Dir(item.remotePath), path.Base(item.remotePath),
+				SourceFileMeta{Name: path.Base(item.remotePath), Size: item.size},
+				true, batch,
+			)
+			if rErr != nil {
+				if errors.Is(rErr, ErrTransferCancelledByUser) {
+					break
+				}
+				app.PostUI(func() {
+					st.Loading.Set(false)
+					st.ErrorText.Set("Folder upload failed: " + rErr.Error())
+				})
+				finish(rErr)
+				return
+			}
+			if !res.Proceed {
+				continue
+			}
+			item.remotePath = res.FinalPath
+			resolvedItems = append(resolvedItems, item)
+		}
+		filesToUpload = resolvedItems
+		totalFiles = len(filesToUpload)
+
 		sem := make(chan struct{}, 4)
 		var wg sync.WaitGroup
 		for _, item := range filesToUpload {
@@ -545,7 +596,7 @@ func (a *AppState) DownloadS3WorkbenchFolderToDir(tab *TabSession, remoteDir, lo
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 	var count int
-	err := downloadVFSDirRecursive(ctx, vfs, remoteDir, targetLocal, &count)
+	err := downloadVFSDirRecursive(ctx, a, vfs, remoteDir, targetLocal, &count, NewBatchConflictSession())
 	a.PostUI(func() {
 		if err != nil {
 			st.ErrorText.Set("Folder download error: " + err.Error())
@@ -556,7 +607,7 @@ func (a *AppState) DownloadS3WorkbenchFolderToDir(tab *TabSession, remoteDir, lo
 	return count, err
 }
 
-func downloadVFSDirRecursive(ctx context.Context, vfs protocol.VFSSession, remoteDir, localDir string, count *int) error {
+func downloadVFSDirRecursive(ctx context.Context, app *AppState, vfs protocol.VFSSession, remoteDir, localDir string, count *int, batch *BatchConflictSession) error {
 	if err := os.MkdirAll(localDir, 0755); err != nil {
 		return err
 	}
@@ -570,10 +621,27 @@ func downloadVFSDirRecursive(ctx context.Context, vfs protocol.VFSSession, remot
 		}
 		lChild := filepath.Join(localDir, ent.Name)
 		if ent.IsDir {
-			if err := downloadVFSDirRecursive(ctx, vfs, ent.Path, lChild, count); err != nil {
+			if err := downloadVFSDirRecursive(ctx, app, vfs, ent.Path, lChild, count, batch); err != nil {
 				return err
 			}
 			continue
+		}
+		if app != nil {
+			res, cErr := app.ResolveTransferFileConflict(
+				ctx, nil, "LOCAL", localDir, ent.Name,
+				SourceFileMeta{Name: ent.Name, Size: ent.Size, ModTime: ent.ModTime},
+				true, batch,
+			)
+			if cErr != nil {
+				if errors.Is(cErr, ErrTransferCancelledByUser) {
+					return nil
+				}
+				return cErr
+			}
+			if !res.Proceed {
+				continue
+			}
+			lChild = res.FinalPath
 		}
 		rc, oErr := vfs.OpenReader(ctx, ent.Path, 0)
 		if oErr != nil {
@@ -619,7 +687,7 @@ func downloadVFSWorkbenchFolder(app *AppState, st *S3WorkbenchTabState, vfs prot
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 			defer cancel()
 			var count int
-			err := downloadVFSDirRecursive(ctx, vfs, entry.Path, targetLocal, &count)
+			err := downloadVFSDirRecursive(ctx, app, vfs, entry.Path, targetLocal, &count, NewBatchConflictSession())
 			app.PostUI(func() {
 				st.Loading.Set(false)
 				if err != nil {
@@ -667,6 +735,26 @@ func downloadVFSWorkbenchObject(app *AppState, st *S3WorkbenchTabState, vfs prot
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
+
+			res, resErr := app.ResolveTransferFileConflict(
+				ctx, nil, "LOCAL", filepath.Dir(savePath), filepath.Base(savePath),
+				SourceFileMeta{Name: filepath.Base(savePath), Size: entry.Size, ModTime: entry.ModTime},
+				false, nil,
+			)
+			if resErr != nil {
+				if errors.Is(resErr, ErrTransferCancelledByUser) {
+					app.PostUI(func() { st.StatusText.Set("Download cancelled.") })
+					return
+				}
+				app.PostUI(func() { st.ErrorText.Set("Save failed: " + resErr.Error()) })
+				return
+			}
+			if !res.Proceed {
+				return
+			}
+			savePath = res.FinalPath
+			dispName := res.FinalName
+
 			rc, err := vfs.OpenReader(ctx, entry.Path, 0)
 			if err != nil {
 				app.PostUI(func() { st.ErrorText.Set("Download failed: " + err.Error()) })
@@ -681,19 +769,19 @@ func downloadVFSWorkbenchObject(app *AppState, st *S3WorkbenchTabState, vfs prot
 			}
 			s3Prog := S3TransferProgressState(st)
 			n, cErr := CopyStreamWithProgress(ctx, outF, rc, 0, entry.Size, func(done, tot, bps int64) {
-				app.UpdateLiveTransferProgress("S3 ↓ "+entry.Name, done, tot, bps, s3Prog)
+				app.UpdateLiveTransferProgress("S3 ↓ "+dispName, done, tot, bps, s3Prog)
 			})
 			closeErr := outF.Close()
 			if cErr == nil {
 				cErr = closeErr
 			}
-			app.CompleteLiveTransferProgress("S3 ↓ "+entry.Name, max(entry.Size, n), cErr, s3Prog)
+			app.CompleteLiveTransferProgress("S3 ↓ "+dispName, max(entry.Size, n), cErr, s3Prog)
 			app.PostUI(func() {
 				if cErr != nil {
 					st.ErrorText.Set("Download error: " + cErr.Error())
 					return
 				}
-				st.StatusText.Set(fmt.Sprintf("Saved %s (%s) → %s", entry.Name, formatByteCount(uint64(max(int64(0), n))), savePath))
+				st.StatusText.Set(fmt.Sprintf("Saved %s (%s) → %s", dispName, formatByteCount(uint64(max(int64(0), n))), savePath))
 			})
 		}()
 	})

@@ -475,7 +475,7 @@ func (b *Bridge) Stat(ctx context.Context, targetPath string) (protocol.FileEntr
 
 	clean := path.Clean(strings.TrimSpace(targetPath))
 	script := fmt.Sprintf(
-		"if [ -d %s ]; then echo DIR:0; elif [ -f %s ]; then sz=$(wc -c < %s 2>/dev/null || echo 0); echo FILE:$sz; else exit 2; fi",
+		"if [ -d %s ]; then echo DIR:0; elif [ -f %s ]; then sz=$(wc -c < %s 2>/dev/null || echo 0); echo FILE:$sz; else false; fi",
 		shQuote(clean), shQuote(clean), shQuote(clean),
 	)
 	out, rc, err := b.execFramedLocked(ctx, script)

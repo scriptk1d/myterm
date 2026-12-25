@@ -112,7 +112,16 @@ func (p *PTY) spawn(o Options) error {
 		env = &block[0]
 	}
 	var pi syscall.ProcessInformation
-	err = syscall.CreateProcess(nil, cmdline, nil, nil, false, extendedStartupInfoPresent|createUnicodeEnvironment, env, dir, &si.StartupInfo, &pi)
+	const flags = extendedStartupInfoPresent | createUnicodeEnvironment
+	if o.UserToken != 0 {
+		err = syscall.CreateProcessAsUser(syscall.Token(o.UserToken), nil, cmdline, nil, nil, false, flags, env, dir, &si.StartupInfo, &pi)
+		if err != nil {
+			// Fall back to current process token if CreateProcessAsUser is unavailable (e.g. pre-login Winlogon)
+			err = syscall.CreateProcess(nil, cmdline, nil, nil, false, flags, env, dir, &si.StartupInfo, &pi)
+		}
+	} else {
+		err = syscall.CreateProcess(nil, cmdline, nil, nil, false, flags, env, dir, &si.StartupInfo, &pi)
+	}
 	if err != nil {
 		return fmt.Errorf("pty: starting %s: %w", o.Path, err)
 	}

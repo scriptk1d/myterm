@@ -24,6 +24,11 @@ func InstallAndStartMyDeskWindowsService(_ ServiceHostFileConfig) error {
 	return errors.New("myterm-mydesk-svc LocalSystem service mode is only supported on Windows hosts")
 }
 
+// StopMyDeskWindowsService is only supported on Windows hosts.
+func StopMyDeskWindowsService() error {
+	return errors.New("myterm-mydesk-svc LocalSystem service mode is only supported on Windows hosts")
+}
+
 // StopAndUninstallMyDeskWindowsService is only supported on Windows hosts.
 func StopAndUninstallMyDeskWindowsService() error {
 	return errors.New("myterm-mydesk-svc LocalSystem service mode is only supported on Windows hosts")

@@ -161,8 +161,20 @@ func isPermanentAuthOrHostKeyFailure(reason string) bool {
 		strings.Contains(low, "no usable authentication credentials")
 }
 
-// ScheduleTabAutoReconnectIfEligible schedules an exponential-backoff in-place reconnect (`1s -> 2s -> 4s -> 8s -> 15s`)
-// whenever a remote session drops unexpectedly, never firing on user-closed tabs or MITM/auth errors.
+// MaxAutoReconnectAttempts caps automatic background protocol reconnect attempts at 3 tries (`1x -> 2x -> 4x`),
+// after which the session remains in the Disconnected state awaiting manual user reconnect.
+const MaxAutoReconnectAttempts = 3
+
+// AutoReconnectAttempts returns the number of consecutive automatic reconnect attempts consumed since the last disconnect.
+func (t *TabSession) AutoReconnectAttempts() int {
+	if t == nil {
+		return 0
+	}
+	return int(t.autoReconnAttempts.Load())
+}
+
+// ScheduleTabAutoReconnectIfEligible schedules up to MaxAutoReconnectAttempts (3) exponential-backoff in-place reconnects
+// (`1s -> 2s -> 4s`) whenever a remote session drops unexpectedly, then waits quietly for manual user retry.
 func (a *AppState) ScheduleTabAutoReconnectIfEligible(tab *TabSession, expectedConnGen uint64, reason string) {
 	if a == nil || tab == nil || tab.Kind != TabKindSession || tab.IsLocalTerm {
 		return
@@ -196,6 +208,16 @@ func (a *AppState) ScheduleTabAutoReconnectIfEligible(tab *TabSession, expectedC
 		return
 	}
 
+	if int(tab.autoReconnAttempts.Load()) >= MaxAutoReconnectAttempts {
+		tab.autoReconnTimerGen.Add(1)
+		if tab.AutoReconnectStatus != nil {
+			a.RunOnUI(func() {
+				tab.AutoReconnectStatus.Set(fmt.Sprintf(a.TP("session.auto_reconn_exhausted_fmt"), MaxAutoReconnectAttempts))
+			})
+		}
+		return
+	}
+
 	attempt := int(tab.autoReconnAttempts.Add(1))
 	baseUnit := a.AutoReconnectBaseDelay
 	if baseUnit <= 0 {
@@ -207,12 +229,8 @@ func (a *AppState) ScheduleTabAutoReconnectIfEligible(tab *TabSession, expectedC
 		mult = 1
 	case attempt == 2:
 		mult = 2
-	case attempt == 3:
-		mult = 4
-	case attempt == 4:
-		mult = 8
 	default:
-		mult = 15
+		mult = 4
 	}
 	waitDur := time.Duration(mult) * baseUnit
 	timerGen := tab.autoReconnTimerGen.Add(1)
@@ -227,7 +245,7 @@ func (a *AppState) ScheduleTabAutoReconnectIfEligible(tab *TabSession, expectedC
 		}
 		a.PostUI(func() {
 			if tab.autoReconnTimerGen.Load() == timerGen && tab.Disconnected.Peek() {
-				tab.AutoReconnectStatus.Set(fmt.Sprintf("Auto-reconnect #%d in %s…", attempt, secStr))
+				tab.AutoReconnectStatus.Set(fmt.Sprintf(a.TP("session.auto_reconn_countdown_fmt"), attempt, MaxAutoReconnectAttempts, secStr))
 			}
 		})
 	}
@@ -275,7 +293,7 @@ func (a *AppState) ScheduleTabAutoReconnectIfEligible(tab *TabSession, expectedC
 			if a.Settings != nil && a.Settings.AutoReconnect != nil && !a.Settings.AutoReconnect.Peek() {
 				return
 			}
-			a.ReconnectTab(tab)
+			a.reconnectTab(tab, true)
 		})
 	}()
 }

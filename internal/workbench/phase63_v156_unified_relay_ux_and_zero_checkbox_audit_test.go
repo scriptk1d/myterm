@@ -126,12 +126,12 @@ func TestPhase63UnifiedNonFragmentedRelayUXAndCheckboxFreeLiveGUI(t *testing.T) 
 	})
 	tt.Advance(80 * time.Millisecond)
 
-	// 1. Verify visible runtime version badge `v2.3.1` on main workbench
-	if AppVersion != "2.3.1" {
-		t.Fatalf("expected AppVersion 2.3.1, got %q", AppVersion)
+	// 1. Verify visible runtime version badge `v2.3.2` on main workbench
+	if AppVersion != "2.3.2" {
+		t.Fatalf("expected AppVersion 2.3.2, got %q", AppVersion)
 	}
-	if !tt.HasText("v2.3.1") {
-		t.Fatal("expected visible v2.3.1 version badge in custom title bar & status bar")
+	if !tt.HasText("v2.3.2") {
+		t.Fatal("expected visible v2.3.2 version badge in custom title bar & status bar")
 	}
 
 	// 2. Verify Toolkit sidebar has consolidated MyDesk (no separate duplicate Relay Registry card,

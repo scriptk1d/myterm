@@ -271,9 +271,10 @@ type HostServer struct {
 	sharedRootMu      sync.RWMutex
 	sharedRootDir     string
 
-	approvalsMu    sync.Mutex
-	approvals      map[uint64]*pendingApprovalSlot
-	nextApprovalID atomic.Uint64
+	approvalsMu      sync.Mutex
+	approvals        map[uint64]*pendingApprovalSlot
+	nextApprovalID   atomic.Uint64
+	onApprovalChange func()
 
 	relayConnected atomic.Bool
 	relayErrMu     sync.RWMutex
@@ -590,12 +591,16 @@ func (s *HostServer) Stop() {
 	s.approvalsMu.Lock()
 	pend := s.approvals
 	s.approvals = make(map[uint64]*pendingApprovalSlot)
+	notifyApproval := s.onApprovalChange
 	s.approvalsMu.Unlock()
 	for _, slot := range pend {
 		select {
 		case slot.ch <- ApprovalReject:
 		default:
 		}
+	}
+	if len(pend) > 0 && notifyApproval != nil {
+		go notifyApproval()
 	}
 
 	for _, v := range active {
@@ -944,12 +949,13 @@ func (s *HostServer) SharedRootDir() string {
 	return dir
 }
 
-// ShellWorkingDir returns the initial working directory for remote PTY shells (`SharedRootDir` if sandboxed, else `os.UserHomeDir()`).
+// ShellWorkingDir returns the initial working directory for remote PTY shells (`SharedRootDir` if sandboxed,
+// else the active interactive desktop user's home directory).
 func (s *HostServer) ShellWorkingDir() string {
 	if dir := strings.TrimSpace(s.SharedRootDir()); dir != "" {
 		return dir
 	}
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+	if home := strings.TrimSpace(EffectiveInteractiveUserHomeDir()); home != "" {
 		return home
 	}
 	return DefaultSandboxedShareDir()
@@ -960,7 +966,7 @@ func (s *HostServer) ClipboardStageBaseDir() string {
 	if dir := strings.TrimSpace(s.SharedRootDir()); dir != "" {
 		return dir
 	}
-	return DefaultSandboxedShareDir()
+	return defaultClipboardStageShareDir()
 }
 
 // SetTargetFPS dynamically updates the HostServer's capture frame rate ceiling (`4..60` FPS) without dropping active viewers.
@@ -1326,6 +1332,17 @@ func (s *HostServer) SetSourceDisplay(source string) {
 	s.wakeCapture()
 }
 
+// SetApprovalChangeCallback registers an optional callback invoked immediately whenever the pending incoming
+// connection approval queue changes (new request arrives, operator resolves, or request times out).
+func (s *HostServer) SetApprovalChangeCallback(fn func()) {
+	if s == nil {
+		return
+	}
+	s.approvalsMu.Lock()
+	s.onApprovalChange = fn
+	s.approvalsMu.Unlock()
+}
+
 // PendingApprovals returns all authenticated incoming connection requests currently awaiting local user approval.
 func (s *HostServer) PendingApprovals() []PendingApproval {
 	s.approvalsMu.Lock()
@@ -1345,6 +1362,7 @@ func (s *HostServer) ResolveApproval(id uint64, decision ApprovalDecision) bool 
 	if ok {
 		delete(s.approvals, id)
 	}
+	notifyApproval := s.onApprovalChange
 	s.approvalsMu.Unlock()
 	if !ok {
 		return false
@@ -1352,6 +1370,9 @@ func (s *HostServer) ResolveApproval(id uint64, decision ApprovalDecision) bool 
 	select {
 	case slot.ch <- decision:
 	default:
+	}
+	if notifyApproval != nil {
+		go notifyApproval()
 	}
 	return true
 }
@@ -1679,11 +1700,20 @@ func (s *HostServer) serveConnWithTransport(ctx context.Context, rawConn net.Con
 			}
 			s.approvalsMu.Lock()
 			s.approvals[reqID] = slot
+			notifyAdd := s.onApprovalChange
 			s.approvalsMu.Unlock()
+			if notifyAdd != nil {
+				go notifyAdd()
+			}
 			defer func() {
 				s.approvalsMu.Lock()
+				_, existed := s.approvals[reqID]
 				delete(s.approvals, reqID)
+				notifyDel := s.onApprovalChange
 				s.approvalsMu.Unlock()
+				if existed && notifyDel != nil {
+					go notifyDel()
+				}
 			}()
 
 			select {

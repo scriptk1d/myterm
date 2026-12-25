@@ -716,20 +716,23 @@ func RenderWebScreenShareCard(app *AppState) {
 						}
 					}).
 					Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0))
-				ui.TextInput(ws.AccessPIN).
-					Password(true).
-					Placeholder(app.T("webshare.pin_ph")).
-					OnChange(func() {
+				PasswordInputWithEye(app, ws.AccessPIN, PasswordInputOptions{
+					Placeholder: app.T("webshare.pin_ph"),
+					Font:        "monospace",
+					FontSize:    11,
+					Height:      28,
+					OnChange: func() {
 						if app.WebStreamer != nil {
 							app.WebStreamer.UpdateAccessPIN(ws.AccessPIN.Peek())
 						}
-					}).
-					OnSubmit(func() {
+					},
+					OnSubmit: func() {
 						if app.WebStreamer != nil {
 							app.WebStreamer.UpdateAccessPIN(ws.AccessPIN.Peek())
 						}
-					}).
-					Style(s.Font("monospace"), s.Width(96), s.Shrink(0))
+					},
+					OuterStyle: []s.Attr{s.Width(112), s.Shrink(0)},
+				})
 			})
 
 			ui.Show(ws.Authorizing, func() {

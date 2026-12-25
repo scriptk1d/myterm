@@ -291,7 +291,11 @@ func RenderSessionMigrationDialog(app *AppState) {
 						if app.Settings != nil {
 							ws := app.Settings
 							RenderFileDropAndBrowseField(app, ws.BackupFilePath, PickerOpenFile, "", []string{".mytermvault"}, nil, nil)
-							ui.TextInput(ws.BackupPassInput).Password(true).Placeholder(app.T("settings.backup_pass")).Style(s.Width(s.Fill))
+							PasswordInputWithEye(app, ws.BackupPassInput, PasswordInputOptions{
+								Placeholder: app.T("settings.backup_pass"),
+								Height:      28,
+								OuterStyle:  []s.Attr{s.Width(s.Fill)},
+							})
 							ui.Row().Style(s.Gap(16), s.Wrap(true)).Children(func() {
 								ui.Checkbox(ws.BackupStripSec, app.T("settings.strip_secrets"))
 								ui.Checkbox(ws.BackupMergeMode, app.T("settings.merge_import"))

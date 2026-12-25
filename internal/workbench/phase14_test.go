@@ -561,12 +561,16 @@ func TestPhase14RemoteSerialHardwarePickerCursorFollowingLSPAndFolderSnippets(t 
 		t.Fatalf("expected rich snippet metadata (Folder, Trigger, LineEnding) to persist in Vault, got %+v", reloadedApp.QuickCommands.Peek())
 	}
 
-	// Switch active tab to Remote Serial UART and click the parameterized snippet `TFTP Load Bitstream`!
+	// Switch active tab to Remote Serial UART and double-click the parameterized snippet `TFTP Load Bitstream`!
 	app.ActiveTabID.Set(remoteSerialTab.ID)
 	tt.Advance(35 * time.Millisecond)
-	if err := tt.Click("TFTP 加载 AFDX 比特流"); err != nil {
-		t.Fatalf("Click parameterized snippet 'TFTP 加载 AFDX 比特流' failed: %v", err)
+	rSnip, okSnip := tt.Find("TFTP 加载 AFDX 比特流")
+	if !okSnip {
+		t.Fatal("expected parameterized snippet 'TFTP 加载 AFDX 比特流' visible in QuickBar")
 	}
+	ptSnip := ui.Point{X: rSnip.X + 12, Y: rSnip.Y + rSnip.H/2}
+	tt.ClickCount(ptSnip, 1)
+	tt.ClickCount(ptSnip, 2)
 	tt.Advance(40 * time.Millisecond)
 
 	if !app.SnippetDialog.VarPromptOpen.Peek() {

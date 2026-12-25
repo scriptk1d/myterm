@@ -400,7 +400,11 @@ func RenderSerialHardwarePickerSection(app *AppState, d *NewConnDialogState, lan
 					})
 					ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0)).Children(func() {
 						ui.Text(func() string { return app.T("serial.remote_ssh_pass") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
-						ui.TextInput(sp.RemotePass).Password(true).OnSubmit(func() { app.RefreshSerialHardwareDevices() }).Style(s.Width(s.Fill))
+						PasswordInputWithEye(app, sp.RemotePass, PasswordInputOptions{
+							Height:     28,
+							OnSubmit:   func() { app.RefreshSerialHardwareDevices() },
+							OuterStyle: []s.Attr{s.Width(s.Fill)},
+						})
 					})
 				})
 			})

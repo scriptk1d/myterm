@@ -728,7 +728,25 @@ func (a *AppState) updateSuggestionsFromPrefix(tab *TabSession, prefix string) {
 
 	var snips []vault.QuickCommand
 	if a.QuickCommands != nil {
-		snips = a.QuickCommands.Peek()
+		rawSnips := a.QuickCommands.Peek()
+		tabOS := PeekTabTargetOS(tab)
+		isSerial := ExtractURIScheme(tab.RawURI) == "serial"
+		filterOn := a.IsSnippetOSFilterEnabledPeek()
+		snips = make([]vault.QuickCommand, 0, len(rawSnips))
+		for _, qc := range rawSnips {
+			if isSerial {
+				if filterOn && !MatchesSnippetTargetFilter(qc, "embedded", tabOS) {
+					continue
+				}
+				snips = append(snips, qc)
+				continue
+			}
+			adapted, conv := AdaptQuickCommandForTargetOS(qc, tabOS)
+			if filterOn && !conv && !IsSnippetCompatibleWithTargetOS(qc, tabOS) {
+				continue
+			}
+			snips = append(snips, adapted)
+		}
 	}
 	lspItems := BuildLSPCompletions(a.CommandHistory.Peek(), snips, prefix, 6)
 	if len(lspItems) == 0 {

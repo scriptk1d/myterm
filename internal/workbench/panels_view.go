@@ -1468,7 +1468,7 @@ func renderTunnelsPanelBody(app *AppState) {
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).Children(func() {
 		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).Children(func() {
-			ui.Column().Style(s.Padding(8, 10, 8, 8), s.Gap(6), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
+			ui.Column().Style(s.Padding(4, 8, 8, 6), s.Gap(2), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 				// 1. Computer Screen Web Share (`IconDisplay` + Switch)
 				RenderWebScreenShareCard(app)
 
@@ -1506,32 +1506,7 @@ func renderTunnelsPanelBody(app *AppState) {
 					},
 				)
 
-				// 5. LAN & Subnet / IP Host Discovery (`IconSearch` + Quick Scan Action)
-				RenderToolkitCollapsibleSection(
-					app,
-					"lan_scan",
-					IconSearch,
-					func() string { return app.T("toolkit.lan_title") },
-					func() bool { return app.MyDeskUI != nil && len(app.MyDeskUI.DiscoveredLANPeers.Get()) > 0 },
-					func() {
-						u := app.MyDeskUI
-						busy := u.LANScanning.Get()
-						lbl := app.T("mydesk.lan_scan_btn")
-						if busy {
-							lbl = app.T("mydesk.lan_scanning")
-						}
-						GhostPillButton(lbl, app.TP("toolkit.lan_title"), !busy, func() {
-							app.SetToolkitSectionExpanded("lan_scan", true)
-							app.ScanMyDeskLAN()
-						})
-					},
-					nil,
-					func() {
-						RenderToolkitLANScannerBody(app)
-					},
-				)
-
-				// 6. Cloudflare Penetration Tunnel (`IconGlobe` + Switch)
+				// 5. Cloudflare Penetration Tunnel (`IconGlobe` + Switch)
 				RenderCloudflareTunnelCard(app)
 
 				// 7. Self-Hosted Public Port Penetration (`IconBolt` + Switch)

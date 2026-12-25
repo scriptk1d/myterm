@@ -998,7 +998,11 @@ func RenderS3ManagerDialog(app *AppState) {
 						// Credentials + HTTPS / Path-Style + 1-Click Keyring AK/SK Picker
 						ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 							ui.TextInput(st.AccessKeyID).Placeholder("Access Key ID / SecretId / HMAC Key").Style(s.Grow(1), s.Basis(0))
-							ui.TextInput(st.SecretAccessKey).Password(true).Placeholder("Secret Access Key").Style(s.Grow(1), s.Basis(0))
+							PasswordInputWithEye(app, st.SecretAccessKey, PasswordInputOptions{
+								Placeholder: "Secret Access Key",
+								Height:      28,
+								OuterStyle:  []s.Attr{s.Grow(1), s.Basis(0)},
+							})
 							ui.Checkbox(st.UseTLS, app.T("s3mgr.opt_https"))
 							ui.Checkbox(st.PathStyle, app.T("s3mgr.opt_path_style"))
 						})

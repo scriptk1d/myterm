@@ -437,8 +437,7 @@ func (inj *windowsInputInjector) SetClipboard(text string) error {
 	u16 := utf16.Encode([]rune(text + "\x00"))
 	byteLen := uintptr(len(u16) * 2)
 
-	r, _, _ := inj.openClip.Call(0)
-	if r == 0 {
+	if !openWin32ClipboardWithRetry(inj.openClip) {
 		return nil
 	}
 	defer inj.closeClip.Call()
@@ -471,8 +470,7 @@ func (inj *windowsInputInjector) GetClipboard() (string, error) {
 	cached := inj.clipCache
 	inj.mu.Unlock()
 
-	r, _, _ := inj.openClip.Call(0)
-	if r == 0 {
+	if !openWin32ClipboardWithRetry(inj.openClip) {
 		return cached, nil
 	}
 	defer inj.closeClip.Call()

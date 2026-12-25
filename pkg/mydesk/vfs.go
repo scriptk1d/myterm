@@ -55,14 +55,15 @@ type vfsWireEntry struct {
 }
 
 type vfsRPCResponse struct {
-	ReqID   uint64         `json:"req_id"`
-	Err     string         `json:"err,omitempty"`
-	Pwd     string         `json:"pwd,omitempty"`
-	Entry   *vfsWireEntry  `json:"entry,omitempty"`
-	Entries []vfsWireEntry `json:"entries,omitempty"`
-	DataB64 string         `json:"data,omitempty"`
-	EOF     bool           `json:"eof,omitempty"`
-	Written int            `json:"written,omitempty"`
+	ReqID    uint64         `json:"req_id"`
+	Err      string         `json:"err,omitempty"`
+	Pwd      string         `json:"pwd,omitempty"`
+	HostPath string         `json:"host_path,omitempty"`
+	Entry    *vfsWireEntry  `json:"entry,omitempty"`
+	Entries  []vfsWireEntry `json:"entries,omitempty"`
+	DataB64  string         `json:"data,omitempty"`
+	EOF      bool           `json:"eof,omitempty"`
+	Written  int            `json:"written,omitempty"`
 }
 
 var _ protocol.VFSSession = (*ClientSession)(nil)
@@ -281,13 +282,19 @@ func (s *HostServer) defaultVirtualPwd() string {
 	if strings.TrimSpace(rootDir) != "" {
 		return "/"
 	}
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+	if home := strings.TrimSpace(EffectiveInteractiveUserHomeDir()); home != "" {
 		return CanonicalHostPathToVirtual(home, runtime.GOOS)
 	}
 	return "/"
 }
 
 func (s *HostServer) handleVFSRequest(v *hostViewer, payload []byte) {
+	RunAsInteractiveDesktopUser(func() {
+		s.handleVFSRequestInUserContext(v, payload)
+	})
+}
+
+func (s *HostServer) handleVFSRequestInUserContext(v *hostViewer, payload []byte) {
 	var req vfsRPCRequest
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return
@@ -311,6 +318,7 @@ func (s *HostServer) handleVFSRequest(v *hostViewer, payload []byte) {
 	switch req.Op {
 	case "pwd":
 		resp.Pwd = s.defaultVirtualPwd()
+		resp.HostPath = s.ShellWorkingDir()
 		sendResp()
 
 	case "stat":
@@ -337,6 +345,7 @@ func (s *HostServer) handleVFSRequest(v *hostViewer, payload []byte) {
 			sendResp()
 			return
 		}
+		resp.HostPath = hp
 		we := fileInfoToWireEntry(fi, vp)
 		if vp == "/" {
 			we.Name = "/"
@@ -572,6 +581,25 @@ func (s *HostServer) handleVFSRequest(v *hostViewer, payload []byte) {
 		resp.Err = "mydesk vfs: unknown operation " + req.Op
 		sendResp()
 	}
+}
+
+// ResolveHostShellPath resolves a virtual MyDesk VFS path (such as `"/report.pdf"` inside a sandboxed `SharedRootDir`
+// or `"/Users/alice/report.pdf"`) into the exact Host OS filesystem path seen by remote PTY shells.
+func (c *ClientSession) ResolveHostShellPath(ctx context.Context, virtPath string) (string, error) {
+	if c == nil {
+		return virtPath, errors.New("nil mydesk client session")
+	}
+	resp, err := c.callVFS(ctx, vfsRPCRequest{
+		Op:   "stat",
+		Path: normalizeVirtualPath(virtPath),
+	})
+	if err != nil {
+		return virtPath, err
+	}
+	if strings.TrimSpace(resp.HostPath) != "" {
+		return resp.HostPath, nil
+	}
+	return virtPath, nil
 }
 
 func (c *ClientSession) waitForInitialFilesPermission(ctx context.Context) bool {

@@ -256,13 +256,20 @@ func RenderSSHAuthPromptDialog(app *AppState) {
 					echo := qItem.Echo
 					ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
 						ui.Text(qPrompt).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
-						inp := ui.TextInput(sig).
-							Placeholder(qPrompt).
-							OnSubmit(func() { app.SubmitSSHAuthPrompt() })
 						if !echo {
-							inp.Password(true)
+							PasswordInputWithEye(app, sig, PasswordInputOptions{
+								Placeholder: qPrompt,
+								Font:        "monospace",
+								Height:      28,
+								OnSubmit:    func() { app.SubmitSSHAuthPrompt() },
+								OuterStyle:  []s.Attr{s.Width(s.Fill)},
+							})
+						} else {
+							ui.TextInput(sig).
+								Placeholder(qPrompt).
+								OnSubmit(func() { app.SubmitSSHAuthPrompt() }).
+								Style(s.Font("monospace"), s.Width(s.Fill))
 						}
-						inp.Style(s.Font("monospace"), s.Width(s.Fill))
 					})
 				}
 
@@ -278,10 +285,12 @@ func RenderSSHAuthPromptDialog(app *AppState) {
 				).Children(func() {
 					ui.Text(app.T("sshauth.totp_helper")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
 					ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-						ui.TextInput(st.TOTPSecret).
-							Password(true).
-							Placeholder("Base32 TOTP Secret or otpauth://...").
-							Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0))
+						PasswordInputWithEye(app, st.TOTPSecret, PasswordInputOptions{
+							Placeholder: "Base32 TOTP Secret or otpauth://...",
+							Font:        "monospace",
+							Height:      28,
+							OuterStyle:  []s.Attr{s.Grow(1), s.MinWidth(0)},
+						})
 						GhostPillButton(app.T("sshauth.fill_totp"), app.TP("sshauth.fill_totp"), true, func() {
 							app.FillTOTPIntoSSHAuthPrompt()
 						})

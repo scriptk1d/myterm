@@ -144,8 +144,8 @@ func TestPhase67CryptoWorkbenchKeePassKeyringAndLiveSSHBinding(t *testing.T) {
 	app.ApplyBuiltinTheme("Dracula")
 	tt.Advance(50 * time.Millisecond)
 
-	if AppVersion != "2.3.1" || !tt.HasText("v2.3.1") {
-		t.Fatalf("expected visible v2.3.1 version badge, got AppVersion=%q", AppVersion)
+	if AppVersion != "2.3.2" || !tt.HasText("v2.3.2") {
+		t.Fatalf("expected visible v2.3.2 version badge, got AppVersion=%q", AppVersion)
 	}
 
 	shotDir := strings.TrimSpace(os.Getenv("MYTERM_V230_SHOTS"))

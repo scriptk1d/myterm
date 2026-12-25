@@ -462,11 +462,11 @@ func RenderSettingsDataSyncTab(app *AppState) {
 			// Client-side AES-256-GCM Sync Passphrase
 			ui.Column().Style(s.Gap(3), s.Width(s.Fill)).Children(func() {
 				ui.Text(app.T("sync.passphrase")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-				ui.TextInput(ds.Passphrase).
-					Password(true).
-					Placeholder(app.TP("sync.passphrase_ph")).
-					OnChange(func() { _ = app.SaveVault() }).
-					Style(s.Width(s.Fill))
+				PasswordInputWithEye(app, ds.Passphrase, PasswordInputOptions{
+					Placeholder: app.TP("sync.passphrase_ph"),
+					OnChange:    func() { _ = app.SaveVault() },
+					OuterStyle:  []s.Attr{s.Width(s.Fill)},
+				})
 			})
 		})
 
@@ -483,11 +483,12 @@ func RenderSettingsDataSyncTab(app *AppState) {
 					})
 					ui.Column().Style(s.Gap(3), s.Width(s.Fill)).Children(func() {
 						ui.Text(app.T("sync.peer_token")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						ui.TextInput(ds.PeerToken).
-							Password(true).
-							Placeholder("Bearer / X-Myterm-Token").
-							OnChange(func() { _ = app.SaveVault() }).
-							Style(s.Font("monospace"), s.Width(s.Fill))
+						PasswordInputWithEye(app, ds.PeerToken, PasswordInputOptions{
+							Placeholder: "Bearer / X-Myterm-Token",
+							Font:        "monospace",
+							OnChange:    func() { _ = app.SaveVault() },
+							OuterStyle:  []s.Attr{s.Width(s.Fill)},
+						})
 					})
 					ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
 						ui.PrimaryButton(app.T("sync.btn_pull_now")).OnClick(func() {
@@ -632,7 +633,12 @@ func RenderSettingsDataSyncTab(app *AppState) {
 					})
 					ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0)).Children(func() {
 						ui.Text(app.T("sync.oss_sk")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						ui.TextInput(ds.OSSSecretKey).Password(true).OnChange(func() { _ = app.SaveVault() }).Style(s.Font("monospace"), s.Width(s.Fill))
+						PasswordInputWithEye(app, ds.OSSSecretKey, PasswordInputOptions{
+							Font:       "monospace",
+							Height:     28,
+							OnChange:   func() { _ = app.SaveVault() },
+							OuterStyle: []s.Attr{s.Width(s.Fill)},
+						})
 					})
 				})
 

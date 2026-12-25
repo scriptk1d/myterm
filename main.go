@@ -25,6 +25,7 @@ import (
 	"myterm/internal/workbench"
 	"myterm/pkg/appicon"
 	"myterm/pkg/mydesk"
+	"myterm/pkg/updater"
 )
 
 // squareWindowGTKCSS overrides GTK 4's default client-side decoration rounding (`window.csd { border-radius: 12px }`)
@@ -43,28 +44,47 @@ headerbar {
 `
 
 func main() {
+	updater.CleanupStaleUpdateArtifacts()
 	connectURI := flag.String("connect", "", "Connect immediately to target URI on window launch (e.g. ssh://user@host:22)")
 	connectMode := flag.String("mode", "", "Initial view mode for --connect (vt, split, hex, vfs, desktop)")
 	workDir := flag.String("workdir", "", "Initial local shell working directory")
 	initZoom := flag.String("zoom", "", "Initial interface zoom multiplier or percentage (e.g. 1.25x or 125%)")
 	enableDevTools := flag.Bool("devtools", false, "Enable MyGo UI Inspector (disabled by default so Ctrl+Shift+C belongs strictly to Terminal Copy)")
 	experimentalFlag := flag.Bool("experimental", false, "Enable experimental extended features (default: false)")
+	autostartFlag := flag.Bool("autostart", false, "Internal marker when launched automatically at OS login")
 	mydeskRelayAddr := flag.String("mydesk-relay", "", "Run headless zero-trust MyDesk Public NAT Relay Hub on bind address (e.g. 0.0.0.0:21118)")
 	mydeskRelayToken := flag.String("mydesk-relay-token", "", "Optional authentication token for --mydesk-relay")
 	mydeskUACAgent := flag.String("mydesk-uac-agent", "", "Internal elevated MyDesk input helper IPC endpoint (127.0.0.1:port)")
 	mydeskUACToken := flag.String("mydesk-uac-token", "", "Internal 256-bit hex token for --mydesk-uac-agent")
 	mydeskServiceCfg := flag.String("mydesk-service-config", "", "Path to MyDesk LocalSystem service JSON configuration file")
 	mydeskServiceInstall := flag.Bool("mydesk-service-install", false, "Install and start the Windows LocalSystem MyDesk Service (myterm-mydesk-svc)")
+	mydeskServiceStop := flag.Bool("mydesk-service-stop", false, "Stop the running Windows LocalSystem MyDesk Service (myterm-mydesk-svc) without uninstalling")
 	mydeskServiceUninstall := flag.Bool("mydesk-service-uninstall", false, "Stop and uninstall the Windows LocalSystem MyDesk Service (myterm-mydesk-svc)")
 	mydeskServiceRun := flag.Bool("mydesk-service-run", false, "Internal Windows SCM dispatcher entrypoint for myterm-mydesk-svc")
 	mydeskSessionHost := flag.Bool("mydesk-session-host", false, "Internal active-session LocalSystem MyDesk Host worker spawned by myterm-mydesk-svc")
+	mydeskUserClip := flag.String("mydesk-user-clip", "", "Internal de-elevated Windows desktop user clipboard helper (set|get)")
 	mydeskHandoffConsole := flag.Bool("mydesk-handoff-console", false, "Hand off current Windows RDP (3389) session to local console (tscon /dest:console) and exit")
 	showVersion := flag.Bool("version", false, "Print myterm version, author, GitHub/X links, and copyright information")
 	flag.Parse()
 
+	if strings.TrimSpace(*mydeskUserClip) != "" {
+		if err := mydesk.RunUserClipboardHelperCLI(strings.TrimSpace(*mydeskUserClip)); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
 	if *mydeskHandoffConsole {
 		if err := mydesk.HandoffSessionToConsole(0); err != nil {
 			log.Printf("mydesk-handoff-console: %v", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
+	if *mydeskServiceStop {
+		if err := mydesk.StopMyDeskWindowsService(); err != nil {
+			log.Printf("mydesk-service-stop: %v", err)
 			os.Exit(1)
 		}
 		os.Exit(0)
@@ -158,6 +178,8 @@ func main() {
 	}
 
 	appState := workbench.NewAppState()
+	appState.SyncLaunchAtLoginStateFromOS()
+	_ = *autostartFlag
 	if *experimentalFlag {
 		appState.SetExperimentalFeatures(true)
 	}

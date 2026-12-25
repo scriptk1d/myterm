@@ -52,12 +52,12 @@ func TestPhase64V200FullWorkbenchClickThroughAndUnifiedUX(t *testing.T) {
 
 	shotsDir := strings.TrimSpace(os.Getenv("MYTERM_V200_SHOTS_DIR"))
 
-	// 1. Official v2.3.1 version visibility on main window
-	if AppVersion != "2.3.1" {
-		t.Fatalf("expected AppVersion == 2.3.1, got %q", AppVersion)
+	// 1. Official v2.3.2 version visibility on main window
+	if AppVersion != "2.3.2" {
+		t.Fatalf("expected AppVersion == 2.3.2, got %q", AppVersion)
 	}
-	if !tt.HasText("v2.3.1") {
-		t.Fatal("expected visible v2.3.1 badge rendered in custom GPU title bar and status bar")
+	if !tt.HasText("v2.3.2") {
+		t.Fatal("expected visible v2.3.2 badge rendered in custom GPU title bar and status bar")
 	}
 
 	// 2. Toolkit -> Public Port Penetration BEFORE adding any relay:
@@ -212,8 +212,8 @@ func TestPhase64V200FullWorkbenchClickThroughAndUnifiedUX(t *testing.T) {
 
 	app.OpenAboutDialog()
 	tt.Advance(50 * time.Millisecond)
-	if !tt.HasText("v2.3.1") || !tt.HasText("MIT NO Anthropic") {
-		t.Fatal("expected About dialog to display v2.3.1 and MIT NO Anthropic License")
+	if !tt.HasText("v2.3.2") || !tt.HasText("MIT NO Anthropic") {
+		t.Fatal("expected About dialog to display v2.3.2 and MIT NO Anthropic License")
 	}
 	if shotsDir != "" {
 		exportManualShot(t, tt, shotsDir, "v200_04_about_v200_official.png")

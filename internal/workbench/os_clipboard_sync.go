@@ -25,6 +25,7 @@ import (
 	mygotransfer "github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
+	"myterm/pkg/mydesk"
 	"myterm/pkg/protocol"
 	"myterm/pkg/remotedesk"
 	"myterm/pkg/sysfallback"
@@ -93,7 +94,36 @@ func (a *AppState) RecordLocalTextFromRemoteOrApp(text string) {
 	a.clipGuard.mu.Unlock()
 }
 
-// WriteFilesToHostOSClipboard writes local absolute file/folder paths (pulled from remote Windows Ctrl+C)
+func (a *AppState) writePathsToOSClipboardCore(cleanPaths []string) error {
+	fileData, fErr := mygotransfer.FileData(cleanPaths...)
+
+	if mygo.App.IsReady() {
+		if osWriteErr := mygo.Clipboard.WriteFiles(cleanPaths...); osWriteErr != nil {
+			pathsCopy := append([]string(nil), cleanPaths...)
+			go writeOSFileClipboardFallback(pathsCopy)
+		}
+		return fErr
+	}
+
+	// Headless / ui.Tester path: update bound UI Context clipboard synchronously without overwriting real OS twice.
+	a.postMu.RLock()
+	ctx := a.uiCtx
+	a.postMu.RUnlock()
+	if ctx != nil && fErr == nil {
+		if a.IsUIThread() {
+			ctx.Clipboard().SetData(fileData)
+		} else {
+			a.RunOnUI(func() {
+				ctx.Clipboard().SetData(fileData)
+			})
+		}
+	} else {
+		writeOSFileClipboardFallback(cleanPaths)
+	}
+	return fErr
+}
+
+// WriteFilesToHostOSClipboard writes local absolute file/folder paths (pulled from remote Host Ctrl+C)
 // directly onto the Host OS Native File Clipboard (`CF_HDROP` on Windows, `NSPasteboard` file URLs on macOS,
 // `x-special/gnome-copied-files` / `text/uri-list` on Linux) so pressing `Ctrl+V` or Right-Click -> Paste
 // on the user's local Desktop or File Explorer pastes the remote files natively like `mstsc.exe`.
@@ -111,32 +141,21 @@ func (a *AppState) WriteFilesToHostOSClipboard(paths []string) error {
 	a.clipGuard.lastRemoteFilesPaths = append([]string(nil), cleanPaths...)
 	a.clipGuard.mu.Unlock()
 
-	fileData, fErr := mygotransfer.FileData(cleanPaths...)
+	return a.writePathsToOSClipboardCore(cleanPaths)
+}
 
-	// 1. Update bound MyGo UI Context clipboard (works in both real desktop windows and headless ui.Tester!)
-	a.postMu.RLock()
-	ctx := a.uiCtx
-	a.postMu.RUnlock()
-	if ctx != nil && fErr == nil {
-		a.PostUI(func() {
-			ctx.Clipboard().SetData(fileData)
-		})
+// WriteLocalStagedFilesToOSClipboard mirrors locally dropped or explicitly staged file/folder paths
+// onto the local OS clipboard without tagging them as remote-originated, preventing stale local clipboard
+// contents from overwriting freshly dropped files when the user clicks or pastes on the remote desktop canvas.
+func (a *AppState) WriteLocalStagedFilesToOSClipboard(paths []string) error {
+	if a == nil || len(paths) == 0 {
+		return nil
 	}
-
-	// 2. Write directly to the native Host OS System Clipboard when MyGo App runtime is active
-	var osWriteErr error
-	if mygo.App.IsReady() {
-		osWriteErr = mygo.Clipboard.WriteFiles(cleanPaths...)
+	_, cleanPaths := canonicalFileListSignature(paths)
+	if len(cleanPaths) == 0 {
+		return nil
 	}
-
-	// 3. Extra native Linux / Windows OS fallback when running without MyGo App loop or on custom desktop managers
-	if !mygo.App.IsReady() {
-		writeOSFileClipboardFallback(cleanPaths)
-	} else if osWriteErr != nil {
-		pathsCopy := append([]string(nil), cleanPaths...)
-		go writeOSFileClipboardFallback(pathsCopy)
-	}
-	return fErr
+	return a.writePathsToOSClipboardCore(cleanPaths)
 }
 
 func writeOSFileClipboardFallback(absPaths []string) {
@@ -158,6 +177,9 @@ func writeOSFileClipboardFallback(absPaths []string) {
 			sysfallback.HideSubprocessWindow(cmd)
 			_ = cmd.Run()
 		}
+
+	case "darwin":
+		_ = mydesk.SetHostOSClipboardFiles(absPaths)
 
 	case "linux":
 		var uriLines []string
@@ -201,7 +223,7 @@ func (a *AppState) ReadFilesFromHostOSClipboard() []string {
 			rawPaths = files
 		}
 	}
-	if len(rawPaths) == 0 {
+	if len(rawPaths) == 0 && (!mygo.App.IsReady() || a.IsUIThread()) {
 		a.postMu.RLock()
 		ctx := a.uiCtx
 		a.postMu.RUnlock()
@@ -210,6 +232,16 @@ func (a *AppState) ReadFilesFromHostOSClipboard() []string {
 			if files, err := d.Files(); err == nil && len(files) > 0 {
 				rawPaths = files
 			}
+		}
+	}
+	if len(rawPaths) == 0 && mygo.App.IsReady() {
+		if files, err := mydesk.ReadHostOSClipboardFiles(); err == nil && len(files) > 0 {
+			rawPaths = files
+		}
+	}
+	if len(rawPaths) == 0 {
+		if uriFiles := extractLocalFileURIsFromPasteText(a.ReadTextFromHostOSClipboard()); len(uriFiles) > 0 {
+			rawPaths = uriFiles
 		}
 	}
 
@@ -236,11 +268,13 @@ func (a *AppState) ReadTextFromHostOSClipboard() string {
 			return txt
 		}
 	}
-	a.postMu.RLock()
-	ctx := a.uiCtx
-	a.postMu.RUnlock()
-	if ctx != nil {
-		return ctx.Clipboard().Text()
+	if !mygo.App.IsReady() || a.IsUIThread() {
+		a.postMu.RLock()
+		ctx := a.uiCtx
+		a.postMu.RUnlock()
+		if ctx != nil {
+			return ctx.Clipboard().Text()
+		}
 	}
 	return ""
 }
@@ -356,12 +390,29 @@ func (a *AppState) SyncLocalOSClipboardToDesktopTab(tab *TabSession, force bool)
 				}
 			}
 
+			if !force && dv.IgnoredPreDropFilesSig != "" {
+				if sig == dv.IgnoredPreDropFilesSig {
+					return false
+				}
+				// User copied a genuinely different local file batch since the last drag-drop.
+				dv.IgnoredPreDropFilesSig = ""
+			}
+
 			if !isRemoteEcho && sig != "" && (force || sig != dv.LastPushedLocalFilesSig) {
+				if mdSess, isMD := tab.Session().(*mydesk.ClientSession); isMD && mdSess != nil && !mdSess.AllowFiles() {
+					a.RunOnUI(func() {
+						a.StatusBanner.Set(a.TP("mydesk.err_files_disabled"))
+					})
+					return false
+				}
+				curTextSnap := a.ReadTextFromHostOSClipboard()
 				if !a.IsUIThread() {
 					if cnt, err := fcs.SendClipboardFiles(cleanFiles); err == nil && cnt > 0 {
 						a.RunOnUI(func() {
 							dv.LastPushedLocalFilesSig = sig
-							dv.LastPushedLocalText = ""
+							dv.LastPushedLocalText = curTextSnap
+							dv.IgnoredPreDropText = curTextSnap
+							dv.HasStagedRemoteFiles = true
 							a.StatusBanner.Set(fmt.Sprintf(a.TP("clip.local_to_remote_fmt"), filepath.Base(cleanFiles[0]), len(cleanFiles)))
 						})
 						return true
@@ -370,7 +421,9 @@ func (a *AppState) SyncLocalOSClipboardToDesktopTab(tab *TabSession, force bool)
 				}
 				prevSig := dv.LastPushedLocalFilesSig
 				dv.LastPushedLocalFilesSig = sig
-				dv.LastPushedLocalText = ""
+				dv.LastPushedLocalText = curTextSnap
+				dv.IgnoredPreDropText = curTextSnap
+				dv.HasStagedRemoteFiles = true
 				filesCopy := append([]string(nil), cleanFiles...)
 				clipDone := make(chan struct{})
 				go func() {
@@ -401,6 +454,9 @@ func (a *AppState) SyncLocalOSClipboardToDesktopTab(tab *TabSession, force bool)
 	if ds, ok := tab.Session().(remotedesk.DesktopSession); ok && ds != nil {
 		localTxt := a.ReadTextFromHostOSClipboard()
 		if localTxt != "" {
+			if !force && dv.HasStagedRemoteFiles && localTxt == dv.IgnoredPreDropText {
+				return false
+			}
 			a.clipGuard.mu.Lock()
 			isEcho := (localTxt == a.clipGuard.lastRemoteText)
 			a.clipGuard.mu.Unlock()
@@ -410,6 +466,9 @@ func (a *AppState) SyncLocalOSClipboardToDesktopTab(tab *TabSession, force bool)
 						a.RunOnUI(func() {
 							dv.LastPushedLocalText = localTxt
 							dv.LastPushedLocalFilesSig = ""
+							dv.IgnoredPreDropFilesSig = ""
+							dv.IgnoredPreDropText = ""
+							dv.HasStagedRemoteFiles = false
 							dv.ClipText.Set(localTxt)
 						})
 						return true
@@ -419,6 +478,9 @@ func (a *AppState) SyncLocalOSClipboardToDesktopTab(tab *TabSession, force bool)
 				prevTxt := dv.LastPushedLocalText
 				dv.LastPushedLocalText = localTxt
 				dv.LastPushedLocalFilesSig = ""
+				dv.IgnoredPreDropFilesSig = ""
+				dv.IgnoredPreDropText = ""
+				dv.HasStagedRemoteFiles = false
 				dv.ClipText.Set(localTxt)
 				go func() {
 					if err := ds.SendClipboard(localTxt); err != nil {

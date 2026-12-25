@@ -276,9 +276,9 @@ func TestPhase55LANSubnetIPDiscoveryAndUnifiedNewConnectionMyDesk(t *testing.T) 
 	app.RevealPanel(PanelTunnels)
 	tt.Advance(35 * time.Millisecond)
 
-	// Expand LAN and Subnet Discovery in Toolkit, enter CIDR `127.0.0.1/32` (with BindAddr port = directPort), and scan!
-	if err := tt.Click(app.TP("toolkit.lan_title")); err != nil {
-		t.Fatalf("Click LAN Discovery Toolkit header failed: %v", err)
+	// Verify LAN Discovery item is removed from Toolkit panel, and use inline discovery inside `New Connection -> MyDesk`!
+	if _, foundLANInToolkit := tt.Find(app.TP("toolkit.lan_title")); foundLANInToolkit {
+		t.Fatal("expected LAN Discovery item removed from Toolkit panel")
 	}
 	app.MyDeskUI.BindAddr.Set(fmt.Sprintf("0.0.0.0:%d", directPort))
 	app.MyDeskUI.DiscoveryPort = 65530 // unused UDP port -> proves TCP ServerHello banner fallback succeeds!
@@ -299,10 +299,8 @@ func TestPhase55LANSubnetIPDiscoveryAndUnifiedNewConnectionMyDesk(t *testing.T) 
 		t.Fatalf("unexpected discovered peer metadata: %+v", peers[0])
 	}
 
-	// 3. Click New Connection button on the discovered peer in Toolkit -> opens unified `New Connection -> Graphical Desktop -> MyDesk`
-	if err := tt.Click(app.TP("toolkit.lan_new_conn_btn")); err != nil {
-		t.Fatalf("Click '新建连接' on discovered peer failed: %v", err)
-	}
+	// 3. Open unified `New Connection -> Graphical Desktop -> MyDesk` for the discovered peer!
+	app.OpenNewConnectionForDiscoveredMyDeskPeer(peers[0])
 	tt.Advance(40 * time.Millisecond)
 	if !app.NewConnOpen.Peek() || app.DraftState.SelectedDriver.Peek() != "mydesk" {
 		t.Fatalf("expected New Connection dialog open on driver 'mydesk', got open=%v drv=%q", app.NewConnOpen.Peek(), app.DraftState.SelectedDriver.Peek())

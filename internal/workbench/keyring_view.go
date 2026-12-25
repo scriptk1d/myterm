@@ -1343,10 +1343,10 @@ func renderBuiltinKeyringEncryptionBanner(app *AppState, st *KeyringStudioState)
 
 			if draftOpen {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-					ui.TextInput(st.MasterPwInput).
-						Password(true).
-						Placeholder(app.TP("kr.master_pw_setup_ph")).
-						Style(s.Grow(1), s.MinWidth(0))
+					PasswordInputWithEye(app, st.MasterPwInput, PasswordInputOptions{
+						Placeholder: app.TP("kr.master_pw_setup_ph"),
+						OuterStyle:  []s.Attr{s.Grow(1), s.MinWidth(0)},
+					})
 					ui.PrimaryButton(app.T("kr.btn_confirm_master_pw")).
 						Style(s.Shrink(0), s.FontSize(11)).
 						OnClick(func() {
@@ -2097,11 +2097,11 @@ func renderInlineKDBXOperationCard(app *AppState, st *KeyringStudioState) {
 		})
 
 		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-			ui.TextInput(st.KDBXPassword).
-				Password(true).
-				Placeholder(app.TP("kr.kdbx_master_pw_ph")).
-				OnSubmit(func() { executeInlineKDBXOperation(app, st) }).
-				Style(s.Grow(1), s.Basis(0))
+			PasswordInputWithEye(app, st.KDBXPassword, PasswordInputOptions{
+				Placeholder: app.TP("kr.kdbx_master_pw_ph"),
+				OnSubmit:    func() { executeInlineKDBXOperation(app, st) },
+				OuterStyle:  []s.Attr{s.Grow(1), s.Basis(0)},
+			})
 			ui.TextInput(st.KDBXKeyFilePath).
 				Placeholder(app.TP("kr.kdbx_keyfile_ph")).
 				Style(s.Font("monospace"), s.Grow(1), s.Basis(0))
@@ -2250,14 +2250,11 @@ func renderLiveOTPInspectorCard(app *AppState, st *KeyringStudioState) {
 		})
 
 		ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-			ui.Show(func() bool { return !st.RevealTOTPSecret.Get() }, func() {
-				ui.TextInput(st.EditTOTPSecret).Password(true).Placeholder("Base32 TOTP / otpauth://totp/...").Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0))
-			})
-			ui.Show(func() bool { return st.RevealTOTPSecret.Get() }, func() {
-				ui.TextInput(st.EditTOTPSecret).Placeholder("Base32 TOTP / otpauth://totp/...").Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0))
-			})
-			GhostIconButton(IconEye, app.TP("kr.btn_reveal"), false, func() {
-				st.RevealTOTPSecret.Update(func(v bool) bool { return !v })
+			PasswordInputWithEye(app, st.EditTOTPSecret, PasswordInputOptions{
+				Placeholder: "Base32 TOTP / otpauth://totp/...",
+				Font:        "monospace",
+				RevealSig:   st.RevealTOTPSecret,
+				OuterStyle:  []s.Attr{s.Grow(1), s.MinWidth(0)},
 			})
 		})
 
@@ -2425,14 +2422,11 @@ func renderKeyringEntryEditorColumn(app *AppState, st *KeyringStudioState) {
 							})
 						})
 						ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-							ui.Show(func() bool { return !st.RevealPassword.Get() }, func() {
-								ui.TextInput(st.EditPassword).Password(true).Placeholder("••••••••••••").Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0))
-							})
-							ui.Show(func() bool { return st.RevealPassword.Get() }, func() {
-								ui.TextInput(st.EditPassword).Placeholder("Password").Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0))
-							})
-							GhostIconButton(IconEye, app.TP("kr.btn_reveal"), false, func() {
-								st.RevealPassword.Update(func(v bool) bool { return !v })
+							PasswordInputWithEye(app, st.EditPassword, PasswordInputOptions{
+								Placeholder: "••••••••••••",
+								Font:        "monospace",
+								RevealSig:   st.RevealPassword,
+								OuterStyle:  []s.Attr{s.Grow(1), s.MinWidth(0)},
 							})
 							GhostPillButton(app.T("kr.btn_gen_quick"), app.TP("kr.btn_gen_quick"), true, func() {
 								pw, _, err := keyring.GeneratePassword(keyring.PasswordGenOptions{
@@ -2526,7 +2520,11 @@ func renderKeyringEntryEditorColumn(app *AppState, st *KeyringStudioState) {
 								}
 							})
 						})
-						ui.TextInput(st.EditKeyPassphrase).Password(true).Placeholder(app.TP("kr.field_key_pass_ph")).Style(s.Font("monospace"), s.Width(s.Fill))
+						PasswordInputWithEye(app, st.EditKeyPassphrase, PasswordInputOptions{
+							Placeholder: app.TP("kr.field_key_pass_ph"),
+							Font:        "monospace",
+							OuterStyle:  []s.Attr{s.Width(s.Fill)},
+						})
 
 						ui.Text(func() string { return app.T("kr.field_priv_pem_label") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
 						ui.TextArea(st.EditPrivateKeyPEM).
@@ -2551,7 +2549,11 @@ func renderKeyringEntryEditorColumn(app *AppState, st *KeyringStudioState) {
 						ui.TextInput(st.EditAccessKeyID).Placeholder("AKIA... / Access Key ID / Token ID").Style(s.Font("monospace"), s.Width(s.Fill))
 						ui.Text(func() string { return app.T("kr.field_sk") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
 						ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-							ui.TextInput(st.EditSecretKey).Password(true).Placeholder("Secret Access Key / Bearer Token").Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0))
+							PasswordInputWithEye(app, st.EditSecretKey, PasswordInputOptions{
+								Placeholder: "Secret Access Key / Bearer Token",
+								Font:        "monospace",
+								OuterStyle:  []s.Attr{s.Grow(1), s.MinWidth(0)},
+							})
 							GhostPillButton(app.T("kr.btn_gen_quick"), app.TP("kr.btn_gen_quick"), true, func() {
 								if tok, err := keyring.GenerateAPIToken("", 32, "base64url"); err == nil {
 									st.EditSecretKey.Set(tok)
@@ -2698,7 +2700,11 @@ func renderKeyringGeneratorBody(app *AppState, st *KeyringStudioState) {
 					return strings.ToUpper(v)
 				}).OnChange(func() { st.regeneratePreview() })
 				ui.TextInput(st.GenSSHComment).Placeholder("Comment (ops@myterm)").Style(s.Font("monospace"), s.Width(180))
-				ui.TextInput(st.GenSSHPass).Password(true).Placeholder(app.TP("kr.field_key_pass_ph")).Style(s.Font("monospace"), s.Grow(1))
+				PasswordInputWithEye(app, st.GenSSHPass, PasswordInputOptions{
+					Placeholder: app.TP("kr.field_key_pass_ph"),
+					Font:        "monospace",
+					OuterStyle:  []s.Attr{s.Grow(1)},
+				})
 			})
 		})
 

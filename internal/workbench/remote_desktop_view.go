@@ -9,9 +9,11 @@
 package workbench
 
 import (
+	"errors"
 	"fmt"
 	"image/png"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -78,6 +80,9 @@ type RemoteDesktopViewState struct {
 	BoundCallbackSessID     string
 	LastPushedLocalFilesSig string
 	LastPushedLocalText     string
+	IgnoredPreDropFilesSig  string
+	IgnoredPreDropText      string
+	HasStagedRemoteFiles    bool
 	ClearedLogCount         int
 	AutoOpenedOnErr         bool
 }
@@ -239,8 +244,12 @@ func syncRemoteDesktopDiagnosticLogs(app *AppState, tab *TabSession, dv *RemoteD
 				dv.MyDeskDisplays.Set(ids)
 			}
 		}
-		if ro := mdSess.RemoteOSName(); ro != "" && tab.TargetOS != nil && tab.TargetOS.Peek() != ro {
-			tab.TargetOS.Set(ro)
+		if ro := mdSess.RemoteOSName(); ro != "" && PeekTabTargetOS(tab) != ro {
+			if app != nil {
+				app.SetTabTargetOS(tab, ro)
+			} else if tab.TargetOS != nil {
+				tab.TargetOS.Set(ro)
+			}
 		}
 		if tel.StreamResolution != "" && dv.MyDeskResolution.Peek() != "fit" && dv.MyDeskResolution.Peek() != tel.StreamResolution {
 			if time.Since(dv.LastLocalResChangeAt) > 1200*time.Millisecond {
@@ -314,20 +323,6 @@ func syncRemoteDesktopDiagnosticLogs(app *AppState, tab *TabSession, dv *RemoteD
 		if dv.InteractiveAllowed.Peek() != canInteract {
 			dv.InteractiveAllowed.Set(canInteract)
 		}
-		if cp := mdSess.ClipTransferProgress(); cp.Active {
-			deskProg := DesktopTransferProgressState(dv)
-			arrow := "↓"
-			if cp.Direction == "push" {
-				arrow = "↑"
-			}
-			lbl := "MyDesk Clip " + arrow + " " + cp.CurrentFile
-			if cp.FilesTotal > 1 {
-				lbl = fmt.Sprintf("MyDesk Clip %s %s (%d/%d)", arrow, cp.CurrentFile, min(cp.FilesTotal, cp.FilesDone+1), cp.FilesTotal)
-			}
-			if app != nil {
-				app.UpdateLiveTransferProgress(lbl, cp.BytesDone, cp.BytesTotal, 0, deskProg)
-			}
-		}
 	} else if _, isFCS := tab.Session().(remotedesk.DesktopFileClipboardSession); isFCS {
 		if !dv.FileClipReady.Peek() {
 			dv.FileClipReady.Set(true)
@@ -348,9 +343,10 @@ func syncRemoteDesktopDiagnosticLogs(app *AppState, tab *TabSession, dv *RemoteD
 	}
 }
 
-// StageLocalFilesForRDPDesktop stages one or more local files/folders onto the RDP [MS-RDPECLIP] clipboard
-// (so Ctrl+V or right-click -> Paste works immediately in remote Windows Explorer) AND copies standalone files
-// into the redirected `\\tsclient\myterm` shared directory when located outside it.
+// StageLocalFilesForRDPDesktop stages one or more local files/folders onto the remote desktop OS clipboard
+// (MyDesk E2EE native file clipboard or RDP `[MS-RDPECLIP]`) so `Ctrl+V` / `Cmd+V` or Right-Click -> Paste works
+// immediately in remote Windows Explorer / Finder / Files, while shielding freshly dropped files from being
+// clobbered by pre-existing stale local clipboard contents.
 func StageLocalFilesForRDPDesktop(app *AppState, tab *TabSession, localPaths []string) {
 	if app == nil || tab == nil || len(localPaths) == 0 {
 		return
@@ -360,50 +356,114 @@ func StageLocalFilesForRDPDesktop(app *AppState, tab *TabSession, localPaths []s
 		app.StatusBanner.Set("Active desktop protocol does not support file clipboard redirection")
 		return
 	}
-	count, err := fcs.SendClipboardFiles(localPaths)
-	if err != nil {
-		app.StatusBanner.Set("RDP file clipboard error: " + err.Error())
+	if mdSess, isMD := tab.Session().(*mydesk.ClientSession); isMD && mdSess != nil && !mdSess.AllowFiles() {
+		app.StatusBanner.Set(app.TP("mydesk.err_files_disabled"))
 		return
 	}
-	if tab.DesktopView != nil {
-		sig, _ := canonicalFileListSignature(localPaths)
-		tab.DesktopView.LastPushedLocalFilesSig = sig
+
+	sig, cleanPaths := canonicalFileListSignature(localPaths)
+	if len(cleanPaths) == 0 {
+		cleanPaths = localPaths
 	}
 
-	sharedRoot := fcs.SharedDriveDir()
-	if sharedRoot != "" {
-		deskProg := DesktopTransferProgressState(tab.DesktopView)
-		for _, srcPath := range localPaths {
-			fi, sErr := os.Stat(srcPath)
-			if sErr != nil || fi.IsDir() || fi.Size() > 64*1024*1024 {
-				continue
-			}
-			baseName := filepath.Base(srcPath)
-			dstPath := filepath.Join(sharedRoot, baseName)
-			if filepath.Clean(srcPath) == filepath.Clean(dstPath) {
-				continue
-			}
-			if inF, oErr := os.Open(srcPath); oErr == nil {
-				if outF, cErr := os.Create(dstPath); cErr == nil {
-					_, cpErr := CopyStreamWithProgress(context.Background(), outF, inF, 0, fi.Size(), func(done, tot, bps int64) {
-						app.UpdateLiveTransferProgress("Desktop Clip ↑ "+baseName, done, tot, bps, deskProg)
-					})
-					_ = outF.Close()
-					app.CompleteLiveTransferProgress("Desktop Clip ↑ "+baseName, fi.Size(), cpErr, deskProg)
-				}
-				_ = inF.Close()
-			}
-		}
-		if vfs, isVFS := tab.Session().(protocol.VFSSession); isVFS && app.activeVFS == vfs {
-			app.RefreshFiler(app.FilerDir.Peek())
-		}
+	if tab.DesktopView == nil {
+		tab.DesktopView = NewRemoteDesktopViewState()
 	}
-
-	firstBase := filepath.Base(localPaths[0])
-	if ExtractURIScheme(tab.RawURI) == "mydesk" {
-		app.StatusBanner.Set(fmt.Sprintf(app.TP("desk.file_clip_staged_fmt"), count, firstBase))
+	dv := tab.DesktopView
+	preFilesSig, _ := canonicalFileListSignature(app.ReadFilesFromHostOSClipboard())
+	preText := app.ReadTextFromHostOSClipboard()
+	if preFilesSig != "" && preFilesSig != sig {
+		dv.IgnoredPreDropFilesSig = preFilesSig
 	} else {
-		app.StatusBanner.Set(fmt.Sprintf(app.TP("clip.rdp_staged_fmt"), count, firstBase))
+		dv.IgnoredPreDropFilesSig = ""
+	}
+	dv.LastPushedLocalFilesSig = sig
+	dv.IgnoredPreDropText = preText
+	dv.LastPushedLocalText = preText
+	dv.HasStagedRemoteFiles = true
+
+	// Mirror dropped/staged files onto the local OS clipboard too so subsequent clicks or Cmd+V/Ctrl+V stay 100% consistent.
+	_ = app.WriteLocalStagedFilesToOSClipboard(cleanPaths)
+
+	firstBase := filepath.Base(cleanPaths[0])
+	isMyDesk := ExtractURIScheme(tab.RawURI) == "mydesk"
+
+	type sendOutcome struct {
+		count int
+		err   error
+	}
+	resCh := make(chan sendOutcome, 1)
+	go func(paths []string) {
+		cnt, sErr := fcs.SendClipboardFiles(paths)
+		resCh <- sendOutcome{count: cnt, err: sErr}
+	}(append([]string(nil), cleanPaths...))
+
+	finishUI := func(out sendOutcome) {
+		if out.err != nil {
+			dv.HasStagedRemoteFiles = false
+			app.StatusBanner.Set("Remote file clipboard error: " + out.err.Error())
+			return
+		}
+		sharedRoot := fcs.SharedDriveDir()
+		// Only mirror standalone files into SharedDriveDir for RDP (`\\tsclient\myterm`);
+		// for MyDesk, `SendClipboardFiles` already transfers files/folders over E2EE directly to the remote Host OS clipboard!
+		if sharedRoot != "" && !isMyDesk {
+			deskProg := DesktopTransferProgressState(tab.DesktopView)
+			for _, srcPath := range cleanPaths {
+				fi, sErr := os.Stat(srcPath)
+				if sErr != nil || fi.IsDir() || fi.Size() > 64*1024*1024 {
+					continue
+				}
+				baseName := filepath.Base(srcPath)
+				dstPath := filepath.Join(sharedRoot, baseName)
+				if filepath.Clean(srcPath) == filepath.Clean(dstPath) {
+					continue
+				}
+				if inF, oErr := os.Open(srcPath); oErr == nil {
+					if outF, cErr := os.Create(dstPath); cErr == nil {
+						_, cpErr := CopyStreamWithProgress(context.Background(), outF, inF, 0, fi.Size(), func(done, tot, bps int64) {
+							app.UpdateLiveTransferProgress("Desktop Clip ↑ "+baseName, done, tot, bps, deskProg)
+						})
+						_ = outF.Close()
+						app.CompleteLiveTransferProgress("Desktop Clip ↑ "+baseName, fi.Size(), cpErr, deskProg)
+					}
+					_ = inF.Close()
+				}
+			}
+			if vfs, isVFS := tab.Session().(protocol.VFSSession); isVFS && app.activeVFS == vfs {
+				app.RefreshFiler(app.FilerDir.Peek())
+			}
+		}
+
+		if isMyDesk {
+			if mdSess, okMD := tab.Session().(*mydesk.ClientSession); okMD && mdSess != nil && mdSess.HasPendingLocalClipFilesSync() {
+				app.StatusBanner.Set(fmt.Sprintf(app.TP("desk.file_clip_staged_fmt"), out.count, firstBase))
+				go func(cli *mydesk.ClientSession, cnt int, base string) {
+					waitCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+					ready := cli.WaitLatestClipFilesReady(waitCtx)
+					cancel()
+					if ready {
+						app.PostUI(func() {
+							app.StatusBanner.Set(fmt.Sprintf(app.TP("desk.file_clip_staged_fmt"), cnt, base))
+						})
+					}
+				}(mdSess, out.count, firstBase)
+				return
+			}
+			app.StatusBanner.Set(fmt.Sprintf(app.TP("desk.file_clip_staged_fmt"), out.count, firstBase))
+		} else {
+			app.StatusBanner.Set(fmt.Sprintf(app.TP("clip.rdp_staged_fmt"), out.count, firstBase))
+		}
+	}
+
+	select {
+	case out := <-resCh:
+		finishUI(out)
+	case <-time.After(45 * time.Millisecond):
+		go func() {
+			out := <-resCh
+			app.PostUI(func() { finishUI(out) })
+		}()
 	}
 }
 
@@ -456,36 +516,160 @@ func UploadLocalFilesToMyDesk(app *AppState, tab *TabSession, localPaths []strin
 
 	deskProg := DesktopTransferProgressState(tab.DesktopView)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 		defer cancel()
-		var lastTotal int64
-		started := time.Now()
-		cnt, err := mdSess.UploadLocalFilesWithProgress(ctx, localPaths, targetDir, func(fileName string, doneBytes, totalBytes int64, doneFiles, totalFiles int) {
-			lastTotal = totalBytes
-			var bps int64
-			if el := time.Since(started).Seconds(); el >= 0.02 && doneBytes > 0 {
-				bps = int64(float64(doneBytes) / el)
+
+		type mydeskUploadItem struct {
+			localPath string
+			destDir   string
+			baseName  string
+			size      int64
+			modTime   time.Time
+		}
+		var items []mydeskUploadItem
+		var dirsToMk []string
+		var totalBytes int64
+
+		for _, lp := range localPaths {
+			clean := filepath.Clean(strings.TrimSpace(lp))
+			fi, sErr := os.Stat(clean)
+			if sErr != nil {
+				continue
 			}
-			lbl := "MyDesk ↑ " + fileName
-			if totalFiles > 1 {
-				lbl = fmt.Sprintf("MyDesk ↑ %s (%d/%d)", fileName, min(totalFiles, doneFiles+1), totalFiles)
-			}
-			app.UpdateLiveTransferProgress(lbl, doneBytes, totalBytes, bps, deskProg)
-			if app.activeVFS == mdSess {
-				pct, det := FormatTransferProgressSummary(doneBytes, totalBytes, bps)
-				app.PostUI(func() {
-					app.FilerTransferPct.Set(pct)
-					app.FilerTransferText.Set(lbl + " · " + det)
+			base := filepath.Base(clean)
+			if !fi.IsDir() {
+				items = append(items, mydeskUploadItem{
+					localPath: clean,
+					destDir:   targetDir,
+					baseName:  base,
+					size:      max(int64(0), fi.Size()),
+					modTime:   fi.ModTime(),
 				})
+				totalBytes += max(int64(0), fi.Size())
+				continue
 			}
-		})
-		app.CompleteLiveTransferProgress("MyDesk ↑ "+firstBase, lastTotal, err, deskProg)
+			rootDst := path.Join(targetDir, base)
+			dirsToMk = append(dirsToMk, rootDst)
+			_ = filepath.WalkDir(clean, func(cur string, d os.DirEntry, wErr error) error {
+				if wErr != nil || cur == clean {
+					return nil
+				}
+				if d.Type()&os.ModeSymlink != 0 {
+					return nil
+				}
+				rel, rErr := filepath.Rel(clean, cur)
+				if rErr != nil {
+					return nil
+				}
+				relSlash := filepath.ToSlash(rel)
+				if d.IsDir() {
+					dirsToMk = append(dirsToMk, path.Join(rootDst, relSlash))
+					return nil
+				}
+				info, iErr := d.Info()
+				if iErr != nil {
+					return nil
+				}
+				parentDir := rootDst
+				if pRel := path.Dir(relSlash); pRel != "." && pRel != "" && pRel != "/" {
+					parentDir = path.Join(rootDst, pRel)
+				}
+				items = append(items, mydeskUploadItem{
+					localPath: cur,
+					destDir:   parentDir,
+					baseName:  filepath.Base(cur),
+					size:      max(int64(0), info.Size()),
+					modTime:   info.ModTime(),
+				})
+				totalBytes += max(int64(0), info.Size())
+				return nil
+			})
+		}
+
+		for _, d := range dirsToMk {
+			_ = mdSess.MkdirAll(ctx, d, 0o755)
+		}
+
+		batch := NewBatchConflictSession()
+		isBatch := len(items) > 1
+		targetLbl := "MyDesk:" + CompactEndpoint(tab.RawURI)
+		started := time.Now()
+		var cumDone int64
+		cnt := 0
+		var err error
+
+		for idx, it := range items {
+			res, cErr := app.ResolveTransferFileConflict(
+				ctx, mdSess, targetLbl, it.destDir, it.baseName,
+				SourceFileMeta{Name: it.baseName, Size: it.size, ModTime: it.modTime},
+				isBatch, batch,
+			)
+			if cErr != nil {
+				if errors.Is(cErr, ErrTransferCancelledByUser) {
+					break
+				}
+				err = cErr
+				break
+			}
+			if !res.Proceed {
+				continue
+			}
+			inF, oErr := os.Open(it.localPath)
+			if oErr != nil {
+				err = oErr
+				break
+			}
+			wc, wErr := mdSess.OpenWriter(ctx, res.FinalPath, protocol.WriteOptions{
+				Perm:      0o644,
+				Overwrite: true,
+				TotalSize: it.size,
+			})
+			if wErr != nil {
+				_ = inF.Close()
+				err = wErr
+				break
+			}
+			lbl := "MyDesk ↑ " + res.FinalName
+			if len(items) > 1 {
+				lbl = fmt.Sprintf("MyDesk ↑ %s (%d/%d)", res.FinalName, idx+1, len(items))
+			}
+			nCopied, cpErr := CopyStreamWithProgress(ctx, wc, inF, cumDone, totalBytes, func(done, tot, _ int64) {
+				var bps int64
+				if el := time.Since(started).Seconds(); el >= 0.02 && done > 0 {
+					bps = int64(float64(done) / el)
+				}
+				app.UpdateLiveTransferProgress(lbl, done, tot, bps, deskProg)
+				if app.activeVFS == mdSess {
+					pct, det := FormatTransferProgressSummary(done, tot, bps)
+					app.PostUI(func() {
+						app.FilerTransferPct.Set(pct)
+						app.FilerTransferText.Set(lbl + " · " + det)
+					})
+				}
+			})
+			cumDone += nCopied
+			_ = inF.Close()
+			clErr := wc.Close()
+			if cpErr != nil {
+				err = cpErr
+				break
+			}
+			if clErr != nil {
+				err = clErr
+				break
+			}
+			cnt++
+		}
+
+		app.CompleteLiveTransferProgress("MyDesk ↑ "+firstBase, max(totalBytes, cumDone), err, deskProg)
 		app.PostUI(func() {
 			if err != nil {
 				app.StatusBanner.Set("MyDesk VFS upload failed: " + err.Error())
 				return
 			}
-			app.StatusBanner.Set(fmt.Sprintf(app.TP("desk.mydesk_uploaded_msg"), cnt, firstBase))
+			if cnt > 0 {
+				app.StatusBanner.Set(fmt.Sprintf(app.TP("desk.mydesk_uploaded_msg"), cnt, firstBase))
+			}
 			if app.activeVFS == mdSess {
 				app.FilerTransferPct.Set(100)
 				app.FilerTransferText.Set("[OK] MyDesk ↑ " + firstBase + " · 100%")
@@ -752,12 +936,16 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 
 	syncFrameOnce()
 
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Height(s.Fill),
-		s.Grow(1),
-		s.Background(s.Palette.Background),
-	).Children(func() {
+	ui.Column().
+		OnFileDrop(func(files []string) {
+			StageLocalFilesForRDPDesktop(app, tab, files)
+		}).
+		Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Grow(1),
+			s.Background(s.Palette.Background),
+		).Children(func() {
 		// 1. Collapsible Two-Zone Remote Desktop HUD (Zone 1: Read-Only Telemetry Strip | Zone 2: Categorized Action Bar)
 		ui.Show(func() bool { return !app.RemoteFullscreen.Get() }, func() {
 			ui.Dynamic(func() {
@@ -772,8 +960,8 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 				// Zone 1: Dedicated Read-Only Status & Telemetry Strip (always visible unless in Fullscreen; holds Collapse/Expand toggle)
 				ui.Row().Style(
 					s.Width(s.Fill),
-					s.MinHeight(25),
-					s.Padding(2, 8),
+					s.Height(24),
+					s.Padding(0, 8),
 					s.Gap(6),
 					s.Wrap(false),
 					s.Align(s.Center),
@@ -790,26 +978,39 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 						dotColor = "#f59e0b"
 					}
 					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.Hex(dotColor)), s.Shrink(0))
-					ui.Text(dv.ResolutionStr).Style(
+					resTxt := dv.ResolutionStr.Get()
+					ui.Text(resTxt).Style(
 						s.Font("monospace"),
 						s.FontSize(10.5),
 						s.FontWeight(s.Bold),
 						s.TextColor(s.Palette.Accent),
 						s.SingleLine(true),
+						s.Shrink(1),
+						s.MinWidth(60),
 					)
 					if scheme == "mydesk" {
-						ui.Show(func() bool { return dv.TelemetryStr.Get() != "" }, func() {
+						if rawTel := dv.TelemetryStr.Get(); rawTel != "" {
+							dispTel := rawTel
+							if lb := strings.IndexByte(dispTel, '['); lb == 0 {
+								if rb := strings.Index(dispTel, "] "); rb > 1 {
+									tag := dispTel[1:rb]
+									if strings.Contains(resTxt, tag) {
+										dispTel = strings.TrimSpace(dispTel[rb+2:])
+									}
+								}
+							}
 							telFg := s.Palette.Success
-							if tab.Disconnected.Get() {
+							if isDisc {
 								telFg = s.Palette.Danger
 							}
-							ui.Text(dv.TelemetryStr).Style(
+							ui.Text("· " + dispTel).Style(
 								s.Font("monospace"),
 								s.FontSize(10),
 								s.TextColor(telFg),
 								s.SingleLine(true),
+								s.Shrink(0),
 							)
-						})
+						}
 					}
 					modeTxt := app.T("desk.status_controllable")
 					modeFg := s.Palette.Success
@@ -826,28 +1027,25 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 						s.FontWeight(s.Semibold),
 						s.TextColor(modeFg),
 						s.SingleLine(true),
+						s.Shrink(0),
 					)
 					if isDisc {
 						GhostPillButton(app.T("session.reconnect_btn"), app.TP("session.reconnect_btn"), true, func() {
 							app.ReconnectTab(tab)
 						})
 					}
-					if fileClipOn {
-						ui.Text("· " + app.T("desk.status_fileclip_on")).Style(
-							s.Font("monospace"),
-							s.FontSize(9.5),
-							s.TextColor(s.Palette.TextMuted),
-							s.SingleLine(true),
-						)
-					}
 					if scheme == "mydesk" && elevReady {
-						ui.Text("· " + app.T("desk.uac_ready_badge")).Style(
-							s.Font("monospace"),
-							s.FontSize(9.5),
-							s.TextColor(s.Palette.Accent),
-							s.SingleLine(true),
-						)
+						ui.Text("· UAC").
+							Tooltip(app.TP("desk.uac_ready_badge")).
+							Style(
+								s.Font("monospace"),
+								s.FontSize(9.5),
+								s.TextColor(s.Palette.Accent),
+								s.SingleLine(true),
+								s.Shrink(0),
+							)
 					}
+					_ = fileClipOn
 
 					ui.Spacer()
 
@@ -892,46 +1090,177 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 				// Live Remote Desktop File Upload & Bidirectional File Clipboard Progress Bar
 				RenderInlineTransferProgressBar(DesktopTransferProgressState(dv))
 
-				// Zone 2: Categorized Action Bar (completely hidden when collapsed so remote desktop gets maximum screen height!)
+				// Zone 2: Unified 24px Compact Toolbar (100% consistent height, border, radius & baseline — zero stagger on wrap!)
 				if !collapsed {
+					deskPill := func(ariaLbl, text, tip string, icon *ui.SVG, active bool, onClick func()) ui.Element {
+						bg := s.Palette.Background
+						fg := s.Palette.Text
+						bd := s.Palette.Border
+						iconCol := s.Palette.Accent
+						if active {
+							bg = s.Palette.SurfaceHover
+							fg = s.Palette.Accent
+							bd = s.Palette.Accent
+						}
+						btn := ui.ButtonBase().
+							Label(ariaLbl).
+							Tooltip(tip).
+							Style(
+								s.Height(24),
+								s.Padding(0, 8),
+								s.Gap(4),
+								s.Radius(4),
+								s.Shrink(0),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Background(bg),
+								s.BorderWidth(1),
+								s.BorderColor(bd),
+								s.TextColor(fg),
+								s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.BorderStrong)),
+								s.Cursor(s.CursorPointer),
+							)
+						if onClick != nil {
+							btn = btn.OnClick(onClick)
+						}
+						return btn.Children(func() {
+							if icon != nil {
+								ui.Icon(icon).Style(s.Width(11), s.Height(11), s.TextColor(iconCol), s.Shrink(0))
+							}
+							ui.Text(text).Style(s.FontSize(11), s.TextColor(fg), s.SingleLine(true))
+						})
+					}
+
+					deskMenuPill := func(ariaLbl, text, tip string, icon *ui.SVG, active bool, buildMenu func(*ui.Menu), extraStyles ...s.Attr) ui.Element {
+						bg := s.Palette.Background
+						fg := s.Palette.Text
+						bd := s.Palette.Border
+						if active {
+							bg = s.Palette.SurfaceHover
+							fg = s.Palette.Accent
+							bd = s.Palette.Accent
+						}
+						attrs := []s.Attr{
+							s.Height(24),
+							s.Padding(0, 8),
+							s.Gap(4),
+							s.Radius(4),
+							s.Shrink(0),
+							s.Align(s.Center),
+							s.Justify(s.SpaceBetween),
+							s.Background(bg),
+							s.BorderWidth(1),
+							s.BorderColor(bd),
+							s.TextColor(fg),
+							s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.BorderStrong)),
+							s.Cursor(s.CursorPointer),
+						}
+						attrs = append(attrs, extraStyles...)
+						return ui.ButtonBase().
+							Label(ariaLbl).
+							Tooltip(tip).
+							PopoverMenuButton(buildMenu).
+							Style(attrs...).
+							Children(func() {
+								if icon != nil {
+									ui.Icon(icon).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.Accent), s.Shrink(0))
+								}
+								ui.Text(text).Style(s.FontSize(11), s.TextColor(fg), s.SingleLine(true))
+								ui.Icon(IconChevronDown).Style(s.Width(9.5), s.Height(9.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
+							})
+					}
+
 					ui.Row().Style(
 						s.Width(s.Fill),
 						s.Padding(4, 8),
-						s.Gap(4),
+						s.Gap(5),
 						s.Wrap(true),
 						s.Align(s.Center),
 						s.Background(s.Palette.Surface),
 						s.BorderWidth(0, 0, 1, 0),
 						s.BorderColor(s.Palette.Border),
 					).Children(func() {
-						// Group A: Display & Viewport Scaling
+						// 1. Unified 24px Segmented Scale Capsule: [自适应 | 1:1]
 						fit := dv.ScaleToFit.Get()
-						GhostPillButton(app.T("desk.scale_fit"), app.TP("desk.scale_fit"), fit, func() {
-							dv.PanX, dv.PanY = 0, 0
-							dv.ScaleToFit.Set(true)
-							if canvasReady {
-								canvasEl.Repaint()
+						ui.Row().Style(
+							s.Height(24),
+							s.Radius(4),
+							s.Shrink(0),
+							s.Align(s.Center),
+							s.Overflow(s.Clip),
+							s.Background(s.Palette.Background),
+							s.BorderWidth(1),
+							s.BorderColor(s.Palette.Border),
+						).Children(func() {
+							segItem := func(lbl, tip string, isAct bool, fn func()) {
+								bg := s.Transparent
+								fg := s.Palette.TextMuted
+								fw := s.Regular
+								if isAct {
+									bg = s.Palette.SurfaceHover
+									fg = s.Palette.Accent
+									fw = s.Semibold
+								}
+								ui.ButtonBase().
+									Label(lbl).
+									Tooltip(tip).
+									OnClick(fn).
+									Style(
+										s.Height(22),
+										s.Padding(0, 8),
+										s.Align(s.Center),
+										s.Justify(s.Center),
+										s.Background(bg),
+										s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+										s.Cursor(s.CursorPointer),
+									).
+									Children(func() {
+										ui.Text(lbl).Style(s.FontSize(11), s.FontWeight(fw), s.TextColor(fg), s.SingleLine(true))
+									})
 							}
-						})
-						GhostPillButton(app.T("desk.scale_1to1"), app.TP("desk.scale_1to1"), !fit, func() {
-							dv.PanX, dv.PanY = 0, 0
-							dv.ScaleToFit.Set(false)
-							if canvasReady {
-								canvasEl.Repaint()
-							}
+							segItem(app.T("desk.scale_fit"), app.TP("desk.scale_fit"), fit, func() {
+								dv.PanX, dv.PanY = 0, 0
+								dv.ScaleToFit.Set(true)
+								if canvasReady {
+									canvasEl.Repaint()
+								}
+							})
+							ui.Box().Style(s.Width(1), s.Height(14), s.Background(s.Palette.Border))
+							segItem(app.T("desk.scale_1to1"), app.TP("desk.scale_1to1"), !fit, func() {
+								dv.PanX, dv.PanY = 0, 0
+								dv.ScaleToFit.Set(false)
+								if canvasReady {
+									canvasEl.Repaint()
+								}
+							})
 						})
 
+						// 2. MyDesk Display, Resolution & Quality/FPS Menus (all uniform 24px pills!)
 						if scheme == "mydesk" {
 							dispOpts := dv.MyDeskDisplays.Get()
+							curDisp := dv.MyDeskDisplay.Get()
 							if len(dispOpts) > 0 {
-								ui.SelectNamed(dv.MyDeskDisplay, dispOpts, func(v string) string {
-									return formatMyDeskDisplayOptionLabel(app, v)
-								}).Label("MyDesk HUD Display").OnChange(func() {
-									if mdSess, ok := tab.Session().(*mydesk.ClientSession); ok && mdSess != nil {
-										_ = mdSess.UpdateSessionControls(dv.MyDeskDisplay.Peek(), dv.MyDeskQuality.Peek(), 0)
-									}
-								}).Style(s.MinWidth(104))
+								deskMenuPill(
+									"MyDesk HUD Display",
+									formatMyDeskDisplayOptionLabel(app, curDisp),
+									formatMyDeskDisplayOptionLabel(app, curDisp),
+									nil,
+									false,
+									func(m *ui.Menu) {
+										for _, optVal := range dispOpts {
+											ov := optVal
+											m.Item(formatMyDeskDisplayOptionLabel(app, ov)).Checked(curDisp == ov).OnClick(func() {
+												dv.MyDeskDisplay.Set(ov)
+												if mdSess, ok := tab.Session().(*mydesk.ClientSession); ok && mdSess != nil {
+													_ = mdSess.UpdateSessionControls(ov, dv.MyDeskQuality.Peek(), 0)
+												}
+											})
+										}
+									},
+									s.MinWidth(102),
+								)
 							}
+
 							curRes := dv.MyDeskResolution.Get()
 							resBadge := curRes
 							switch curRes {
@@ -942,10 +1271,13 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 							default:
 								resBadge = strings.ReplaceAll(curRes, "x", "×")
 							}
-							ui.ButtonBase().
-								Label("MyDesk Resolution").
-								Tooltip(app.TP("desk.mydesk_res_tip")).
-								PopoverMenuButton(func(m *ui.Menu) {
+							deskMenuPill(
+								"MyDesk Resolution",
+								resBadge,
+								app.TP("desk.mydesk_res_tip"),
+								IconDisplay,
+								curRes != "" && curRes != "native",
+								func(m *ui.Menu) {
 									applyStreamRes := func(spec string) {
 										dv.LastLocalResChangeAt = time.Now()
 										dv.MyDeskResolution.Set(spec)
@@ -1032,27 +1364,9 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 										pr := presetItem
 										m.Item(mark(pr.key) + pr.desc).OnClick(func() { applyStreamRes(pr.key) })
 									}
-								}).
-								Style(
-									s.Height(22),
-									s.Padding(0, 7),
-									s.Radius(4),
-									s.Align(s.Center),
-									s.Justify(s.Center),
-									s.Background(s.Palette.Background),
-									s.BorderWidth(1),
-									s.BorderColor(s.Palette.Border),
-									s.TextColor(s.Palette.Text),
-									s.Hover(s.Background(s.Palette.SurfaceHover)),
-									s.Cursor(s.CursorPointer),
-								).
-								Children(func() {
-									ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-										ui.Icon(IconDisplay).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.Accent))
-										ui.Text(app.T("desk.mydesk_res_prefix") + resBadge).Style(s.Font("monospace"), s.FontSize(10.5), s.SingleLine(true))
-										ui.Icon(IconChevronDown).Style(s.Width(9.5), s.Height(9.5), s.TextColor(s.Palette.TextMuted))
-									})
-								})
+								},
+							)
+
 							parseToolbarFPS := func(lbl string) int {
 								switch strings.TrimSpace(lbl) {
 								case "15 FPS":
@@ -1065,7 +1379,7 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 									return 60
 								}
 							}
-							ui.SelectNamed(dv.MyDeskQuality, []string{"auto", "balanced", "low_bandwidth", "lossless"}, func(v string) string {
+							qualLabelOf := func(v string) string {
 								switch v {
 								case "balanced":
 									return app.T("desk.qual_balanced")
@@ -1076,56 +1390,109 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 								default:
 									return app.T("desk.qual_auto")
 								}
-							}).OnChange(func() {
-								dv.LastLocalCtrlChangeAt = time.Now()
-								if mdSess, ok := tab.Session().(*mydesk.ClientSession); ok && mdSess != nil {
-									_ = mdSess.UpdateSessionControls(dv.MyDeskDisplay.Peek(), dv.MyDeskQuality.Peek(), parseToolbarFPS(dv.MyDeskFPS.Peek()))
-								}
-							}).Style(s.MinWidth(92))
-							ui.Select(dv.MyDeskFPS, []string{"60 FPS", "45 FPS", "30 FPS", "15 FPS"}).OnChange(func() {
-								dv.LastLocalCtrlChangeAt = time.Now()
-								if mdSess, ok := tab.Session().(*mydesk.ClientSession); ok && mdSess != nil {
-									_ = mdSess.UpdateSessionControls(dv.MyDeskDisplay.Peek(), dv.MyDeskQuality.Peek(), parseToolbarFPS(dv.MyDeskFPS.Peek()))
-								}
-							}).Style(s.MinWidth(88))
+							}
+							curQual := dv.MyDeskQuality.Get()
+							curFPS := dv.MyDeskFPS.Get()
+							deskMenuPill(
+								"MyDesk Stream Quality & FPS",
+								qualLabelOf(curQual)+" · "+curFPS,
+								app.TP("desk.menu_quality_hdr")+" / "+app.TP("desk.menu_fps_hdr"),
+								nil,
+								false,
+								func(m *ui.Menu) {
+									m.Item(app.TP("desk.menu_quality_hdr")).Disabled(true)
+									for _, qKey := range []string{"auto", "balanced", "low_bandwidth", "lossless"} {
+										qk := qKey
+										m.Item(qualLabelOf(qk)).Checked(curQual == qk).OnClick(func() {
+											dv.LastLocalCtrlChangeAt = time.Now()
+											dv.MyDeskQuality.Set(qk)
+											if mdSess, ok := tab.Session().(*mydesk.ClientSession); ok && mdSess != nil {
+												_ = mdSess.UpdateSessionControls(dv.MyDeskDisplay.Peek(), qk, parseToolbarFPS(dv.MyDeskFPS.Peek()))
+											}
+										})
+									}
+									m.Separator()
+									m.Item(app.TP("desk.menu_fps_hdr")).Disabled(true)
+									for _, fOpt := range []string{"60 FPS", "45 FPS", "30 FPS", "15 FPS"} {
+										fo := fOpt
+										m.Item(fo).Checked(curFPS == fo).OnClick(func() {
+											dv.LastLocalCtrlChangeAt = time.Now()
+											dv.MyDeskFPS.Set(fo)
+											if mdSess, ok := tab.Session().(*mydesk.ClientSession); ok && mdSess != nil {
+												_ = mdSess.UpdateSessionControls(dv.MyDeskDisplay.Peek(), dv.MyDeskQuality.Peek(), parseToolbarFPS(fo))
+											}
+										})
+									}
+									m.Separator()
+									m.Item(app.TP("desk.mydesk_refresh_frame")).OnClick(func() {
+										if mdSess, ok := tab.Session().(*mydesk.ClientSession); ok && mdSess != nil {
+											_ = mdSess.RequestKeyframe()
+										}
+									})
+								},
+							)
 						}
 
-						GhostPillButton(app.T("desk.fullscreen"), app.TP("menu.remote_fullscreen")+" (Ctrl+Alt+Enter)", app.RemoteFullscreen.Get(), func() {
-							app.ToggleRemoteFullscreen()
-						})
-
-						// Group B: Files & Clipboard Operations
-						ui.Box().Style(s.Width(1), s.Height(14), s.Margin(0, 2), s.Background(s.Palette.Border))
+						// 3. Files & Clipboard (concise 1-click Filer button + unified Transfer/Clipboard menu)
 						if scheme == "mydesk" {
-							GhostPillButton(app.T("desk.mydesk_files"), "Mount MyDesk E2EE VFS in Filer", false, func() {
+							deskPill(app.T("desk.mydesk_files"), app.T("desk.mydesk_files"), "Mount MyDesk E2EE VFS in Filer", IconFolder, false, func() {
 								if mdSess, ok := tab.Session().(*mydesk.ClientSession); ok && mdSess != nil {
 									app.LeftDockOpen.Set(true)
 									app.RevealPanel(PanelFiler)
 									app.BindFilerToVFS(mdSess, "")
 								}
 							})
-							GhostPillButton(app.T("desk.file_clip_stage_btn"), "Stage local files onto remote OS clipboard (Ctrl+V)", false, func() {
-								promptAndStageFilesForRDP(app, tab)
-							})
-							GhostPillButton(app.T("desk.mydesk_upload"), "Upload files/folders over E2EE VFS", false, func() {
-								promptAndUploadFilesForMyDesk(app, tab)
-							})
+							deskMenuPill(
+								app.TP("desk.menu_transfer"),
+								app.T("desk.menu_transfer"),
+								app.TP("desk.menu_transfer_tip"),
+								nil,
+								dv.ClipBarOpen.Get(),
+								func(m *ui.Menu) {
+									m.Item(app.TP("desk.file_clip_stage_btn")).OnClick(func() {
+										promptAndStageFilesForRDP(app, tab)
+									})
+									m.Item(app.TP("desk.mydesk_upload")).OnClick(func() {
+										promptAndUploadFilesForMyDesk(app, tab)
+									})
+									m.Separator()
+									m.Item(app.TP("desk.sync_clip")).Checked(dv.ClipBarOpen.Peek()).OnClick(func() {
+										dv.ClipBarOpen.Update(func(v bool) bool { return !v })
+									})
+								},
+							)
 						} else if scheme == "rdp" || scheme == "rdps" {
-							GhostPillButton(app.T("desk.send_files_clip"), "MS-RDPECLIP Native File Copy/Paste", false, func() {
-								promptAndStageFilesForRDP(app, tab)
+							deskMenuPill(
+								app.TP("desk.menu_transfer"),
+								app.T("desk.menu_transfer"),
+								app.TP("desk.menu_transfer_tip"),
+								IconFolder,
+								dv.ClipBarOpen.Get(),
+								func(m *ui.Menu) {
+									m.Item(app.TP("desk.send_files_clip")).OnClick(func() {
+										promptAndStageFilesForRDP(app, tab)
+									})
+									m.Separator()
+									m.Item(app.TP("desk.sync_clip")).Checked(dv.ClipBarOpen.Peek()).OnClick(func() {
+										dv.ClipBarOpen.Update(func(v bool) bool { return !v })
+									})
+								},
+							)
+						} else {
+							deskPill(app.T("desk.sync_clip"), app.T("desk.sync_clip"), app.TP("desk.sync_clip"), nil, dv.ClipBarOpen.Get(), func() {
+								dv.ClipBarOpen.Update(func(v bool) bool { return !v })
 							})
 						}
-						GhostPillButton(app.T("desk.sync_clip"), app.TP("desk.sync_clip"), dv.ClipBarOpen.Get(), func() {
-							dv.ClipBarOpen.Update(func(v bool) bool { return !v })
-						})
 
-						// Group C: Remote Terminal Menu + System Keys Menu
-						ui.Box().Style(s.Width(1), s.Height(14), s.Margin(0, 2), s.Background(s.Palette.Border))
+						// 4. Remote Terminal Menu & System Keys Menu
 						if scheme == "mydesk" {
-							ui.ButtonBase().
-								Label(app.TP("desk.menu_terminal")).
-								Tooltip(app.TP("desk.menu_terminal_tip")).
-								PopoverMenuButton(func(m *ui.Menu) {
+							deskMenuPill(
+								app.TP("desk.menu_terminal"),
+								app.T("desk.menu_terminal"),
+								app.TP("desk.menu_terminal_tip"),
+								IconTerminal,
+								dv.ExecBarOpen.Get(),
+								func(m *ui.Menu) {
 									m.Item(app.TP("desk.mydesk_shell")).OnClick(func() {
 										app.OpenRDPPowerShellVTTab(tab, false)
 									})
@@ -1136,40 +1503,37 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 									m.Item(app.TP("desk.mydesk_exec")).Checked(dv.ExecBarOpen.Peek()).OnClick(func() {
 										dv.ExecBarOpen.Update(func(v bool) bool { return !v })
 									})
-								}).
-								Style(
-									s.Height(22),
-									s.Padding(0, 8),
-									s.Gap(4),
-									s.Radius(4),
-									s.Align(s.Center),
-									s.Background(s.Palette.Background),
-									s.BorderWidth(1),
-									s.BorderColor(s.Palette.Border),
-									s.Hover(s.Background(s.Palette.SurfaceHover)),
-									s.Cursor(s.CursorPointer),
-								).
-								Children(func() {
-									ui.Icon(IconTerminal).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.Accent))
-									ui.Text(app.T("desk.menu_terminal")).Style(s.FontSize(10.5), s.TextColor(s.Palette.Text), s.SingleLine(true))
-									ui.Icon(IconChevronDown).Style(s.Width(9.5), s.Height(9.5), s.TextColor(s.Palette.TextMuted))
-								})
+								},
+							)
 						} else if scheme == "rdp" || scheme == "rdps" {
-							GhostPillButton(app.T("desk.open_ps_vt"), app.TP("desk.open_ps_vt"), false, func() {
-								app.OpenRDPPowerShellVTTab(tab, false)
-							})
-							GhostPillButton(app.T("desk.split_ps_vt"), app.TP("desk.split_ps_vt"), false, func() {
-								app.OpenRDPPowerShellVTTab(tab, true)
-							})
-							GhostPillButton(app.T("desk.exec_cmd"), app.TP("desk.exec_cmd"), dv.ExecBarOpen.Get(), func() {
-								dv.ExecBarOpen.Update(func(v bool) bool { return !v })
-							})
+							deskMenuPill(
+								app.TP("desk.menu_terminal"),
+								app.T("desk.menu_terminal"),
+								app.TP("desk.menu_terminal_tip"),
+								IconTerminal,
+								dv.ExecBarOpen.Get(),
+								func(m *ui.Menu) {
+									m.Item(app.TP("desk.open_ps_vt")).OnClick(func() {
+										app.OpenRDPPowerShellVTTab(tab, false)
+									})
+									m.Item(app.TP("desk.split_ps_vt")).OnClick(func() {
+										app.OpenRDPPowerShellVTTab(tab, true)
+									})
+									m.Separator()
+									m.Item(app.TP("desk.exec_cmd")).Checked(dv.ExecBarOpen.Peek()).OnClick(func() {
+										dv.ExecBarOpen.Update(func(v bool) bool { return !v })
+									})
+								},
+							)
 						}
 
-						ui.ButtonBase().
-							Label(app.TP("desk.menu_syskeys")).
-							Tooltip(app.TP("desk.menu_syskeys_tip")).
-							PopoverMenuButton(func(m *ui.Menu) {
+						deskMenuPill(
+							app.TP("desk.menu_syskeys"),
+							app.T("desk.menu_syskeys"),
+							app.TP("desk.menu_syskeys_tip"),
+							IconCommand,
+							false,
+							func(m *ui.Menu) {
 								sendCombo := func(cName string) {
 									if ds, ok := tab.Session().(remotedesk.DesktopSession); ok && ds != nil && !dv.ViewOnly.Peek() {
 										_ = ds.SendSpecialCombo(cName)
@@ -1203,40 +1567,18 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 										app.StatusBanner.Set(app.TP("desk.req_remote_uac"))
 									})
 								}
-							}).
-							Style(
-								s.Height(22),
-								s.Padding(0, 8),
-								s.Gap(4),
-								s.Radius(4),
-								s.Align(s.Center),
-								s.Background(s.Palette.Background),
-								s.BorderWidth(1),
-								s.BorderColor(s.Palette.Border),
-								s.Hover(s.Background(s.Palette.SurfaceHover)),
-								s.Cursor(s.CursorPointer),
-							).
-							Children(func() {
-								ui.Icon(IconCommand).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.Accent))
-								ui.Text(app.T("desk.menu_syskeys")).Style(s.FontSize(10.5), s.TextColor(s.Palette.Text), s.SingleLine(true))
-								ui.Icon(IconChevronDown).Style(s.Width(9.5), s.Height(9.5), s.TextColor(s.Palette.TextMuted))
-							})
+							},
+						)
 
-						ui.Spacer()
-
-						// Group D: Session Refresh, Read-Only, Screenshot, Protocol Log & Reconnect
-						if scheme == "mydesk" {
-							GhostPillButton(app.T("desk.mydesk_refresh_frame"), "Request immediate E2EE keyframe", false, func() {
-								if mdSess, ok := tab.Session().(*mydesk.ClientSession); ok && mdSess != nil {
-									_ = mdSess.RequestKeyframe()
-								}
-							})
-						}
+						// 5. Compact Session Actions: Fullscreen, Read-Only, Screenshot, Log & Reconnect
+						deskPill(app.T("desk.fullscreen"), app.T("desk.fullscreen"), app.TP("menu.remote_fullscreen")+" (Ctrl+Alt+Enter)", nil, app.RemoteFullscreen.Get(), func() {
+							app.ToggleRemoteFullscreen()
+						})
 						ro := dv.ViewOnly.Get()
-						GhostPillButton(app.T("desk.view_only"), app.TP("desk.view_only"), ro, func() {
+						deskPill(app.T("desk.view_only"), app.T("desk.view_only"), app.TP("desk.view_only"), nil, ro, func() {
 							dv.ViewOnly.Set(!ro)
 						})
-						GhostPillButton(app.T("desk.screenshot"), "PNG", false, func() {
+						deskPill(app.T("desk.screenshot"), app.T("desk.screenshot"), "PNG", nil, false, func() {
 							defaultPNG := filepath.Join(os.TempDir(), "remote-desktop.png")
 							app.OpenVisualFilePicker(PickerSaveFile, app.TP("desk.screenshot"), defaultPNG, []string{".png"}, func(savePath string) {
 								if ds, ok := tab.Session().(remotedesk.DesktopSession); ok && ds != nil {
@@ -1254,10 +1596,10 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 						if cnt > 0 {
 							logLabel = fmt.Sprintf("%s (%d)", logLabel, cnt)
 						}
-						GhostPillButton(logLabel, app.TP("desk.proto_log_title"), open, func() {
+						deskPill(logLabel, logLabel, app.TP("desk.proto_log_title"), nil, open, func() {
 							dv.LogBarOpen.Set(!open)
 						})
-						GhostPillButton(app.T("desk.reconnect_btn"), app.TP("menu.reconnect"), false, func() {
+						deskPill(app.T("desk.reconnect_btn"), app.T("desk.reconnect_btn"), app.TP("menu.reconnect"), nil, false, func() {
 							app.ReconnectTab(tab)
 						})
 					})
@@ -1468,6 +1810,7 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 		).Children(func() {
 			var viewportRect ui.Rect
 			var activeButtons uint8
+			var deferredRightClickPending bool
 			heldKeys := make(map[uint32]bool)
 			var synthCtrl, synthAlt, synthShift bool
 
@@ -1609,6 +1952,33 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 						return
 					}
 
+					// If the user right-clicks on the remote desktop while a freshly dragged/copied file batch
+					// is still streaming to the Host's OS clipboard, wait for `MsgClipFilesReady` before opening
+					// the remote context menu so "Paste / 粘贴" is active instead of greyed out!
+					if pe.Button == 1 {
+						if mdSess, isMD := tab.Session().(*mydesk.ClientSession); isMD && mdSess != nil {
+							if pe.Kind == ui.PointerPress && mdSess.HasPendingLocalClipFilesSync() {
+								deferredRightClickPending = true
+								return
+							}
+							if (pe.Kind == ui.PointerRelease || pe.Kind == ui.PointerCancel) && deferredRightClickPending {
+								deferredRightClickPending = false
+								if pe.Kind == ui.PointerRelease {
+									curBtns := activeButtons &^ remotedesk.ButtonRight
+									go func(cli *mydesk.ClientSession, tx, ty int, baseBtns uint8) {
+										waitCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+										_ = cli.WaitLatestClipFilesReady(waitCtx)
+										cancel()
+										_ = cli.SendPointer(tx, ty, baseBtns|remotedesk.ButtonRight)
+										time.Sleep(22 * time.Millisecond)
+										_ = cli.SendPointer(tx, ty, baseBtns)
+									}(mdSess, rx, ry, curBtns)
+								}
+								return
+							}
+						}
+					}
+
 					var btnBit uint8
 					switch pe.Button {
 					case 0:
@@ -1689,6 +2059,37 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 					}
 					if (ke.Mods&ui.Ctrl != 0 || ke.Mods&ui.Cmd != 0) && ke.Key == ui.KeyV && app != nil {
 						app.SyncLocalOSClipboardToDesktopTab(tab, false)
+						if mdSess, isMD := tab.Session().(*mydesk.ClientSession); isMD && mdSess != nil {
+							hasLocalFiles := dv.HasStagedRemoteFiles || len(app.ReadFilesFromHostOSClipboard()) > 0
+							// When pasting copied or dragged local files onto a MyDesk Host (or using Cmd+V from macOS),
+							// wait until the Host confirms `MsgClipFilesReady` before injecting the remote OS's native paste shortcut!
+							if hasLocalFiles && !mdSess.AllowFiles() {
+								app.StatusBanner.Set(app.TP("mydesk.err_files_disabled"))
+								return true
+							}
+							needMacCmdToRemoteCtrl := (ke.Mods&ui.Cmd != 0) && mdSess.RemoteOSName() != "darwin"
+							if mdSess.HasPendingLocalClipFilesSync() || needMacCmdToRemoteCtrl {
+								releaseAllHeldKeys()
+								go func(cli *mydesk.ClientSession) {
+									waitCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+									okReady := cli.WaitLatestClipFilesReady(waitCtx)
+									cancel()
+									if !okReady {
+										return
+									}
+									modKey := uint32(remotedesk.KeysymControlL)
+									if cli.RemoteOSName() == "darwin" {
+										modKey = remotedesk.KeysymSuperL
+									}
+									_ = cli.SendKey(modKey, 0, true)
+									_ = cli.SendKey('v', 0, true)
+									time.Sleep(18 * time.Millisecond)
+									_ = cli.SendKey('v', 0, false)
+									_ = cli.SendKey(modKey, 0, false)
+								}(mdSess)
+								return true
+							}
+						}
 					}
 					ds, ok := tab.Session().(remotedesk.DesktopSession)
 					if !ok || ds == nil {
@@ -2148,20 +2549,23 @@ func RenderEmbeddedVNCServiceCard(app *AppState) {
 						}
 					}).
 					Style(s.Font("monospace"), s.Grow(1))
-				ui.TextInput(vs.Password).
-					Password(true).
-					Placeholder(app.T("vncsrv.password_ph")).
-					OnChange(func() {
+				PasswordInputWithEye(app, vs.Password, PasswordInputOptions{
+					Placeholder: app.T("vncsrv.password_ph"),
+					Font:        "monospace",
+					FontSize:    11,
+					Height:      28,
+					OnChange: func() {
 						if app.VNCServer != nil {
 							app.VNCServer.SetPassword(vs.Password.Peek())
 						}
-					}).
-					OnSubmit(func() {
+					},
+					OnSubmit: func() {
 						if app.VNCServer != nil {
 							app.VNCServer.SetPassword(vs.Password.Peek())
 						}
-					}).
-					Style(s.Font("monospace"), s.Width(130))
+					},
+					OuterStyle: []s.Attr{s.Width(140), s.Shrink(0)},
+				})
 			})
 
 			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {

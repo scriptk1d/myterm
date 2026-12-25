@@ -67,6 +67,7 @@ const (
 	MsgClipFilesOffer   uint8 = 0x30 // Bidirectional: JSON ClipFilesOfferPayload advertising copied files/folders
 	MsgClipFilePullReq  uint8 = 0x31 // Bidirectional: JSON ClipFilePullReq requesting file chunk
 	MsgClipFilePullResp uint8 = 0x32 // Bidirectional: JSON ClipFilePullResp returning file chunk
+	MsgClipFilesReady   uint8 = 0x33 // Server -> Client: JSON ClipFilesReadyPayload confirming batch staged onto Host OS clipboard
 	MsgHostStatus       uint8 = 0x34 // Server -> Client: JSON HostStatusPayload (Windows UIPI / UAC elevation status)
 	MsgElevationReq     uint8 = 0x35
 	MsgDisconnect       uint8 = 0x36 // Bidirectional graceful disconnect reason // Client -> Server: JSON ElevationReqPayload (request Host UAC helper / modifier reset)

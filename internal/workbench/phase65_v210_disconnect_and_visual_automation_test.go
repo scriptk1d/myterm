@@ -52,8 +52,8 @@ func TestPhase65V210InstantDisconnectAndVisualAutomationStudio(t *testing.T) {
 	})
 	tt.Advance(80 * time.Millisecond)
 
-	if !tt.HasText("v2.3.1") {
-		t.Fatal("expected visible v2.3.1 badge in workbench chrome")
+	if !tt.HasText("v2.3.2") {
+		t.Fatal("expected visible v2.3.2 badge in workbench chrome")
 	}
 
 	// -------------------------------------------------------------------------

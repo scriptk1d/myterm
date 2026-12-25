@@ -264,6 +264,7 @@ func newIsolatedTestApp(t *testing.T) (*AppState, *ui.Tester) {
 	tmpDir := t.TempDir()
 	app := NewAppState()
 	app.VaultPath = filepath.Join(tmpDir, "vault.json")
+	app.AutostartBaseDir = filepath.Join(tmpDir, "autostart")
 	app.SyncKnownHostsPathWithVault()
 	tt := ui.NewTester(func() {
 		RenderRootView(app)

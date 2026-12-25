@@ -865,11 +865,14 @@ func RenderCloudflareTunnelCard(app *AppState) {
 					ui.TextInput(u.TokenName).
 						Placeholder(app.TP("cftunnel.token_name_ph")).
 						Style(s.FontSize(10.5), s.Width(s.Fill), s.MinWidth(0))
-					ui.TextInput(u.TunnelToken).
-						Password(true).
-						Placeholder(app.TP("cftunnel.token_ph")).
-						OnSubmit(func() { _, _ = app.StartCloudflareTokenTunnel() }).
-						Style(s.Font("monospace"), s.FontSize(10.5), s.Width(s.Fill), s.MinWidth(0))
+					PasswordInputWithEye(app, u.TunnelToken, PasswordInputOptions{
+						Placeholder: app.TP("cftunnel.token_ph"),
+						Font:        "monospace",
+						FontSize:    10.5,
+						Height:      28,
+						OnSubmit:    func() { _, _ = app.StartCloudflareTokenTunnel() },
+						OuterStyle:  []s.Attr{s.Width(s.Fill), s.MinWidth(0)},
+					})
 					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(5), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 						ui.Select(u.TokenProtocol, []string{"auto", "quic", "http2"}).
 							OnChange(func() { _ = app.SaveVault() }).
@@ -904,11 +907,14 @@ func RenderCloudflareTunnelCard(app *AppState) {
 							Placeholder("CF-Access-Client-Id (Optional)").
 							OnChange(func() { _ = app.SaveVault() }).
 							Style(s.Font("monospace"), s.FontSize(10), s.Grow(1), s.Basis(0), s.MinWidth(0))
-						ui.TextInput(u.AccessTokenSecret).
-							Password(true).
-							Placeholder("Client-Secret (Optional)").
-							OnChange(func() { _ = app.SaveVault() }).
-							Style(s.Font("monospace"), s.FontSize(10), s.Grow(1), s.Basis(0), s.MinWidth(0))
+						PasswordInputWithEye(app, u.AccessTokenSecret, PasswordInputOptions{
+							Placeholder: "Client-Secret (Optional)",
+							Font:        "monospace",
+							FontSize:    10,
+							Height:      28,
+							OnChange:    func() { _ = app.SaveVault() },
+							OuterStyle:  []s.Attr{s.Grow(1), s.Basis(0), s.MinWidth(0)},
+						})
 					})
 
 					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(4), s.Width(s.Fill), s.MinWidth(0)).Children(func() {

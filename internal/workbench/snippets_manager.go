@@ -61,7 +61,13 @@ type SnippetDialogState struct {
 	VarTargetSnippet *ui.Signal[vault.QuickCommand]
 	VarSpecs         *ui.Signal[[]SnippetVariableSpec]
 	VarForceNoEnter  *ui.Signal[bool]
+	VarForceExecute  *ui.Signal[bool]
 	varSignals       map[string]*ui.Signal[string]
+
+	EditSendOpen     *ui.Signal[bool]
+	EditSendTarget   *ui.Signal[vault.QuickCommand]
+	EditSendPayload  *ui.Signal[string]
+	EditSendAlsoSave *ui.Signal[bool]
 }
 
 // NewSnippetDialogState constructs clean reactive dialog signals for the folder-organized Snippet Library.
@@ -90,7 +96,13 @@ func NewSnippetDialogState() *SnippetDialogState {
 		VarTargetSnippet: ui.NewSignalFunc(vault.QuickCommand{}, nil),
 		VarSpecs:         ui.NewSignalFunc([]SnippetVariableSpec{}, nil),
 		VarForceNoEnter:  ui.NewSignal(false),
+		VarForceExecute:  ui.NewSignal(false),
 		varSignals:       make(map[string]*ui.Signal[string]),
+
+		EditSendOpen:     ui.NewSignal(false),
+		EditSendTarget:   ui.NewSignalFunc(vault.QuickCommand{}, nil),
+		EditSendPayload:  ui.NewSignal(""),
+		EditSendAlsoSave: ui.NewSignal(false),
 	}
 }
 
@@ -395,6 +407,15 @@ func sortSnippetFolderList(res []string, explicitOrder []string, customOrder boo
 		aff := SnippetFolderOSAffinity(root)
 		builtIn := IsBuiltInSnippetFolder(root)
 		_, hasLeadingNum := parseLeadingFolderNumber(root)
+		if activeOS == "embedded" {
+			if root == catEmbZH || root == catEmbEN {
+				return 0 // Pin Serial, U-Boot & Embedded folder first on serial:// or EMB mode!
+			}
+			if !builtIn && !hasLeadingNum {
+				return 1
+			}
+			return 2
+		}
 		if activeOS == "windows" {
 			if aff == "windows" {
 				return 0 // Always pin Windows PowerShell folders ("11 · ...", "13 · ...") to very top in WIN/PowerShell mode!
@@ -459,16 +480,9 @@ func (a *AppState) AllSnippetFoldersSorted() []string {
 	for k := range seen {
 		res = append(res, k)
 	}
-	activeOS := a.ActiveSnippetTargetOS()
-	if a.SnippetTargetMode != nil {
-		switch a.SnippetTargetMode.Get() {
-		case "windows":
-			activeOS = "windows"
-		case "linux":
-			activeOS = "linux"
-		case "darwin":
-			activeOS = "darwin"
-		}
+	effMode, activeOS := a.EffectiveSnippetTarget()
+	if effMode == "embedded" {
+		activeOS = "embedded"
 	}
 	sortMode := "custom"
 	if a.SnippetSortMode != nil {
@@ -510,16 +524,9 @@ func (a *AppState) AllSnippetFoldersPeek() []string {
 	for k := range seen {
 		res = append(res, k)
 	}
-	activeOS := a.ActiveSnippetTargetOSPeek()
-	if a.SnippetTargetMode != nil {
-		switch a.SnippetTargetMode.Peek() {
-		case "windows":
-			activeOS = "windows"
-		case "linux":
-			activeOS = "linux"
-		case "darwin":
-			activeOS = "darwin"
-		}
+	effMode, activeOS := a.EffectiveSnippetTargetPeek()
+	if effMode == "embedded" {
+		activeOS = "embedded"
 	}
 	sortMode := "custom"
 	if a.SnippetSortMode != nil {
@@ -793,9 +800,60 @@ func (a *AppState) OpenSnippetEditorModal(existing *vault.QuickCommand, defaultF
 	d.EditOpen.Set(true)
 }
 
+// OpenQuickCommandEditBeforeSendModal opens a focused modal pre-populated with `qc.Payload` (auto-converted for the connected host's OS
+// and with smart default variable expansion) so the user can edit arguments on the fly and choose either "Send & Execute (Enter)" or "Send (No Enter)".
+func (a *AppState) OpenQuickCommandEditBeforeSendModal(qc vault.QuickCommand) {
+	if a == nil || a.SnippetDialog == nil {
+		return
+	}
+	sd := a.SnippetDialog
+	adaptedQC, _ := AdaptQuickCommandForTargetOS(qc, a.ActiveSnippetTargetOSPeek())
+	prefill := adaptedQC.Payload
+	if vars := ExtractSnippetVariables(adaptedQC.Payload); len(vars) > 0 {
+		activeHost := ""
+		if tab := a.ActiveTab(); tab != nil && tab.RawURI != "" && !tab.IsLocalTerm {
+			if _, cfg, err := protocol.ParseURI(tab.RawURI); err == nil {
+				activeHost = cfg.String("host")
+			}
+		}
+		vals := make(map[string]string, len(vars))
+		for _, spec := range vars {
+			def := spec.DefaultValue
+			if (spec.Name == "host" || spec.Name == "ip") && activeHost != "" && (def == "" || def == "127.0.0.1") {
+				def = activeHost
+			}
+			vals[spec.Name] = def
+		}
+		prefill = ExpandSnippetVariables(qc.Payload, vals)
+	}
+	sd.EditSendTarget.Set(qc)
+	sd.EditSendPayload.Set(prefill)
+	sd.EditSendAlsoSave.Set(false)
+	sd.EditSendOpen.Set(true)
+}
+
+// DispatchQuickCommandExecuteNow sends `qc` and forces an Enter line ending so double-clicking a snippet
+// executes it immediately on the active terminal session.
+func (a *AppState) DispatchQuickCommandExecuteNow(qc vault.QuickCommand) {
+	a.dispatchQuickCommandInternal(qc, false, true)
+}
+
 // DispatchQuickCommandWithOptions executes a snippet, prompting for `{{var=default}}` template parameters if present,
 // or staging without Enter when `forceStageOnly` or `!isSnippetAutoSend(qc)` is requested.
 func (a *AppState) DispatchQuickCommandWithOptions(qc vault.QuickCommand, forceStageOnly bool) {
+	a.dispatchQuickCommandInternal(qc, forceStageOnly, false)
+}
+
+func (a *AppState) dispatchQuickCommandInternal(qc vault.QuickCommand, forceStageOnly bool, forceExecute bool) {
+	effTarget, activeOS := a.EffectiveSnippetTargetPeek()
+	if effTarget != "embedded" {
+		adapted, converted := AdaptQuickCommandForTargetOS(qc, activeOS)
+		if converted {
+			qc = adapted
+		} else {
+			qc.LineEnding = adapted.LineEnding
+		}
+	}
 	vars := ExtractSnippetVariables(qc.Payload)
 	if len(vars) > 0 && a.SnippetDialog != nil {
 		sd := a.SnippetDialog
@@ -817,8 +875,15 @@ func (a *AppState) DispatchQuickCommandWithOptions(qc vault.QuickCommand, forceS
 		sd.VarTargetSnippet.Set(qc)
 		sd.VarSpecs.Set(vars)
 		sd.VarForceNoEnter.Set(forceStageOnly)
+		sd.VarForceExecute.Set(forceExecute && !forceStageOnly)
 		sd.VarPromptOpen.Set(true)
 		return
+	}
+	if forceExecute && !forceStageOnly && !qc.IsHex {
+		qc.AppendLF = true
+		if qc.LineEnding == "" || qc.LineEnding == "none" {
+			qc.LineEnding = "lf"
+		}
 	}
 	a.dispatchResolvedQuickCommand(qc, qc.Payload, forceStageOnly)
 }
@@ -866,9 +931,28 @@ func (a *AppState) dispatchResolvedQuickCommand(qc vault.QuickCommand, resolvedP
 		}
 	}
 
-	crossOSMismatch := !IsSnippetCompatibleWithTargetOS(qc, PeekTabTargetOS(tab))
+	targetOS := PeekTabTargetOS(tab)
+	_, wasAdapted := AdaptQuickCommandForTargetOS(qc, targetOS)
+	if !wasAdapted && ExtractURIScheme(tab.RawURI) != "serial" {
+		// Also recognize already-adapted payloads passed via variable modal / edit-before-send
+		if orig, ok := LookupBuiltInSnippet(qc.ID); ok && qc.Payload != orig.Payload {
+			wasAdapted = true
+		}
+	}
+	crossOSMismatch := !wasAdapted && !IsSnippetCompatibleWithTargetOS(qc, targetOS)
 	if crossOSMismatch {
 		a.StatusBanner.Set(a.TP("snippet.cross_os_staged"))
+	} else if wasAdapted && a != nil {
+		hostBadge := strings.ToUpper(targetOS)
+		switch targetOS {
+		case "windows":
+			hostBadge = "Windows PowerShell"
+		case "darwin":
+			hostBadge = "macOS"
+		case "linux":
+			hostBadge = "Linux"
+		}
+		a.StatusBanner.Set(fmt.Sprintf(a.TP("snippet.host_adapted_fmt"), hostBadge))
 	}
 	autoSend := isSnippetAutoSend(qc) && !forceStageOnly && !qc.Untrusted && !crossOSMismatch
 
@@ -878,6 +962,9 @@ func (a *AppState) dispatchResolvedQuickCommand(qc vault.QuickCommand, resolvedP
 			if !a.InterceptOrAllowPaste(tab, resolvedPayload, false) {
 				tab.Term.Paste(resolvedPayload)
 				tab.setOptimisticTyped(tab.getOptimisticTyped() + resolvedPayload)
+				if forceStageOnly {
+					a.StatusBanner.Set(a.TP("snippet.staged_no_enter_msg"))
+				}
 			}
 			return
 		}
@@ -888,11 +975,17 @@ func (a *AppState) dispatchResolvedQuickCommand(qc vault.QuickCommand, resolvedP
 			} else {
 				tab.SendFormat.Set("UTF-8")
 			}
+			if forceStageOnly {
+				a.StatusBanner.Set(a.TP("snippet.staged_no_enter_msg"))
+			}
 			return
 		}
 		if caps.AllowLocalBar && !qc.IsHex {
 			tab.LocalComposerOn.Set(true)
 			tab.LocalCmdDraft.Set(resolvedPayload)
+			if forceStageOnly {
+				a.StatusBanner.Set(a.TP("snippet.staged_no_enter_msg"))
+			}
 			return
 		}
 	}
@@ -917,19 +1010,54 @@ func (a *AppState) dispatchResolvedQuickCommand(qc vault.QuickCommand, resolvedP
 	a.dispatchBytesWithSync(tab, wire)
 }
 
-// PopulateTerminalSnippetsSubmenu builds a hierarchical folder submenu inside the Terminal Right-Click Menu
-// so users can insert or run any snippet from any folder right at the cursor.
+func truncateSnippetMenuRunes(text string, maxRunes int) string {
+	clean := strings.Join(strings.Fields(strings.TrimSpace(text)), " ")
+	if maxRunes <= 0 {
+		return clean
+	}
+	r := []rune(clean)
+	if len(r) <= maxRunes {
+		return clean
+	}
+	return strings.TrimSpace(string(r[:maxRunes-1])) + "…"
+}
+
+func compactSnippetMenuFolderLabel(a *AppState, folderPath string) string {
+	locale := "zh-CN"
+	if a != nil && a.Locale != nil {
+		locale = a.Locale.Peek()
+	}
+	// Always use single-language folder names in right-click popup submenus so menus stay compact and never obscure the screen.
+	single := SnippetDisplayFolder(folderPath, locale, false)
+	return truncateSnippetMenuRunes(single, 26)
+}
+
+func compactSnippetMenuItemLabel(a *AppState, qc vault.QuickCommand) string {
+	locale := "zh-CN"
+	if a != nil && a.Locale != nil {
+		locale = a.Locale.Peek()
+	}
+	base := truncateSnippetMenuRunes(SnippetDisplayLabel(qc, locale, false), 28)
+	if trig := strings.TrimSpace(qc.Trigger); trig != "" && len([]rune(trig)) <= 12 {
+		return base + "  /" + trig
+	}
+	return base
+}
+
+// PopulateTerminalSnippetsSubmenu builds a compact hierarchical folder submenu inside the Terminal Right-Click Menu
+// without multi-hundred-character command subtitles so popup submenus never overflow or obscure the workspace.
 func (a *AppState) PopulateTerminalSnippetsSubmenu(m *ui.Menu) {
 	all := a.QuickCommands.Peek()
 	folders := a.AllSnippetFoldersPeek()
 
+	effMode, activeOS := a.EffectiveSnippetTargetPeek()
 	byFolder := make(map[string][]vault.QuickCommand)
 	var rootItems []vault.QuickCommand
 	for _, qc := range all {
 		if !a.IsQuickCommandVisiblePeek(qc) {
 			continue
 		}
-		if a.IsSnippetOSFilterEnabledPeek() && !IsSnippetCompatibleWithTargetOS(qc, a.ActiveSnippetTargetOSPeek()) {
+		if effMode != "all" && !MatchesSnippetTargetFilter(qc, effMode, activeOS) {
 			continue
 		}
 		nf := NormalizeFolderPath(qc.Folder)
@@ -946,15 +1074,12 @@ func (a *AppState) PopulateTerminalSnippetsSubmenu(m *ui.Menu) {
 		if len(items) == 0 {
 			continue
 		}
-		fDisp := a.FormatSnippetFolderDisplayPeek(fp)
+		fDisp := compactSnippetMenuFolderLabel(a, fp)
 		m.Submenu(fDisp, func(sub *ui.Menu) {
 			for _, elem := range items {
 				qc := elem
-				lbl := a.FormatSnippetLabelDisplayPeek(qc)
-				if qc.Trigger != "" {
-					lbl += "  (/" + qc.Trigger + ")"
-				}
-				sub.Item(lbl).Subtitle(qc.Payload).OnClick(func() {
+				lbl := compactSnippetMenuItemLabel(a, qc)
+				sub.Item(lbl).OnClick(func() {
 					a.DispatchQuickCommandWithOptions(qc, false)
 				})
 			}
@@ -966,11 +1091,8 @@ func (a *AppState) PopulateTerminalSnippetsSubmenu(m *ui.Menu) {
 		}
 		for _, elem := range rootItems {
 			qc := elem
-			lbl := a.FormatSnippetLabelDisplayPeek(qc)
-			if qc.Trigger != "" {
-				lbl += "  (/" + qc.Trigger + ")"
-			}
-			m.Item(lbl).Subtitle(qc.Payload).OnClick(func() {
+			lbl := compactSnippetMenuItemLabel(a, qc)
+			m.Item(lbl).OnClick(func() {
 				a.DispatchQuickCommandWithOptions(qc, false)
 			})
 		}
@@ -1138,31 +1260,22 @@ func renderSnippetLibraryPanelBody(app *AppState, horizontal bool) {
 				func() {
 					ui.Dynamic(func() {
 						_ = app.Locale.Get()
-						osOn := app.IsSnippetOSFilterEnabled()
+						effMode, _ := app.EffectiveSnippetTarget()
 						curTargetMode := "auto"
 						if app.SnippetTargetMode != nil {
 							curTargetMode = app.SnippetTargetMode.Get()
 						}
-						if !osOn && curTargetMode == "auto" {
+						if !app.IsSnippetOSFilterEnabled() && curTargetMode == "auto" {
 							curTargetMode = "all"
 						}
 						badge := "ALL"
-						switch curTargetMode {
-						case "auto":
-							switch app.ActiveSnippetTargetOS() {
-							case "windows":
-								badge = "WIN"
-							case "darwin":
-								badge = "MAC"
-							default:
-								badge = "LNX"
-							}
-						case "linux":
-							badge = "LNX"
+						switch effMode {
 						case "windows":
 							badge = "WIN"
 						case "darwin":
 							badge = "MAC"
+						case "linux":
+							badge = "LNX"
 						case "embedded":
 							badge = "EMB"
 						}
@@ -1295,23 +1408,8 @@ func renderSnippetLibraryPanelBody(app *AppState, horizontal bool) {
 		flatRowsMemo := ui.NewMemoFunc(func() []snippetVirtualRow {
 			_ = app.Locale.Get()
 			_ = app.IsSnippetBilingualEnabled()
-			osFilterOn := app.IsSnippetOSFilterEnabled()
-			activeOS := app.ActiveSnippetTargetOS()
-			targetMode := "auto"
-			if app.SnippetTargetMode != nil {
-				targetMode = app.SnippetTargetMode.Get()
-			}
-			if !osFilterOn && targetMode == "auto" {
-				targetMode = "all"
-			}
-			switch targetMode {
-			case "windows":
-				activeOS = "windows"
-			case "linux":
-				activeOS = "linux"
-			case "darwin":
-				activeOS = "darwin"
-			}
+			effMode, activeOS := app.EffectiveSnippetTarget()
+			targetMode := effMode
 			sortMode := "custom"
 			if app.SnippetSortMode != nil {
 				sortMode = app.SnippetSortMode.Get()
@@ -1329,6 +1427,13 @@ func renderSnippetLibraryPanelBody(app *AppState, horizontal bool) {
 			qcByIDSnap = nextSnap
 
 			makeQCRow := func(key string, qc vault.QuickCommand, relDepth int) snippetVirtualRow {
+				dispPayload := qc.Payload
+				dispDesc := qc.Description
+				if targetMode != "embedded" {
+					if adapted, conv := AdaptQuickCommandForTargetOS(qc, activeOS); conv {
+						dispPayload = adapted.Payload
+					}
+				}
 				return snippetVirtualRow{
 					Key:           key,
 					IsFolder:      false,
@@ -1337,8 +1442,8 @@ func renderSnippetLibraryPanelBody(app *AppState, horizontal bool) {
 					ItemLabel:     qc.Label,
 					ItemFolder:    NormalizeFolderPath(qc.Folder),
 					ItemTrigger:   qc.Trigger,
-					ItemDesc:      qc.Description,
-					ItemPayload:   qc.Payload,
+					ItemDesc:      dispDesc,
+					ItemPayload:   dispPayload,
 					ItemPinned:    qc.Pinned,
 					ItemIsHex:     qc.IsHex,
 					ItemUntrusted: qc.Untrusted,
@@ -1408,12 +1513,22 @@ func renderSnippetLibraryPanelBody(app *AppState, horizontal bool) {
 				return total
 			}
 
-			if activeOS != lastAutoExpandedOS {
-				lastAutoExpandedOS = activeOS
-				if activeOS == "windows" && !userToggledFolders[catWinZH] && colMap[catWinZH] {
+			profileTrackKey := targetMode + ":" + activeOS
+			if profileTrackKey != lastAutoExpandedOS {
+				lastAutoExpandedOS = profileTrackKey
+				autoOpenFolder := ""
+				switch targetMode {
+				case "windows":
+					autoOpenFolder = catWinZH
+				case "embedded":
+					autoOpenFolder = catEmbZH
+				default:
+					autoOpenFolder = catSysZH
+				}
+				if autoOpenFolder != "" && !userToggledFolders[autoOpenFolder] && colMap[autoOpenFolder] {
 					nextMap := make(map[string]bool, len(colMap))
 					for k, v := range colMap {
-						if k != catWinZH {
+						if k != autoOpenFolder {
 							nextMap[k] = v
 						}
 					}
@@ -1541,14 +1656,14 @@ func renderSnippetLibraryPanelBody(app *AppState, horizontal bool) {
 
 			var lastDispatchedID string
 			var lastDispatchedAt time.Time
-			dispatchQuickCommandGuarded := func(qc vault.QuickCommand) {
+			dispatchQuickCommandExecuteGuarded := func(qc vault.QuickCommand) {
 				now := time.Now()
 				if lastDispatchedID == qc.ID && !lastDispatchedAt.IsZero() && now.Sub(lastDispatchedAt) < 350*time.Millisecond {
 					return
 				}
 				lastDispatchedID = qc.ID
 				lastDispatchedAt = now
-				app.DispatchQuickCommandWithOptions(qc, false)
+				app.DispatchQuickCommandExecuteNow(qc)
 			}
 
 			ui.Column().
@@ -1752,7 +1867,7 @@ func renderSnippetLibraryPanelBody(app *AppState, horizontal bool) {
 									collapsedFolders.Set(next)
 									return
 								}
-								dispatchQuickCommandGuarded(resolveQC(r))
+								// Single-click selects the snippet row; double-click (`OnActivate`) sends & executes with Enter!
 							})
 							row.Element().OnDragging(func(on bool) {
 								if !on {
@@ -1984,7 +2099,7 @@ func renderSnippetLibraryPanelBody(app *AppState, horizontal bool) {
 									enterQuickBarFolder(r.FolderPath)
 									return
 								}
-								dispatchQuickCommandGuarded(resolveQC(r))
+								dispatchQuickCommandExecuteGuarded(resolveQC(r))
 							}).
 							DragRows(func(rows []int) any {
 								items := flatRowsMemo.Peek()
@@ -2087,8 +2202,10 @@ func renderRichSnippetCardWithSeam(
 		if seam == nil {
 			card = card.
 				Drag(DraggedSnippet{ID: qc.ID}).
-				OnClick(func() {
-					app.DispatchQuickCommandWithOptions(qc, false)
+				OnPointer(func(ev ui.PointerEvent) {
+					if ev.Kind == ui.PointerPress && ev.Button == 0 && ev.Clicks >= 2 {
+						app.DispatchQuickCommandExecuteNow(qc)
+					}
 				})
 		}
 		card = card.
@@ -2097,7 +2214,10 @@ func renderRichSnippetCardWithSeam(
 					PrependQuickBarMultiSelectContextMenu(m, app, slotKey)
 				}
 				m.Item(app.TP("quickbar.send")).OnClick(func() {
-					app.DispatchQuickCommandWithOptions(qc, false)
+					app.DispatchQuickCommandExecuteNow(qc)
+				})
+				m.Item(app.TP("snippet.tip_edit_send")).OnClick(func() {
+					app.OpenQuickCommandEditBeforeSendModal(qc)
 				})
 				m.Item(app.TP("snippet.paste_only")).OnClick(func() {
 					app.DispatchQuickCommandWithOptions(qc, true)
@@ -2234,13 +2354,64 @@ func renderRichSnippetCardWithSeam(
 						s.FontSize(9.5),
 						s.TextColor(s.Palette.Accent),
 						s.SingleLine(true),
-						s.MaxWidth(76),
+						s.MaxWidth(64),
 						s.Shrink(0),
 					)
 				}
+				// Inline Quick Action Buttons: [Edit & Send] + [Send without Enter] (Double-click row = Send & Execute with Enter)
+				renderMiniSnippetBtn := func(lbl, tip, aria string, accent bool, onClick func()) {
+					fg := s.Palette.TextMuted
+					bdr := s.Palette.Border
+					if accent {
+						fg = s.Palette.Accent
+						bdr = s.Palette.Accent.Alpha(0.55)
+					}
+					ui.ButtonBase().
+						Label(aria).
+						Tooltip(tip).
+						OnClick(onClick).
+						Style(
+							s.Height(18),
+							s.Padding(0, 5),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Radius(3),
+							s.Background(s.Palette.Surface),
+							s.BorderWidth(1),
+							s.BorderColor(bdr),
+							s.TextColor(fg),
+							s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+							s.Cursor(s.CursorPointer),
+							s.Shrink(0),
+						).
+						Children(func() {
+							ui.Text(lbl).Style(s.FontSize(9.5), s.FontWeight(s.Semibold), s.SingleLine(true))
+						})
+				}
+				qcSnap := qc
+				renderMiniSnippetBtn(
+					app.T("snippet.inline_edit_send"),
+					app.TP("snippet.tip_edit_send"),
+					"Edit Before Send "+qcSnap.ID,
+					false,
+					func() { app.OpenQuickCommandEditBeforeSendModal(qcSnap) },
+				)
+				renderMiniSnippetBtn(
+					app.T("snippet.inline_send_no_ent"),
+					app.TP("snippet.tip_send_no_enter"),
+					"Send No Enter "+qcSnap.ID,
+					true,
+					func() { app.DispatchQuickCommandWithOptions(qcSnap, true) },
+				)
 			})
 			if !compactChip || seam == nil {
-				preview := strings.ReplaceAll(strings.TrimSpace(qc.Payload), "\n", " ↵ ")
+				previewPayload := qc.Payload
+				if eff, curOS := app.EffectiveSnippetTargetPeek(); eff != "embedded" {
+					if adapted, conv := AdaptQuickCommandForTargetOS(qc, curOS); conv {
+						previewPayload = adapted.Payload
+					}
+				}
+				preview := strings.ReplaceAll(strings.TrimSpace(previewPayload), "\n", " ↵ ")
 				if dispDesc != "" && !compactChip {
 					ui.Text(dispDesc).Style(
 						s.FontSize(10),
@@ -2502,8 +2673,16 @@ func RenderSnippetManagerDialogs(app *AppState) {
 				vals[sp.Name] = d.varSig(sp.Name, sp.DefaultValue).Peek()
 			}
 			expanded := ExpandSnippetVariables(qc.Payload, vals)
+			noEnter := d.VarForceNoEnter.Peek()
+			forceExec := d.VarForceExecute.Peek()
 			d.VarPromptOpen.Set(false)
-			app.dispatchResolvedQuickCommand(qc, expanded, d.VarForceNoEnter.Peek())
+			if forceExec && !noEnter && !qc.IsHex {
+				qc.AppendLF = true
+				if qc.LineEnding == "" || qc.LineEnding == "none" {
+					qc.LineEnding = "lf"
+				}
+			}
+			app.dispatchResolvedQuickCommand(qc, expanded, noEnter)
 		}
 
 		ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
@@ -2562,6 +2741,77 @@ func RenderSnippetManagerDialogs(app *AppState) {
 					d.VarPromptOpen.Set(false)
 				})
 				ui.PrimaryButton(app.T("snippet.var_run_btn")).OnClick(runExpanded)
+			})
+		})
+	})
+
+	// 4. Edit Before Send Modal (1-off edit + Send without Enter OR Send & Execute with Enter)
+	ui.DialogBase(d.EditSendOpen, func(backdrop, panel ui.Element) {
+		backdrop.Style(
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Padding(20),
+			s.Background(s.RGBA(0, 0, 0, 0.56)),
+		)
+		ApplyResizableStudioPanelStyle(app, panel, "snippet.edit_send_title", 540, 0)
+		panel.Style(s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.40)}))
+
+		dispatchEdited := func(noEnter bool) {
+			qc := d.EditSendTarget.Peek()
+			edited := d.EditSendPayload.Peek()
+			if d.EditSendAlsoSave.Peek() && qc.ID != "" && strings.TrimSpace(edited) != "" {
+				updated := qc
+				updated.Payload = edited
+				app.SaveOrUpdateSnippet(updated)
+			}
+			d.EditSendOpen.Set(false)
+			if !noEnter && !qc.IsHex {
+				qc.AppendLF = true
+				if qc.LineEnding == "" || qc.LineEnding == "none" {
+					qc.LineEnding = "lf"
+				}
+			}
+			app.dispatchResolvedQuickCommand(qc, edited, noEnter)
+		}
+
+		ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
+			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+				ui.Text(func() string {
+					lbl := app.FormatSnippetLabelDisplay(d.EditSendTarget.Get())
+					if lbl != "" {
+						return app.T("snippet.edit_send_title") + " — " + lbl
+					}
+					return app.T("snippet.edit_send_title")
+				}).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+				RenderStudioHeaderRightControls(app, "snippet.edit_send_title", 540, 0, app.TP("conn.close"), func() {
+					d.EditSendOpen.Set(false)
+				})
+			})
+
+			ui.Text(func() string { return app.T("snippet.edit_send_sub") }).
+				Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
+
+			ui.TextArea(d.EditSendPayload).
+				Placeholder(app.T("snip.payload_ph")).
+				Style(s.Font("monospace"), s.Width(s.Fill), s.Height(106))
+
+			ui.Dynamic(func() {
+				_ = app.Locale.Get()
+				if d.EditSendTarget.Get().ID != "" {
+					ui.Checkbox(d.EditSendAlsoSave, app.T("snippet.edit_send_save_chk"))
+				}
+			})
+
+			ui.Row().Style(s.Justify(s.End), s.Gap(8), s.Wrap(true), s.Width(s.Fill), s.Padding(4, 0, 0, 0)).Children(func() {
+				ui.Button(app.T("conn.cancel")).OnClick(func() {
+					d.EditSendOpen.Set(false)
+				})
+				ui.Button(app.T("snippet.btn_send_no_enter")).OnClick(func() {
+					dispatchEdited(true)
+				})
+				ui.PrimaryButton(app.T("snippet.btn_send_exec")).OnClick(func() {
+					dispatchEdited(false)
+				})
 			})
 		})
 	})

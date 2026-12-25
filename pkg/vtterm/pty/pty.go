@@ -19,6 +19,9 @@ type Options struct {
 	// Cols and Rows are the size of the terminal in cells, Width and
 	// Height in pixels.
 	Cols, Rows, Width, Height int
+	// UserToken is an optional Windows primary user access token handle; when non-zero on Windows,
+	// ConPTY spawns the shell via CreateProcessAsUser under that logged-in user instead of LocalSystem.
+	UserToken uintptr
 }
 
 // ErrClosed is returned by Write after Close.

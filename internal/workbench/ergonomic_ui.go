@@ -170,6 +170,117 @@ func ErgonomicSearchInput(
 	})
 }
 
+// PasswordInputOptions customizes a password/secret input field rendered with an inline right-side Show/Hide eye toggle.
+type PasswordInputOptions struct {
+	Placeholder string
+	Font        string
+	FontSize    float32
+	Height      float32
+	AutoFocus   bool
+	RevealSig   *ui.Signal[bool]
+	OnChange    func()
+	OnSubmit    func()
+	OuterStyle  []s.Attr
+}
+
+// PasswordInputWithEye renders a password/token/PIN edit box with a sleek open/closed eye toggle button
+// (`IconEyeOff` / `IconEye`) embedded inside the right edge of the input border.
+func PasswordInputWithEye(app *AppState, sig *ui.Signal[string], opts PasswordInputOptions) ui.Element {
+	revealSig := opts.RevealSig
+	if revealSig == nil {
+		revealSig = ui.NewSignal(false)
+	}
+	h := opts.Height
+	if h <= 0 {
+		h = 28
+	}
+	fs := opts.FontSize
+	if fs <= 0 {
+		fs = 11
+	}
+
+	boxAttrs := []s.Attr{
+		s.Height(h),
+		s.Padding(0, 3, 0, 8),
+		s.Gap(3),
+		s.Align(s.Center),
+		s.Radius(4),
+		s.Background(s.Palette.Background),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+		s.FocusWithin(s.BorderColor(s.Palette.Accent)),
+		s.MinWidth(0),
+	}
+	boxAttrs = append(boxAttrs, opts.OuterStyle...)
+
+	return ui.Row().Style(boxAttrs...).Children(func() {
+		inp := ui.TextInput(sig).Password(func() bool { return !revealSig.Get() })
+		if opts.Placeholder != "" {
+			inp.Placeholder(opts.Placeholder)
+		}
+		if opts.OnChange != nil {
+			inp.OnChange(opts.OnChange)
+		}
+		if opts.OnSubmit != nil {
+			inp.OnSubmit(opts.OnSubmit)
+		}
+		inAttrs := []s.Attr{
+			s.Grow(1),
+			s.Basis(0),
+			s.MinWidth(0),
+			s.FontSize(fs),
+			s.BorderWidth(0),
+			s.Background(s.Transparent),
+			s.Padding(0),
+		}
+		if opts.Font != "" {
+			inAttrs = append(inAttrs, s.Font(opts.Font))
+		}
+		inp.Style(inAttrs...)
+		inp.FocusRing(false)
+		if opts.AutoFocus {
+			inp.Focus()
+		}
+
+		tip := "Show / Hide Password"
+		if app != nil {
+			tip = app.TP("pw.toggle_eye")
+		}
+		ui.Dynamic(func() {
+			reveal := revealSig.Get()
+			ic := IconEyeOff
+			if reveal {
+				ic = IconEye
+			}
+			ui.ButtonBase().
+				Label(tip).
+				Tooltip(tip).
+				OnClick(func() {
+					revealSig.Update(func(v bool) bool { return !v })
+				}).
+				Style(
+					s.Width(21),
+					s.Height(max(18, h-6)),
+					s.Align(s.Center),
+					s.Justify(s.Center),
+					s.Radius(3),
+					s.TextColor(func() s.Color {
+						if reveal {
+							return s.Palette.Accent
+						}
+						return s.Palette.TextMuted
+					}()),
+					s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+					s.Cursor(s.CursorPointer),
+					s.Shrink(0),
+				).
+				Children(func() {
+					ui.Icon(ic).Style(s.Width(12), s.Height(12))
+				})
+		})
+	})
+}
+
 // SmartConnectionSpec holds connection parameters extracted from a pasted CLI command, URI, or endpoint shorthand.
 type SmartConnectionSpec struct {
 	Driver     string // e.g. "ssh", "sftp", "ftp", "rdp", "vnc", "mydesk", "telnet", "raw-tcp", "raw-udp", "serial"

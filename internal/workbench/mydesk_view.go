@@ -513,25 +513,43 @@ func (a *AppState) RegenerateMyDeskPassword() string {
 	return pw
 }
 
+func (a *AppState) wireMyDeskHostCallbacks() {
+	if a == nil || a.MyDeskHost == nil {
+		return
+	}
+	a.MyDeskHost.SetApprovalChangeCallback(func() {
+		if a.MyDeskHost == nil || a.MyDeskUI == nil {
+			return
+		}
+		pend := a.MyDeskHost.PendingApprovals()
+		a.PostUI(func() {
+			a.MyDeskUI.PendingApprovals.Set(pend)
+		})
+	})
+}
+
 func (a *AppState) buildMyDeskHostConfigFromUI(u *MyDeskUIState) mydesk.HostConfig {
+	a.wireMyDeskHostCallbacks()
 	return mydesk.HostConfig{
-		BindAddr:             strings.TrimSpace(u.BindAddr.Peek()),
-		DeviceID:             strings.TrimSpace(u.DeviceID.Peek()),
-		AccessPassword:       strings.TrimSpace(u.AccessPassword.Peek()),
-		AllowInput:           u.AllowInput.Peek(),
-		AllowFiles:           u.AllowFiles.Peek(),
-		AllowShell:           u.AllowShell.Peek(),
-		RequireApproval:      u.RequireApproval.Peek(),
-		AllowMultipleViewers: u.AllowMultiViewers.Peek(),
-		AutoConsoleHandoff:   u.AutoConsoleHandoff.Peek(),
-		SharedRootDir:        strings.TrimSpace(u.SharedRootDir.Peek()),
-		SourceDisplay:        strings.TrimSpace(u.SourceDisplay.Peek()),
-		QualityMode:          strings.TrimSpace(u.QualityMode.Peek()),
-		TargetFPS:            u.TargetFPS.Peek(),
-		RelayAddr:            strings.TrimSpace(u.RelayAddr.Peek()),
-		RelayToken:           strings.TrimSpace(u.RelayToken.Peek()),
-		DisableUDP:           !u.PreferUDPP2P.Peek(),
-		DiscoveryPort:        u.DiscoveryPort,
+		BindAddr:                  strings.TrimSpace(u.BindAddr.Peek()),
+		DeviceID:                  strings.TrimSpace(u.DeviceID.Peek()),
+		AccessPassword:            strings.TrimSpace(u.AccessPassword.Peek()),
+		AllowInput:                u.AllowInput.Peek(),
+		AllowFiles:                u.AllowFiles.Peek(),
+		AllowShell:                u.AllowShell.Peek(),
+		RequireApproval:           u.RequireApproval.Peek(),
+		AllowMultipleViewers:      u.AllowMultiViewers.Peek(),
+		AutoConsoleHandoff:        u.AutoConsoleHandoff.Peek(),
+		SharedRootDir:             strings.TrimSpace(u.SharedRootDir.Peek()),
+		SourceDisplay:             strings.TrimSpace(u.SourceDisplay.Peek()),
+		QualityMode:               strings.TrimSpace(u.QualityMode.Peek()),
+		TargetFPS:                 u.TargetFPS.Peek(),
+		RelayAddr:                 strings.TrimSpace(u.RelayAddr.Peek()),
+		RelayToken:                strings.TrimSpace(u.RelayToken.Peek()),
+		DisableUDP:                !u.PreferUDPP2P.Peek(),
+		DiscoveryPort:             u.DiscoveryPort,
+		CustomFileClipboardSetter: func(paths []string) error { return a.WriteFilesToHostOSClipboard(paths) },
+		CustomFileClipboardGetter: func() ([]string, error) { return a.ReadFilesFromHostOSClipboard(), nil },
 	}
 }
 
@@ -1152,6 +1170,117 @@ func replaceMyDeskBindPort(curBindAddr, selectedNIC, newPortStr string) string {
 	return net.JoinHostPort(host, portDigits)
 }
 
+// MyDeskWinServiceController abstracts Windows LocalSystem service operations so UI & close-guard workflows
+// can be deterministically verified on all host platforms.
+type MyDeskWinServiceController interface {
+	QueryStatus() mydesk.WindowsServiceStatus
+	InstallAndStart(cfg mydesk.ServiceHostFileConfig) error
+	Stop() error
+	StopAndUninstall() error
+}
+
+func (a *AppState) queryMyDeskWinServiceStatus() mydesk.WindowsServiceStatus {
+	if a != nil && a.WinServiceOps != nil {
+		return a.WinServiceOps.QueryStatus()
+	}
+	return mydesk.QueryMyDeskWindowsServiceStatus()
+}
+
+func (a *AppState) installAndStartMyDeskWinService(cfg mydesk.ServiceHostFileConfig) error {
+	if a != nil && a.WinServiceOps != nil {
+		return a.WinServiceOps.InstallAndStart(cfg)
+	}
+	return mydesk.InstallAndStartMyDeskWindowsService(cfg)
+}
+
+func (a *AppState) stopMyDeskWinService() error {
+	if a != nil && a.WinServiceOps != nil {
+		return a.WinServiceOps.Stop()
+	}
+	return mydesk.StopMyDeskWindowsService()
+}
+
+func (a *AppState) stopAndUninstallMyDeskWinService() error {
+	if a != nil && a.WinServiceOps != nil {
+		return a.WinServiceOps.StopAndUninstall()
+	}
+	return mydesk.StopAndUninstallMyDeskWindowsService()
+}
+
+// RefreshMyDeskWindowsServiceStatus probes the live Windows `myterm-mydesk-svc` SCM status and updates UI signals,
+// ensuring reopening myterm after closing while the service is running immediately displays the switch as ON.
+func (a *AppState) RefreshMyDeskWindowsServiceStatus() mydesk.WindowsServiceStatus {
+	st := a.queryMyDeskWinServiceStatus()
+	if a != nil && a.MyDeskUI != nil {
+		a.RunOnUI(func() {
+			a.MyDeskUI.WinServiceInstalled.Set(st.Installed)
+			a.MyDeskUI.WinServiceRunning.Set(st.Running)
+		})
+	}
+	return st
+}
+
+// IsMyDeskAnyHostRunning reports whether MyDesk Remote Control is active either in-process OR via Windows LocalSystem Service.
+func (a *AppState) IsMyDeskAnyHostRunning() bool {
+	if a == nil {
+		return false
+	}
+	if a.MyDeskHost != nil && a.MyDeskHost.IsRunning() {
+		return true
+	}
+	if a.MyDeskUI != nil && (a.MyDeskUI.Running.Peek() || a.MyDeskUI.WinServiceRunning.Peek()) {
+		return true
+	}
+	return false
+}
+
+// RequestStartMyDeskHostOrServiceAsync turns ON MyDesk Remote Control via the unified top toggle switch:
+// if `myterm-mydesk-svc` is already installed on Windows, it starts/refreshes the LocalSystem service;
+// otherwise it starts the in-process MyDesk Host Server.
+func (a *AppState) RequestStartMyDeskHostOrServiceAsync() {
+	if a == nil {
+		return
+	}
+	if a.MyDeskUI == nil {
+		a.MyDeskUI = NewMyDeskUIState()
+	}
+	if a.MyDeskUI.WinServiceInstalled.Peek() {
+		a.InstallMyDeskWindowsServiceAsync()
+		return
+	}
+	a.RequestStartMyDeskHostAsync()
+}
+
+// RequestStopMyDeskHostOrServiceAsync turns OFF MyDesk Remote Control via the unified top toggle switch,
+// stopping BOTH any running Windows LocalSystem Service (`myterm-mydesk-svc`) and any in-process HostServer.
+func (a *AppState) RequestStopMyDeskHostOrServiceAsync() {
+	if a == nil {
+		return
+	}
+	if a.MyDeskUI != nil && a.MyDeskUI.WinServiceRunning.Peek() {
+		u := a.MyDeskUI
+		if u.Running.Peek() || (a.MyDeskHost != nil && a.MyDeskHost.IsRunning()) {
+			a.RequestStopMyDeskHostAsync()
+		}
+		go func() {
+			err := a.stopMyDeskWinService()
+			st := a.queryMyDeskWinServiceStatus()
+			a.PostUI(func() {
+				u.WinServiceInstalled.Set(st.Installed)
+				u.WinServiceRunning.Set(st.Running)
+				if err != nil {
+					u.ErrorText.Set(err.Error())
+				} else {
+					u.ErrorText.Set("")
+					a.StatusBanner.Set(a.TP("mydesk.stopped_msg"))
+				}
+			})
+		}()
+		return
+	}
+	a.RequestStopMyDeskHostAsync()
+}
+
 // RenderMyDeskRemoteControlCard renders the collapsible MyDesk E2EE Remote Control Host Service item inside `Toolkit` (`Toolkit`).
 // Client connections are unified inside `New Connection -> Graphical Desktop -> MyDesk`.
 func RenderMyDeskRemoteControlCard(app *AppState) {
@@ -1165,9 +1294,9 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 		"mydesk",
 		IconShield,
 		func() string { return app.T("mydesk.title") },
-		func() bool { return u.Running.Get() },
+		func() bool { return u.Running.Get() || u.WinServiceRunning.Get() },
 		func() {
-			running := u.Running.Get()
+			running := u.Running.Get() || u.WinServiceRunning.Get()
 			authorizing := u.Authorizing != nil && u.Authorizing.Get()
 			lbl := app.T("mydesk.start")
 			if running {
@@ -1175,9 +1304,9 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 			}
 			RenderToolkitServiceSwitch(lbl, running, authorizing, func(next bool) {
 				if next {
-					app.RequestStartMyDeskHostAsync()
+					app.RequestStartMyDeskHostOrServiceAsync()
 				} else {
-					app.RequestStopMyDeskHostAsync()
+					app.RequestStopMyDeskHostOrServiceAsync()
 				}
 			})
 		},
@@ -1201,7 +1330,7 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 							app.RequestStopMyDeskHostAsync()
 						})
 					})
-				} else if errTxt != "" && !u.Running.Get() {
+				} else if errTxt != "" && !u.Running.Get() && !u.WinServiceRunning.Get() {
 					ui.Row().Style(
 						s.Width(s.Fill),
 						s.Padding(0, 9, 6, 9),
@@ -1212,45 +1341,6 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 							Style(s.FontSize(10.5), s.TextColor(s.Palette.Danger), s.Grow(1), s.MinWidth(0))
 					})
 				}
-			})
-			// Urgent Zero-Trust Incoming Connection Approval Banner stays visible even when collapsed
-			ui.Dynamic(func() {
-				_ = app.Locale.Get()
-				pendList := u.PendingApprovals.Get()
-				if len(pendList) == 0 {
-					return
-				}
-				ui.Column().Style(s.Width(s.Fill), s.Padding(0, 8, 6, 8), s.Gap(4)).Children(func() {
-					for _, item := range pendList {
-						req := item
-						ui.Column().Style(
-							s.Width(s.Fill),
-							s.Padding(6, 8),
-							s.Gap(4),
-							s.Radius(4),
-							s.Background(s.Palette.Surface),
-							s.BorderWidth(1.5),
-							s.BorderColor(s.Palette.Warning),
-						).Children(func() {
-							ui.Text("* " + app.T("mydesk.pending_title") + ": " + req.ClientName + " (" + req.RemoteEndpoint + ")").
-								Style(s.Font("monospace"), s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Warning), s.SingleLine(true))
-							ui.Row().Style(s.Gap(4), s.Wrap(true), s.Align(s.Center)).Children(func() {
-								GhostPillButton(app.T("mydesk.btn_approve_view_safe"), app.TP("mydesk.btn_approve_view_safe"), true, func() {
-									app.ResolveMyDeskApproval(req.ID, mydesk.ApprovalViewOnly)
-								})
-								GhostPillButton(app.T("mydesk.btn_approve_input"), app.TP("mydesk.btn_approve_input"), false, func() {
-									app.ResolveMyDeskApproval(req.ID, mydesk.ApprovalControlOnly)
-								})
-								GhostPillButton(app.T("mydesk.btn_approve_files"), app.TP("mydesk.btn_approve_files"), false, func() {
-									app.ResolveMyDeskApproval(req.ID, mydesk.ApprovalControlAndFiles)
-								})
-								GhostPillButton(app.T("mydesk.btn_reject"), app.TP("mydesk.btn_reject"), false, func() {
-									app.ResolveMyDeskApproval(req.ID, mydesk.ApprovalReject)
-								})
-							})
-						})
-					}
-				})
 			})
 		},
 		func() {
@@ -1282,11 +1372,14 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 						}).
 						Tooltip(app.TP("mydesk.device_id_bound_tip")).
 						Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Semibold), s.Height(28), s.Grow(1), s.Basis(0), s.MinWidth(0))
-					ui.TextInput(u.AccessPassword).
-						Password(true).
-						OnChange(func() { app.ApplyMyDeskAccessPasswordLive() }).
-						OnSubmit(func() { app.ApplyMyDeskAccessPasswordLive() }).
-						Style(s.Font("monospace"), s.FontSize(11.5), s.Height(28), s.Grow(1), s.Basis(0), s.MinWidth(0))
+					PasswordInputWithEye(app, u.AccessPassword, PasswordInputOptions{
+						Font:       "monospace",
+						FontSize:   11.5,
+						Height:     28,
+						OnChange:   func() { app.ApplyMyDeskAccessPasswordLive() },
+						OnSubmit:   func() { app.ApplyMyDeskAccessPasswordLive() },
+						OuterStyle: []s.Attr{s.Grow(1), s.Basis(0), s.MinWidth(0)},
+					})
 				})
 			})
 
@@ -1511,7 +1604,7 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 							})
 						ui.Checkbox(u.PreferUDPP2P, app.T("mydesk.prefer_udp_p2p")).
 							OnChange(func() { app.ApplyMyDeskPreferUDPP2PLive() })
-						if runtime.GOOS == "windows" {
+						if runtime.GOOS == "windows" || app.WinServiceOps != nil {
 							ui.Checkbox(u.AutoConsoleHandoff, app.T("mydesk.auto_console_handoff")).
 								OnChange(func() {
 									if app.MyDeskHost != nil {
@@ -1523,7 +1616,7 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 						}
 					})
 				})
-				if runtime.GOOS == "windows" {
+				if runtime.GOOS == "windows" || app.WinServiceOps != nil {
 					ui.Dynamic(func() {
 						_ = app.Locale.Get()
 						svcRunning := u.WinServiceRunning.Get()
@@ -1798,6 +1891,179 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 	)
 }
 
+// RenderMyDeskIncomingApprovalModal mounts a top-level centered modal popup dialog whenever a remote peer
+// requests access to the local MyDesk Host with `RequireApproval` enabled, ensuring the operator always sees
+// incoming connection requests immediately regardless of which dock panel or tab is currently focused.
+func RenderMyDeskIncomingApprovalModal(app *AppState) {
+	if app.MyDeskUI == nil {
+		app.MyDeskUI = NewMyDeskUIState()
+	}
+	u := app.MyDeskUI
+	openSig := ui.NewSignal(false)
+	tickSig := ui.NewSignal(0)
+	c := ui.Current()
+
+	ui.Effect(func() {
+		hasPending := len(u.PendingApprovals.Get()) > 0
+		if openSig.Peek() != hasPending {
+			openSig.Set(hasPending)
+		}
+	})
+
+	wasOpen := false
+	ui.Effect(func() {
+		nowOpen := openSig.Get()
+		if wasOpen && !nowOpen {
+			// If dismissed via Esc or backdrop click while a request is still pending, reject the top request safely.
+			if pend := u.PendingApprovals.Peek(); len(pend) > 0 {
+				app.ResolveMyDeskApproval(pend[0].ID, mydesk.ApprovalReject)
+			}
+		}
+		wasOpen = nowOpen
+	})
+
+	var scheduleTick func()
+	var cancelTick func()
+	scheduleTick = func() {
+		cancelTick = c.After(1*time.Second, func() {
+			if len(u.PendingApprovals.Peek()) > 0 {
+				tickSig.Update(func(v int) int { return v + 1 })
+			}
+			scheduleTick()
+		})
+	}
+	scheduleTick()
+	ui.OnCleanup(func() {
+		if cancelTick != nil {
+			cancelTick()
+		}
+	})
+
+	ui.DialogBase(openSig, func(backdrop, panel ui.Element) {
+		backdrop.Style(
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Padding(16),
+			s.Background(s.RGBA(0, 0, 0, 0.58)),
+		)
+		panel.Style(
+			s.Width(468),
+			s.MaxWidth(s.Percent(94)),
+			s.Padding(16, 18),
+			s.Radius(8),
+			s.Background(s.Palette.Surface),
+			s.BorderWidth(1.5),
+			s.BorderColor(s.Palette.Warning),
+			s.Shadow(s.BoxShadow{Y: 16, Blur: 42, Color: s.RGBA(0, 0, 0, 0.45)}),
+		)
+
+		ui.Dynamic(func() {
+			_ = app.Locale.Get()
+			_ = tickSig.Get()
+			pendList := u.PendingApprovals.Get()
+			if len(pendList) == 0 {
+				return
+			}
+			req := pendList[0]
+			elapsedSec := int(time.Since(req.RequestedAt).Seconds())
+			remainSec := max(0, 30-elapsedSec)
+
+			chanBadge := app.T("mydesk.approval_chan_lan")
+			if req.ViaRelay {
+				chanBadge = app.T("mydesk.approval_chan_relay")
+			}
+			if ep := strings.TrimSpace(req.RemoteEndpoint); ep != "" && !strings.EqualFold(ep, "Relay") {
+				chanBadge += " · " + ep
+			}
+
+			ui.Column().Style(s.Gap(12), s.Width(s.Fill)).Children(func() {
+				// Header
+				ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+						ui.Icon(IconShield).Style(s.Width(17), s.Height(17), s.TextColor(s.Palette.Warning), s.Shrink(0))
+						title := app.T("mydesk.approval_modal_title")
+						if len(pendList) > 1 {
+							title = fmt.Sprintf("%s (1/%d)", title, len(pendList))
+						}
+						ui.Text(title).Style(s.FontSize(14.5), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text), s.SingleLine(true))
+					})
+					GhostIconButton(IconClose, app.TP("mydesk.btn_reject"), false, func() {
+						app.ResolveMyDeskApproval(req.ID, mydesk.ApprovalReject)
+					})
+				})
+
+				ui.Text(app.T("mydesk.approval_modal_desc")).
+					Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
+
+				// Peer Identity & Countdown Card
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Padding(10, 12),
+					s.Gap(6),
+					s.Radius(6),
+					s.Background(s.Palette.Background),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Border),
+				).Children(func() {
+					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
+						ui.Text(app.T("mydesk.approval_peer_lbl")).
+							Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
+						ui.Text(req.ClientName).
+							Style(s.Font("monospace"), s.FontSize(12.5), s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent), s.SingleLine(true))
+					})
+					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
+						ui.Text(app.T("mydesk.approval_chan_lbl")).
+							Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
+						ui.Text(chanBadge).
+							Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Text), s.SingleLine(true))
+					})
+					ui.Row().Style(s.Justify(s.End), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+						ui.Text(fmt.Sprintf(app.T("mydesk.approval_timeout_fmt"), remainSec)).
+							Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.Warning))
+					})
+				})
+
+				// Permission Action Buttons
+				ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+					ui.Row().Style(s.Gap(8), s.Wrap(true), s.Justify(s.End), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+						ui.ButtonBase().
+							Label(app.T("mydesk.btn_reject")).
+							OnClick(func() {
+								app.ResolveMyDeskApproval(req.ID, mydesk.ApprovalReject)
+							}).
+							Style(
+								s.Height(28),
+								s.Padding(0, 12),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Radius(4),
+								s.Background(s.Palette.Danger.Alpha(0.14)),
+								s.BorderWidth(1),
+								s.BorderColor(s.Palette.Danger),
+								s.TextColor(s.Palette.Danger),
+								s.Hover(s.Background(s.Palette.Danger.Alpha(0.24))),
+								s.Cursor(s.CursorPointer),
+							).
+							Children(func() {
+								ui.Text(app.T("mydesk.btn_reject")).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.SingleLine(true))
+							})
+
+						ui.Button(app.T("mydesk.btn_approve_view_safe")).OnClick(func() {
+							app.ResolveMyDeskApproval(req.ID, mydesk.ApprovalViewOnly)
+						})
+						ui.Button(app.T("mydesk.btn_approve_input")).OnClick(func() {
+							app.ResolveMyDeskApproval(req.ID, mydesk.ApprovalControlOnly)
+						})
+						ui.PrimaryButton(app.T("mydesk.btn_approve_files")).OnClick(func() {
+							app.ResolveMyDeskApproval(req.ID, mydesk.ApprovalControlAndFiles)
+						})
+					})
+				})
+			})
+		})
+	})
+}
+
 // BuildMyDeskServiceHostFileConfig snapshots the current UI settings into a `mydesk.ServiceHostFileConfig`
 // suitable for the unattended `LocalSystem` Windows Service (`myterm-mydesk-svc`).
 func (a *AppState) BuildMyDeskServiceHostFileConfig() mydesk.ServiceHostFileConfig {
@@ -1880,8 +2146,8 @@ func (a *AppState) InstallMyDeskWindowsServiceAsync() {
 	}
 	cfg := a.BuildMyDeskServiceHostFileConfig()
 	go func() {
-		err := mydesk.InstallAndStartMyDeskWindowsService(cfg)
-		st := mydesk.QueryMyDeskWindowsServiceStatus()
+		err := a.installAndStartMyDeskWinService(cfg)
+		st := a.queryMyDeskWinServiceStatus()
 		a.PostUI(func() {
 			u.WinServiceInstalled.Set(st.Installed)
 			u.WinServiceRunning.Set(st.Running)
@@ -1908,8 +2174,8 @@ func (a *AppState) UninstallMyDeskWindowsServiceAsync() {
 	}
 	u := a.MyDeskUI
 	go func() {
-		err := mydesk.StopAndUninstallMyDeskWindowsService()
-		st := mydesk.QueryMyDeskWindowsServiceStatus()
+		err := a.stopAndUninstallMyDeskWinService()
+		st := a.queryMyDeskWinServiceStatus()
 		a.PostUI(func() {
 			u.WinServiceInstalled.Set(st.Installed)
 			u.WinServiceRunning.Set(st.Running)

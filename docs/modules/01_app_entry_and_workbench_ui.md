@@ -4,6 +4,7 @@
 - Root `main` (`main.go`, `square_corners_windows.go`, `square_corners_other.go`)
 - `pkg/appicon`
 - `pkg/updater`
+- `pkg/autostart`
 - `internal/workbench`
 
 ---
@@ -128,7 +129,8 @@ A critical UI engineering pattern enforced across `internal/workbench` is **Fine
 - **Multi-Row Seam Drag & Batch Action Engine (`multiselect_dnd_ops.go`)**: Integrates `ui.List.SelectMany` + `DragRows` + `SeamDropTracker.SetDraggingKeys` with `ReorderOrMoveBookmarksBatchPos`, `ReorderOrMoveSnippetsBatchPos`, `MoveBookmarksAndFoldersBatchToFolder`, `MoveSnippetsAndFoldersBatchToFolder`, and `BatchMoveFilerPathsToDir`, paired with inline Batch Action Toolbars and two-step delete confirmation guards across Explorer, QuickBar, and Filer.
 
 
-## Online Release Update Checker (`pkg/updater`)
+## Online Release Update Checker (`pkg/updater`) & Cross-Platform Launch-at-Login (`pkg/autostart`)
 
 - **Target Repository & Endpoint**: Queries `https://api.github.com/repos/scriptk1d/myterm/releases/latest` (pointing operators to `https://github.com/scriptk1d/myterm/releases`) over pure-Go `net/http` (`CGO_ENABLED=0`) on a background goroutine with an 8-second context deadline so network outages or DNS timeouts never block the Main UI Thread.
-- **Semantic Version & Multi-Arch Asset Ranking**: Normalizes tags (`v2.3.0`, pre-release suffixes, build metadata), compares `(major, minor, patch)` tuples deterministically, and ranks attached GitHub Release assets against `runtime.GOOS` / `runtime.GOARCH` (`.deb`, `.AppImage`, `.exe`, `.dmg`, `.tar.gz`, `.zip`) while gracefully returning `StatusNoRelease` when HTTP `404` indicates no public release has been uploaded yet.
+- **Environment-Aware In-App Download & 1-Click Restart (`pkg/updater`)**: Detects RPM, DEB, AppImage, Portable `.tar.gz`/`.zip`, Windows Setup/MSI, and macOS `.app.zip`/`.dmg` runtime deployments, streams verified SHA-256 package downloads inside the About dialog, and offers OS/Arch disambiguation plus 1-click install & restart.
+- **Cross-Platform Launch-at-Login (`pkg/autostart`)**: Pure-Go (`CGO_ENABLED=0`) user-session autostart registration across Windows (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`), macOS (`~/Library/LaunchAgents/io.github.scriptk1d.myterm.plist` resolving outer `.app` bundles), and Linux FreeDesktop (`$XDG_CONFIG_HOME/autostart/io.github.scriptk1d.myterm.desktop` honoring `$APPIMAGE`).

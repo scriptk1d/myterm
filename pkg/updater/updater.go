@@ -53,18 +53,24 @@ type ReleaseAsset struct {
 
 // Result holds the structured, UI-ready result of checking for the latest myterm release.
 type Result struct {
-	Status         Status
-	CurrentVersion string
-	LatestVersion  string
-	ReleaseTitle   string
-	ReleaseNotes   string
-	PublishedAt    string
-	HTMLURL        string
-	DownloadURL    string
-	AssetName      string
-	AssetSize      int64
-	CheckedAt      string
-	ErrorMessage   string
+	Status           Status
+	CurrentVersion   string
+	LatestVersion    string
+	ReleaseTitle     string
+	ReleaseNotes     string
+	Changelog        ParsedChangelog
+	PublishedAt      string
+	HTMLURL          string
+	DownloadURL      string
+	AssetName        string
+	AssetSize        int64
+	MatchedFormat    PackageFormat
+	Candidates       []CandidateAsset
+	NeedsAssetChoice bool
+	ChecksumsURL     string
+	Env              RuntimeEnv
+	CheckedAt        string
+	ErrorMessage     string
 }
 
 // Config configures the target endpoints for CheckLatestWithConfig (overridable in unit tests).
@@ -74,6 +80,7 @@ type Config struct {
 	ReleasesURL   string
 	GOOS          string
 	GOARCH        string
+	EnvOverride   *RuntimeEnv
 	Client        *http.Client
 }
 
@@ -113,9 +120,26 @@ func CheckLatestWithConfig(ctx context.Context, currentVersion string, cfg Confi
 		goos = runtime.GOOS
 	}
 	goarch := strings.TrimSpace(cfg.GOARCH)
-	if goarch == "" {
-		goarch = runtime.GOARCH
+	var env RuntimeEnv
+	if cfg.EnvOverride != nil {
+		env = *cfg.EnvOverride
+		if strings.TrimSpace(env.GOOS) == "" {
+			env.GOOS = goos
+		}
+		if strings.TrimSpace(env.GOARCH) == "" {
+			env.GOARCH = goarch
+		}
+	} else if strings.TrimSpace(cfg.GOOS) != "" || strings.TrimSpace(cfg.GOARCH) != "" {
+		// Explicit GOOS/GOARCH test override without full EnvOverride
+		env = RuntimeEnv{
+			GOOS:   goos,
+			GOARCH: goarch,
+		}
+	} else {
+		env = DetectRuntimeEnvironment()
 	}
+	goos = env.GOOS
+	goarch = env.GOARCH
 
 	curNorm := NormalizeVersion(currentVersion)
 	nowText := time.Now().Format("15:04:05")
@@ -191,7 +215,7 @@ func CheckLatestWithConfig(ctx context.Context, currentVersion string, cfg Confi
 				CheckedAt:      nowText,
 			}
 		}
-		return buildComparisonResult(curNorm, tag, payload, releasesURL, goos, goarch, nowText)
+		return buildComparisonResult(curNorm, tag, payload, releasesURL, env, nowText)
 
 	case http.StatusNotFound:
 		// Repository exists or has zero published GitHub Releases yet.
@@ -204,7 +228,7 @@ func CheckLatestWithConfig(ctx context.Context, currentVersion string, cfg Confi
 
 	case http.StatusForbidden, http.StatusTooManyRequests:
 		// Fallback to unauthenticated GitHub HTML /releases/latest 302 redirect inspection.
-		return checkViaHTMLRedirect(ctx, httpClient, curNorm, htmlURL, releasesURL, nowText)
+		return checkViaHTMLRedirect(ctx, httpClient, curNorm, htmlURL, releasesURL, env, nowText)
 
 	default:
 		return Result{
@@ -217,7 +241,7 @@ func CheckLatestWithConfig(ctx context.Context, currentVersion string, cfg Confi
 	}
 }
 
-func checkViaHTMLRedirect(ctx context.Context, baseClient *http.Client, curNorm, htmlLatestURL, releasesURL, nowText string) Result {
+func checkViaHTMLRedirect(ctx context.Context, baseClient *http.Client, curNorm, htmlLatestURL, releasesURL string, env RuntimeEnv, nowText string) Result {
 	noRedirectClient := *baseClient
 	noRedirectClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -271,7 +295,7 @@ func checkViaHTMLRedirect(ctx context.Context, baseClient *http.Client, curNorm,
 				Name:    "myterm v" + tag,
 				HTMLURL: fullHTML,
 			}
-			return buildComparisonResult(curNorm, tag, payload, releasesURL, runtime.GOOS, runtime.GOARCH, nowText)
+			return buildComparisonResult(curNorm, tag, payload, releasesURL, env, nowText)
 		}
 	}
 	// When no release has been published yet, GitHub redirects /releases/latest -> /releases.
@@ -292,7 +316,7 @@ func checkViaHTMLRedirect(ctx context.Context, baseClient *http.Client, curNorm,
 	}
 }
 
-func buildComparisonResult(curNorm, latestNorm string, payload githubReleasePayload, fallbackURL, goos, goarch, nowText string) Result {
+func buildComparisonResult(curNorm, latestNorm string, payload githubReleasePayload, fallbackURL string, env RuntimeEnv, nowText string) Result {
 	pageURL := strings.TrimSpace(payload.HTMLURL)
 	if pageURL == "" {
 		pageURL = fallbackURL
@@ -301,26 +325,40 @@ func buildComparisonResult(curNorm, latestNorm string, payload githubReleasePayl
 	if len(pub) >= 10 {
 		pub = pub[:10]
 	}
-	notes := strings.TrimSpace(payload.Body)
-	if len(notes) > 600 {
-		notes = strings.TrimSpace(notes[:600]) + "..."
+	rawBody := strings.TrimSpace(payload.Body)
+	parsedCL := ParseConciseChangelog(rawBody, latestNorm)
+	notes := rawBody
+	if len(notes) > 1200 {
+		notes = strings.TrimSpace(notes[:1200]) + "..."
 	}
 	res := Result{
 		CurrentVersion: curNorm,
 		LatestVersion:  latestNorm,
 		ReleaseTitle:   strings.TrimSpace(payload.Name),
 		ReleaseNotes:   notes,
+		Changelog:      parsedCL,
 		PublishedAt:    pub,
 		HTMLURL:        pageURL,
 		DownloadURL:    pageURL,
+		ChecksumsURL:   FindChecksumsAssetURL(payload.Assets),
+		Env:            env,
 		CheckedAt:      nowText,
 	}
-	if best := SelectBestAssetForPlatform(payload.Assets, goos, goarch); best != nil {
-		if strings.TrimSpace(best.DownloadURL) != "" {
-			res.DownloadURL = strings.TrimSpace(best.DownloadURL)
+	if best, cands, needsChoice := MatchAssetsForEnvironment(payload.Assets, env); best != nil {
+		if strings.TrimSpace(best.Asset.DownloadURL) != "" {
+			res.DownloadURL = strings.TrimSpace(best.Asset.DownloadURL)
 		}
-		res.AssetName = best.Name
-		res.AssetSize = best.Size
+		res.AssetName = best.Asset.Name
+		res.AssetSize = best.Asset.Size
+		res.MatchedFormat = best.Format
+		res.Candidates = cands
+		res.NeedsAssetChoice = needsChoice
+	} else if bestFallback := SelectBestAssetForPlatform(payload.Assets, env.GOOS, env.GOARCH); bestFallback != nil {
+		if strings.TrimSpace(bestFallback.DownloadURL) != "" {
+			res.DownloadURL = strings.TrimSpace(bestFallback.DownloadURL)
+		}
+		res.AssetName = bestFallback.Name
+		res.AssetSize = bestFallback.Size
 	}
 	if CompareVersions(curNorm, latestNorm) < 0 {
 		res.Status = StatusUpdateAvailable

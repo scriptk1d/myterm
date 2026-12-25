@@ -347,12 +347,12 @@ func RenderSudoPromptDialog(app *AppState) {
 
 					ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
 						ui.Text(app.T("sudo.pw_lbl")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						ui.TextInput(st.PasswordInput).
-							Password(true).
-							Placeholder(app.T("sudo.pw_ph")).
-							OnSubmit(func() { app.SubmitSudoPasswordModal() }).
-							Style(s.Width(s.Fill)).
-							Focus()
+						PasswordInputWithEye(app, st.PasswordInput, PasswordInputOptions{
+							Placeholder: app.T("sudo.pw_ph"),
+							AutoFocus:   true,
+							OnSubmit:    func() { app.SubmitSudoPasswordModal() },
+							OuterStyle:  []s.Attr{s.Width(s.Fill)},
+						})
 					})
 
 					ui.Checkbox(st.RememberSession, app.T("sudo.remember_sess"))

@@ -8,6 +8,7 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -304,7 +305,20 @@ func buildVMDiscoveryScript() string {
 		`# __CTR_RT__ VM probe`,
 		`if command -v virsh >/dev/null 2>&1; then`,
 		`  echo "__VM_RT__|virsh"`,
-		`  virsh list --all 2>/dev/null | awk 'NR>2 && NF>=3 {id=$1; name=$2; st=$3; for(i=4;i<=NF;i++) st=st" "$i; print "__VM__|virsh|"id"|"name"|KVM/libvirt|"st}'`,
+		`  __virsh_uri="${LIBVIRT_DEFAULT_URI:-qemu:///system}"`,
+		`  if __virsh_out=$(virsh -c "$__virsh_uri" list --all 2>&1); then`,
+		`    printf '%s\n' "$__virsh_out"`,
+		`  elif __sudo_out=$(sudo -n virsh -c qemu:///system list --all 2>/dev/null); then`,
+		`    printf '%s\n' "$__sudo_out"`,
+		`  else`,
+		`    case "$(printf '%s' "$__virsh_out" | tr '[:upper:]' '[:lower:]')" in`,
+		`      *"permission denied"*|*"operation not permitted"*|*"access denied"*|*"authentication"*|*"polkit"*|*"eacces"*)`,
+		`        echo "__VM_PERM__|virsh|$__virsh_uri" ;;`,
+		`    esac`,
+		`  fi | awk '/^__VM_PERM__\|/ {print; next} $1 ~ /^([0-9]+|-)$/ && NF>=3 && !seen[$2]++ {id=$1; name=$2; st=$3; for(i=4;i<=NF;i++) st=st" "$i; print "__VM__|virsh|"id"|"name"|KVM/libvirt|"st}'`,
+		`  if [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/libvirt/virtqemud-sock" ] || [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/libvirt/libvirt-sock" ]; then`,
+		`    virsh -c qemu:///session list --all 2>/dev/null | awk '$1 ~ /^([0-9]+|-)$/ && NF>=3 {id=$1; name=$2; st=$3; for(i=4;i<=NF;i++) st=st" "$i; print "__VM__|virsh|"id"|"name"|KVM/session|"st}'`,
+		`  fi`,
 		`elif command -v qm >/dev/null 2>&1; then`,
 		`  echo "__VM_RT__|qm"`,
 		`  qm list 2>/dev/null | awk 'NR>1 && NF>=3 {print "__VM__|qm|"$1"|"$2"|"$4"MB RAM|"$3}'`,
@@ -430,21 +444,59 @@ func (a *AppState) RefreshServerWorkloads(tab *TabSession) {
 			vmOut  string
 			wg     sync.WaitGroup
 		)
+		vmCtx, vmCancel := context.WithTimeout(ctx, 4*time.Second)
+		defer vmCancel()
+		useSudo := ops.UseSudo.Peek()
+		sudoPW := ops.SudoPassword.Peek()
+
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
 			ep, ctrs, ctrErr = cli.ListContainers(ctx)
+			if _, isPerm := containerctl.AsPermissionDenied(ctrErr); isPerm {
+				vmCancel()
+			}
 		}()
 		vmScript := buildVMDiscoveryScript()
-		if IsTabWindowsTarget(tab) {
+		winTarget := IsTabWindowsTarget(tab)
+		if winTarget {
 			vmScript = opsprobe.BuildWindowsVMDiscoveryCommand()
 		}
 		go func() {
 			defer wg.Done()
-			vmOut, _ = a.execOpsCommandOnTab(ctx, tab, vmScript)
+			if a.OpsDialUnixHook != nil && a.OpsExecHook == nil {
+				return
+			}
+			if useSudo && sudoPW != "" && !winTarget && a.OpsExecHook == nil {
+				var outBuf, errBuf bytes.Buffer
+				sudoCmd := "sudo -S -p '' sh -c " + shellQuoteArg(vmScript)
+				if sErr := a.streamOpsCommandOnTab(vmCtx, tab, sudoCmd, strings.NewReader(sudoPW+"\n"), &outBuf, &errBuf); sErr == nil || outBuf.Len() > 0 {
+					vmOut = outBuf.String()
+					return
+				}
+			}
+			vmOut, _ = a.execOpsCommandOnTab(vmCtx, tab, vmScript)
 		}()
 		wg.Wait()
 		_, vRT, vmParsed := ParseOpsDiscoveryOutput(vmOut)
+		var vmPermErr *containerctl.PermissionDeniedError
+		for _, ln := range strings.Split(vmOut, "\n") {
+			ln = strings.TrimSpace(strings.TrimRight(ln, "\r"))
+			if strings.HasPrefix(ln, "__VM_PERM__|") {
+				parts := strings.SplitN(ln, "|", 3)
+				sockURI := "qemu:///system"
+				if len(parts) == 3 && strings.TrimSpace(parts[2]) != "" {
+					sockURI = strings.TrimSpace(parts[2])
+				}
+				vmPermErr = &containerctl.PermissionDeniedError{
+					Runtime:           "virsh",
+					SocketPath:        sockURI,
+					Detail:            "virsh -c " + sockURI + ": permission denied",
+					SuggestedGroupCmd: "sudo usermod -aG libvirt $USER",
+				}
+				break
+			}
+		}
 
 		var merged []ServerWorkloadItem
 		for _, c := range ctrs {
@@ -472,14 +524,24 @@ func (a *AppState) RefreshServerWorkloads(tab *TabSession) {
 				Paused:      c.Paused,
 			})
 		}
+		seenVMNames := make(map[string]bool, len(vmParsed))
 		for _, vm := range vmParsed {
 			if vm.Kind == WorkloadVM {
+				if seenVMNames[vm.Name] {
+					continue
+				}
+				seenVMNames[vm.Name] = true
 				merged = append(merged, vm)
 			}
 		}
 
 		a.PostUI(func() {
 			ops.Probing.Set(false)
+			defer func() {
+				if ops.reprobeQueued.Swap(false) {
+					a.RefreshServerWorkloads(tab)
+				}
+			}()
 			if pe, isPerm := containerctl.AsPermissionDenied(ctrErr); isPerm {
 				ops.PermDenied.Set(pe)
 				ops.Endpoint.Set(containerctl.RuntimeEndpoint{
@@ -494,7 +556,11 @@ func (a *AppState) RefreshServerWorkloads(tab *TabSession) {
 				return
 			}
 
-			ops.PermDenied.Set(nil)
+			if vmPermErr != nil && !ops.UseSudo.Peek() {
+				ops.PermDenied.Set(vmPermErr)
+			} else {
+				ops.PermDenied.Set(nil)
+			}
 			if ctrErr != nil && len(merged) == 0 {
 				a.StatusBanner.Set("Container/VM probe: " + ctrErr.Error())
 				ops.LastUpdated.Set(time.Now().Format("15:04:05"))
@@ -505,9 +571,6 @@ func (a *AppState) RefreshServerWorkloads(tab *TabSession) {
 			ops.VMRuntime.Set(vRT)
 			ops.Items.Set(merged)
 			ops.LastUpdated.Set(time.Now().Format("15:04:05"))
-			if ops.reprobeQueued.Swap(false) {
-				a.RefreshServerWorkloads(tab)
-			}
 		})
 	}()
 }
@@ -568,16 +631,16 @@ func buildVMWorkloadActionCommand(item ServerWorkloadItem, action string) string
 		case "restart", "reboot":
 			return "VBoxManage controlvm " + qTarget + " reset"
 		}
-	default: // virsh (KVM / libvirt)
+	default: // virsh (KVM / libvirt — explicitly target qemu:///system so all system VMs are managed)
 		switch action {
 		case "start":
-			return "virsh start " + qTarget
+			return "LIBVIRT_DEFAULT_URI=${LIBVIRT_DEFAULT_URI:-qemu:///system} virsh start " + qTarget
 		case "stop", "shutdown":
-			return "virsh shutdown " + qTarget
+			return "LIBVIRT_DEFAULT_URI=${LIBVIRT_DEFAULT_URI:-qemu:///system} virsh shutdown " + qTarget
 		case "restart", "reboot":
-			return "virsh reboot " + qTarget
+			return "LIBVIRT_DEFAULT_URI=${LIBVIRT_DEFAULT_URI:-qemu:///system} virsh reboot " + qTarget
 		case "logs":
-			return "virsh dominfo " + qTarget + " 2>&1"
+			return "LIBVIRT_DEFAULT_URI=${LIBVIRT_DEFAULT_URI:-qemu:///system} virsh dominfo " + qTarget + " 2>&1"
 		}
 	}
 	return ""
@@ -638,15 +701,35 @@ func (a *AppState) RunWorkloadLifecycleAction(tab *TabSession, item ServerWorklo
 	if cmd == "" {
 		return
 	}
+	useSudo := ops.UseSudo.Peek()
+	sudoPW := ops.SudoPassword.Peek()
+	winTarget := IsTabWindowsTarget(tab)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		out, err := a.execOpsCommandOnTab(ctx, tab, cmd)
+		var out string
+		var err error
+		if useSudo && sudoPW != "" && !winTarget && a.OpsExecHook == nil {
+			var outBuf, errBuf bytes.Buffer
+			sudoCmd := "sudo -S -p '' sh -c " + shellQuoteArg(cmd)
+			err = a.streamOpsCommandOnTab(ctx, tab, sudoCmd, strings.NewReader(sudoPW+"\n"), &outBuf, &errBuf)
+			out = strings.TrimSpace(outBuf.String() + "\n" + errBuf.String())
+		} else {
+			out, err = a.execOpsCommandOnTab(ctx, tab, cmd)
+		}
 		a.PostUI(func() {
 			if err != nil {
 				msg := strings.TrimSpace(out)
 				if msg == "" {
 					msg = err.Error()
+				}
+				if !winTarget && containerctl.IsPermissionDeniedText(msg+" "+err.Error()) {
+					a.RequestSudoPasswordModal(tab, fmt.Sprintf("sudo virsh -c qemu:///system %s %s", action, item.Name), msg, func(pw string) {
+						ops.SudoPassword.Set(pw)
+						ops.UseSudo.Set(true)
+						a.RunWorkloadLifecycleAction(tab, item, action)
+					})
+					return
 				}
 				a.StatusBanner.Set(fmt.Sprintf("%s %s failed: %s", action, item.Name, msg))
 				return
@@ -731,10 +814,22 @@ func (a *AppState) fetchWorkloadLogsWithTail(tab *TabSession, item ServerWorkloa
 	if cmd == "" {
 		return
 	}
+	useSudo := ops.UseSudo.Peek()
+	sudoPW := ops.SudoPassword.Peek()
+	winTarget := IsTabWindowsTarget(tab)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
-		out, err := a.execOpsCommandOnTab(ctx, tab, cmd)
+		var out string
+		var err error
+		if useSudo && sudoPW != "" && !winTarget && a.OpsExecHook == nil {
+			var outBuf, errBuf bytes.Buffer
+			sudoCmd := "sudo -S -p '' sh -c " + shellQuoteArg(cmd)
+			err = a.streamOpsCommandOnTab(ctx, tab, sudoCmd, strings.NewReader(sudoPW+"\n"), &outBuf, &errBuf)
+			out = strings.TrimSpace(outBuf.String() + "\n" + errBuf.String())
+		} else {
+			out, err = a.execOpsCommandOnTab(ctx, tab, cmd)
+		}
 		a.PostUI(func() {
 			if err != nil && strings.TrimSpace(out) == "" {
 				msg := "Error: " + err.Error()
@@ -1057,7 +1152,7 @@ func BuildWorkloadInteractiveShellCommand(item ServerWorkloadItem, targetOS stri
 	case "qm":
 		return fmt.Sprintf("%sqm terminal %s", sudoPfx, shellQuoteArg(item.ID))
 	default:
-		return fmt.Sprintf("%svirsh console %s", sudoPfx, shellQuoteArg(item.Name))
+		return fmt.Sprintf("%svirsh -c qemu:///system console %s", sudoPfx, shellQuoteArg(item.Name))
 	}
 }
 
@@ -1532,16 +1627,24 @@ func renderContainersAndVMsPanelBody(app *AppState) {
 				})
 			})
 
-			// Inline Sudo / Privilege Escalation Prompt Banner (automatically shown when Unix Socket hits EACCES!)
+			// Inline Sudo / Privilege Escalation Prompt Banner (automatically shown when Unix Socket or qemu:///system hits EACCES!)
 			ui.Dynamic(func() {
 				_ = app.Locale.Get()
 				pe := ops.PermDenied.Get()
+				curSub := ops.SubTab.Get()
 				if pe == nil || ResolveTabTargetOS(tab) == "windows" {
+					return
+				}
+				if pe.Runtime == "virsh" && curSub != "vms" {
 					return
 				}
 				sockLabel := pe.SocketPath
 				if sockLabel == "" {
 					sockLabel = "/var/run/docker.sock"
+				}
+				dispURI := sockLabel
+				if !strings.Contains(dispURI, "://") {
+					dispURI = "unix://" + dispURI
 				}
 				ui.Column().Style(
 					s.Width(s.Fill),
@@ -1562,7 +1665,7 @@ func renderContainersAndVMsPanelBody(app *AppState) {
 							s.SingleLine(true),
 						)
 					})
-					ui.Text("unix://" + sockLabel).Style(
+					ui.Text(dispURI).Style(
 						s.Font("monospace"),
 						s.FontSize(10),
 						s.TextColor(s.Palette.Accent),
@@ -1572,13 +1675,13 @@ func renderContainersAndVMsPanelBody(app *AppState) {
 						s.FontSize(10.5),
 						s.TextColor(s.Palette.TextMuted),
 					)
-					ui.TextInput(ops.SudoPassword).
-						Password(true).
-						Placeholder(app.TP("ops.sudo_pw_ph")).
-						OnSubmit(func() {
+					PasswordInputWithEye(app, ops.SudoPassword, PasswordInputOptions{
+						Placeholder: app.TP("ops.sudo_pw_ph"),
+						OnSubmit: func() {
 							app.EscalateOpsWithSudo(tab, ops.SudoPassword.Peek())
-						}).
-						Style(s.Width(s.Fill))
+						},
+						OuterStyle: []s.Attr{s.Width(s.Fill)},
+					})
 
 					ui.Row().Style(s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
 						ui.PrimaryButton(app.T("ops.btn_sudo_elevate")).OnClick(func() {

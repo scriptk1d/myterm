@@ -217,6 +217,19 @@ func (a *AppState) ReconnectTab(tab *TabSession) {
 	if tab == nil || tab.Kind != TabKindSession {
 		return
 	}
+	// Manual user reconnect resets the 3-attempt auto-reconnect counter and clears pause state.
+	tab.autoReconnAttempts.Store(0)
+	if tab.AutoReconnectPaused != nil {
+		tab.AutoReconnectPaused.Set(false)
+	}
+	a.reconnectTab(tab, false)
+}
+
+func (a *AppState) reconnectTab(tab *TabSession, isAuto bool) {
+	_ = isAuto
+	if tab == nil || tab.Kind != TabKindSession {
+		return
+	}
 	if tab.Connecting.Peek() {
 		return
 	}
@@ -743,13 +756,15 @@ func RenderDisconnectedOverlay(app *AppState, tab *TabSession) {
 					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 						if !tab.IsLocalTerm && (app.Settings == nil || app.Settings.AutoReconnect.Get()) && tab.AutoReconnectPaused != nil && !isPermanentAuthOrHostKeyFailure(reason) {
 							paused := tab.AutoReconnectPaused.Get()
-							pLbl := app.T("session.auto_reconn_pause")
-							if paused {
-								pLbl = app.T("session.auto_reconn_resume")
+							if paused || tab.AutoReconnectAttempts() < MaxAutoReconnectAttempts {
+								pLbl := app.T("session.auto_reconn_pause")
+								if paused {
+									pLbl = app.T("session.auto_reconn_resume")
+								}
+								GhostPillButton(pLbl, pLbl, !paused, func() {
+									app.ToggleTabAutoReconnectPause(tab)
+								})
 							}
-							GhostPillButton(pLbl, pLbl, !paused, func() {
-								app.ToggleTabAutoReconnectPause(tab)
-							})
 						}
 						if tab.Mode.Peek() == string(ViewModeDesktop) && tab.DesktopView != nil {
 							GhostPillButton(app.T("desk.proto_log"), app.TP("desk.proto_log_title"), tab.DesktopView.LogBarOpen.Get(), func() {
