@@ -67,6 +67,8 @@ type RemoteDesktopViewState struct {
 	HostServiceRunning      *ui.Signal[bool]
 	FileClipReady           *ui.Signal[bool]
 	InteractiveAllowed      *ui.Signal[bool]
+	CanvasMouseCaptured     *ui.Signal[bool]
+	ToolbarMenuOpen         *ui.Signal[bool]
 	PanX                    float32
 	PanY                    float32
 	LastModeError           string
@@ -120,8 +122,10 @@ func NewRemoteDesktopViewState() *RemoteDesktopViewState {
 		DesktopIssueDetail: ui.NewSignal(""),
 		CanHandoffConsole:  ui.NewSignal(false),
 		HostServiceRunning: ui.NewSignal(false),
-		FileClipReady:      ui.NewSignal(false),
-		InteractiveAllowed: ui.NewSignal(true),
+		FileClipReady:       ui.NewSignal(false),
+		InteractiveAllowed:  ui.NewSignal(true),
+		CanvasMouseCaptured: ui.NewSignal(false),
+		ToolbarMenuOpen:     ui.NewSignal(false),
 	}
 }
 
@@ -978,40 +982,44 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 						dotColor = "#f59e0b"
 					}
 					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.Hex(dotColor)), s.Shrink(0))
-					resTxt := dv.ResolutionStr.Get()
-					ui.Text(resTxt).Style(
-						s.Font("monospace"),
-						s.FontSize(10.5),
-						s.FontWeight(s.Bold),
-						s.TextColor(s.Palette.Accent),
-						s.SingleLine(true),
-						s.Shrink(1),
-						s.MinWidth(60),
-					)
-					if scheme == "mydesk" {
-						if rawTel := dv.TelemetryStr.Get(); rawTel != "" {
-							dispTel := rawTel
-							if lb := strings.IndexByte(dispTel, '['); lb == 0 {
-								if rb := strings.Index(dispTel, "] "); rb > 1 {
-									tag := dispTel[1:rb]
-									if strings.Contains(resTxt, tag) {
-										dispTel = strings.TrimSpace(dispTel[rb+2:])
+					// Leaf ui.Dynamic isolates high-frequency ResolutionStr / TelemetryStr ticks so Zone 2 dropdown menus never tear down!
+					ui.Dynamic(func() {
+						resTxt := dv.ResolutionStr.Get()
+						ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(1), s.MinWidth(60)).Children(func() {
+							ui.Text(resTxt).Style(
+								s.Font("monospace"),
+								s.FontSize(10.5),
+								s.FontWeight(s.Bold),
+								s.TextColor(s.Palette.Accent),
+								s.SingleLine(true),
+								s.Shrink(1),
+							)
+							if scheme == "mydesk" {
+								if rawTel := dv.TelemetryStr.Get(); rawTel != "" {
+									dispTel := rawTel
+									if lb := strings.IndexByte(dispTel, '['); lb == 0 {
+										if rb := strings.Index(dispTel, "] "); rb > 1 {
+											tag := dispTel[1:rb]
+											if strings.Contains(resTxt, tag) {
+												dispTel = strings.TrimSpace(dispTel[rb+2:])
+											}
+										}
 									}
+									telFg := s.Palette.Success
+									if isDisc {
+										telFg = s.Palette.Danger
+									}
+									ui.Text("· " + dispTel).Style(
+										s.Font("monospace"),
+										s.FontSize(10),
+										s.TextColor(telFg),
+										s.SingleLine(true),
+										s.Shrink(0),
+									)
 								}
 							}
-							telFg := s.Palette.Success
-							if isDisc {
-								telFg = s.Palette.Danger
-							}
-							ui.Text("· " + dispTel).Style(
-								s.Font("monospace"),
-								s.FontSize(10),
-								s.TextColor(telFg),
-								s.SingleLine(true),
-								s.Shrink(0),
-							)
-						}
-					}
+						})
+					})
 					modeTxt := app.T("desk.status_controllable")
 					modeFg := s.Palette.Success
 					if isDisc {
@@ -1046,6 +1054,32 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 							)
 					}
 					_ = fileClipOn
+					if !isDisc && canInteract {
+						ui.Dynamic(func() {
+							captured := dv.CanvasMouseCaptured.Get()
+							if captured {
+								ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Shrink(0)).Children(func() {
+									ui.Text("· " + app.T("desk.captured_badge")).Style(
+										s.Font("monospace"),
+										s.FontSize(9.5),
+										s.TextColor(s.Palette.Accent),
+										s.SingleLine(true),
+									)
+									GhostPillButton(app.T("desk.release_capture"), app.TP("desk.captured_badge"), false, func() {
+										dv.CanvasMouseCaptured.Set(false)
+									})
+								})
+							} else {
+								ui.Text("· " + app.T("desk.capture_click_hint")).Style(
+									s.Font("monospace"),
+									s.FontSize(9.5),
+									s.TextColor(s.Palette.TextMuted),
+									s.SingleLine(true),
+									s.Shrink(0),
+								)
+							}
+						})
+					}
 
 					ui.Spacer()
 
@@ -1092,6 +1126,7 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 
 				// Zone 2: Unified 24px Compact Toolbar (100% consistent height, border, radius & baseline — zero stagger on wrap!)
 				if !collapsed {
+					var menuOpenSigs []*ui.Signal[bool]
 					deskPill := func(ariaLbl, text, tip string, icon *ui.SVG, active bool, onClick func()) ui.Element {
 						bg := s.Palette.Background
 						fg := s.Palette.Text
@@ -1121,7 +1156,10 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 								s.Cursor(s.CursorPointer),
 							)
 						if onClick != nil {
-							btn = btn.OnClick(onClick)
+							btn = btn.OnClick(func() {
+								dv.CanvasMouseCaptured.Set(false)
+								onClick()
+							})
 						}
 						return btn.Children(func() {
 							if icon != nil {
@@ -1156,10 +1194,12 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 							s.Cursor(s.CursorPointer),
 						}
 						attrs = append(attrs, extraStyles...)
+						menuSig := ui.NewSignal(false)
+						menuOpenSigs = append(menuOpenSigs, menuSig)
 						return ui.ButtonBase().
 							Label(ariaLbl).
 							Tooltip(tip).
-							PopoverMenuButton(buildMenu).
+							PopoverMenuButton(buildMenu, ui.PopoverMenuButtonOptions{Open: menuSig}).
 							Style(attrs...).
 							Children(func() {
 								if icon != nil {
@@ -1629,19 +1669,37 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 								}
 							})
 						})
-						open := dv.LogBarOpen.Get()
-						cnt := dv.LogCount.Get()
-						logLabel := app.T("desk.proto_log")
-						if cnt > 0 {
-							logLabel = fmt.Sprintf("%s (%d)", logLabel, cnt)
-						}
-						deskPill(logLabel, logLabel, app.TP("desk.proto_log_title"), nil, open, func() {
-							dv.LogBarOpen.Set(!open)
+						ui.Dynamic(func() {
+							open := dv.LogBarOpen.Get()
+							cnt := dv.LogCount.Get()
+							logLabel := app.T("desk.proto_log")
+							if cnt > 0 {
+								logLabel = fmt.Sprintf("%s (%d)", logLabel, cnt)
+							}
+							deskPill(logLabel, logLabel, app.TP("desk.proto_log_title"), nil, open, func() {
+								dv.LogBarOpen.Set(!open)
+							})
 						})
 						deskPill(app.T("desk.reconnect_btn"), app.T("desk.reconnect_btn"), app.TP("menu.reconnect"), nil, false, func() {
 							app.ReconnectTab(tab)
 						})
 					})
+					ui.Effect(func() {
+						anyOpen := false
+						for _, ms := range menuOpenSigs {
+							if ms.Get() {
+								anyOpen = true
+							}
+						}
+						if dv.ToolbarMenuOpen.Peek() != anyOpen {
+							dv.ToolbarMenuOpen.Set(anyOpen)
+						}
+						if anyOpen && dv.CanvasMouseCaptured.Peek() {
+							dv.CanvasMouseCaptured.Set(false)
+						}
+					})
+				} else if dv.ToolbarMenuOpen.Peek() {
+					dv.ToolbarMenuOpen.Set(false)
 				}
 
 				// Conditional Zone 3A: Disconnected RDP 3389 (`[MRDP-505]`) or Winlogon Lock Screen (`[MRDP-506]`) Diagnostic & 1-Click Recovery Banner
@@ -1754,11 +1812,19 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 				s.BorderWidth(0, 0, 1, 0),
 				s.BorderColor(s.Palette.Border),
 			).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-					ui.TextInput(dv.ExecCmdInput).
+				execPreviewSig, onExecInline := NewSingleLineSafeProxySignal(dv.ExecCmdInput)
+				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center), s.MinWidth(0)).Children(func() {
+					ui.TextInput(execPreviewSig).
 						Placeholder(app.TP("desk.exec_placeholder")).
+						OnChange(onExecInline).
 						OnSubmit(runRemoteCmd).
-						Style(s.Font("monospace"), s.Grow(1))
+						OnFocus(func(f bool) {
+							if f {
+								dv.CanvasMouseCaptured.Set(false)
+							}
+						}).
+						Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0), s.Height(26), s.MaxHeight(28), s.Overflow(s.Clip))
+					RenderPopupEditPillButton(app, app.TP("desk.exec_cmd"), dv.ExecCmdInput, false, nil)
 					ui.Dynamic(func() {
 						busy := dv.ExecRunning.Get()
 						lbl := app.T("desk.exec_run_btn")
@@ -1815,16 +1881,32 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 				}
 				dv.ClipBarOpen.Set(false)
 			}
+			clipPreviewSig, onClipInline := NewSingleLineSafeProxySignal(dv.ClipText)
 			ui.Row().Style(
 				s.Width(s.Fill),
+				s.MaxHeight(36),
 				s.Padding(4, 10),
 				s.Gap(6),
 				s.Align(s.Center),
+				s.MinWidth(0),
+				s.Overflow(s.Clip),
 				s.Background(s.Palette.Surface),
 				s.BorderWidth(0, 0, 1, 0),
 				s.BorderColor(s.Palette.Border),
 			).Children(func() {
-				ui.TextInput(dv.ClipText).Placeholder(app.T("desk.clip_bar_ph")).OnSubmit(pushClip).Style(s.Grow(1))
+				ui.TextInput(clipPreviewSig).
+					Placeholder(app.T("desk.clip_bar_ph")).
+					OnChange(onClipInline).
+					OnSubmit(pushClip).
+					OnFocus(func(f bool) {
+						if f {
+							dv.CanvasMouseCaptured.Set(false)
+						}
+					}).
+					Style(s.Grow(1), s.MinWidth(0), s.Height(26), s.MaxHeight(28), s.Overflow(s.Clip))
+				RenderPopupEditPillButton(app, app.TP("desk.sync_clip"), dv.ClipText, false, func(_ string) {
+					pushClip()
+				})
 				GhostPillButton(app.T("desk.sync_clip"), "CLIPRDR / CutText", true, pushClip)
 				if fcs, ok := tab.Session().(remotedesk.DesktopFileClipboardSession); ok && fcs != nil {
 					GhostPillButton(app.T("desk.change_shared_dir"), fcs.SharedDriveDir(), false, func() {
@@ -1960,7 +2042,7 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 					p.Border(dstRect, s.RGBA(56, 189, 248, 0.35), 1, 0)
 				}).
 				OnPointerMove(func(px, py float32) {
-					if dv.ViewOnly.Peek() || tab.Disconnected.Peek() {
+					if !dv.CanvasMouseCaptured.Peek() || dv.ToolbarMenuOpen.Peek() || dv.ViewOnly.Peek() || tab.Disconnected.Peek() {
 						return
 					}
 					ds, ok := tab.Session().(remotedesk.DesktopSession)
@@ -1972,14 +2054,31 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 					}
 				}).
 				OnPointer(func(pe ui.PointerEvent) {
+					if dv.ToolbarMenuOpen.Peek() {
+						dv.CanvasMouseCaptured.Set(false)
+						return
+					}
 					if pe.Kind == ui.PointerPress {
 						canvasEl.Focus()
 						// Sync any newly copied local OS files/text right before right-click Paste or interaction!
 						if app != nil {
 							app.SyncLocalOSClipboardToDesktopTab(tab, false)
 						}
+						if !dv.CanvasMouseCaptured.Peek() {
+							dv.CanvasMouseCaptured.Set(true)
+							if pe.Button == 0 {
+								if !dv.ViewOnly.Peek() && !tab.Disconnected.Peek() {
+									if ds, ok := tab.Session().(remotedesk.DesktopSession); ok && ds != nil {
+										if rx, ry, valid := mapLocalToRemote(pe.X, pe.Y, ds, false); valid {
+											_ = ds.SendPointer(rx, ry, 0)
+										}
+									}
+								}
+								return
+							}
+						}
 					}
-					if dv.ViewOnly.Peek() || tab.Disconnected.Peek() {
+					if !dv.CanvasMouseCaptured.Peek() || dv.ViewOnly.Peek() || tab.Disconnected.Peek() {
 						return
 					}
 					ds, ok := tab.Session().(remotedesk.DesktopSession)
@@ -2036,6 +2135,9 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 					_ = ds.SendPointer(rx, ry, activeButtons)
 				}).
 				OnScroll(func(se ui.ScrollEvent) bool {
+					if !dv.CanvasMouseCaptured.Peek() || dv.ToolbarMenuOpen.Peek() {
+						return false
+					}
 					if !dv.ScaleToFit.Peek() && (se.DX != 0 || (se.Mods&ui.Shift != 0 && se.DY != 0)) {
 						bw, bh := dv.Bitmap.Size()
 						if float32(bw) > viewportRect.W || float32(bh) > viewportRect.H {
@@ -2077,10 +2179,16 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 				}).
 				OnFocus(func(focused bool) {
 					if !focused {
+						dv.CanvasMouseCaptured.Set(false)
 						releaseAllHeldKeys()
 					}
 				}).
 				OnKey(func(ke ui.KeyEvent) bool {
+					if (ke.Mods == (ui.Ctrl|ui.Alt) || ke.Mods == (ui.Cmd|ui.Alt)) && ke.Key == ui.KeyEscape {
+						releaseAllHeldKeys()
+						dv.CanvasMouseCaptured.Set(false)
+						return true
+					}
 					if (ke.Mods == (ui.Ctrl|ui.Alt) || ke.Mods == (ui.Cmd|ui.Alt)) && ke.Key == ui.KeyEnter && app != nil {
 						releaseAllHeldKeys()
 						app.ToggleRemoteFullscreen()

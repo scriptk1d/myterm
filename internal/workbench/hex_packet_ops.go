@@ -387,6 +387,7 @@ func RenderHexEditReplayModal(app *AppState) {
 					m.EditMode.Set("Hex")
 					m.PayloadInput.Set("01 03 00 00 00 0A C5 CD")
 				})
+				RenderPopupEditPillButton(app, "Edited Packet Payload", m.PayloadInput, false, nil)
 			})
 
 			ui.TextArea(m.PayloadInput).

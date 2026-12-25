@@ -1071,11 +1071,13 @@ func RenderHistoryAutocompleteInput(
 	onSubmit func(),
 ) {
 	historyIdx := -1
+	safeDraft, onInlineDraft := NewSingleLineSafeProxySignal(draft)
 
-	cb := ui.ComboboxBase(draft)
+	cb := ui.ComboboxBase(safeDraft)
 	cb.Input.
 		Placeholder(placeholder).
 		AutoComplete(ui.AutoCompleteList).
+		OnChange(onInlineDraft).
 		OnSubmit(func() {
 			historyIdx = -1
 			if onSubmit != nil {
@@ -1122,6 +1124,9 @@ func RenderHistoryAutocompleteInput(
 			s.BorderColor(s.Palette.Border),
 			s.Focused(s.BorderColor(s.Palette.Accent)),
 			s.Grow(1),
+			s.MinWidth(0),
+			s.MaxHeight(28),
+			s.Overflow(s.Clip),
 		)
 
 	cb.Popup(func(panel ui.Element) {
@@ -1143,7 +1148,7 @@ func RenderHistoryAutocompleteInput(
 					},
 					func(cmd string) string { return cmd },
 					func(cmd string) {
-						cb.Item(cmd).
+						cb.Item(FlattenSingleLinePreview(cmd)).
 							Style(
 								s.Width(s.Fill),
 								s.Padding(4, 8),

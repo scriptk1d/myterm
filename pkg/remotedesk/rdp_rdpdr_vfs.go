@@ -658,14 +658,16 @@ func (s *RDPSession) irpDriveRead(devID, fileID, compID uint32, payload []byte) 
 		s.sendRdpdrIOCompletion(devID, compID, ntStatusInvalidParameter, make([]byte, 4))
 		return
 	}
-	readLen := int(binary.LittleEndian.Uint32(payload[0:4]))
+	readLen64 := uint64(binary.LittleEndian.Uint32(payload[0:4]))
 	offset := int64(binary.LittleEndian.Uint64(payload[4:12]))
-	if readLen < 0 {
-		readLen = 0
+	if offset < 0 {
+		s.sendRdpdrIOCompletion(devID, compID, ntStatusInvalidParameter, make([]byte, 4))
+		return
 	}
-	if readLen > 4*1024*1024 {
-		readLen = 4 * 1024 * 1024
+	if readLen64 > 4*1024*1024 {
+		readLen64 = 4 * 1024 * 1024
 	}
+	readLen := int(readLen64)
 
 	s.drive.mu.Lock()
 	h := s.drive.handles[fileID]
@@ -695,12 +697,16 @@ func (s *RDPSession) irpDriveWrite(devID, fileID, compID uint32, payload []byte)
 		s.sendRdpdrIOCompletion(devID, compID, ntStatusInvalidParameter, failOut[:])
 		return
 	}
-	writeLen := int(binary.LittleEndian.Uint32(payload[0:4]))
+	writeLen64 := uint64(binary.LittleEndian.Uint32(payload[0:4]))
 	offset := int64(binary.LittleEndian.Uint64(payload[4:12]))
-	if writeLen < 0 || 32+writeLen > len(payload) {
-		writeLen = max(0, len(payload)-32)
+	if offset < 0 {
+		s.sendRdpdrIOCompletion(devID, compID, ntStatusInvalidParameter, failOut[:])
+		return
 	}
-	data := payload[32 : 32+writeLen]
+	if writeLen64 > uint64(len(payload)-32) {
+		writeLen64 = uint64(len(payload) - 32)
+	}
+	data := payload[32 : 32+int(writeLen64)]
 
 	s.drive.mu.Lock()
 	h := s.drive.handles[fileID]

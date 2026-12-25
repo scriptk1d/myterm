@@ -186,6 +186,7 @@ func (a *AppState) RefreshActiveHostTelemetry(tab *TabSession) {
 	tab.hostDelta.probing = true
 	tab.hostDelta.mu.Unlock()
 
+	prevUpdated := tab.HostInfo.Peek().UpdatedAt
 	tab.HostProbing.Set(true)
 
 	go func() {
@@ -306,6 +307,12 @@ func (a *AppState) RefreshActiveHostTelemetry(tab *TabSession) {
 		}
 
 		a.PostUI(func() {
+			if tab.userClosing.Load() {
+				return
+			}
+			if tab.HostInfo.Peek().UpdatedAt != prevUpdated && !a.HostAutoRefresh.Peek() {
+				return
+			}
 			tab.HostInfo.Set(snap)
 		})
 	}()

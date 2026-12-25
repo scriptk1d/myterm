@@ -638,7 +638,10 @@ func RenderPlaybookStudioDialog(app *AppState) {
 					})
 
 					// Compact Variables Bar (st.VarsText stays permanently mounted with exact placeholder for TestPhase49!)
-					ui.Text(func() string { return app.T("pb.vars_hint") }).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+						ui.Text(func() string { return app.T("pb.vars_hint") }).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						RenderPopupEditPillButton(app, app.TP("pb.vars_hint"), st.VarsText, false, nil)
+					})
 					ui.TextArea(st.VarsText).
 						Placeholder("service=nginx\nlocal_bin=./dist/app").
 						Style(s.Font("monospace"), s.Width(s.Fill), s.Height(46))

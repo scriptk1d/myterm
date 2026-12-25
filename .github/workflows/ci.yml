@@ -17,8 +17,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  vet-and-race-test:
-    name: Zero-CGO Vet, Race Tests, C11 Relay Tests & 17-Arch Agent Build
+  full-pipeline-qa:
+    name: Non-Stopping Full-Report QA (Static, C11, Race, GUI, Fuzz, Bench, Coverage & Agents)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -34,31 +34,47 @@ jobs:
           check-latest: true
           cache: true
 
-      - name: Verify standalone C11 mydeskd relay & host suite
-        run: make -C mydesk-c test
-
       - name: Verify all 17 zero-CGO fileless remote agent targets
+        id: build_agents_17
+        continue-on-error: true
         env:
           CGO_ENABLED: "0"
         run: go run ./scripts/build_agents.go -tier all -out /tmp/myterm-agents-ci
 
-      - name: Run zero-CGO static analysis (go vet)
-        env:
-          CGO_ENABLED: "0"
-        run: go vet ./...
+      - name: Execute non-stopping full-pipeline QA orchestrator
+        id: qa_orchestrator
+        continue-on-error: true
+        run: go run ./scripts/qa_runner.go -out qa-artifacts -min-core-coverage 55.0
 
-      - name: Run core & protocol test suite with race detector
-        run: go test -race -count=1 -timeout 300s . ./pkg/...
+      - name: Archive full QA report, logs, benchmarks, and coverage (always)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: myterm-qa-full-report
+          path: qa-artifacts/
+          retention-days: 14
 
-      - name: Run workbench GUI integration test suite
-        env:
-          CGO_ENABLED: "0"
-        run: go test -count=1 -timeout 600s ./internal/workbench/...
+      - name: Enforce final release & merge acceptance gate
+        if: always()
+        run: |
+          if [ ! -f qa-artifacts/qa-report.json ]; then
+            echo "CRITICAL: qa-artifacts/qa-report.json missing (pipeline interrupted before report flush)"
+            exit 1
+          fi
+          if [ "${{ steps.build_agents_17.outcome }}" != "success" ]; then
+            echo "17-arch agent build failed"
+            exit 1
+          fi
+          if [ "${{ steps.qa_orchestrator.outcome }}" != "success" ]; then
+            echo "QA acceptance gate blocked merge/release; inspect qa-artifacts/qa-report.md for full breakdown."
+            exit 1
+          fi
 
   cross-build:
     name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
     runs-on: ubuntu-latest
-    needs: vet-and-race-test
+    needs: full-pipeline-qa
+    if: always() && (needs.full-pipeline-qa.result == 'success' || needs.full-pipeline-qa.result == 'failure')
     strategy:
       fail-fast: false
       matrix:
@@ -120,6 +136,7 @@ jobs:
             .
 
       - name: Upload CI binary artifact
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: myterm-ci-${{ matrix.goos }}-${{ matrix.goarch }}

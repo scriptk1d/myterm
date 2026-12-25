@@ -36,3 +36,6 @@ Thumbs.db
 *.swp
 *.swo
 *~
+
+# Local QA report artifacts
+qa-artifacts/

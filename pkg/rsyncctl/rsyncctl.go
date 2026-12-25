@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: LicenseRef-MIT-No-Anthropic AND LicenseRef-MITNC-1.1
+// Copyright (c) 2026 scriptk1d
+
 /**
  * @file rsyncctl.go
  * @brief Pure-Go Rsync incremental transfer command builder, live progress parser, and PTY-backed interactive SSH/sudo runner (zero `sshpass` required).
@@ -11,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -19,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"myterm/pkg/rsync"
 	"myterm/pkg/sysfallback"
 	"myterm/pkg/vtterm/pty"
 )
@@ -55,6 +60,7 @@ type Options struct {
 	SudoPassword string // Fed strictly via stdin/PTY if remote sudo prompts, never placed on argv
 	BWLimitKBps  int    // --bwlimit=<KB/s> when > 0
 	Excludes     []string
+	ForcePureGo  bool   // Force built-in pure-Go pkg/rsync engine even if native rsync exists
 }
 
 // ProgressSnapshot represents a parsed live rsync progress update.
@@ -126,13 +132,30 @@ func BuildArgs(opts Options) ([]string, error) {
 	}
 
 	var remoteSpec string
-	if dir != DirectionLocal {
+	remRaw := strings.TrimSpace(opts.RemotePath)
+	isDaemonURL := strings.HasPrefix(strings.ToLower(remRaw), "rsync://")
+	if isDaemonURL {
+		u, uErr := url.Parse(remRaw)
+		if uErr != nil || u.Host == "" {
+			return nil, errors.New("rsync: invalid rsync:// daemon URL")
+		}
+		cleanU := *u
+		if u.User != nil {
+			if uname := u.User.Username(); uname != "" {
+				cleanU.User = url.User(uname)
+			} else {
+				cleanU.User = nil
+			}
+		} else if uname := strings.TrimSpace(opts.SSHUser); uname != "" {
+			cleanU.User = url.User(uname)
+		}
+		remoteSpec = cleanU.String()
+	} else if dir != DirectionLocal {
 		host := strings.TrimSpace(opts.SSHHost)
-		rem := strings.TrimSpace(opts.RemotePath)
 		if host == "" {
 			return nil, errors.New("rsync: remote SSH host is required")
 		}
-		if rem == "" {
+		if remRaw == "" {
 			return nil, errors.New("rsync: remote path is required")
 		}
 		hostExpr := host
@@ -140,16 +163,15 @@ func BuildArgs(opts Options) ([]string, error) {
 			hostExpr = "[" + hostExpr + "]"
 		}
 		if u := strings.TrimSpace(opts.SSHUser); u != "" {
-			remoteSpec = u + "@" + hostExpr + ":" + rem
+			remoteSpec = u + "@" + hostExpr + ":" + remRaw
 		} else {
-			remoteSpec = hostExpr + ":" + rem
+			remoteSpec = hostExpr + ":" + remRaw
 		}
 	} else {
-		rem := strings.TrimSpace(opts.RemotePath)
-		if rem == "" {
+		if remRaw == "" {
 			return nil, errors.New("rsync: destination local path is required")
 		}
-		remoteSpec = rem
+		remoteSpec = remRaw
 	}
 
 	var args []string
@@ -189,7 +211,7 @@ func BuildArgs(opts Options) ([]string, error) {
 			args = append(args, "--exclude="+trimmed)
 		}
 	}
-	if dir != DirectionLocal {
+	if dir != DirectionLocal && !isDaemonURL {
 		if opts.RemoteSudo {
 			if strings.TrimSpace(opts.SudoPassword) != "" {
 				args = append(args, "--rsync-path=sudo -S -p '[MYTERM_SUDO_PW] ' rsync")
@@ -274,14 +296,19 @@ func IsSudoPasswordRequired(output string) bool {
 // so interactive SSH/sudo prompts are answered cleanly without `sshpass` or exposing secrets on argv.
 func Run(ctx context.Context, opts Options, onLine func(line string), onProgress func(ProgressSnapshot)) (fullOutput string, err error) {
 	binPath, ok := IsInstalled()
-	if !ok {
-		return "", errors.New("local `rsync` executable was not found in PATH (install rsync or use Filer Directory Sync)")
+	if opts.ForcePureGo || !ok {
+		return runPureGoFallback(ctx, opts, onLine, onProgress)
 	}
 	args, err := BuildArgs(opts)
 	if err != nil {
 		return "", err
 	}
 
+	isDaemon := strings.HasPrefix(strings.ToLower(strings.TrimSpace(opts.RemotePath)), "rsync://")
+	// Built-in pure-Go protocol v27 handles rsync:// daemon URLs directly across rsync 2.x/3.x/openrsync without version mismatch.
+	if isDaemon {
+		return runPureGoFallback(ctx, opts, onLine, onProgress)
+	}
 	env := os.Environ()
 	if sock := strings.TrimSpace(opts.SSHAuthSock); sock != "" {
 		filtered := make([]string, 0, len(env)+1)
@@ -430,3 +457,105 @@ func Run(ctx context.Context, opts Options, onLine func(line string), onProgress
 	outMu.Unlock()
 	return finalStr, waitErr
 }
+
+func runPureGoFallback(ctx context.Context, opts Options, onLine func(line string), onProgress func(ProgressSnapshot)) (string, error) {
+	var logBuf strings.Builder
+	emitLine := func(ln string) {
+		logBuf.WriteString(ln)
+		logBuf.WriteByte('\n')
+		if onLine != nil {
+			onLine(ln)
+		}
+	}
+	emitProg := func(done, total int, curFile string, totalBytes, litBytes int64) {
+		pct := 0
+		if total > 0 {
+			pct = (done * 100) / total
+		}
+		line := fmt.Sprintf("%s (%d/%d, %d bytes, delta %d bytes)", curFile, done, total, totalBytes, litBytes)
+		emitLine(line)
+		if onProgress != nil {
+			onProgress(ProgressSnapshot{
+				BytesTransferred: strconv.FormatInt(litBytes, 10),
+				Percentage:       min(100, max(0, pct)),
+				CurrentFile:      curFile,
+				RawLine:          line,
+			})
+		}
+	}
+
+	if opts.Direction == DirectionLocal {
+		emitLine("using built-in pure-Go rsync delta engine (local)")
+		res, err := rsync.SyncLocal(ctx, opts.LocalPath, opts.RemotePath, rsync.TransferOptions{
+			DryRun:     opts.DryRun,
+			Delete:     opts.DeleteExtraneous,
+			OnLine:     emitLine,
+			OnProgress: emitProg,
+		})
+		if err != nil {
+			return logBuf.String(), err
+		}
+		emitLine(fmt.Sprintf("sent %d literal bytes (total %d bytes, %d files)", res.LiteralBytes, res.TotalBytes, res.FilesTransferred))
+		return logBuf.String(), nil
+	}
+
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(opts.RemotePath)), "rsync://") {
+		target, err := rsync.ParseTarget(opts.RemotePath)
+		if err != nil {
+			return "", err
+		}
+		if opts.SSHUser != "" && target.Username == "" {
+			target.Username = opts.SSHUser
+		}
+		if opts.SSHPassword != "" && target.Password == "" {
+			target.Password = opts.SSHPassword
+		}
+		cli := rsync.NewClient()
+		tOpts := rsync.TransferOptions{
+			Target:     target,
+			LocalPath:  opts.LocalPath,
+			DryRun:     opts.DryRun,
+			Delete:     opts.DeleteExtraneous,
+			OnLine:     emitLine,
+			OnProgress: emitProg,
+		}
+		var res rsync.TransferResult
+		if opts.Direction == DirectionPull {
+			emitLine("using built-in pure-Go rsync daemon client (pull)")
+			res, err = cli.Pull(ctx, tOpts)
+		} else {
+			emitLine("using built-in pure-Go rsync daemon client (push)")
+			res, err = cli.Push(ctx, tOpts)
+		}
+		if err != nil {
+			return logBuf.String(), err
+		}
+		emitLine(fmt.Sprintf("transferred %d literal bytes (total %d bytes, %d files)", res.LiteralBytes, res.TotalBytes, res.FilesTransferred))
+		return logBuf.String(), nil
+	}
+
+	emitLine("using built-in pure-Go rsync SSH delta engine")
+	res, err := rsync.SyncSSH(ctx, rsync.SSHSyncOptions{
+		Push:             opts.Direction != DirectionPull,
+		LocalPath:        opts.LocalPath,
+		RemotePath:       opts.RemotePath,
+		SSHHost:          opts.SSHHost,
+		SSHPort:          opts.SSHPort,
+		SSHUser:          opts.SSHUser,
+		SSHPassword:      opts.SSHPassword,
+		SSHKeyPath:       opts.SSHKeyPath,
+		SSHAuthSock:      opts.SSHAuthSock,
+		Checksum:         opts.Checksum,
+		DryRun:           opts.DryRun,
+		DeleteExtraneous: opts.DeleteExtraneous,
+		Excludes:         opts.Excludes,
+		OnLine:           emitLine,
+		OnProgress:       emitProg,
+	})
+	if err != nil {
+		return logBuf.String(), err
+	}
+	emitLine(fmt.Sprintf("transferred %d literal bytes (total %d bytes, %d files)", res.LiteralBytes, res.TotalBytes, res.FilesTransferred))
+	return logBuf.String(), nil
+}
+

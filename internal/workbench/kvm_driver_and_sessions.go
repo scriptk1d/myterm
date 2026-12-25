@@ -385,7 +385,11 @@ func (h *KVMHypervisorHandle) DialHypervisorUnix(ctx context.Context, sockPath s
 // DialHypervisorTCP opens a TCP stream on the hypervisor (locally or over SSH direct-tcpip).
 func (h *KVMHypervisorHandle) DialHypervisorTCP(ctx context.Context, addr string) (net.Conn, error) {
 	if h.SSHSess != nil {
-		return h.SSHSess.Dialer().DialContext(ctx, "tcp", addr)
+		c, err := h.SSHSess.Dialer().DialContext(ctx, "tcp", addr)
+		if err == nil {
+			return c, nil
+		}
+		return libvirt.DialTCPViaStreamExec(ctx, h.SSHSess.ExecStream, addr)
 	}
 	var d net.Dialer
 	return d.DialContext(ctx, "tcp", addr)
@@ -543,7 +547,11 @@ func (a *AppState) ConnectKVMHypervisor(
 	} else if sshSess != nil {
 		connOpts.DialUnix = sshSess.DialUnix
 		connOpts.DialTCP = func(c context.Context, addr string) (net.Conn, error) {
-			return sshSess.Dialer().DialContext(c, "tcp", addr)
+			conn, err := sshSess.Dialer().DialContext(c, "tcp", addr)
+			if err == nil {
+				return conn, nil
+			}
+			return libvirt.DialTCPViaStreamExec(c, sshSess.ExecStream, addr)
 		}
 		connOpts.Exec = sshSess.ExecCommand
 		connOpts.StreamExec = sshSess.ExecStream
@@ -571,6 +579,13 @@ func (a *AppState) ConnectKVMHypervisor(
 	}
 
 	lvCli, err := libvirt.Connect(ctx, connOpts)
+	if err != nil && !useSudo && sudoPassword == "" && parsed.SSHPassword != "" {
+		if _, isPerm := libvirt.AsPermissionDenied(err); isPerm {
+			connOpts.UseSudo = true
+			connOpts.SudoPassword = parsed.SSHPassword
+			lvCli, err = libvirt.Connect(ctx, connOpts)
+		}
+	}
 	if err != nil {
 		if ownsSSH && sshSess != nil {
 			_ = sshSess.Close()

@@ -45,6 +45,7 @@ import (
 	"myterm/pkg/memguard"
 	"myterm/pkg/protocol"
 	"myterm/pkg/relay"
+	"myterm/pkg/rsync"
 	"myterm/pkg/remotedesk"
 	"myterm/pkg/serialvfs"
 	"myterm/pkg/transfer"
@@ -526,6 +527,8 @@ type AppState struct {
 	ProbeFlight            *ProbeSingleflight
 	NotesUI                *SessionNotesUIState
 	TargetNotes            *ui.Signal[map[string]string]
+	StandaloneNotes        *ui.Signal[[]vault.StoredStandaloneNote]
+	PopupEditor            *PopupTextEditorState
 	SSHAuthUI              *SSHAuthPromptUIState
 	SSHAuthResponderHook   protocol.AuthPromptCallback
 	FilerAdv               *FilerAdvancedUIState
@@ -547,6 +550,7 @@ type AppState struct {
 	WinUACUI               *WinUACUIState
 	WinUACExecHook         func(ctx context.Context, tab *TabSession, psCommand string) (string, error)
 	RsyncUI                *RsyncUIState
+	RsyncDaemonUI          *RsyncDaemonUIState
 	TmuxUI                 *TmuxManagerUIState
 	ExportLocalAgentSock   *ui.Signal[bool]
 	agentSockMu            sync.Mutex
@@ -711,6 +715,8 @@ func NewAppState() *AppState {
 		ProbeFlight:            NewProbeSingleflight(),
 		NotesUI:                NewSessionNotesUIState(),
 		TargetNotes:            ui.NewSignalFunc(map[string]string{}, nil),
+		StandaloneNotes:        ui.NewSignalFunc([]vault.StoredStandaloneNote{}, nil),
+		PopupEditor:            NewPopupTextEditorState(),
 		SSHAuthUI:              NewSSHAuthPromptUIState(),
 		FilerAdv:               NewFilerAdvancedUIState(),
 		CastUI:                 NewAsciicastUIState(),
@@ -730,6 +736,7 @@ func NewAppState() *AppState {
 		SudoUI:                 NewSudoPromptUIState(),
 		WinUACUI:               NewWinUACUIState(),
 		RsyncUI:                NewRsyncUIState(),
+		RsyncDaemonUI:          NewRsyncDaemonUIState(cwd),
 		TmuxUI:                 NewTmuxManagerUIState(),
 		MyDeskHost:             mydesk.NewHostServer(),
 		MyDeskRelay:            mydesk.NewRelayServer(),
@@ -745,6 +752,7 @@ func NewAppState() *AppState {
 	}
 
 	RegisterLibvirtDriver(st, reg)
+	reg.Register(rsync.NewDriver())
 	st.BindBuiltinSSHAgentApproval()
 	st.XferQueue = xferqueue.NewManager(3, func(snaps []xferqueue.TaskSnapshot) {
 		st.onTransferQueueUpdate(snaps)
@@ -1103,6 +1111,10 @@ func (a *AppState) applyVaultPayload(p vault.Payload) {
 			cpNotes[k] = v
 		}
 		a.TargetNotes.Set(cpNotes)
+	}
+	if len(p.StandaloneNotes) > 0 && a.StandaloneNotes != nil {
+		cpGen := append([]vault.StoredStandaloneNote(nil), p.StandaloneNotes...)
+		a.StandaloneNotes.Set(cpGen)
 	}
 	if len(p.CustomThemes) > 0 && a.CustomThemes != nil {
 		cpThemes := append([]vault.CustomThemeSpec(nil), p.CustomThemes...)
@@ -1483,6 +1495,7 @@ func (a *AppState) ShutdownAll() {
 	a.StopAllTabBridges()
 	a.StopRemoteTcpdumpDiagnostic()
 	a.StopRsyncExecution()
+	a.StopRsyncDaemonServer()
 	a.CloseAsciicastPlayerTerminal()
 	if a.FileConflictUI != nil {
 		a.FileConflictUI.deliverDecision(FileConflictDecision{Action: ConflictActionCancel})
@@ -1585,9 +1598,10 @@ func (a *AppState) ShutdownAll() {
 		go stopHeavy()
 	} else {
 		done := make(chan struct{})
+		var doneOnce sync.Once
 		go func() {
+			defer doneOnce.Do(func() { close(done) })
 			stopHeavy()
-			close(done)
 		}()
 		select {
 		case <-done:
@@ -2185,7 +2199,9 @@ func (a *AppState) OpenLocalShellTabInDir(title, badgeHex, workDir string) *TabS
 	tab.StateText.Set("running")
 	tab.SessionRev.Update(func(v uint64) uint64 { return v + 1 })
 	a.mountTab(tab)
-	a.RefreshActiveHostTelemetry(tab)
+	if a.HostAutoRefresh == nil || a.HostAutoRefresh.Peek() {
+		a.RefreshActiveHostTelemetry(tab)
+	}
 	return tab
 }
 

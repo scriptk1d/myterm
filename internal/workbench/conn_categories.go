@@ -111,7 +111,7 @@ func FamilyForDriver(driverName string) ConnFamily {
 		return FamilySerial
 	case "mydesk", "vnc", "rdp", "libvirt":
 		return FamilyDesktop
-	case "sftp", "s3", "ftp", "tftp", "webdav":
+	case "sftp", "s3", "ftp", "tftp", "webdav", "rsync":
 		return FamilyVFS
 	default:
 		return FamilyRaw
@@ -127,7 +127,7 @@ func FamilyForScheme(scheme string) ConnFamily {
 		return FamilySerial
 	case "mydesk", "vnc", "vncs", "rdp", "rdps", "libvirt", "libvirt+ssh":
 		return FamilyDesktop
-	case "sftp", "s3", "s3s", "ftp", "ftps", "tftp", "webdav", "webdavs":
+	case "sftp", "s3", "s3s", "ftp", "ftps", "tftp", "webdav", "webdavs", "rsync", "rsync+ssh":
 		return FamilyVFS
 	default:
 		return FamilyRaw
@@ -145,7 +145,7 @@ func DriversInFamily(reg *protocol.ProtocolRegistry, fam ConnFamily) []string {
 		FamilyShell:   {"ssh", "telnet"},
 		FamilySerial:  {"serial"},
 		FamilyDesktop: {"mydesk", "rdp", "vnc", "libvirt"},
-		FamilyVFS:     {"sftp", "s3", "ftp", "tftp", "webdav"},
+		FamilyVFS:     {"sftp", "rsync", "s3", "ftp", "tftp", "webdav"},
 		FamilyRaw:     {"raw-tcp", "raw-udp", "websocket", "unix-socket"},
 	}
 
@@ -184,6 +184,8 @@ func DriverHumanLabel(driverName string) string {
 		return "libvirt (KVM / QEMU Virtual Machine & Studio)"
 	case "sftp":
 		return "sftp (SSH File Transfer)"
+	case "rsync":
+		return "rsync (Pure-Go Rsync v27 Sync & VFS)"
 	case "s3":
 		return "s3 (Multi-Vendor S3: AWS / R2 / OSS / COS / GCS / Spaces / MinIO)"
 	case "webdav":
@@ -228,6 +230,8 @@ func ProtocolShortBadgeForURI(rawURI string) string {
 		return "TELNET"
 	case "sftp":
 		return "SFTP"
+	case "rsync", "rsync+ssh":
+		return "RSYNC"
 	case "s3", "s3s":
 		return "S3"
 	case "webdav", "webdavs":
@@ -269,6 +273,8 @@ func ProtocolAccentHexForURI(rawURI string) string {
 		return "#14b8a6" // Telnet Teal
 	case "sftp":
 		return "#f59e0b" // SFTP Amber
+	case "rsync", "rsync+ssh":
+		return "#0ea5e9" // Rsync Delta Sky
 	case "s3", "s3s":
 		return "#f97316" // Object Storage Orange
 	case "webdav", "webdavs":
@@ -305,7 +311,7 @@ func ProtocolIconForURI(rawURI string) *ui.SVG {
 		return IconCpu
 	case "telnet", "telnets":
 		return IconCommand
-	case "sftp":
+	case "sftp", "rsync", "rsync+ssh":
 		return IconFolder
 	case "s3", "s3s":
 		return IconDatabase

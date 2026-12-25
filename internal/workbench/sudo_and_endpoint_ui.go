@@ -76,7 +76,7 @@ func CompactEndpoint(rawURI string) string {
 		user = strings.TrimSpace(u.User.Username())
 	}
 	defPort := map[string]string{
-		"ssh": "22", "sftp": "22", "scp": "22",
+		"ssh": "22", "sftp": "22", "scp": "22", "rsync+ssh": "22", "rsync": "873",
 		"rdp": "3389", "vnc": "5900", "mydesk": "21119",
 		"ftp": "21", "ftps": "990",
 		"http": "80", "ws": "80", "webdav": "80",

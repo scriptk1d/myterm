@@ -1123,16 +1123,28 @@ func (s *RDPSession) handleLicensingPDU(pdu []byte) {
 		pos := 36
 		if pos+8 <= len(pdu) {
 			pos += 4
-			cbComp := int(binary.LittleEndian.Uint32(pdu[pos : pos+4]))
-			pos += 4 + cbComp
+			cbComp := uint64(binary.LittleEndian.Uint32(pdu[pos : pos+4]))
+			pos += 4
+			if cbComp > uint64(len(pdu)-pos) {
+				return
+			}
+			pos += int(cbComp)
 		}
 		if pos+4 <= len(pdu) {
-			cbProd := int(binary.LittleEndian.Uint32(pdu[pos : pos+4]))
-			pos += 4 + cbProd
+			cbProd := uint64(binary.LittleEndian.Uint32(pdu[pos : pos+4]))
+			pos += 4
+			if cbProd > uint64(len(pdu)-pos) {
+				return
+			}
+			pos += int(cbProd)
 		}
 		if pos+4 <= len(pdu) {
 			kLen := int(binary.LittleEndian.Uint16(pdu[pos+2 : pos+4]))
-			pos += 4 + kLen
+			pos += 4
+			if kLen > len(pdu)-pos {
+				return
+			}
+			pos += kLen
 		}
 		var certInfo rdpServerSecurityInfo
 		if pos+4 <= len(pdu) {

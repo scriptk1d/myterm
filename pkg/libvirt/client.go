@@ -203,6 +203,7 @@ func DefaultSocketCandidates(uri string, explicitSocket string) []string {
 }
 
 const sudoRelayReadyMagic = "__MYTERM_LIBVIRT_READY__\n"
+const sudoRelayReadyPrefix = "__MYTERM_LIBVIRT_READY__|"
 
 type stdioRelayConn struct {
 	r       io.Reader
@@ -235,22 +236,49 @@ func (c *stdioRelayConn) SetDeadline(_ time.Time) error      { return nil }
 func (c *stdioRelayConn) SetReadDeadline(_ time.Time) error  { return nil }
 func (c *stdioRelayConn) SetWriteDeadline(_ time.Time) error { return nil }
 
-func dialUnixViaSudoStream(ctx context.Context, streamExec StreamExecFunc, socketCandidates []string, sudoPassword string) (net.Conn, string, error) {
-	if streamExec == nil || len(socketCandidates) == 0 {
-		return nil, "", errors.New("sudo stream relay unavailable")
+// IsSudoAuthRequiredText detects sudo password prompts, missing tty, or rejected sudo credentials.
+func IsSudoAuthRequiredText(msg string) bool {
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "a password is required") ||
+		strings.Contains(lower, "sudo: a terminal is required") ||
+		strings.Contains(lower, "no tty present") ||
+		strings.Contains(lower, "sorry, try again") ||
+		strings.Contains(lower, "incorrect password") ||
+		strings.Contains(lower, "sudo_password_required") ||
+		IsPermissionDeniedText(msg)
+}
+
+func posixSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
+}
+
+func isDefaultSystemOrSessionSocket(cands []string) bool {
+	for _, sc := range cands {
+		if sc == "/var/run/libvirt/libvirt-sock" ||
+			sc == "/run/libvirt/libvirt-sock" ||
+			sc == "/var/run/libvirt/virtqemud-sock" ||
+			sc == "/run/libvirt/virtqemud-sock" {
+			return true
+		}
 	}
+	return false
+}
+
+func buildUnixStreamRelayCommand(uri string, socketCandidates []string, sudoPrefix string, allowVirtSSHHelper bool) string {
 	var quotedCands []string
+	var shellCands []string
 	for _, sc := range socketCandidates {
-		clean := strings.ReplaceAll(sc, "'", "'\"'\"'")
-		quotedCands = append(quotedCands, "'"+clean+"'")
+		quotedCands = append(quotedCands, posixSingleQuote(sc))
+		shellCands = append(shellCands, posixSingleQuote(sc))
 	}
 	pyList := "[" + strings.Join(quotedCands, ",") + "]"
 
-	// Single-shot POSIX relay script cascading python3 bidirectional AF_UNIX pump -> socat -> nc -U.
-	// Prints sudoRelayReadyMagic + chosen socket path before entering raw binary XDR forwarding.
 	relayPy := fmt.Sprintf(
-		`import os,sys,socket,select,threading
+		`import os,sys,socket,threading
 cands=%s
+xdg=os.environ.get("XDG_RUNTIME_DIR","").strip()
+if xdg and "/session" in %s:
+    cands=[os.path.join(xdg,"libvirt","virtqemud-sock"),os.path.join(xdg,"libvirt","libvirt-sock")]+cands
 sock_path=""
 for p in cands:
     if os.path.exists(p):
@@ -260,7 +288,14 @@ if not sock_path:
     sys.stderr.write("NO_LIBVIRT_SOCKET\n")
     sys.exit(44)
 s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
-s.connect(sock_path)
+try:
+    s.connect(sock_path)
+except PermissionError as e:
+    sys.stderr.write("permission denied: "+sock_path+": "+str(e)+"\n")
+    sys.exit(13)
+except OSError as e:
+    sys.stderr.write("connect failed: "+sock_path+": "+str(e)+"\n")
+    sys.exit(1)
 sys.stdout.buffer.write(b"%s" + sock_path.encode("utf-8") + b"\n")
 sys.stdout.buffer.flush()
 def pump_in():
@@ -284,15 +319,48 @@ try:
         os.write(1,d)
 except Exception:
     pass
-`, pyList, strings.TrimSuffix(sudoRelayReadyMagic, "\n")+"|")
+`, pyList, posixSingleQuote(uri), sudoRelayReadyPrefix)
 
-	sudoCmd := "sudo -n "
-	if sudoPassword != "" {
-		sudoCmd = "sudo -S -p '' "
+	var helperBlock string
+	if allowVirtSSHHelper && uri != "" {
+		helperBlock = fmt.Sprintf(
+			`if command -v virt-ssh-helper >/dev/null 2>&1; then printf '%s%%s\n' %s; exec virt-ssh-helper %s; fi; `,
+			sudoRelayReadyPrefix,
+			posixSingleQuote("virt-ssh-helper:"+uri),
+			posixSingleQuote(uri),
+		)
 	}
-	escapedPy := strings.ReplaceAll(relayPy, "'", "'\"'\"'")
-	fullCmd := fmt.Sprintf("%spython3 -u -c '%s'", sudoCmd, escapedPy)
 
+	// For default/non-sudo tests where StreamExec strips "sudo -S -p '' " prefix directly before python3,
+	// keep the sudo prefix directly on the command when only python3 is needed, otherwise cascade via sh -c.
+	if sudoPrefix != "" && !allowVirtSSHHelper {
+		return fmt.Sprintf("%spython3 -u -c %s", sudoPrefix, posixSingleQuote(relayPy))
+	}
+
+	shBody := fmt.Sprintf(
+		`%sSOCK=""; for p in %s; do if [ -S "$p" ] || [ -e "$p" ]; then SOCK="$p"; break; fi; done; `+
+			`if [ -z "$SOCK" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then for p in "$XDG_RUNTIME_DIR/libvirt/virtqemud-sock" "$XDG_RUNTIME_DIR/libvirt/libvirt-sock"; do if [ -S "$p" ] || [ -e "$p" ]; then SOCK="$p"; break; fi; done; fi; `+
+			`if [ -z "$SOCK" ]; then echo "NO_LIBVIRT_SOCKET" >&2; exit 44; fi; `+
+			`if [ ! -r "$SOCK" ] || [ ! -w "$SOCK" ]; then echo "permission denied: $SOCK" >&2; exit 13; fi; `+
+			`if command -v python3 >/dev/null 2>&1; then exec python3 -u -c %s; fi; `+
+			`if command -v socat >/dev/null 2>&1; then printf '%s%%s\n' "$SOCK"; exec socat STDIO UNIX-CONNECT:"$SOCK"; fi; `+
+			`if command -v ncat >/dev/null 2>&1; then printf '%s%%s\n' "$SOCK"; exec ncat -U "$SOCK"; fi; `+
+			`if command -v nc >/dev/null 2>&1 && nc -h 2>&1 | grep -q -- '-U'; then printf '%s%%s\n' "$SOCK"; exec nc -U "$SOCK"; fi; `+
+			`echo "NO_UNIX_BRIDGE_TOOL" >&2; exit 127`,
+		helperBlock,
+		strings.Join(shellCands, " "),
+		posixSingleQuote(relayPy),
+		sudoRelayReadyPrefix,
+		sudoRelayReadyPrefix,
+		sudoRelayReadyPrefix,
+	)
+	return fmt.Sprintf("%ssh -c %s", sudoPrefix, posixSingleQuote(shBody))
+}
+
+func runSentinelStreamRelay(ctx context.Context, streamExec StreamExecFunc, fullCmd string, sudoPassword string, label string, timeout time.Duration) (net.Conn, string, error) {
+	if streamExec == nil {
+		return nil, "", errors.New("stream relay unavailable")
+	}
 	streamCtx, cancel := context.WithCancel(context.Background())
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
@@ -305,7 +373,14 @@ except Exception:
 	})
 
 	go func() {
-		_ = streamExec(streamCtx, fullCmd, inR, outW, safeStderr)
+		rErr := streamExec(streamCtx, fullCmd, inR, outW, safeStderr)
+		if rErr != nil {
+			errMu.Lock()
+			if stderrBuf.Len() == 0 {
+				_, _ = stderrBuf.WriteString(rErr.Error())
+			}
+			errMu.Unlock()
+		}
 		_ = outW.Close()
 		_ = inR.Close()
 	}()
@@ -323,12 +398,11 @@ except Exception:
 		err  error
 	}
 	readyCh := make(chan readyRes, 1)
-	prefixTag := strings.TrimSuffix(sudoRelayReadyMagic, "\n") + "|"
 	go func() {
 		for {
 			line, rErr := br.ReadString('\n')
-			if idx := strings.Index(line, prefixTag); idx >= 0 {
-				chosen := strings.TrimSpace(line[idx+len(prefixTag):])
+			if idx := strings.Index(line, sudoRelayReadyPrefix); idx >= 0 {
+				chosen := strings.TrimSpace(line[idx+len(sudoRelayReadyPrefix):])
 				readyCh <- readyRes{sock: chosen}
 				return
 			}
@@ -346,7 +420,10 @@ except Exception:
 		}
 	}()
 
-	waitDur := 6 * time.Second
+	waitDur := timeout
+	if waitDur <= 0 {
+		waitDur = 6 * time.Second
+	}
 	if dl, ok := ctx.Deadline(); ok {
 		if rem := time.Until(dl); rem > 0 && rem < waitDur {
 			waitDur = rem
@@ -360,7 +437,7 @@ except Exception:
 	case <-time.After(waitDur):
 		_ = inW.Close()
 		cancel()
-		return nil, "", errors.New("timed out waiting for sudo libvirt socket bridge")
+		return nil, "", fmt.Errorf("timed out waiting for %s bridge", label)
 	case res := <-readyCh:
 		if res.err != nil {
 			_ = inW.Close()
@@ -371,17 +448,85 @@ except Exception:
 			r:       br,
 			w:       inW,
 			cancel:  cancel,
-			dummyLA: staticSocketAddr("sudo-stdio"),
+			dummyLA: staticSocketAddr(label),
 			dummyRA: staticSocketAddr(res.sock),
 		}, res.sock, nil
 	}
+}
+
+func dialUnixViaStreamRelay(ctx context.Context, streamExec StreamExecFunc, uri string, socketCandidates []string, sudoPrefix string, sudoPassword string) (net.Conn, string, error) {
+	if streamExec == nil || len(socketCandidates) == 0 {
+		return nil, "", errors.New("stream relay unavailable")
+	}
+	allowHelper := isDefaultSystemOrSessionSocket(socketCandidates)
+	fullCmd := buildUnixStreamRelayCommand(uri, socketCandidates, sudoPrefix, allowHelper)
+	label := "ssh-stdio"
+	if sudoPrefix != "" {
+		label = "sudo-stdio"
+	}
+	return runSentinelStreamRelay(ctx, streamExec, fullCmd, sudoPassword, label, 6*time.Second)
+}
+
+// DialTCPViaStreamExec opens a remote TCP connection over SSH StreamExec using sentinel-framed
+// python3, socat, ncat, or nc fallback when sshd disables AllowTcpForwarding / DisableForwarding.
+func DialTCPViaStreamExec(ctx context.Context, streamExec StreamExecFunc, addr string) (net.Conn, error) {
+	host, portStr, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return nil, fmt.Errorf("invalid TCP target %q: %w", addr, err)
+	}
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	tcpPy := fmt.Sprintf(
+		`import os,sys,socket,threading
+s=socket.create_connection((%s,int(%s)),timeout=5)
+s.settimeout(None)
+sys.stdout.buffer.write(b"%s" + (%s).encode("utf-8") + b"\n")
+sys.stdout.buffer.flush()
+def pump_in():
+    try:
+        while True:
+            d=os.read(0,65536)
+            if not d:
+                try: s.shutdown(socket.SHUT_WR)
+                except Exception: pass
+                break
+            s.sendall(d)
+    except Exception:
+        pass
+t=threading.Thread(target=pump_in,daemon=True)
+t.start()
+try:
+    while True:
+        d=s.recv(65536)
+        if not d:
+            break
+        os.write(1,d)
+except Exception:
+    pass
+`, posixSingleQuote(host), posixSingleQuote(portStr), sudoRelayReadyPrefix, posixSingleQuote(addr))
+
+	shBody := fmt.Sprintf(
+		`if command -v python3 >/dev/null 2>&1; then exec python3 -u -c %s; fi; `+
+			`if command -v socat >/dev/null 2>&1; then printf '%s%%s\n' %s; exec socat STDIO TCP:%s:%s; fi; `+
+			`if command -v ncat >/dev/null 2>&1; then printf '%s%%s\n' %s; exec ncat %s %s; fi; `+
+			`if command -v nc >/dev/null 2>&1; then printf '%s%%s\n' %s; exec nc %s %s; fi; `+
+			`echo "NO_TCP_BRIDGE_TOOL" >&2; exit 127`,
+		posixSingleQuote(tcpPy),
+		sudoRelayReadyPrefix, posixSingleQuote(addr), posixSingleQuote(host), posixSingleQuote(portStr),
+		sudoRelayReadyPrefix, posixSingleQuote(addr), posixSingleQuote(host), posixSingleQuote(portStr),
+		sudoRelayReadyPrefix, posixSingleQuote(addr), posixSingleQuote(host), posixSingleQuote(portStr),
+	)
+	conn, _, dErr := runSentinelStreamRelay(ctx, streamExec, "sh -c "+posixSingleQuote(shBody), "", "tcp-stdio", 6*time.Second)
+	return conn, dErr
 }
 
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
-// Connect establishes and authenticates a pure-Go Libvirt XDR RPC client over Unix socket, SSH streamlocal, TCP, or sudo relay.
+// Connect establishes and authenticates a pure-Go Libvirt XDR RPC client over Unix socket, SSH streamlocal,
+// sentinel-framed SSH StreamExec relay (direct -> sudo -n -> sudo -S), or TCP.
 func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -406,6 +551,12 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 			}
 		}
 		c, err := dialTCP(ctx, strings.TrimSpace(opts.TCPAddr))
+		if err != nil && opts.StreamExec != nil {
+			if sc, sErr := DialTCPViaStreamExec(ctx, opts.StreamExec, strings.TrimSpace(opts.TCPAddr)); sErr == nil {
+				c = sc
+				err = nil
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -438,16 +589,25 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 			}
 		}
 
-		// Try sudo stream bridge if explicitly requested OR if direct Unix dial hit EACCES/permission denied.
-		if conn == nil && (opts.UseSudo || (sawPermErr && opts.StreamExec != nil)) {
+		// Automatic 4-tier SSH StreamExec fallback when DialUnix fails for ANY reason
+		// (including OpenSSH "open failed", AllowStreamLocalForwarding no, DisableForwarding yes,
+		// missing socket, or permission denied) or when sudo elevation is explicitly requested.
+		if conn == nil && opts.StreamExec != nil {
 			if opts.UseSudo || opts.SudoPassword != "" {
-				sc, sockUsed, sErr := dialUnixViaSudoStream(ctx, opts.StreamExec, cands, opts.SudoPassword)
+				sudoPrefix := "sudo -n "
+				if opts.SudoPassword != "" {
+					sudoPrefix = "sudo -S -p '' "
+				}
+				sc, sockUsed, sErr := dialUnixViaStreamRelay(ctx, opts.StreamExec, uri, cands, sudoPrefix, opts.SudoPassword)
 				if sErr == nil {
 					conn = sc
 					chosenSock = sockUsed
 				} else {
 					lastErr = sErr
-					if IsPermissionDeniedText(sErr.Error()) || strings.Contains(strings.ToLower(sErr.Error()), "password") || strings.Contains(strings.ToLower(sErr.Error()), "sorry") {
+					if IsSudoAuthRequiredText(sErr.Error()) || strings.Contains(strings.ToLower(sErr.Error()), "password") {
+						if permSock == "" && len(cands) > 0 {
+							permSock = cands[0]
+						}
 						return nil, &PermissionDeniedError{
 							SocketPath:        permSock,
 							URI:               uri,
@@ -457,17 +617,36 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 					}
 				}
 			} else {
-				// Attempt passwordless sudo -n once before prompting the user for a sudo password!
-				sc, sockUsed, sErr := dialUnixViaSudoStream(ctx, opts.StreamExec, cands, "")
-				if sErr == nil {
+				// Tier 1: direct non-sudo StreamExec (virt-ssh-helper -> python3/socat/ncat/nc AF_UNIX bridge).
+				sc, sockUsed, t1Err := dialUnixViaStreamRelay(ctx, opts.StreamExec, uri, cands, "", "")
+				if t1Err == nil {
 					conn = sc
 					chosenSock = sockUsed
 				} else {
-					return nil, &PermissionDeniedError{
-						SocketPath:        permSock,
-						URI:               uri,
-						Detail:            lastErr.Error(),
-						SuggestedGroupCmd: "sudo usermod -aG libvirt $USER",
+					// Tier 2: passwordless sudo -n StreamExec bridge.
+					sc2, sockUsed2, t2Err := dialUnixViaStreamRelay(ctx, opts.StreamExec, uri, cands, "sudo -n ", "")
+					if t2Err == nil {
+						conn = sc2
+						chosenSock = sockUsed2
+					} else {
+						// Surface PermissionDeniedError if direct or sudo -n failed due to permissions/sudo auth
+						// so KVM Studio displays the Sudo Password input bar instead of a dead "open failed" error.
+						if sawPermErr || IsSudoAuthRequiredText(t1Err.Error()) || IsSudoAuthRequiredText(t2Err.Error()) {
+							if permSock == "" && len(cands) > 0 {
+								permSock = cands[0]
+							}
+							detail := t2Err.Error()
+							if detail == "" {
+								detail = t1Err.Error()
+							}
+							return nil, &PermissionDeniedError{
+								SocketPath:        permSock,
+								URI:               uri,
+								Detail:            detail,
+								SuggestedGroupCmd: "sudo usermod -aG libvirt $USER",
+							}
+						}
+						lastErr = fmt.Errorf("direct dial: %v; stream relay: %v; sudo -n relay: %v", lastErr, t1Err, t2Err)
 					}
 				}
 			}

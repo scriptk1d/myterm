@@ -1322,6 +1322,7 @@ func renderVTPane(app *AppState, tab *TabSession) {
 					"Local Command Input",
 					sendLocalLine,
 				)
+				RenderPopupEditPillButton(app, app.TP("workspace.local_ph"), tab.LocalCmdDraft, false, nil)
 				GhostPillButton(app.TP("workspace.send"), app.TP("workspace.send"), true, sendLocalLine)
 				GhostIconButton(IconClose, "Hide", false, func() {
 					tab.LocalComposerOn.Set(false)
@@ -1648,11 +1649,11 @@ func renderInspectorAndComposer(app *AppState, tab *TabSession) {
 						ui.Text("When RX:").Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
 						ui.TextInput(tab.TriggerMatch).
 							Placeholder("ASCII or hex:AA55").
-							Style(s.Font("monospace"), s.Grow(1))
+							Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0), s.MaxHeight(28), s.Overflow(s.Clip))
 						ui.Text("Reply:").Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
 						ui.TextInput(tab.TriggerReply).
 							Placeholder("PONG\\r\\n or hex:55AA").
-							Style(s.Font("monospace"), s.Grow(1))
+							Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0), s.MaxHeight(28), s.Overflow(s.Clip))
 					})
 				})
 
@@ -1674,6 +1675,7 @@ func renderInspectorAndComposer(app *AppState, tab *TabSession) {
 						)
 					})
 
+					RenderPopupEditPillButton(app, "Packet Payload Composer", tab.SendInput, false, nil)
 					ui.Dynamic(func() {
 						ui.PrimaryButton(app.T("workspace.send")).OnClick(func() {
 							app.DispatchPacketFromComposer(tab)

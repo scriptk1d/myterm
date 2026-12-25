@@ -763,7 +763,7 @@ func RenderVisualFilePickerModal(app *AppState) {
 					}
 				}
 				ui.Row().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
-					ui.TextInput(fp.NewDirName).Placeholder(app.TP("filer.folder_name")).OnSubmit(mkFn).Style(s.Grow(1))
+					ui.TextInput(fp.NewDirName).Placeholder(app.TP("filer.folder_name")).OnSubmit(mkFn).Style(s.Grow(1), s.MinWidth(0), s.MaxHeight(32), s.Overflow(s.Clip))
 					GhostPillButton(app.TP("filer.create"), app.TP("filer.create"), true, mkFn)
 				})
 			})
@@ -772,7 +772,7 @@ func RenderVisualFilePickerModal(app *AppState) {
 			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 				ui.TextInput(fp.SearchFilter).
 					Placeholder(app.TP("filer.filter")).
-					Style(s.Grow(1))
+					Style(s.Grow(1), s.MinWidth(0), s.MaxHeight(32), s.Overflow(s.Clip))
 
 				ui.Dynamic(func() {
 					exts := fp.Extensions.Get()
@@ -938,7 +938,7 @@ func RenderVisualFilePickerModal(app *AppState) {
 						Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
 					ui.TextInput(fp.SaveFileName).
 						OnSubmit(confirmSelection).
-						Style(s.Font("monospace"), s.Grow(1))
+						Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0), s.MaxHeight(32), s.Overflow(s.Clip))
 				})
 			})
 
@@ -1078,7 +1078,7 @@ func RenderStructuredEndpointBuilder(app *AppState, label string, targetURISig *
 							for i, pt := range ports {
 								opts[i] = pt.Path
 							}
-							ui.Select(pathSig, opts).OnChange(synthesizeURI).Style(s.Grow(1))
+							ui.Select(pathSig, opts).OnChange(synthesizeURI).Style(s.Grow(1), s.MinWidth(0), s.MaxHeight(32), s.Overflow(s.Clip))
 						} else {
 							GhostPillButton(app.T("picker.browse_file"), "/dev/tty*", false, func() {
 								app.OpenVisualFilePicker(PickerOpenFile, label, "/dev", nil, func(chosen string) {
@@ -1086,7 +1086,7 @@ func RenderStructuredEndpointBuilder(app *AppState, label string, targetURISig *
 									synthesizeURI()
 								})
 							})
-							ui.TextInput(pathSig).OnChange(synthesizeURI).Style(s.Font("monospace"), s.Grow(1))
+							ui.TextInput(pathSig).OnChange(synthesizeURI).Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0), s.MaxHeight(32), s.Overflow(s.Clip))
 						}
 						ui.Select(baudSig, []string{"9600", "19200", "38400", "57600", "115200", "921600", "1500000"}).
 							OnChange(synthesizeURI).Style(s.Width(105))
@@ -1097,7 +1097,7 @@ func RenderStructuredEndpointBuilder(app *AppState, label string, targetURISig *
 						})
 
 					default:
-						ui.TextInput(hostSig).Placeholder("127.0.0.1").OnChange(synthesizeURI).Style(s.Font("monospace"), s.Grow(2))
+						ui.TextInput(hostSig).Placeholder("127.0.0.1").OnChange(synthesizeURI).Style(s.Font("monospace"), s.Grow(2), s.MinWidth(0), s.MaxHeight(32), s.Overflow(s.Clip))
 						ui.Text(":").Style(s.Font("monospace"), s.TextColor(s.Palette.TextMuted))
 						ui.TextInput(portSig).Placeholder("9000").Keyboard(ui.KeyboardNumber).OnChange(synthesizeURI).Style(s.Font("monospace"), s.Width(86))
 					}

@@ -250,3 +250,149 @@ func TestLibvirtSudoStreamBridgeFallbackWhenPermissionDenied(t *testing.T) {
 		t.Fatalf("GetHostname over sudo relay got %q, err=%v", hn, err)
 	}
 }
+
+func TestLibvirtOpenFailedFallsBackToDirectStreamExecWithBashrcNoise(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	sockPath := filepath.Join(t.TempDir(), "libvirt-sock")
+	daemon, err := libvirt.NewMockDaemon(sockPath)
+	if err != nil {
+		t.Fatalf("NewMockDaemon: %v", err)
+	}
+	defer daemon.Close()
+
+	var calls []string
+	cli, err := libvirt.Connect(ctx, libvirt.ConnectOptions{
+		URI:        "qemu:///system",
+		SocketPath: sockPath,
+		DialUnix: func(_ context.Context, _ string) (net.Conn, error) {
+			return nil, io.ErrUnexpectedEOF
+		},
+		StreamExec: func(sCtx context.Context, command string, stdin io.Reader, stdout, stderr io.Writer) error {
+			calls = append(calls, command)
+			wrapped := "printf 'Welcome Debian 12 bashrc noise\\n'; " + command
+			cmd := exec.CommandContext(sCtx, "sh", "-c", wrapped)
+			cmd.Stdin = stdin
+			cmd.Stdout = stdout
+			cmd.Stderr = stderr
+			return cmd.Run()
+		},
+	})
+	if err != nil {
+		t.Fatalf("Connect failed after DialUnix open failed: %v", err)
+	}
+	defer cli.Close()
+
+	if len(calls) != 1 || strings.HasPrefix(calls[0], "sudo ") {
+		t.Fatalf("expected single direct non-sudo StreamExec call, got %d calls: %v", len(calls), calls)
+	}
+	hn, err := cli.GetHostname(ctx)
+	if err != nil || hn != "kvm-hypervisor-01" {
+		t.Fatalf("GetHostname got %q, err=%v", hn, err)
+	}
+}
+
+func TestLibvirtOpenFailedTier2SudoAndPermDenied(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	sockPath := filepath.Join(t.TempDir(), "libvirt-sock")
+	daemon, err := libvirt.NewMockDaemon(sockPath)
+	if err != nil {
+		t.Fatalf("NewMockDaemon: %v", err)
+	}
+	defer daemon.Close()
+
+	// Case A: Direct StreamExec returns permission denied, sudo -n succeeds.
+	cli, err := libvirt.Connect(ctx, libvirt.ConnectOptions{
+		URI:        "qemu:///system",
+		SocketPath: sockPath,
+		DialUnix: func(_ context.Context, _ string) (net.Conn, error) {
+			return nil, &staticErr{`ssh: rejected: connect failed ("open failed")`}
+		},
+		StreamExec: func(sCtx context.Context, command string, stdin io.Reader, stdout, stderr io.Writer) error {
+			if strings.HasPrefix(command, "sudo -n ") {
+				realCmd := strings.TrimPrefix(command, "sudo -n ")
+				cmd := exec.CommandContext(sCtx, "sh", "-c", realCmd)
+				cmd.Stdin = stdin
+				cmd.Stdout = stdout
+				cmd.Stderr = stderr
+				return cmd.Run()
+			}
+			_, _ = io.WriteString(stderr, "permission denied: "+sockPath+"\n")
+			return &staticErr{"exit status 13"}
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected Tier 2 sudo -n fallback to succeed, got: %v", err)
+	}
+	_ = cli.Close()
+
+	// Case B: Direct returns permission denied, sudo -n requires password -> returns *PermissionDeniedError.
+	_, err = libvirt.Connect(ctx, libvirt.ConnectOptions{
+		URI:        "qemu:///system",
+		SocketPath: sockPath,
+		DialUnix: func(_ context.Context, _ string) (net.Conn, error) {
+			return nil, &staticErr{`ssh: rejected: connect failed ("open failed")`}
+		},
+		StreamExec: func(_ context.Context, command string, _ io.Reader, _, stderr io.Writer) error {
+			if strings.HasPrefix(command, "sudo -n ") {
+				_, _ = io.WriteString(stderr, "sudo: a password is required\n")
+				return &staticErr{"exit status 1"}
+			}
+			_, _ = io.WriteString(stderr, "permission denied: "+sockPath+"\n")
+			return &staticErr{"exit status 13"}
+		},
+	})
+	if pe, ok := libvirt.AsPermissionDenied(err); !ok || pe == nil {
+		t.Fatalf("expected *PermissionDeniedError, got %T: %v", err, err)
+	}
+}
+
+func TestDialTCPViaStreamExec(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, aErr := ln.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 32)
+		n, _ := conn.Read(buf)
+		_, _ = conn.Write(buf[:n])
+	}()
+
+	c, err := libvirt.DialTCPViaStreamExec(ctx, func(sCtx context.Context, command string, stdin io.Reader, stdout, stderr io.Writer) error {
+		cmd := exec.CommandContext(sCtx, "sh", "-c", "printf 'bashrc noise\\n'; "+command)
+		cmd.Stdin = stdin
+		cmd.Stdout = stdout
+		cmd.Stderr = stderr
+		return cmd.Run()
+	}, ln.Addr().String())
+	if err != nil {
+		t.Fatalf("DialTCPViaStreamExec: %v", err)
+	}
+	defer c.Close()
+
+	if _, err := c.Write([]byte("RFB 003.008\n")); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	buf := make([]byte, 32)
+	n, err := c.Read(buf)
+	if err != nil || string(buf[:n]) != "RFB 003.008\n" {
+		t.Fatalf("echo mismatch: got %q err=%v", string(buf[:n]), err)
+	}
+}
+
+type staticErr struct{ msg string }
+
+func (e *staticErr) Error() string { return e.msg }
+

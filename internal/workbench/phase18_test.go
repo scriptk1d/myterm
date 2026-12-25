@@ -147,13 +147,22 @@ func TestPhase18RemoteDesktopRightClickFileDropAndWebShare(t *testing.T) {
 	}
 	center := ui.Point{X: canvasRect.X + canvasRect.W*0.5, Y: canvasRect.Y + canvasRect.H*0.5}
 
-	// 1. Hover move (unpressed) forwards remote cursor coordinates!
+	// 1. Click-to-Capture: unpressed hover BEFORE clicking MUST NOT capture or forward mouse coordinates;
+	//    clicking the canvas once activates capture so subsequent hover moves forward cleanly!
 	tt.MoveTo(center)
+	mockSess.mu.Lock()
+	preClickHoverCount := len(mockSess.ptrEvents)
+	mockSess.mu.Unlock()
+	if preClickHoverCount != 0 {
+		t.Fatalf("expected unpressed hover BEFORE clicking canvas NOT to capture mouse, got %d events", preClickHoverCount)
+	}
+	tt.ClickAt(center)
+	tt.MoveTo(ui.Point{X: center.X + 12, Y: center.Y + 8})
 	mockSess.mu.Lock()
 	hoverCount := len(mockSess.ptrEvents)
 	mockSess.mu.Unlock()
 	if hoverCount == 0 {
-		t.Fatal("expected unpressed hover MoveTo over Remote Desktop Canvas to forward coordinates to target")
+		t.Fatal("expected MoveTo after clicking Remote Desktop Canvas to forward coordinates to target")
 	}
 
 	// 2. Right-click inside Remote Desktop Canvas MUST go directly to target machine and MUST NOT open a local myterm popup menu!

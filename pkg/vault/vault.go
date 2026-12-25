@@ -311,6 +311,16 @@ type StoredCryptoRecipe struct {
 }
 
 // Payload is the decrypted workspace configuration persisted on disk.
+
+// StoredStandaloneNote persists a host-unbound Markdown note or foldered runbook inside the encrypted vault.
+type StoredStandaloneNote struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Folder    string `json:"folder,omitempty"`
+	Content   string `json:"content"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+}
+
 type Payload struct {
 	Bookmarks                []StoredBookmark                    `json:"bookmarks"`
 	BookmarkFolders          []string                            `json:"bookmark_folders,omitempty"`
@@ -325,6 +335,7 @@ type Payload struct {
 	WorkspaceProfiles        []StoredWorkspaceProfile            `json:"workspace_profiles,omitempty"`
 	ExpectRules              []expectrule.Rule                   `json:"expect_rules,omitempty"`
 	TargetNotes              map[string]string                   `json:"target_notes,omitempty"`
+	StandaloneNotes          []StoredStandaloneNote              `json:"standalone_notes,omitempty"`
 	CustomThemes             []CustomThemeSpec                   `json:"custom_themes,omitempty"`
 	Playbooks                []playbook.Spec                     `json:"playbooks,omitempty"`
 	CommandHistory           []string                            `json:"command_history,omitempty"`

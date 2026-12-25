@@ -2526,7 +2526,10 @@ func renderKeyringEntryEditorColumn(app *AppState, st *KeyringStudioState) {
 							OuterStyle:  []s.Attr{s.Width(s.Fill)},
 						})
 
-						ui.Text(func() string { return app.T("kr.field_priv_pem_label") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+						ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+							ui.Text(func() string { return app.T("kr.field_priv_pem_label") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+							RenderPopupEditPillButton(app, app.TP("kr.field_priv_pem_label"), st.EditPrivateKeyPEM, false, nil)
+						})
 						ui.TextArea(st.EditPrivateKeyPEM).
 							Placeholder("-----BEGIN OPENSSH PRIVATE KEY----- ...").
 							Style(s.Font("monospace"), s.Width(s.Fill), s.Height(72))
@@ -2570,7 +2573,10 @@ func renderKeyringEntryEditorColumn(app *AppState, st *KeyringStudioState) {
 
 				// Notes
 				ui.Column().Style(s.Gap(3), s.Width(s.Fill)).Children(func() {
-					ui.Text(func() string { return app.T("kr.field_notes") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+						ui.Text(func() string { return app.T("kr.field_notes") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+						RenderPopupEditPillButton(app, app.TP("kr.field_notes"), st.EditNotes, false, nil)
+					})
 					ui.TextArea(st.EditNotes).Placeholder(app.TP("kr.field_notes_ph")).Style(s.Width(s.Fill), s.Height(46))
 				})
 			})

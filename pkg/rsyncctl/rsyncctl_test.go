@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: LicenseRef-MIT-No-Anthropic AND LicenseRef-MITNC-1.1
+// Copyright (c) 2026 scriptk1d
+
 /**
  * @file rsyncctl_test.go
  * @brief Unit tests for rsyncctl command construction, SSH transport, progress parsing, and sudo detection.
@@ -6,6 +9,8 @@
 package rsyncctl
 
 import (
+	"context"
+	"os"
 	"strings"
 	"testing"
 )
@@ -71,5 +76,35 @@ func TestParseProgressAndSudoDetection(t *testing.T) {
 	}
 	if !IsSudoPasswordRequired("sudo: a password is required\nrsync error: error in IPC code") {
 		t.Fatal("expected IsSudoPasswordRequired=true")
+	}
+}
+
+func TestRunPureGoLocalFallback(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+	payload := strings.Repeat("myterm-pure-go-rsync-block-", 2000)
+	if err := os.WriteFile(src+"/data.bin", []byte(payload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	var lastPct int
+	out, err := Run(context.Background(), Options{
+		Direction:   DirectionLocal,
+		LocalPath:   src,
+		RemotePath:  dst,
+		ForcePureGo: true,
+	}, func(ln string) {
+		lines = append(lines, ln)
+	}, func(snap ProgressSnapshot) {
+		lastPct = snap.Percentage
+	})
+	if err != nil {
+		t.Fatalf("Run pure-Go local failed: %v (out=%s)", err, out)
+	}
+	if lastPct != 100 || len(lines) == 0 {
+		t.Fatalf("expected progress 100%% and log lines, got pct=%d lines=%d", lastPct, len(lines))
+	}
+	if !strings.Contains(out, "pure-Go rsync") {
+		t.Fatalf("expected pure-Go engine notice, got %q", out)
 	}
 }

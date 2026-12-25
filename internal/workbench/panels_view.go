@@ -1544,6 +1544,9 @@ func renderTunnelsPanelBody(app *AppState) {
 				// 7. Self-Hosted Public Port Penetration (`IconBolt` + Switch)
 				RenderPublicPortPenetrationCard(app)
 
+				// 7b. Built-in Pure-Go Rsync Daemon File Server (`IconFolder` + Switch)
+				RenderRsyncDaemonToolkitCard(app)
+
 				// 8. Port Forwarding & Multi-Hop Proxy Chains (`IconRelay` + Switch)
 				RenderTunnelChainPanelSection(app)
 

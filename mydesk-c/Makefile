@@ -89,9 +89,9 @@ $(BUILD_DIR)/test_track3$(NATIVE_EXT): $(LIB_SRCS) tests/test_track3.c | $(BUILD
 	$(CC) $(CFLAGS) $(LIB_SRCS) tests/test_track3.c -o $@ $(LDFLAGS)
 
 test: $(APP_BIN) $(BUILD_DIR)/test_crypto_and_plat$(NATIVE_EXT) $(BUILD_DIR)/test_relay$(NATIVE_EXT) $(BUILD_DIR)/test_track3$(NATIVE_EXT)
-	./$(BUILD_DIR)/test_crypto_and_plat$(NATIVE_EXT)
-	./$(BUILD_DIR)/test_relay$(NATIVE_EXT)
-	./$(BUILD_DIR)/test_track3$(NATIVE_EXT)
+	$(if $(filter /%,$(BUILD_DIR)),$(BUILD_DIR),./$(BUILD_DIR))/test_crypto_and_plat$(NATIVE_EXT)
+	$(if $(filter /%,$(BUILD_DIR)),$(BUILD_DIR),./$(BUILD_DIR))/test_relay$(NATIVE_EXT)
+	$(if $(filter /%,$(BUILD_DIR)),$(BUILD_DIR),./$(BUILD_DIR))/test_track3$(NATIVE_EXT)
 
 # ----------------------------------------------------------------------------
 # First-Class LLVM / Clang Cross-Compilation Targets (clang --target=<triple>)

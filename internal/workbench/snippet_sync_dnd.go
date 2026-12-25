@@ -596,7 +596,7 @@ func RenderSnippetImportExportAndSubModal(app *AppState) {
 						RenderFileDropAndBrowseField(app, ioState.ImportPath, PickerOpenFile, app.TP("picker.drop_snip_hint"), []string{".json"}, nil, nil)
 						ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 							ui.Text(app.T("snippet.io_target_folder")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
-							ui.TextInput(ioState.TargetFolder).Placeholder(app.T("snip.import_folder_ph")).Style(s.Grow(1))
+							ui.TextInput(ioState.TargetFolder).Placeholder(app.T("snip.import_folder_ph")).Style(s.Grow(1), s.MinWidth(0), s.MaxHeight(32), s.Overflow(s.Clip))
 							ui.PrimaryButton(app.T("snippet.io_import_btn")).OnClick(func() {
 								p := strings.TrimSpace(ioState.ImportPath.Peek())
 								rep, err := app.ImportQuickCommandsFromFile(p, ioState.TargetFolder.Peek())

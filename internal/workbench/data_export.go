@@ -348,6 +348,16 @@ func (a *AppState) BuildVaultPayloadSnapshot() vault.Payload {
 			}
 			return cp
 		}(),
+		StandaloneNotes: func() []vault.StoredStandaloneNote {
+			if a.StandaloneNotes == nil {
+				return nil
+			}
+			src := a.StandaloneNotes.Peek()
+			if len(src) == 0 {
+				return nil
+			}
+			return append([]vault.StoredStandaloneNote(nil), src...)
+		}(),
 		CustomThemes: func() []vault.CustomThemeSpec {
 			if a.CustomThemes != nil {
 				return append([]vault.CustomThemeSpec(nil), a.CustomThemes.Peek()...)

@@ -757,12 +757,12 @@ func (s *VNCSession) readLoop() {
 			}
 			textLen := int32(binary.BigEndian.Uint32(hdr[3:7]))
 			if textLen < 0 {
-				extLen := int(-textLen)
-				if extLen > 8*1024*1024 {
-					loopErr = fmt.Errorf("vnc extended clipboard too large: %d", extLen)
+				extLen64 := -int64(textLen)
+				if extLen64 <= 0 || extLen64 > 8*1024*1024 {
+					loopErr = fmt.Errorf("vnc extended clipboard too large: %d", extLen64)
 					return
 				}
-				extPayload := make([]byte, extLen)
+				extPayload := make([]byte, int(extLen64))
 				if err := s.readBytes(extPayload); err != nil {
 					loopErr = err
 					return

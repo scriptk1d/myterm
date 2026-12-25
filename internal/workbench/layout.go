@@ -175,7 +175,8 @@ func RenderRootView(app *AppState) {
 		}
 		if (app.FilePicker != nil && app.FilePicker.Open.Peek()) ||
 			(app.SnippetIO != nil && app.SnippetIO.Open.Peek()) ||
-			(app.HexReplayModal != nil && app.HexReplayModal.Open.Peek()) {
+			(app.HexReplayModal != nil && app.HexReplayModal.Open.Peek()) ||
+			(app.PopupEditor != nil && app.PopupEditor.Open.Peek()) {
 			return false
 		}
 		if ke.Mods == 0 && ke.Key == ui.KeyEnter && ctx.FocusTakesText() {
@@ -264,6 +265,7 @@ func RenderRootView(app *AppState) {
 					RenderKVMModals(app)
 					RenderVisualFilePickerModal(app)
 					RenderSudoPromptDialog(app)
+					RenderPopupTextEditorModal(app)
 
 					ui.Show(func() bool { return !app.CompactHeaderMode.Get() && !app.RemoteFullscreen.Get() }, func() {
 						RenderCustomTitleMenuBar(app)

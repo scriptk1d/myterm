@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -217,6 +218,9 @@ func (a *AppState) ActiveRemoteActivitySummary() RemoteActivitySummary {
 	}
 	if a.TFTPServer != nil && a.TFTPServer.IsRunning() {
 		add("[TFTP Server] Active listener")
+	}
+	if a.IsRsyncDaemonRunning() {
+		add("[Rsync Server] " + a.RsyncDaemonListenSummary())
 	}
 
 	// 7. Running or Queued File Transfers
@@ -535,6 +539,7 @@ func (a *AppState) ShutdownAllRemoteServicesAndSessions() {
 		mdHost := a.MyDeskHost
 		mdRelay := a.MyDeskRelay
 		cfMgr := a.CFTunnelMgr
+		a.StopRsyncDaemonServer()
 		stopServices := func() {
 			if wsCap != nil {
 				wsCap.Close()
@@ -572,9 +577,10 @@ func (a *AppState) ShutdownAllRemoteServicesAndSessions() {
 			waitCap = 60 * time.Millisecond
 		}
 		done := make(chan struct{})
+		var doneOnce sync.Once
 		go func() {
+			defer doneOnce.Do(func() { close(done) })
 			stopServices()
-			close(done)
 		}()
 		select {
 		case <-done:
@@ -654,7 +660,7 @@ func RenderCloseGuardDialog(app *AppState) {
 			s.Padding(20),
 			s.Background(s.RGBA(0, 0, 0, 0.60)),
 		)
-		ApplyResizableStudioPanelStyle(app, panel, "close.guard_title", 500, 0)
+		ApplyResizableStudioPanelStyle(app, panel, "close.guard_title", 640, 0)
 		panel.OnKey(func(ke ui.KeyEvent) bool {
 			if ke.Key == ui.KeyEscape {
 				cg.Open.Set(false)
@@ -695,7 +701,7 @@ func RenderCloseGuardDialog(app *AppState) {
 						}
 					})
 				})
-				RenderStudioHeaderRightControls(app, "close.guard_title", 500, 0, app.TP("close.btn_cancel"), func() {
+				RenderStudioHeaderRightControls(app, "close.guard_title", 640, 0, app.TP("close.btn_cancel"), func() {
 					cg.Open.Set(false)
 				})
 			})
@@ -761,13 +767,13 @@ func RenderCloseGuardDialog(app *AppState) {
 
 			ui.Divider()
 
-			// 4. Action Buttons: Cancel | Disconnect All & Quit | Run in System Tray
+			// 4. Action Buttons: Single-Row Layout (Cancel on Left | Primary Exit/Tray Actions on Right)
 			ui.Row().Style(
 				s.Width(s.Fill),
-				s.Justify(s.End),
+				s.Justify(s.SpaceBetween),
 				s.Align(s.Center),
-				s.Wrap(true),
-				s.Gap(8),
+				s.Wrap(false),
+				s.Gap(10),
 			).Children(func() {
 				ui.ButtonBase().
 					Label("Cancel Close").
@@ -791,6 +797,7 @@ func RenderCloseGuardDialog(app *AppState) {
 						ui.Text(func() string { return app.T("close.btn_cancel") }).Style(s.FontSize(11.5), s.SingleLine(true))
 					})
 
+				ui.Row().Style(s.Align(s.Center), s.Justify(s.End), s.Wrap(false), s.Gap(8), s.Shrink(0)).Children(func() {
 				ui.ButtonBase().
 					Label("Disconnect All and Quit").
 					OnClick(func() {
@@ -883,6 +890,7 @@ func RenderCloseGuardDialog(app *AppState) {
 							)
 						})
 					})
+				})
 			})
 		})
 	})

@@ -2632,8 +2632,11 @@ func RenderSnippetManagerDialogs(app *AppState) {
 
 			// Row 4: Multi-line Payload Input
 			ui.Column().Style(s.Gap(3), s.Width(s.Fill)).Children(func() {
-				ui.Text(func() string { return app.T("snippet.lbl_payload") }).
-					Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+				ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+					ui.Text(func() string { return app.T("snippet.lbl_payload") }).
+						Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+					RenderPopupEditPillButton(app, app.TP("snippet.lbl_payload"), d.EditPayload, false, nil)
+				})
 				ui.TextArea(d.EditPayload).
 					Placeholder(app.T("snip.payload_ph")).
 					Style(s.Font("monospace"), s.Width(s.Fill), s.Height(84))

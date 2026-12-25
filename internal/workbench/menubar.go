@@ -681,6 +681,9 @@ func PopulateToolsMenu(m *ui.Menu, app *AppState) {
 		sub.Item(app.TP("menu.session_notes")).OnClick(func() {
 			app.OpenSessionNotesForTab(cur)
 		})
+		sub.Item(app.TP("notes.explorer_btn")).OnClick(func() {
+			app.OpenStandaloneNotesStudio()
+		})
 		if cur != nil && (cur.CapabilitiesPeek().AllowHostInfo || cur.CapabilitiesPeek().AllowOpsManager) {
 			sub.Separator()
 		}

@@ -513,7 +513,7 @@ func RenderSettingsDataSyncTab(app *AppState) {
 					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 						ui.TextInput(ds.LANBindAddr).
 							Placeholder("0.0.0.0:9760").
-							Style(s.Font("monospace"), s.Grow(1))
+							Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0), s.MaxHeight(32), s.Overflow(s.Clip))
 						ui.Dynamic(func() {
 							if ds.LANRunning.Get() {
 								ui.Button(app.T("sync.lan_srv_stop")).OnClick(func() {

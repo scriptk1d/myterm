@@ -782,7 +782,15 @@ func dispatchTunnelUDPDatagramToLocal(
 		tun.activeStrm.Add(1)
 
 		go func(pk string, s *clientUDPNATSession) {
-			defer tun.activeStrm.Add(-1)
+			defer func() {
+				tun.activeStrm.Add(-1)
+				_ = s.conn.Close()
+				udpMu.Lock()
+				if udpPeers[pk] == s {
+					delete(udpPeers, pk)
+				}
+				udpMu.Unlock()
+			}()
 			buf := make([]byte, maxTunUDPDatagramSize)
 			for {
 				select {

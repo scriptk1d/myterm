@@ -2873,12 +2873,14 @@ func (a *AppState) probeLibvirtWorkloadsOnTab(ctx context.Context, tab *TabSessi
 		DialUnix: func(c context.Context, sock string) (net.Conn, error) {
 			return a.dialOpsUnixOnTab(c, tab, sock)
 		},
-		Exec: func(c context.Context, cmd string) (string, error) {
+	}
+	if useSudo || sudoPW != "" {
+		connOpts.Exec = func(c context.Context, cmd string) (string, error) {
 			return a.execOpsCommandOnTab(c, tab, cmd)
-		},
-		StreamExec: func(c context.Context, cmd string, stdin io.Reader, stdout, stderr io.Writer) error {
+		}
+		connOpts.StreamExec = func(c context.Context, cmd string, stdin io.Reader, stdout, stderr io.Writer) error {
 			return a.streamOpsCommandOnTab(c, tab, cmd, stdin, stdout, stderr)
-		},
+		}
 	}
 	lvCli, err := libvirt.Connect(ctx, connOpts)
 	if err != nil {

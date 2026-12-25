@@ -101,7 +101,7 @@ func CapabilitiesForDriver(driverName, scheme string) SessionCapabilities {
 		return CapabilitiesForScheme("mydesk")
 	case "libvirt":
 		return CapabilitiesForScheme("libvirt")
-	case "sftp", "s3", "ftp", "tftp", "webdav":
+	case "sftp", "s3", "ftp", "tftp", "webdav", "rsync":
 		return CapabilitiesForScheme("sftp")
 	case "serial":
 		return CapabilitiesForScheme("serial")
@@ -197,7 +197,7 @@ func CapabilitiesForScheme(scheme string) SessionCapabilities {
 			AllowNetForward: true,
 		}
 
-	case "sftp", "ftp", "ftps", "tftp", "s3", "s3s", "webdav", "webdavs":
+	case "sftp", "ftp", "ftps", "tftp", "s3", "s3s", "webdav", "webdavs", "rsync", "rsync+ssh":
 		return SessionCapabilities{
 			Scheme:        s,
 			DefaultView:   ViewModeVFS,
