@@ -13,6 +13,8 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"myterm/pkg/updater"
 )
 
 // RenderCustomTitleMenuBar draws a unified, clean 28px client-side title & menu bar:
@@ -820,6 +822,10 @@ func PopulateToolsMenu(m *ui.Menu, app *AppState) {
 
 func PopulateHelpMenu(m *ui.Menu, app *AppState) {
 	m.Item(app.TP("upd.menu_check")).OnClick(func() {
+		app.CheckForUpdatesAsync(true)
+	})
+	m.Item(app.TP("upd.menu_check_beta")).OnClick(func() {
+		app.SetUpdateChannel(updater.ChannelPrerelease, false)
 		app.CheckForUpdatesAsync(true)
 	})
 	m.Item(app.TP("menu.about")).OnClick(func() {

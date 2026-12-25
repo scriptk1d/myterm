@@ -226,6 +226,7 @@ type AppSettings struct {
 	DefaultLogDir          string `json:"default_log_dir,omitempty"`
 	ExperimentalFeatures   *bool  `json:"experimental_features,omitempty"`
 	ShowStatusBarServices  *bool  `json:"show_statusbar_services,omitempty"`
+	UpdateChannel          string `json:"update_channel,omitempty"` // "stable" or "prerelease"
 
 	// Terminal & Protocol
 	FontFamily            string  `json:"font_family,omitempty"`

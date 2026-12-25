@@ -517,3 +517,143 @@ func TestDownloadVerifySHA256AndApplyPortableAndRPMDEB(t *testing.T) {
 		t.Fatalf("unexpected privileged RPM install command: pw=%q script=%q", ranPw, ranScript)
 	}
 }
+
+
+func TestCompareVersions_SemVer20PrereleaseNumeric(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"2.3.4-beta.1", "2.3.4-beta.2", -1},
+		{"2.3.4-beta.2", "2.3.4-beta.10", -1},
+		{"2.3.4-beta.10", "2.3.4-rc.1", -1},
+		{"2.3.4-rc.1", "2.3.4", -1},
+		{"2.3.3", "2.3.4-beta.1", -1},
+		{"2.3.4-1", "2.3.4-alpha", -1},
+	}
+	for _, tc := range cases {
+		if got := CompareVersions(tc.a, tc.b); got != tc.want {
+			t.Fatalf("CompareVersions(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+func TestCheckLatest_PrereleaseChannelAndBidirectionalSwitch(t *testing.T) {
+	releasesJSON := `[
+		{
+			"tag_name": "v2.3.5-draft.1",
+			"name": "myterm v2.3.5-draft.1",
+			"draft": true,
+			"prerelease": true,
+			"assets": []
+		},
+		{
+			"tag_name": "v2.3.4-beta.1",
+			"name": "myterm v2.3.4-beta.1",
+			"body": "- **Pure-Go Rsync v27 Engine**: Zero-CGO delta sync.\n- **Repo-Subscribed Quick Commands**: Zero AV false positives.",
+			"html_url": "https://github.com/scriptk1d/myterm/releases/tag/v2.3.4-beta.1",
+			"published_at": "2026-12-25T17:00:00Z",
+			"draft": false,
+			"prerelease": true,
+			"assets": [
+				{"name": "SHA256SUMS.txt", "browser_download_url": "https://example.test/v2.3.4-beta.1/SHA256SUMS.txt", "size": 512},
+				{"name": "myterm_2.3.4~beta.1_amd64.deb", "browser_download_url": "https://example.test/v2.3.4-beta.1/myterm_2.3.4~beta.1_amd64.deb", "size": 24700000},
+				{"name": "myterm-2.3.4~beta.1-1.x86_64.rpm", "browser_download_url": "https://example.test/v2.3.4-beta.1/myterm-2.3.4~beta.1-1.x86_64.rpm", "size": 24710000},
+				{"name": "myterm-setup-2.3.4-beta.1-amd64.exe", "browser_download_url": "https://example.test/v2.3.4-beta.1/myterm-setup-2.3.4-beta.1-amd64.exe", "size": 18600000}
+			]
+		},
+		{
+			"tag_name": "v2.3.3",
+			"name": "myterm v2.3.3",
+			"body": "- **Pure-Go KVM Suite**: Libvirt XDR RPC.",
+			"html_url": "https://github.com/scriptk1d/myterm/releases/tag/v2.3.3",
+			"published_at": "2026-12-25T12:00:00Z",
+			"draft": false,
+			"prerelease": false,
+			"assets": [
+				{"name": "SHA256SUMS.txt", "browser_download_url": "https://example.test/v2.3.3/SHA256SUMS.txt", "size": 512},
+				{"name": "myterm_2.3.3_amd64.deb", "browser_download_url": "https://example.test/v2.3.3/myterm_2.3.3_amd64.deb", "size": 24500000},
+				{"name": "myterm-2.3.3-1.x86_64.rpm", "browser_download_url": "https://example.test/v2.3.3/myterm-2.3.3-1.x86_64.rpm", "size": 24510000},
+				{"name": "myterm-setup-2.3.3-amd64.exe", "browser_download_url": "https://example.test/v2.3.3/myterm-setup-2.3.3-amd64.exe", "size": 18400000}
+			]
+		}
+	]`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(releasesJSON))
+		case "/ratelimited":
+			w.WriteHeader(http.StatusForbidden)
+		case "/html-releases":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<a href="/scriptk1d/myterm/releases/tag/v2.3.3">v2.3.3</a><a href="/scriptk1d/myterm/releases/tag/v2.3.4-beta.2">v2.3.4-beta.2</a>`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	debEnv := &RuntimeEnv{
+		GOOS:           "linux",
+		GOARCH:         "amd64",
+		ExecutablePath: "/usr/bin/myterm",
+		TargetDir:      "/usr/bin",
+		Method:         InstallDEB,
+	}
+
+	// 1. User on 2.3.3 checking Stable channel: up-to-date on Stable, AND surfaces AltPrereleaseVersion = 2.3.4-beta.1!
+	resStable := CheckLatestWithConfig(context.Background(), "2.3.3", Config{
+		APIReleasesURL: srv.URL + "/releases",
+		Channel:        ChannelStable,
+		EnvOverride:    debEnv,
+		Client:         srv.Client(),
+	})
+	if resStable.Status != StatusUpToDate || resStable.LatestVersion != "2.3.3" || resStable.Prerelease {
+		t.Fatalf("expected Stable check on 2.3.3 to be StatusUpToDate (2.3.3), got %+v", resStable)
+	}
+	if resStable.AltPrereleaseVersion != "2.3.4-beta.1" {
+		t.Fatalf("expected Stable check to surface AltPrereleaseVersion=2.3.4-beta.1, got %q", resStable.AltPrereleaseVersion)
+	}
+
+	// 2. User on 2.3.3 switching to Pre-release channel: finds 2.3.4-beta.1 and matches myterm_2.3.4~beta.1_amd64.deb!
+	resPre := CheckLatestWithConfig(context.Background(), "2.3.3", Config{
+		APIReleasesURL: srv.URL + "/releases",
+		Channel:        ChannelPrerelease,
+		EnvOverride:    debEnv,
+		Client:         srv.Client(),
+	})
+	if resPre.Status != StatusUpdateAvailable || !resPre.Prerelease || resPre.LatestVersion != "2.3.4-beta.1" {
+		t.Fatalf("expected Pre-release check on 2.3.3 to find 2.3.4-beta.1 update, got %+v", resPre)
+	}
+	if resPre.AssetName != "myterm_2.3.4~beta.1_amd64.deb" {
+		t.Fatalf("expected DEB package match myterm_2.3.4~beta.1_amd64.deb, got %q", resPre.AssetName)
+	}
+
+	// 3. User running 2.3.4-beta.1 switching channel back to Stable: offers IsChannelRollback -> 2.3.3!
+	resRollback := CheckLatestWithConfig(context.Background(), "2.3.4-beta.1", Config{
+		APIReleasesURL: srv.URL + "/releases",
+		Channel:        ChannelStable,
+		EnvOverride:    debEnv,
+		Client:         srv.Client(),
+	})
+	if resRollback.Status != StatusUpdateAvailable || !resRollback.IsChannelRollback || resRollback.LatestVersion != "2.3.3" {
+		t.Fatalf("expected switching from 2.3.4-beta.1 to Stable channel to offer rollback to 2.3.3, got %+v", resRollback)
+	}
+	if resRollback.AssetName != "myterm_2.3.3_amd64.deb" {
+		t.Fatalf("expected rollback asset myterm_2.3.3_amd64.deb, got %q", resRollback.AssetName)
+	}
+
+	// 4. Rate-limited Pre-release channel falls back to HTML /releases tag extraction.
+	resHTML := CheckLatestWithConfig(context.Background(), "2.3.4-beta.1", Config{
+		APIReleasesURL: srv.URL + "/ratelimited",
+		ReleasesURL:    srv.URL + "/html-releases",
+		Channel:        ChannelPrerelease,
+		EnvOverride:    debEnv,
+		Client:         srv.Client(),
+	})
+	if resHTML.Status != StatusUpdateAvailable || resHTML.LatestVersion != "2.3.4-beta.2" || !resHTML.Prerelease {
+		t.Fatalf("expected HTML fallback on Pre-release channel to find 2.3.4-beta.2, got %+v", resHTML)
+	}
+}

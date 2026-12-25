@@ -20,6 +20,7 @@ import (
 
 	"myterm/pkg/autostart"
 	"myterm/pkg/dataprotect"
+	"myterm/pkg/updater"
 	"myterm/pkg/vault"
 )
 
@@ -39,6 +40,7 @@ type WorkbenchSettings struct {
 	DefaultLogDir         *ui.Signal[string]
 	ExperimentalFeatures  *ui.Signal[bool]
 	ShowStatusBarServices *ui.Signal[bool]
+	UpdateChannel         *ui.Signal[string] // "stable" or "prerelease"
 
 	// Tab 2: Terminal & Protocol
 	FontFamily       *ui.Signal[string]
@@ -119,6 +121,7 @@ func NewWorkbenchSettings() *WorkbenchSettings {
 		DefaultLogDir:         ui.NewSignal(defaultLogDir),
 		ExperimentalFeatures:  ui.NewSignal(false),
 		ShowStatusBarServices: ui.NewSignal(true),
+		UpdateChannel:         ui.NewSignal("stable"),
 
 		FontFamily:       ui.NewSignal("JetBrains Mono"),
 		FontSizeStr:      ui.NewSignal("13.5"),
@@ -183,6 +186,7 @@ func (ws *WorkbenchSettings) ResetToDefaults() {
 	ws.HostRefreshStr.Set("3")
 	ws.ExperimentalFeatures.Set(false)
 	ws.ShowStatusBarServices.Set(true)
+	ws.UpdateChannel.Set("stable")
 	ws.FontFamily.Set("JetBrains Mono")
 	ws.FontSizeStr.Set("13.5")
 	ws.LineHeightStr.Set("1.18")
@@ -285,6 +289,7 @@ func (ws *WorkbenchSettings) ToVaultSettings() *vault.AppSettings {
 		DefaultLogDir:         strings.TrimSpace(ws.DefaultLogDir.Peek()),
 		ExperimentalFeatures:  &expFeat,
 		ShowStatusBarServices: &showSvc,
+		UpdateChannel:         strings.TrimSpace(ws.UpdateChannel.Peek()),
 		FontFamily:            ws.FontFamily.Peek(),
 		FontSize:              fontSz,
 		LineHeight:            lineH,
@@ -350,6 +355,11 @@ func (ws *WorkbenchSettings) ApplyFromVaultSettings(vs *vault.AppSettings) {
 		ws.ShowStatusBarServices.Set(*vs.ShowStatusBarServices)
 	} else {
 		ws.ShowStatusBarServices.Set(true)
+	}
+	if strings.TrimSpace(vs.UpdateChannel) != "" {
+		ws.UpdateChannel.Set(string(updater.NormalizeChannel(vs.UpdateChannel)))
+	} else {
+		ws.UpdateChannel.Set("stable")
 	}
 	if vs.FontFamily != "" {
 		ws.FontFamily.Set(vs.FontFamily)
@@ -1173,6 +1183,11 @@ func renderSettingsGeneralTab(app *AppState, ws *WorkbenchSettings) {
 		})
 		renderSettingToggleRow(ws.StartupLocalShell, app.T("settings.startup_shell"), func() {
 			_ = app.SaveVault()
+		})
+		ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(10), s.Width(s.Fill), s.Wrap(true)).Children(func() {
+			ui.Text(func() string { return app.T("upd.channel_setting_label") }).
+				Style(s.FontSize(12), s.TextColor(s.Palette.Text))
+			renderUpdateChannelSegmentedToggle(app, false)
 		})
 		renderSettingToggleRow(app.FilerShowHidden, app.T("settings.show_hidden"), func() {
 			_ = app.SaveVault()

@@ -394,11 +394,11 @@ func ApplyUpdate(ctx context.Context, dl DownloadedUpdate, opts ApplyOptions) (A
 func applyLinuxRPM(ctx context.Context, dl DownloadedUpdate, opts ApplyOptions) (ApplyResult, error) {
 	qPkg := sysfallback.ShellSingleQuote(dl.LocalPath)
 	script := fmt.Sprintf(
-		`if command -v dnf >/dev/null 2>&1; then dnf upgrade -y %s || dnf install -y %s; `+
-			`elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive install --allow-unsigned-rpm %s; `+
-			`elif command -v yum >/dev/null 2>&1; then yum localinstall -y %s; `+
-			`else rpm -Uvh --replacepkgs %s; fi`,
-		qPkg, qPkg, qPkg, qPkg, qPkg,
+		`if command -v dnf >/dev/null 2>&1; then dnf upgrade -y %s || dnf install -y %s || dnf downgrade -y %s; `+
+			`elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive install --allow-unsigned-rpm --oldpackage %s; `+
+			`elif command -v yum >/dev/null 2>&1; then yum localinstall -y %s || yum downgrade -y %s; `+
+			`else rpm -Uvh --oldpackage --replacepkgs %s; fi`,
+		qPkg, qPkg, qPkg, qPkg, qPkg, qPkg, qPkg,
 	)
 	if out, err := runLinuxPrivilegedScript(ctx, script, opts); err != nil {
 		return ApplyResult{}, formatInstallErr("RPM upgrade", out, err)

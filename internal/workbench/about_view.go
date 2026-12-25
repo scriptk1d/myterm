@@ -63,10 +63,12 @@ type UpdaterUIState struct {
 	SudoPassword     *ui.Signal[string]
 	TargetInstallDir *ui.Signal[string]
 
-	inFlight   atomic.Bool
-	dlMu       sync.Mutex
-	dlCancel   context.CancelFunc
-	applyLocks atomic.Bool
+	checkMu     sync.Mutex
+	checkCancel context.CancelFunc
+	checkGen    atomic.Uint64
+	dlMu        sync.Mutex
+	dlCancel    context.CancelFunc
+	applyLocks  atomic.Bool
 
 	// Optional unit-test overrides (nil in production).
 	CheckConfigOverride      *updater.Config
@@ -141,8 +143,41 @@ func (a *AppState) ApplyCheckResultToUpdaterState(res updater.Result) {
 	u.Result.Set(res)
 }
 
-// CheckForUpdatesAsync queries https://github.com/scriptk1d/myterm latest release on a background goroutine
-// with an 8-second timeout, matching the current runtime environment and updating UI signals via PostUI.
+// EffectiveUpdateChannel returns the active update channel ("stable" or "prerelease") from user settings.
+func (a *AppState) EffectiveUpdateChannel() updater.Channel {
+	if a == nil || a.Settings == nil || a.Settings.UpdateChannel == nil {
+		return updater.ChannelStable
+	}
+	return updater.NormalizeChannel(a.Settings.UpdateChannel.Peek())
+}
+
+// SetUpdateChannel updates and persists the user's preferred update channel ("stable" or "prerelease").
+// When triggerCheck is true, any in-flight download/check is cancelled and a fresh check runs immediately.
+func (a *AppState) SetUpdateChannel(ch updater.Channel, triggerCheck bool) {
+	if a == nil {
+		return
+	}
+	norm := updater.NormalizeChannel(string(ch))
+	if a.Settings != nil && a.Settings.UpdateChannel != nil {
+		prev := updater.NormalizeChannel(a.Settings.UpdateChannel.Peek())
+		a.Settings.UpdateChannel.Set(string(norm))
+		if prev != norm {
+			_ = a.SaveVault()
+		}
+	}
+	u := a.UpdaterState()
+	if u.Downloading.Peek() {
+		a.CancelUpdateDownload()
+	}
+	u.Downloaded.Set(nil)
+	u.PackagePickerOpen.Set(false)
+	if triggerCheck {
+		a.CheckForUpdatesAsync(false)
+	}
+}
+
+// CheckForUpdatesAsync queries https://github.com/scriptk1d/myterm releases on the active update channel
+// ("stable" or "prerelease") in a background goroutine with cancellation & generation isolation.
 func (a *AppState) CheckForUpdatesAsync(openAbout bool) {
 	if a == nil {
 		return
@@ -151,30 +186,58 @@ func (a *AppState) CheckForUpdatesAsync(openAbout bool) {
 		a.OpenAboutDialog()
 	}
 	u := a.UpdaterState()
-	if !u.inFlight.CompareAndSwap(false, true) {
-		return
-	}
-	u.Checking.Set(true)
-	u.Result.Set(updater.Result{Status: updater.StatusChecking, CurrentVersion: AppVersion})
+	ch := a.EffectiveUpdateChannel()
 
-	cfg := updater.Config{}
+	cfg := updater.Config{Channel: ch}
 	if u.CheckConfigOverride != nil {
 		cfg = *u.CheckConfigOverride
+		if cfg.Channel == "" {
+			cfg.Channel = ch
+		} else {
+			ch = updater.NormalizeChannel(string(cfg.Channel))
+			cfg.Channel = ch
+		}
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	u.checkMu.Lock()
+	if u.checkCancel != nil {
+		u.checkCancel()
+	}
+	u.checkCancel = cancel
+	gen := u.checkGen.Add(1)
+	u.checkMu.Unlock()
+
+	u.Checking.Set(true)
+	u.Result.Set(updater.Result{Status: updater.StatusChecking, Channel: ch, CurrentVersion: AppVersion})
+
 	go func() {
-		defer u.inFlight.Store(false)
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		res := updater.CheckLatestWithConfig(ctx, AppVersion, cfg)
 		cancel()
 
+		if ctx.Err() != nil && u.checkGen.Load() != gen {
+			return
+		}
 		a.PostUI(func() {
+			if u.checkGen.Load() != gen {
+				return
+			}
 			a.ApplyCheckResultToUpdaterState(res)
 			switch res.Status {
 			case updater.StatusUpdateAvailable:
-				a.StatusBanner.Set(fmt.Sprintf(a.TP("upd.available_fmt"), res.LatestVersion, res.CurrentVersion))
+				if res.IsChannelRollback {
+					a.StatusBanner.Set(fmt.Sprintf(a.TP("upd.rollback_stable_fmt"), res.LatestVersion, res.CurrentVersion))
+				} else if res.Prerelease {
+					a.StatusBanner.Set(fmt.Sprintf(a.TP("upd.available_beta_fmt"), res.LatestVersion, res.CurrentVersion))
+				} else {
+					a.StatusBanner.Set(fmt.Sprintf(a.TP("upd.available_fmt"), res.LatestVersion, res.CurrentVersion))
+				}
 			case updater.StatusUpToDate:
-				a.StatusBanner.Set("[OK] " + a.TP("upd.up_to_date") + " (v" + AppVersion + ")")
+				if res.Channel == updater.ChannelPrerelease {
+					a.StatusBanner.Set("[OK] " + a.TP("upd.up_to_date_beta") + " (v" + AppVersion + ")")
+				} else {
+					a.StatusBanner.Set("[OK] " + a.TP("upd.up_to_date") + " (v" + AppVersion + ")")
+				}
 			case updater.StatusNoReleaseYet:
 				a.StatusBanner.Set(a.TP("upd.no_release_yet"))
 			case updater.StatusError:
@@ -509,6 +572,73 @@ func localizedPackageFormatMeta(app *AppState, f updater.PackageFormat) (title, 
 	}
 }
 
+// renderUpdateChannelSegmentedToggle renders a compact 2-segment Stable / Pre-release (Beta) channel switcher.
+func renderUpdateChannelSegmentedToggle(app *AppState, autoCheckOnSwitch bool) {
+	if app == nil {
+		return
+	}
+	upd := app.UpdaterState()
+	ui.Dynamic(func() {
+		_ = app.Locale.Get()
+		curCh := updater.ChannelStable
+		if app.Settings != nil && app.Settings.UpdateChannel != nil {
+			curCh = updater.NormalizeChannel(app.Settings.UpdateChannel.Get())
+		}
+		isDL := upd.Downloading.Get()
+
+		renderPill := func(target updater.Channel, labelKey, tipKey string, activeAccent s.Color) {
+			active := curCh == target
+			bg := s.Transparent
+			fg := s.Palette.TextMuted
+			fw := s.Regular
+			if active {
+				bg = activeAccent.Alpha(0.18)
+				fg = activeAccent
+				fw = s.Semibold
+			}
+			lbl := app.T(labelKey)
+			btn := ui.ButtonBase().
+				Label(lbl).
+				Tooltip(app.T(tipKey)).
+				Style(
+					s.Height(22),
+					s.Padding(0, 8),
+					s.Radius(4),
+					s.Align(s.Center),
+					s.Background(bg),
+					s.Hover(s.Background(activeAccent.Alpha(0.12))),
+					s.Cursor(s.CursorPointer),
+					s.Shrink(0),
+				)
+			if !isDL {
+				btn = btn.OnClick(func() {
+					if app.EffectiveUpdateChannel() != target {
+						app.SetUpdateChannel(target, autoCheckOnSwitch)
+					} else if autoCheckOnSwitch && upd.Result.Peek().Status == updater.StatusIdle {
+						app.CheckForUpdatesAsync(false)
+					}
+				})
+			}
+			btn.Children(func() {
+				ui.Text(lbl).Style(s.FontSize(10.5), s.FontWeight(fw), s.TextColor(fg), s.SingleLine(true))
+			})
+		}
+
+		ui.Row().Style(
+			s.Gap(2),
+			s.Padding(2),
+			s.Radius(5),
+			s.Align(s.Center),
+			s.Background(s.Palette.Surface),
+			s.BorderWidth(1),
+			s.BorderColor(s.Palette.Border),
+		).Children(func() {
+			renderPill(updater.ChannelStable, "upd.channel_stable", "upd.channel_stable_tip", s.Palette.Accent)
+			renderPill(updater.ChannelPrerelease, "upd.channel_prerelease", "upd.channel_prerelease_tip", s.Palette.Warning)
+		})
+	})
+}
+
 // RenderAboutInfoContent renders the author (`scriptk1d`), GitHub/X links, environment-aware online updater
 // with scrollable concise visual changelog, build architecture, and Copyright / License cards.
 func RenderAboutInfoContent(app *AppState) {
@@ -547,17 +677,20 @@ func RenderAboutInfoContent(app *AppState) {
 					})
 				})
 
-				ui.Dynamic(func() {
-					_ = app.Locale.Get()
-					busy := upd.Checking.Get() || upd.Downloading.Get()
-					lbl := app.T("upd.btn_check")
-					if upd.Checking.Get() {
-						lbl = app.T("upd.checking")
-					}
-					GhostPillButton(lbl, updater.DefaultReleasesURL, !busy, func() {
-						if !busy {
-							app.CheckForUpdatesAsync(false)
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					renderUpdateChannelSegmentedToggle(app, true)
+					ui.Dynamic(func() {
+						_ = app.Locale.Get()
+						busy := upd.Checking.Get() || upd.Downloading.Get()
+						lbl := app.T("upd.btn_check")
+						if upd.Checking.Get() {
+							lbl = app.T("upd.checking")
 						}
+						GhostPillButton(lbl, updater.DefaultReleasesURL, !busy, func() {
+							if !busy {
+								app.CheckForUpdatesAsync(false)
+							}
+						})
 					})
 				})
 			})
@@ -583,10 +716,21 @@ func RenderAboutInfoContent(app *AppState) {
 				switch res.Status {
 				case updater.StatusUpToDate:
 					statusCol = s.Palette.Success
-					msg = "[OK] " + app.T("upd.up_to_date") + " (v" + AppVersion + ")"
+					if res.Channel == updater.ChannelPrerelease {
+						msg = "[OK] " + app.T("upd.up_to_date_beta") + " (v" + AppVersion + ")"
+					} else {
+						msg = "[OK] " + app.T("upd.up_to_date") + " (v" + AppVersion + ")"
+					}
 				case updater.StatusUpdateAvailable:
 					statusCol = s.Palette.Accent
-					msg = fmt.Sprintf(app.T("upd.available_fmt"), res.LatestVersion, res.CurrentVersion)
+					if res.IsChannelRollback {
+						msg = fmt.Sprintf(app.T("upd.rollback_stable_fmt"), res.LatestVersion, res.CurrentVersion)
+					} else if res.Prerelease {
+						statusCol = s.Palette.Warning
+						msg = fmt.Sprintf(app.T("upd.available_beta_fmt"), res.LatestVersion, res.CurrentVersion)
+					} else {
+						msg = fmt.Sprintf(app.T("upd.available_fmt"), res.LatestVersion, res.CurrentVersion)
+					}
 					if res.PublishedAt != "" {
 						msg += " · " + res.PublishedAt
 					}
@@ -607,9 +751,23 @@ func RenderAboutInfoContent(app *AppState) {
 					s.Gap(8),
 					s.Width(s.Fill),
 				).Children(func() {
-					// Row 1: Version Headline + Primary Download / Restart / Releases Actions
+					// Row 1: Version Headline (+ BETA badge) + Primary Download / Restart / Releases Actions
 					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-						ui.Text(msg).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(statusCol), s.Grow(1), s.MinWidth(170))
+						ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Grow(1), s.MinWidth(170), s.Wrap(true)).Children(func() {
+							if res.Prerelease && res.Status == updater.StatusUpdateAvailable {
+								ui.Text(app.T("upd.badge_prerelease")).Style(
+									s.Font("monospace"),
+									s.FontSize(9.5),
+									s.FontWeight(s.Bold),
+									s.TextColor(s.Palette.Warning),
+									s.Background(s.Palette.Warning.Alpha(0.16)),
+									s.Padding(1.5, 5),
+									s.Radius(3),
+									s.Shrink(0),
+								)
+							}
+							ui.Text(msg).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(statusCol))
+						})
 						ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Shrink(0)).Children(func() {
 							if res.Status == updater.StatusUpdateAvailable {
 								if isDL {
@@ -627,6 +785,10 @@ func RenderAboutInfoContent(app *AppState) {
 									dlBtnLbl := app.T("upd.btn_download")
 									if !choiceOK && len(res.Candidates) > 1 {
 										dlBtnLbl = app.T("upd.btn_choose_download")
+									} else if res.IsChannelRollback {
+										dlBtnLbl = app.T("upd.btn_switch_to_stable")
+									} else if res.Prerelease {
+										dlBtnLbl = app.T("upd.btn_install_prerelease")
 									}
 									ui.PrimaryButton(dlBtnLbl).
 										Style(s.Height(24), s.Padding(0, 10), s.FontSize(11)).
@@ -644,6 +806,39 @@ func RenderAboutInfoContent(app *AppState) {
 							})
 						})
 					})
+
+					// Row 1b: Proactive Pre-release availability callout when on Stable channel and a newer Beta exists
+					if res.Channel == updater.ChannelStable && res.AltPrereleaseVersion != "" && !isDL {
+						ui.Row().Style(
+							s.Justify(s.SpaceBetween),
+							s.Align(s.Center),
+							s.Gap(8),
+							s.Wrap(true),
+							s.Width(s.Fill),
+							s.Padding(5, 8),
+							s.Radius(4),
+							s.Background(s.Palette.Warning.Alpha(0.10)),
+							s.BorderWidth(1),
+							s.BorderColor(s.Palette.Warning.Alpha(0.30)),
+						).Children(func() {
+							ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Grow(1)).Children(func() {
+								ui.Text(app.T("upd.badge_prerelease")).Style(
+									s.Font("monospace"),
+									s.FontSize(9),
+									s.FontWeight(s.Bold),
+									s.TextColor(s.Palette.Warning),
+									s.Background(s.Palette.Warning.Alpha(0.18)),
+									s.Padding(1, 5),
+									s.Radius(3),
+								)
+								ui.Text(fmt.Sprintf(app.T("upd.alt_beta_hint_fmt"), res.AltPrereleaseVersion)).
+									Style(s.FontSize(10.5), s.TextColor(s.Palette.Text))
+							})
+							GhostPillButton(app.T("upd.btn_switch_to_beta"), app.TP("upd.channel_prerelease_tip"), false, func() {
+								app.SetUpdateChannel(updater.ChannelPrerelease, true)
+							})
+						})
+					}
 
 					// Row 2: Detected Environment Badge + Matched Package Pill + Switch Format Button
 					if res.Status == updater.StatusUpdateAvailable && (selCand.Asset.Name != "" || len(res.Candidates) > 0) {
