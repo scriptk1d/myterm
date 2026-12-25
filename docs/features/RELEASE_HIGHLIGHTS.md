@@ -4,7 +4,7 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
-## Unreleased (`dev`) — Native Pure-Go KVM / Libvirt Virtualization Suite (`virt-manager` Integration)
+## v2.3.3 — Native Pure-Go KVM / Libvirt Virtualization Suite (`virt-manager` Integration) & English Manual Refresh
 
 - **Zero-CGO Pure-Go Libvirt XDR Binary RPC Client (`pkg/libvirt`)**: Direct RFC 4506 XDR binary RPC (`REMOTE_PROGRAM = 0x20008086`, `REMOTE_PROTOCOL_VERSION = 1`) to local `libvirtd`/`virtqemud` Unix domain sockets (`/var/run/libvirt/libvirt-sock`, `/run/libvirt/virtqemud-sock`, user session sockets) and remote hypervisors over multiplexed SSH `direct-streamlocal@openssh.com` (`SSHSession.DialUnix`), with automatic `sudo -S` stdio Unix-socket relay fallback and zero `virsh` CLI scraping.
 - **First-Class `libvirt://` & `libvirt+ssh://` Protocol Driver & Live VM Discovery**: Integrated into `New Multi-Protocol Session -> Desktop` and `Explorer` with saved SSH hypervisor bookmark & Keyring credential reuse, live asynchronous **Fetch VM List** probing, optional **Auto-start VM if shut off**, and configurable default entry mode (`Smart Auto`, `Embedded VNC`, `Serial Console`, `Guest SSH Jump`, or `KVM Virtualization Studio`).

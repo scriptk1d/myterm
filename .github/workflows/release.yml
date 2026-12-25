@@ -29,7 +29,7 @@ jobs:
         id: meta
         run: |
           SRC_VER="$(sed -n 's/^var AppVersion = "\(.*\)"/\1/p' internal/workbench/about_view.go | head -n1)"
-          [ -n "$SRC_VER" ] || SRC_VER="2.3.2"
+          [ -n "$SRC_VER" ] || SRC_VER="2.3.3"
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             RAW_TAG="${{ inputs.tag }}"
             [ -n "$RAW_TAG" ] || RAW_TAG="v${SRC_VER}"

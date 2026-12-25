@@ -3,7 +3,7 @@ REM MIT NO Anthropic License
 REM Copyright (c) 2026 scriptk1d
 setlocal EnableDelayedExpansion
 
-set "EXPECTED_VERSION=2.3.2"
+set "EXPECTED_VERSION=2.3.3"
 
 if not exist "go.mod" (
     echo ERROR: go.mod not found in %CD%. Run this script from the myterm root directory.
