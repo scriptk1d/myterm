@@ -96,7 +96,7 @@ func (s *Server) Start(ctx context.Context) (string, error) {
 	}
 	addr := strings.TrimSpace(s.cfg.ListenAddr)
 	if addr == "" {
-		addr = "127.0.0.1:8873"
+		addr = "0.0.0.0:8873"
 	}
 
 	if s.cfg.UseNative {
@@ -117,7 +117,7 @@ func (s *Server) Start(ctx context.Context) (string, error) {
 	s.closed.Store(false)
 
 	s.wg.Add(1)
-	go s.acceptLoop(ln)
+	go s.acceptLoop(ctx, ln)
 	return ln.Addr().String(), nil
 }
 
@@ -215,7 +215,7 @@ func (s *Server) emit(ev TransferEvent) {
 	}
 }
 
-func (s *Server) acceptLoop(ln net.Listener) {
+func (s *Server) acceptLoop(ctx context.Context, ln net.Listener) {
 	defer s.wg.Done()
 	for {
 		conn, err := ln.Accept()
@@ -231,12 +231,12 @@ func (s *Server) acceptLoop(ln net.Listener) {
 			defer s.wg.Done()
 			defer s.activeConns.Add(-1)
 			defer c.Close()
-			s.handleConn(c)
+			s.handleConn(ctx, c)
 		}(conn)
 	}
 }
 
-func (s *Server) handleConn(conn net.Conn) {
+func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	remote := conn.RemoteAddr().String()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Minute))
 	br := bufio.NewReaderSize(conn, 65536)
@@ -369,7 +369,7 @@ func (s *Server) handleConn(conn net.Conn) {
 	muxR := NewMuxReader(br, nil)
 
 	if isSender || isListOnly {
-		s.handleSend(muxR, muxW, remote, mod, relTarget, seed, isListOnly)
+		s.handleSend(ctx, muxR, muxW, remote, mod, relTarget, seed, isListOnly)
 		return
 	}
 	if !mod.Writable {
@@ -434,7 +434,12 @@ func (s *Server) handleVFSOp(conn net.Conn, br *bufio.Reader, remote string, mod
 	}
 }
 
-func (s *Server) collectItems(modRoot, relTarget string, listOnly bool) ([]FileItem, error) {
+func (s *Server) collectItems(ctx context.Context, modRoot, relTarget string, listOnly bool) ([]FileItem, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	full, err := SafeJoin(modRoot, relTarget)
 	if err != nil {
 		return nil, err
@@ -459,6 +464,11 @@ func (s *Server) collectItems(modRoot, relTarget string, listOnly bool) ([]FileI
 		}
 		items := make([]FileItem, 0, len(entries))
 		for _, e := range entries {
+			if ctx != nil {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
 			info, iErr := e.Info()
 			if iErr != nil {
 				continue
@@ -481,6 +491,11 @@ func (s *Server) collectItems(modRoot, relTarget string, listOnly bool) ([]FileI
 
 	var items []FileItem
 	err = filepath.WalkDir(full, func(p string, d fs.DirEntry, wErr error) error {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
 		if wErr != nil {
 			return wErr
 		}
@@ -515,8 +530,8 @@ func (s *Server) collectItems(modRoot, relTarget string, listOnly bool) ([]FileI
 	return items, nil
 }
 
-func (s *Server) handleSend(r io.Reader, w *MuxWriter, remote string, mod Module, relTarget string, seed []byte, listOnly bool) {
-	items, err := s.collectItems(mod.Path, relTarget, listOnly)
+func (s *Server) handleSend(ctx context.Context, r io.Reader, w *MuxWriter, remote string, mod Module, relTarget string, seed []byte, listOnly bool) {
+	items, err := s.collectItems(ctx, mod.Path, relTarget, listOnly)
 	if err != nil {
 		_ = w.WriteFrame(MsgError, []byte(err.Error()+"\n"))
 		return

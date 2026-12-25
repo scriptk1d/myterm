@@ -865,6 +865,14 @@ func (w *kvmVNCWrappedSession) Protocol() string     { return "libvirt-vnc" }
 func (w *kvmVNCWrappedSession) URI() string          { return w.rawURI }
 func (w *kvmVNCWrappedSession) DesktopTitle() string { return "KVM · " + w.vmName }
 
+// KVMHandle exposes the underlying hypervisor handle and VM domain name for Host Info telemetry.
+func (w *kvmVNCWrappedSession) KVMHandle() (*KVMHypervisorHandle, string) {
+	if w == nil {
+		return nil, ""
+	}
+	return w.handle, w.vmName
+}
+
 func (w *kvmVNCWrappedSession) Close() error {
 	err := w.VNCSession.Close()
 	w.closeOnce.Do(func() {
@@ -919,6 +927,14 @@ func newKVMSerialConsoleSession(rawURI, vmName string, handle *KVMHypervisorHand
 func (s *KVMSerialConsoleSession) ID() string       { return s.id }
 func (s *KVMSerialConsoleSession) Protocol() string { return "libvirt-console" }
 func (s *KVMSerialConsoleSession) URI() string      { return s.rawURI }
+
+// KVMHandle exposes the underlying hypervisor handle and VM domain name for Host Info telemetry.
+func (s *KVMSerialConsoleSession) KVMHandle() (*KVMHypervisorHandle, string) {
+	if s == nil {
+		return nil, ""
+	}
+	return s.handle, s.vmName
+}
 func (s *KVMSerialConsoleSession) Stats() protocol.SessionStats {
 	return protocol.SessionStats{
 		RXBytes:   s.rxBytes.Load(),

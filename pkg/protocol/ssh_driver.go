@@ -1982,6 +1982,17 @@ func dialSSHJumpChainWithClosers(
 		if hop == "" {
 			continue
 		}
+		if strings.HasPrefix(strings.ToLower(hop), "wg://") || strings.HasPrefix(strings.ToLower(hop), "wireguard://") {
+			mw, pErr := ProxyURIMiddleware(hop)
+			if pErr != nil {
+				cleanup()
+				return nil, nil, nil, nil, pErr
+			}
+			if mw != nil {
+				curTransport = mw(curTransport)
+			}
+			continue
+		}
 		hopCfg := targetCfg.Clone()
 		hopCfg["jump_host"] = ""
 		var hopHost string

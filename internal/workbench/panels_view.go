@@ -1547,6 +1547,9 @@ func renderTunnelsPanelBody(app *AppState) {
 				// 7b. Built-in Pure-Go Rsync Daemon File Server (`IconFolder` + Switch)
 				RenderRsyncDaemonToolkitCard(app)
 
+				// 7c. Built-in Pure-Go WireGuard Mesh Server, Client & Bastion (`IconShield` + Switch)
+				RenderWireGuardToolkitSection(app)
+
 				// 8. Port Forwarding & Multi-Hop Proxy Chains (`IconRelay` + Switch)
 				RenderTunnelChainPanelSection(app)
 
@@ -1725,7 +1728,7 @@ func renderTunnelsPanelBody(app *AppState) {
 					"crypto_kr",
 					IconKey,
 					func() string { return app.T("toolkit.sec_crypto_kr") },
-					func() bool { return len(app.KeyringState().Mgr.ListAll("", "")) > 0 },
+					nil,
 					func() {
 						GhostPillButton(app.T("kr.manage_short"), app.TP("kr.title"), false, func() {
 							app.OpenKeyringStudio("vaults")

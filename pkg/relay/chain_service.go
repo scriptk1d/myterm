@@ -47,6 +47,32 @@ const (
 // CustomDialFunc opens a transport connection via a custom virtual hop (e.g. an active SSH session tunnel).
 type CustomDialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
+// CustomSchemeDialFunc resolves and dials through a custom-scheme hop URI (e.g. wg://<profile-id>).
+type CustomSchemeDialFunc func(ctx context.Context, rawURI, network, addr string) (net.Conn, error)
+
+var (
+	customSchemeDialersMu sync.RWMutex
+	customSchemeDialers   = map[string]CustomSchemeDialFunc{}
+)
+
+// RegisterCustomSchemeDialer registers a handler for a custom hop URI scheme such as "wg" or "wireguard".
+func RegisterCustomSchemeDialer(scheme string, fn CustomSchemeDialFunc) {
+	s := strings.ToLower(strings.TrimSpace(scheme))
+	if s == "" || fn == nil {
+		return
+	}
+	customSchemeDialersMu.Lock()
+	customSchemeDialers[s] = fn
+	customSchemeDialersMu.Unlock()
+}
+
+func resolveCustomSchemeDialer(scheme string) (CustomSchemeDialFunc, bool) {
+	customSchemeDialersMu.RLock()
+	fn, ok := customSchemeDialers[strings.ToLower(strings.TrimSpace(scheme))]
+	customSchemeDialersMu.RUnlock()
+	return fn, ok
+}
+
 // ChainHopConfig configures one level (Hop) of an outbound multi-hop Forwarding Chain.
 // A Hop contains one or more upstream proxy/tunnel Nodes (`socks5://`, `http://`, `https://`,
 // `socks5+tls://`, `socks5+ws://`, `ssh-tab:<id>`) selected via `Strategy`.
@@ -1037,6 +1063,11 @@ func parseHopNodeURI(raw string) (parsedHopNode, error) {
 	case "tcp", "direct":
 		out.connector = "direct"
 		out.transport = "tcp"
+	case "wg", "wireguard":
+		out.connector = "custom-scheme"
+		out.transport = "custom"
+		out.customKey = scheme
+		return out, nil
 	default:
 		return parsedHopNode{}, fmt.Errorf("unsupported hop scheme %q", scheme)
 	}
@@ -1099,6 +1130,36 @@ func (cs *ChainService) dialHopLevel(ctx context.Context, hopIdx int, prevConnec
 			// Intermediate SSH jump hop dialing the next hop's host:port!
 			nextConn, nErr := cs.dialHopLevel(ctx, hopIdx+1, func(cCtx context.Context, nextAddr string) (net.Conn, error) {
 				return dialFn(cCtx, "tcp", nextAddr)
+			}, finalTarget)
+			if nErr != nil {
+				sel.RecordFailure(nodeIdx)
+				lastErr = nErr
+				continue
+			}
+			sel.RecordSuccess(nodeIdx)
+			return nextConn, nil
+		}
+
+		// Custom registered scheme hop (e.g. wg://<profile-id-or-name> / wireguard://<id>)
+		if spec.connector == "custom-scheme" {
+			schemeDialFn, ok := resolveCustomSchemeDialer(spec.customKey)
+			if !ok || schemeDialFn == nil {
+				sel.RecordFailure(nodeIdx)
+				lastErr = fmt.Errorf("custom hop scheme %q is not registered", spec.customKey)
+				continue
+			}
+			if isLastHop {
+				conn, dErr := schemeDialFn(ctx, spec.raw, "tcp", finalTarget)
+				if dErr != nil {
+					sel.RecordFailure(nodeIdx)
+					lastErr = dErr
+					continue
+				}
+				sel.RecordSuccess(nodeIdx)
+				return conn, nil
+			}
+			nextConn, nErr := cs.dialHopLevel(ctx, hopIdx+1, func(cCtx context.Context, nextAddr string) (net.Conn, error) {
+				return schemeDialFn(cCtx, spec.raw, "tcp", nextAddr)
 			}, finalTarget)
 			if nErr != nil {
 				sel.RecordFailure(nodeIdx)

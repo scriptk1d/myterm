@@ -47,10 +47,12 @@ func init() {
 
 		// Top HUD & Workspace Quick Actions
 		"kvm.btn_vnc":            {"图形界面", "圖形介面", "VNC Desktop", "VNC 画面"},
+		"kvm.btn_vnc_short":      {"图形", "圖形", "VNC", "画面"},
 		"kvm.btn_console":        {"串口终端", "序列埠終端", "Serial Console", "シリアル端末"},
 		"kvm.btn_guest_ssh":      {"SSH 跳板连入", "SSH 跳板連入", "Guest SSH", "ゲスト SSH"},
 		"kvm.btn_iso_mount":      {"挂载/换盘 ISO", "掛載/換碟 ISO", "Mount ISO", "ISO マウント"},
 		"kvm.btn_config_snap":    {"配置与快照", "設定與快照", "Config & Snapshots", "設定・スナップショット"},
+		"kvm.btn_config_short":   {"配置", "設定", "Config", "設定"},
 		"kvm.btn_power_menu":     {"电源控制", "電源控制", "VM Power", "電源操作"},
 		"kvm.btn_new_vm":         {"+ 新建虚拟机", "+ 新建虛擬機", "+ New VM", "+ 新規 VM"},
 

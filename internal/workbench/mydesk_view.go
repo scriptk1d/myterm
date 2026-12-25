@@ -84,10 +84,13 @@ type MyDeskUIState struct {
 	RemoteViewOnly *ui.Signal[bool]
 	RelayMgr       *MyDeskRelayMgrState
 
-	pollMu      sync.Mutex
-	pollStop    chan struct{}
-	lifecycleMu sync.Mutex
-	startEpoch  atomic.Uint64
+	pollMu        sync.Mutex
+	pollStop      chan struct{}
+	lifecycleMu   sync.Mutex
+	startEpoch    atomic.Uint64
+	lanScanMu     sync.Mutex
+	lanScanCancel context.CancelFunc
+	lanScanSeq    atomic.Uint64
 }
 
 // NewMyDeskUIState initializes Zero-Trust least-privilege defaults for the MyDesk Remote Control card:
@@ -1085,6 +1088,23 @@ func (a *AppState) RefreshMyDeskNICList() []mydesk.NetworkInterfaceOption {
 	return list
 }
 
+// StopMyDeskLANScan cancels an in-flight LAN discovery scan and resets LANScanning state immediately.
+func (a *AppState) StopMyDeskLANScan() {
+	if a == nil || a.MyDeskUI == nil {
+		return
+	}
+	u := a.MyDeskUI
+	u.lanScanSeq.Add(1)
+	u.lanScanMu.Lock()
+	cancel := u.lanScanCancel
+	u.lanScanCancel = nil
+	u.lanScanMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	u.LANScanning.Set(false)
+}
+
 // ScanMyDeskLAN probes either local LAN broadcast subnets (when `LANSubnetTarget` is empty) or a user-specified
 // CIDR subnet / IPv4 range / target IP via UDP `MYDESK-LAN-1` + TCP `MRDP` banner fallback, populating `DiscoveredLANPeers`.
 func (a *AppState) ScanMyDeskLAN() {
@@ -1108,14 +1128,22 @@ func (a *AppState) ScanMyDeskLAN() {
 		localNIC = "0.0.0.0"
 	}
 
+	ctxDur := 950 * time.Millisecond
+	probeTimeout := 450 * time.Millisecond
+	if subnetSpec != "" {
+		ctxDur = 2200 * time.Millisecond
+		probeTimeout = 550 * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ctxDur)
+	runID := u.lanScanSeq.Add(1)
+	u.lanScanMu.Lock()
+	if u.lanScanCancel != nil {
+		u.lanScanCancel()
+	}
+	u.lanScanCancel = cancel
+	u.lanScanMu.Unlock()
+
 	go func() {
-		ctxDur := 950 * time.Millisecond
-		probeTimeout := 450 * time.Millisecond
-		if subnetSpec != "" {
-			ctxDur = 2200 * time.Millisecond
-			probeTimeout = 550 * time.Millisecond
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), ctxDur)
 		defer cancel()
 		peers, err := mydesk.DiscoverLANHosts(ctx, mydesk.LANDiscoveryOptions{
 			DiscoveryPort:    dPort,
@@ -1125,8 +1153,17 @@ func (a *AppState) ScanMyDeskLAN() {
 			TargetSubnetOrIP: subnetSpec,
 		})
 		a.PostUI(func() {
+			if u.lanScanSeq.Load() != runID {
+				return
+			}
+			u.lanScanMu.Lock()
+			u.lanScanCancel = nil
+			u.lanScanMu.Unlock()
 			u.LANScanning.Set(false)
 			if err != nil {
+				if ctx.Err() == context.Canceled {
+					return
+				}
 				u.LANScanError.Set(err.Error())
 				return
 			}

@@ -56,6 +56,10 @@ type S3WorkbenchTabState struct {
 	PresignedURL *ui.Signal[string]
 	StatusText   *ui.Signal[string]
 	ErrorText    *ui.Signal[string]
+
+	opMu     sync.Mutex
+	opCancel context.CancelFunc
+	opSeq    atomic.Uint64
 }
 
 var (
@@ -140,13 +144,42 @@ func activeBucketFromS3Tab(s3Sess *protocol.S3VFSSession, curDir string) string 
 	return strings.SplitN(trimmed, "/", 2)[0]
 }
 
+// CancelActiveS3Operation cancels any active S3/VFS listing or scan operation and resets Loading state.
+func (st *S3WorkbenchTabState) CancelActiveS3Operation() {
+	if st == nil {
+		return
+	}
+	st.opSeq.Add(1)
+	st.opMu.Lock()
+	cancel := st.opCancel
+	st.opCancel = nil
+	st.opMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	st.Loading.Set(false)
+	st.StatusText.Set("Operation cancelled.")
+}
+
 func refreshS3WorkbenchTab(app *AppState, st *S3WorkbenchTabState, vfs protocol.VFSSession, targetDir string, reloadBuckets bool) {
 	if app == nil || st == nil || vfs == nil {
 		return
 	}
 	resolveInitialPwd := strings.TrimSpace(targetDir) == ""
 	normDir := normalizeWorkbenchVFSPath(targetDir)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	runID := st.opSeq.Add(1)
+	st.opMu.Lock()
+	if st.opCancel != nil {
+		st.opCancel()
+	}
+	st.opCancel = cancel
+	st.opMu.Unlock()
+
 	app.RunOnUI(func() {
+		if st.opSeq.Load() != runID {
+			return
+		}
 		st.Loading.Set(true)
 		st.ErrorText.Set("")
 	})
@@ -154,7 +187,6 @@ func refreshS3WorkbenchTab(app *AppState, st *S3WorkbenchTabState, vfs protocol.
 	s3Sess, isS3 := vfs.(*protocol.S3VFSSession)
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 
 		if resolveInitialPwd {
@@ -173,11 +205,21 @@ func refreshS3WorkbenchTab(app *AppState, st *S3WorkbenchTabState, vfs protocol.
 
 		items, rErr := vfs.ReadDir(ctx, normDir)
 		app.PostUI(func() {
+			if st.opSeq.Load() != runID {
+				return
+			}
+			st.opMu.Lock()
+			st.opCancel = nil
+			st.opMu.Unlock()
 			st.Loading.Set(false)
 			if isS3 && reloadBuckets && bkts != nil {
 				st.Buckets.Set(bkts)
 			}
 			if rErr != nil {
+				if errors.Is(rErr, context.Canceled) || ctx.Err() == context.Canceled {
+					st.StatusText.Set(app.TP("s3.op_cancelled"))
+					return
+				}
 				st.ErrorText.Set(rErr.Error())
 				return
 			}
@@ -964,11 +1006,15 @@ func renderVFSWorkbenchBody(
 
 				ui.Dynamic(func() {
 					loading := st.Loading.Get()
-					refLbl := app.T("s3wb.refresh_btn")
 					if loading {
-						refLbl += " ..."
+						ui.Button(app.T("s3.cancel_op")).
+							Style(s.BorderColor(s.Palette.Danger), s.TextColor(s.Palette.Danger), s.FontSize(10.5), s.FontWeight(s.Bold)).
+							OnClick(func() {
+								st.CancelActiveS3Operation()
+							})
+						return
 					}
-					GhostPillButton(refLbl, app.TP("s3wb.refresh_btn"), loading, func() {
+					GhostPillButton(app.T("s3wb.refresh_btn"), app.TP("s3wb.refresh_btn"), false, func() {
 						refreshS3WorkbenchTab(app, st, vfs, st.CurrentDir.Peek(), true)
 					})
 				})

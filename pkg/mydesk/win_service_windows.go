@@ -11,15 +11,19 @@
 package mydesk
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 	"unsafe"
+
+	"myterm/pkg/sysfallback"
 )
 
 const (
@@ -342,6 +346,7 @@ func InstallAndStartMyDeskWindowsService(cfg ServiceHostFileConfig) error {
 	if sr == 0 && !errors.Is(startErr, syscall.Errno(1056)) { // 1056 = ERROR_SERVICE_ALREADY_RUNNING
 		return fmt.Errorf("StartServiceW failed: %w", startErr)
 	}
+	_ = EnsureMyDeskFirewallRules(exePath)
 	return nil
 }
 
@@ -425,6 +430,7 @@ func StopAndUninstallMyDeskWindowsService() error {
 	if dr == 0 && !errors.Is(delErr, syscall.Errno(1072)) { // 1072 = ERROR_SERVICE_MARKED_FOR_DELETE
 		return fmt.Errorf("DeleteService failed: %w", delErr)
 	}
+	_ = RemoveMyDeskFirewallRules()
 	return nil
 }
 
@@ -626,6 +632,7 @@ func spawnSystemAgentInInteractiveSession(sessionID uint32, exePath, configPath 
 	var si winStartupInfoW
 	si.cb = uint32(unsafe.Sizeof(si))
 	si.lpDesktop = deskPtr
+	si.dwFlags = winStartFUseShowWindow | winStartFForceOffFeedback
 	si.wShowWindow = uint16(winSWHide)
 
 	var pi winProcessInformation
@@ -758,4 +765,90 @@ func RunMyDeskWindowsServiceDispatcher(configPath string) error {
 		return errors.New("StartServiceCtrlDispatcherW failed")
 	}
 	return nil
+}
+
+const (
+	myDeskFirewallRuleTCP = "myterm Inbound (TCP)"
+	myDeskFirewallRuleUDP = "myterm Inbound (UDP)"
+)
+
+func runNetshFirewall(timeout time.Duration, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "netsh", args...)
+	sysfallback.HideSubprocessWindow(cmd)
+	return cmd.CombinedOutput()
+}
+
+// EnsureMyDeskFirewallRules idempotently adds inbound TCP and UDP allow rules for exePath.
+func EnsureMyDeskFirewallRules(exePath string) error {
+	clean := strings.TrimSpace(exePath)
+	if clean == "" {
+		if p, err := os.Executable(); err == nil {
+			clean = strings.TrimSpace(p)
+		}
+	}
+	if clean == "" {
+		return errors.New("mydesk firewall: empty executable path")
+	}
+	if abs, err := filepath.Abs(clean); err == nil {
+		clean = abs
+	}
+	_ = RemoveMyDeskFirewallRules()
+
+	var firstErr error
+	for _, spec := range []struct {
+		name  string
+		proto string
+	}{
+		{name: myDeskFirewallRuleTCP, proto: "TCP"},
+		{name: myDeskFirewallRuleUDP, proto: "UDP"},
+	} {
+		out, err := runNetshFirewall(
+			8*time.Second,
+			"advfirewall", "firewall", "add", "rule",
+			"name="+spec.name,
+			"dir=in",
+			"action=allow",
+			"program="+clean,
+			"protocol="+spec.proto,
+			"profile=any",
+			"enable=yes",
+		)
+		if err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("netsh add %s failed: %w (%s)", spec.name, err, strings.TrimSpace(string(out)))
+		}
+	}
+	return firstErr
+}
+
+// RemoveMyDeskFirewallRules removes myterm's inbound TCP and UDP firewall rules idempotently.
+func RemoveMyDeskFirewallRules() error {
+	for _, name := range []string{myDeskFirewallRuleTCP, myDeskFirewallRuleUDP} {
+		_, _ = runNetshFirewall(6*time.Second, "advfirewall", "firewall", "delete", "rule", "name="+name)
+	}
+	return nil
+}
+
+// HasMyDeskFirewallRule checks whether an active inbound firewall rule exists for exePath.
+func HasMyDeskFirewallRule(exePath string) bool {
+	clean := strings.TrimSpace(exePath)
+	if clean != "" {
+		if abs, err := filepath.Abs(clean); err == nil {
+			clean = abs
+		}
+	}
+	for _, name := range []string{myDeskFirewallRuleTCP, myDeskFirewallRuleUDP} {
+		out, err := runNetshFirewall(5*time.Second, "advfirewall", "firewall", "show", "rule", "name="+name, "verbose")
+		if err != nil {
+			continue
+		}
+		txt := strings.ToLower(string(out))
+		if strings.Contains(txt, strings.ToLower(name)) {
+			if clean == "" || strings.Contains(txt, strings.ToLower(clean)) {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -209,6 +209,7 @@ func main() {
 						{"./pkg/rsync", "FuzzRsyncDeltaRoundTrip"},
 						{"./pkg/libvirt", "FuzzLibvirtSentinelStreamRelay"},
 						{"./pkg/remotedesk", "FuzzVNCRFBReadLoopBoundary"},
+						{"./pkg/wireguard", "FuzzWireGuardParseClientConf"},
 					}
 					for _, ft := range fuzzTargets {
 						t0 := time.Now()

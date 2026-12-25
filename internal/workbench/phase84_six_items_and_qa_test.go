@@ -197,11 +197,11 @@ func TestPhase84Item2BuiltInPureGoRsyncServerClientAndVFSFiler(t *testing.T) {
 		t.Fatal("server firmware.bin did not match delta-pushed payload")
 	}
 
-	// 4. Open Rsync Workbench Dialog and verify both Client and Built-in Server tabs render cleanly
+	// 4. Open Rsync Workbench Dialog and verify the Client view exposes the Toolkit Rsync Server shortcut
 	app.OpenRsyncModal(nil)
 	tt.Advance(35 * time.Millisecond)
-	if !tt.HasText(app.T("rsync.tab_client")) {
-		t.Fatal("expected Rsync Client tab pill in Transfer & Sync Center")
+	if !tt.HasText(app.T("rsync.open_toolkit_server")) {
+		t.Fatal("expected Open Toolkit Rsync Server shortcut in Transfer & Sync Center")
 	}
 }
 

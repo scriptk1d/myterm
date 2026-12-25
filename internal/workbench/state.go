@@ -1271,6 +1271,15 @@ func (a *AppState) applyVaultPayload(p vault.Payload) {
 		}
 		a.CFTunnelUI.ApplyStoredCloudflareConfig(p.Cloudflare)
 	}
+	if p.RsyncDaemon != nil {
+		if a.RsyncDaemonUI == nil {
+			a.RsyncDaemonUI = NewRsyncDaemonUIState(a.localFilerDir)
+		}
+		a.RsyncDaemonUI.ApplyStoredRsyncDaemonConfig(p.RsyncDaemon)
+	}
+	if p.WireGuard != nil {
+		WireGuardState(a).ApplyStoredWireGuardSection(p.WireGuard)
+	}
 	if p.Settings != nil && a.Settings != nil {
 		a.Settings.ApplyFromVaultSettings(p.Settings)
 		if a.DataSync != nil {
@@ -1511,6 +1520,7 @@ func (a *AppState) ShutdownAll() {
 	a.StopRemoteTcpdumpDiagnostic()
 	a.StopRsyncExecution()
 	a.StopRsyncDaemonServer()
+	a.StopAllWireGuardServices()
 	a.CloseAsciicastPlayerTerminal()
 	if a.FileConflictUI != nil {
 		a.FileConflictUI.deliverDecision(FileConflictDecision{Action: ConflictActionCancel})

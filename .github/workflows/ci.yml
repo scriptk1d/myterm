@@ -125,7 +125,7 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           VER="$(sed -n 's/^var AppVersion = "\(.*\)"/\1/p' internal/workbench/about_view.go | head -n1)"
-          [ -n "$VER" ] || VER="2.3.4-beta.1"
+          [ -n "$VER" ] || VER="2.3.4-beta.2"
           go run ./scripts/build_agents.go -tier core -out pkg/remoteagent/prebuilt
           mkdir -p artifacts
           GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" go build \

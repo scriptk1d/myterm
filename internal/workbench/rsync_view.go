@@ -668,44 +668,29 @@ func RenderRsyncDialog(app *AppState) {
 		panel.Style(s.Overflow(s.Clip)).Children(func() {
 			ui.Dynamic(func() {
 				_ = app.Locale.Get()
-				studioMode := st.StudioMode.Get()
-				if studioMode != "server" {
-					studioMode = "client"
-				}
-
 				ui.Column().Style(s.Gap(8), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-					// 1. Unified Transfer & Sync Center Header (Tab 4: Rsync)
+					// 1. Unified Transfer & Sync Center Header (Tab 4: Rsync Sync Client)
 					RenderTransferSyncCenterHeader(app, XferCenterTabRsync)
 
-					// 1b. Client / Built-in Server Sub-Tab Switcher
+					// 1b. Client Toolbar + Shortcut to Toolkit Rsync Daemon Server
 					ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
 						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							GhostPillButton(app.T("rsync.tab_client"), app.TP("rsync.tab_client"), studioMode == "client", func() {
-								st.StudioMode.Set("client")
-							})
-							srvLbl := app.T("rsync.tab_server")
+							srvLbl := app.T("rsync.open_toolkit_server")
 							if app.IsRsyncDaemonRunning() {
 								srvLbl += " [ON]"
 							}
-							GhostPillButton(srvLbl, app.TP("rsync.tab_server"), studioMode == "server", func() {
-								st.StudioMode.Set("server")
+							GhostPillButton(srvLbl, app.TP("rsync.open_toolkit_server"), false, func() {
+								st.Open.Set(false)
+								app.OpenRsyncDaemonInToolkit()
 							})
 						})
 
-						if studioMode == "client" && st.EndpointMode.Get() != "local" {
+						if st.EndpointMode.Get() != "local" {
 							GhostPillButton(app.T("rsync.open_vfs_tab_btn"), app.TP("rsync.open_vfs_tab_btn"), false, func() {
 								_ = app.MountCurrentRsyncEndpointInFiler()
 							})
 						}
 					})
-
-					if studioMode == "server" {
-						RenderRsyncDaemonStudioPane(app)
-						ui.Row().Style(s.Justify(s.End), s.Width(s.Fill)).Children(func() {
-							ui.Button(app.T("about.close")).OnClick(func() { st.Open.Set(false) })
-						})
-						return
-					}
 
 					epMode := st.EndpointMode.Get()
 					if epMode != "daemon" && epMode != "local" {
@@ -917,9 +902,11 @@ func RenderRsyncDialog(app *AppState) {
 							})
 							ui.Dynamic(func() {
 								if st.Running.Get() {
-									ui.Button(app.T("rsync.stop_btn")).OnClick(func() {
-										app.StopRsyncExecution()
-									})
+									ui.Button(app.T("common.stop_interrupt")).
+										Style(s.BorderColor(s.Palette.Danger), s.TextColor(s.Palette.Danger), s.FontWeight(s.Bold)).
+										OnClick(func() {
+											app.StopRsyncExecution()
+										})
 								} else {
 									ui.Row().Style(s.Gap(6)).Children(func() {
 										ui.Button(app.T("rsync.dry_run_btn")).

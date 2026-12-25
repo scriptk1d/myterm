@@ -123,6 +123,20 @@
   Pop $0
 
   myterm_post_done:
+  ; Idempotently ensure Windows Defender Firewall inbound TCP/UDP rules for myterm.exe.
+  nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="myterm Inbound (TCP)"'
+  Pop $0
+  Pop $0
+  nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="myterm Inbound (UDP)"'
+  Pop $0
+  Pop $0
+  nsExec::ExecToStack 'netsh advfirewall firewall add rule name="myterm Inbound (TCP)" dir=in action=allow program="$INSTDIR\myterm.exe" protocol=TCP profile=any enable=yes'
+  Pop $0
+  Pop $0
+  nsExec::ExecToStack 'netsh advfirewall firewall add rule name="myterm Inbound (UDP)" dir=in action=allow program="$INSTDIR\myterm.exe" protocol=UDP profile=any enable=yes'
+  Pop $0
+  Pop $0
+
   Pop $2
   Pop $1
   Pop $0
@@ -134,4 +148,10 @@
   nsExec::ExecToLog '"$INSTDIR\myterm.exe" --mydesk-service-uninstall'
   Pop $R0
   myterm_uninst_svc_done:
+  nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="myterm Inbound (TCP)"'
+  Pop $R0
+  Pop $R0
+  nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="myterm Inbound (UDP)"'
+  Pop $R0
+  Pop $R0
 !macroend

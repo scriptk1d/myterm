@@ -2495,36 +2495,54 @@ func renderWorkloadCard(app *AppState, tab *TabSession, item ServerWorkloadItem)
 		}
 
 		// Clean 1-Click Lifecycle, Shell, Export (.tar) & More Actions Row
-		ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Wrap(true), s.Padding(2, 0, 0, 0)).Children(func() {
-			if item.Running {
-				termKey := "ops.btn_exec"
-				if item.Kind == WorkloadVM {
-					termKey = "ops.btn_console"
+		rowWrap := item.Kind != WorkloadVM
+		ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center), s.Wrap(rowWrap), s.Padding(2, 0, 0, 0)).Children(func() {
+			if item.Kind == WorkloadVM {
+				isLibvirtVM := item.Runtime == "virsh" || item.Runtime == "libvirt"
+				if item.Running {
+					renderOpsActionChip(app.T("ops.btn_console"), app.TP("ops.btn_console")+" ("+item.Name+")", "primary", func() {
+						app.OpenWorkloadInteractiveTerminal(tab, item)
+					}).Label(app.TP("ops.btn_console") + " " + item.Name)
+					if isLibvirtVM {
+						renderOpsActionChip(app.T("kvm.btn_vnc_short"), app.TP("kvm.btn_vnc")+" ("+item.Name+")", "primary", func() {
+							app.OpenKVMDirectVMView("", tab, item.Name, "vnc")
+						}).Label("VNC " + item.Name)
+					}
 				}
-				GhostPillButton(app.T(termKey), app.TP(termKey)+" ("+item.Name+")", true, func() {
-					app.OpenWorkloadInteractiveTerminal(tab, item)
-				}).Label(app.TP(termKey) + " " + item.Name)
+				if item.Paused {
+					renderOpsActionChip(app.T("ops.act_unpause"), "unpause "+item.Name, "primary", func() {
+						app.RunWorkloadLifecycleAction(tab, item, "unpause")
+					}).Label("Unpause " + item.Name)
+				} else if !item.Running {
+					renderOpsActionChip(app.T("ops.btn_start"), "start "+item.Name, "primary", func() {
+						app.RunWorkloadLifecycleAction(tab, item, "start")
+					}).Label(app.TP("ops.btn_start") + " " + item.Name)
+				}
+				if isLibvirtVM {
+					renderOpsActionChip(app.T("kvm.btn_config_short"), app.TP("kvm.btn_config_snap")+" ("+item.Name+")", "neutral", func() {
+						app.OpenKVMWorkbenchTab("", tab, item.Name)
+					}).Label("Config " + item.Name)
+				}
+				if item.Running && !item.Paused {
+					renderOpsActionChip(app.T("ops.btn_shutdown"), "shutdown "+item.Name, "warn", func() {
+						app.RunWorkloadLifecycleAction(tab, item, "shutdown")
+					}).Label(app.TP("ops.btn_shutdown") + " " + item.Name)
+					renderOpsActionChip(app.T("ops.btn_restart"), "reboot "+item.Name, "neutral", func() {
+						app.RunWorkloadLifecycleAction(tab, item, "reboot")
+					}).Label(app.TP("ops.btn_restart") + " " + item.Name)
+				}
+				return
 			}
 
-			if item.Kind == WorkloadVM && (item.Runtime == "virsh" || item.Runtime == "libvirt") {
-				GhostPillButton(app.T("kvm.btn_vnc"), app.TP("kvm.btn_vnc")+" ("+item.Name+")", true, func() {
-					app.OpenKVMDirectVMView("", tab, item.Name, "vnc")
-				}).Label("VNC " + item.Name)
-				if item.IPAddress != "" {
-					GhostPillButton(app.T("kvm.btn_guest_ssh"), item.IPAddress, false, func() {
-						app.OpenKVMDirectVMView("", tab, item.Name, "ssh")
-					}).Label("Guest SSH " + item.Name)
-				}
-				GhostPillButton(app.T("kvm.btn_config_snap"), app.TP("kvm.btn_config_snap")+" ("+item.Name+")", false, func() {
-					app.OpenKVMWorkbenchTab("", tab, item.Name)
-				}).Label("Config " + item.Name)
+			if item.Running {
+				GhostPillButton(app.T("ops.btn_exec"), app.TP("ops.btn_exec")+" ("+item.Name+")", true, func() {
+					app.OpenWorkloadInteractiveTerminal(tab, item)
+				}).Label(app.TP("ops.btn_exec") + " " + item.Name)
 			}
-			if item.Kind == WorkloadContainer || item.Runtime == "virsh" {
+			if item.Kind == WorkloadContainer {
 				GhostPillButton(app.T("ops.btn_logs"), app.TP("ops.btn_logs")+" ("+item.Name+")", isLogsFocused, func() {
 					app.FetchWorkloadLogs(tab, item)
 				}).Label(app.TP("ops.btn_logs") + " " + item.Name)
-			}
-			if item.Kind == WorkloadContainer {
 				GhostPillButton(app.T("ops.btn_inspect_short"), app.TP("ops.act_inspect")+" ("+item.Name+")", isInspectFocused, func() {
 					app.InspectWorkloadContainer(tab, item)
 				}).Label("Inspect " + item.Name)
@@ -2535,21 +2553,11 @@ func renderWorkloadCard(app *AppState, tab *TabSession, item ServerWorkloadItem)
 					app.RunWorkloadLifecycleAction(tab, item, "unpause")
 				}).Label("Unpause " + item.Name)
 			} else if item.Running {
-				stopKey := "ops.btn_stop"
-				stopAct := "stop"
-				if item.Kind == WorkloadVM {
-					stopKey = "ops.btn_shutdown"
-					stopAct = "shutdown"
-				}
-				GhostPillButton(app.T(stopKey), stopAct+" "+item.Name, false, func() {
-					app.RunWorkloadLifecycleAction(tab, item, stopAct)
-				}).Label(app.TP(stopKey) + " " + item.Name)
+				GhostPillButton(app.T("ops.btn_stop"), "stop "+item.Name, false, func() {
+					app.RunWorkloadLifecycleAction(tab, item, "stop")
+				}).Label(app.TP("ops.btn_stop") + " " + item.Name)
 				GhostPillButton(app.T("ops.btn_restart"), "restart "+item.Name, false, func() {
-					act := "restart"
-					if item.Kind == WorkloadVM {
-						act = "reboot"
-					}
-					app.RunWorkloadLifecycleAction(tab, item, act)
+					app.RunWorkloadLifecycleAction(tab, item, "restart")
 				}).Label(app.TP("ops.btn_restart") + " " + item.Name)
 			} else {
 				GhostPillButton(app.T("ops.btn_start"), "start "+item.Name, true, func() {
@@ -2806,4 +2814,55 @@ func inferContainerForwardPort(item ServerWorkloadItem) (remoteTarget string, lo
 		}
 	}
 	return "", 0
+}
+
+// renderOpsActionChip renders a uniform compact bordered action button with identical height, padding, and alignment.
+// Supported tones: "primary", "neutral", "warn", "danger".
+func renderOpsActionChip(label, tooltip, tone string, onClick func()) ui.Element {
+	fg := s.Palette.Text
+	bg := s.Palette.Surface
+	bdr := s.Palette.Border
+	hoverBg := s.Palette.SurfaceHover
+	switch tone {
+	case "primary":
+		fg = s.Palette.Accent
+		bg = s.Palette.Accent.Alpha(0.10)
+		bdr = s.Palette.Accent.Alpha(0.42)
+		hoverBg = s.Palette.Accent.Alpha(0.20)
+	case "warn":
+		fg = s.Palette.Warning
+		bg = s.Palette.Warning.Alpha(0.08)
+		bdr = s.Palette.Warning.Alpha(0.40)
+		hoverBg = s.Palette.Warning.Alpha(0.18)
+	case "danger":
+		fg = s.Palette.Danger
+		bg = s.Palette.Danger.Alpha(0.08)
+		bdr = s.Palette.Danger.Alpha(0.40)
+		hoverBg = s.Palette.Danger.Alpha(0.18)
+	}
+	return ui.ButtonBase().
+		Tooltip(tooltip).
+		OnClick(onClick).
+		Style(
+			s.Height(21),
+			s.Padding(0, 6),
+			s.Radius(3),
+			s.BorderWidth(1),
+			s.BorderColor(bdr),
+			s.Background(bg),
+			s.TextColor(fg),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Shrink(0),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(hoverBg)),
+		).
+		Children(func() {
+			ui.Text(label).Style(
+				s.FontSize(10.5),
+				s.FontWeight(s.Medium),
+				s.SingleLine(true),
+				s.TextColor(fg),
+			)
+		})
 }

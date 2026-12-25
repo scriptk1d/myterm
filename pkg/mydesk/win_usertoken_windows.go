@@ -344,8 +344,49 @@ func applyCmdUserToken(cmd *exec.Cmd, userToken uintptr) {
 	cmd.SysProcAttr.Token = syscall.Token(userToken)
 }
 
+const (
+	winStartFUseShowWindow    uint32  = 0x00000001
+	winStartFForceOffFeedback uint32  = 0x00000080
+	winStartFUseStdHandles    uint32  = 0x00000100
+	winHandleFlagInherit      uint32  = 0x00000001
+	winWaitObject0            uint32  = 0x00000000
+	winStdErrorHandleConst    uint32  = 0xFFFFFFF4
+)
+
+type winSecurityAttributes struct {
+	nLength              uint32
+	lpSecurityDescriptor uintptr
+	bInheritHandle       int32
+}
+
+var (
+	procCreatePipe           = uipiKernel32.NewProc("CreatePipe")
+	procSetHandleInformation = uipiKernel32.NewProc("SetHandleInformation")
+	procReadFile             = uipiKernel32.NewProc("ReadFile")
+	procWriteFile            = uipiKernel32.NewProc("WriteFile")
+	procGetStdHandle         = uipiKernel32.NewProc("GetStdHandle")
+)
+
+func buildUTF16EnvBlock(env []string) []uint16 {
+	var block []uint16
+	for _, entry := range env {
+		if entry == "" || strings.IndexByte(entry, '=') <= 0 {
+			continue
+		}
+		if u, err := syscall.UTF16FromString(entry); err == nil {
+			block = append(block, u...)
+		}
+	}
+	if len(block) == 0 {
+		return nil
+	}
+	block = append(block, 0)
+	return block
+}
+
 // RunHelperAsInteractiveDesktopUser launches a short-lived hidden helper invocation of `myterm.exe`
 // under the logged-in interactive desktop user's primary token (`Explorer.exe` logon session & Medium integrity).
+// Uses `CreateProcessAsUserW` directly with `STARTF_FORCEOFFFEEDBACK` so Windows never flashes `IDC_APPSTARTING`.
 func RunHelperAsInteractiveDesktopUser(args []string, stdinData []byte, timeout time.Duration) ([]byte, bool, error) {
 	if !IsRunningAsLocalSystem() {
 		return nil, false, nil
@@ -364,17 +405,182 @@ func RunHelperAsInteractiveDesktopUser(args []string, stdinData []byte, timeout 
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
 
-	cmd := exec.CommandContext(ctx, exePath, args...)
-	sysfallback.HideSubprocessWindow(cmd)
-	applyCmdUserToken(cmd, userTok)
-	cmd.Dir = homeDir
-	cmd.Env = env
-	if len(stdinData) > 0 {
-		cmd.Stdin = bytes.NewReader(stdinData)
+	if procCreatePipe.Find() != nil || procSetHandleInformation.Find() != nil || procCreateProcessAsUserW.Find() != nil {
+		// Defensive fallback if Win32 procs are unexpectedly unavailable.
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, exePath, args...)
+		sysfallback.HideSubprocessWindow(cmd)
+		applyCmdUserToken(cmd, userTok)
+		cmd.Dir = homeDir
+		cmd.Env = env
+		if len(stdinData) > 0 {
+			cmd.Stdin = bytes.NewReader(stdinData)
+		}
+		out, runErr := cmd.Output()
+		return out, true, runErr
 	}
-	out, runErr := cmd.Output()
-	return out, true, runErr
+
+	sa := winSecurityAttributes{
+		nLength:        uint32(unsafe.Sizeof(winSecurityAttributes{})),
+		bInheritHandle: 1,
+	}
+
+	var stdinR, stdinW uintptr
+	var stdoutR, stdoutW uintptr
+	if r, _, pErr := procCreatePipe.Call(uintptr(unsafe.Pointer(&stdinR)), uintptr(unsafe.Pointer(&stdinW)), uintptr(unsafe.Pointer(&sa)), 0); r == 0 {
+		return nil, true, pErr
+	}
+	if r, _, pErr := procCreatePipe.Call(uintptr(unsafe.Pointer(&stdoutR)), uintptr(unsafe.Pointer(&stdoutW)), uintptr(unsafe.Pointer(&sa)), 0); r == 0 {
+		procCloseHandle.Call(stdinR)
+		procCloseHandle.Call(stdinW)
+		return nil, true, pErr
+	}
+	// Clear HANDLE_FLAG_INHERIT on parent-owned ends so the child does not keep the pipes open.
+	_, _, _ = procSetHandleInformation.Call(stdinW, uintptr(winHandleFlagInherit), 0)
+	_, _, _ = procSetHandleInformation.Call(stdoutR, uintptr(winHandleFlagInherit), 0)
+
+	closePipeHandle := func(h *uintptr) {
+		if h != nil && *h != 0 {
+			procCloseHandle.Call(*h)
+			*h = 0
+		}
+	}
+	defer func() {
+		closePipeHandle(&stdinR)
+		closePipeHandle(&stdinW)
+		closePipeHandle(&stdoutR)
+		closePipeHandle(&stdoutW)
+	}()
+
+	var cmdParts []string
+	cmdParts = append(cmdParts, syscall.EscapeArg(exePath))
+	for _, a := range args {
+		cmdParts = append(cmdParts, syscall.EscapeArg(a))
+	}
+	cmdLine := strings.Join(cmdParts, " ")
+	cmdUTF16, err := syscall.UTF16FromString(cmdLine)
+	if err != nil {
+		return nil, true, err
+	}
+	deskPtr, _ := syscall.UTF16PtrFromString(`winsta0\default`)
+	var workDirPtr *uint16
+	if homeDir != "" {
+		workDirPtr, _ = syscall.UTF16PtrFromString(homeDir)
+	}
+	envBlock := buildUTF16EnvBlock(env)
+	var envPtr uintptr
+	if len(envBlock) > 0 {
+		envPtr = uintptr(unsafe.Pointer(&envBlock[0]))
+	}
+
+	var stderrHandle uintptr
+	if procGetStdHandle.Find() == nil {
+		stderrHandle, _, _ = procGetStdHandle.Call(uintptr(winStdErrorHandleConst))
+	}
+
+	var si winStartupInfoW
+	si.cb = uint32(unsafe.Sizeof(si))
+	si.lpDesktop = deskPtr
+	si.dwFlags = winStartFUseShowWindow | winStartFForceOffFeedback | winStartFUseStdHandles
+	si.wShowWindow = uint16(winSWHide)
+	si.hStdInput = stdinR
+	si.hStdOutput = stdoutW
+	si.hStdError = stderrHandle
+
+	var pi winProcessInformation
+	cr, _, createErr := procCreateProcessAsUserW.Call(
+		userTok,
+		0,
+		uintptr(unsafe.Pointer(&cmdUTF16[0])),
+		0,
+		0,
+		1, // bInheritHandles = TRUE for stdin/stdout pipes
+		uintptr(winCreateNoWindowFlag|createUnicodeEnvironment),
+		envPtr,
+		uintptr(unsafe.Pointer(workDirPtr)),
+		uintptr(unsafe.Pointer(&si)),
+		uintptr(unsafe.Pointer(&pi)),
+	)
+	if cr == 0 || pi.hProcess == 0 {
+		return nil, true, createErr
+	}
+	if pi.hThread != 0 {
+		procCloseHandle.Call(pi.hThread)
+	}
+	defer procCloseHandle.Call(pi.hProcess)
+
+	// Close child-side ends in parent so EOF propagates cleanly.
+	closePipeHandle(&stdinR)
+	closePipeHandle(&stdoutW)
+
+	if len(stdinData) > 0 {
+		go func(h uintptr, data []byte) {
+			remaining := data
+			for len(remaining) > 0 {
+				var written uint32
+				wr, _, _ := procWriteFile.Call(
+					h,
+					uintptr(unsafe.Pointer(&remaining[0])),
+					uintptr(uint32(len(remaining))),
+					uintptr(unsafe.Pointer(&written)),
+					0,
+				)
+				if wr == 0 || written == 0 {
+					break
+				}
+				remaining = remaining[written:]
+			}
+			procCloseHandle.Call(h)
+		}(stdinW, stdinData)
+		stdinW = 0
+	} else {
+		closePipeHandle(&stdinW)
+	}
+
+	var outBuf bytes.Buffer
+	readDone := make(chan struct{})
+	go func(h uintptr) {
+		defer close(readDone)
+		tmp := make([]byte, 4096)
+		for {
+			var n uint32
+			rr, _, _ := procReadFile.Call(
+				h,
+				uintptr(unsafe.Pointer(&tmp[0])),
+				uintptr(len(tmp)),
+				uintptr(unsafe.Pointer(&n)),
+				0,
+			)
+			if rr == 0 || n == 0 {
+				break
+			}
+			outBuf.Write(tmp[:n])
+		}
+	}(stdoutR)
+
+	ms := uint32(timeout.Milliseconds())
+	if ms == 0 {
+		ms = 3000
+	}
+	wr, _, _ := procWaitForSingleObject.Call(pi.hProcess, uintptr(ms))
+	if uint32(wr) == waitTimeoutCode {
+		_, _, _ = procTerminateProcess.Call(pi.hProcess, 1)
+		_, _, _ = procWaitForSingleObject.Call(pi.hProcess, 500)
+		closePipeHandle(&stdoutR)
+		<-readDone
+		return outBuf.Bytes(), true, context.DeadlineExceeded
+	}
+	if uint32(wr) != winWaitObject0 {
+		closePipeHandle(&stdoutR)
+		<-readDone
+		return outBuf.Bytes(), true, syscall.EINVAL
+	}
+	<-readDone
+	var exitCode uint32
+	if gr, _, _ := procGetExitCodeProcess.Call(pi.hProcess, uintptr(unsafe.Pointer(&exitCode))); gr != 0 && exitCode != 0 {
+		return outBuf.Bytes(), true, syscall.Errno(exitCode)
+	}
+	return outBuf.Bytes(), true, nil
 }

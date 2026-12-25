@@ -2378,8 +2378,6 @@ func renderRichSnippetCardWithSeam(
 				ui.Text(dispLabel).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 				if len(qc.RiskWarnings) > 0 {
 					ui.Text(app.T("snippet.badge_risk")).Style(s.Font("monospace"), s.FontSize(8.5), s.FontWeight(s.Bold), s.TextColor(s.Palette.Danger), s.Shrink(0))
-				} else if qc.Untrusted || strings.HasPrefix(qc.Source, "url:") {
-					ui.Text(app.T("snippet.badge_sub")).Style(s.Font("monospace"), s.FontSize(8.5), s.FontWeight(s.Bold), s.TextColor(s.Palette.Warning), s.Shrink(0))
 				}
 				if qc.Trigger != "" {
 					ui.Text("/" + qc.Trigger).Style(

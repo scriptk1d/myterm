@@ -21,9 +21,38 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"myterm/pkg/libvirt"
 	"myterm/pkg/protocol"
 	"myterm/pkg/sysfallback"
 )
+
+// KVMVMTelemetry holds live runtime and hardware telemetry for a KVM/QEMU virtual machine.
+type KVMVMTelemetry struct {
+	Name              string
+	DomainID          int32
+	UUID              string
+	State             libvirt.DomainState
+	StateText         string
+	HostEndpoint      string
+	Arch              string
+	Machine           string
+	Firmware          string
+	Autostart         bool
+	HasManagedSave    bool
+	NrVirtCPU         uint32
+	MaxVCPU           int
+	CPUTimeNanos      uint64
+	CPUUsagePct       float64
+	HasCPUPct         bool
+	MemoryKiB         uint64
+	MaxMemKiB         uint64
+	Disks             []libvirt.DomainDisk
+	NICs              []libvirt.DomainNIC
+	GuestIPs          []string
+	Graphics          []libvirt.DomainGraphics
+	HasSerialConsole  bool
+	HasQemuGuestAgent bool
+}
 
 // HostDiskInfo holds capacity and usage metrics for a mounted filesystem.
 type HostDiskInfo struct {
@@ -54,6 +83,8 @@ type HostNetInterface struct {
 type HostTelemetrySnapshot struct {
 	TargetLabel string
 	IsRemoteSSH bool
+	IsKVMVM     bool
+	KVM         *KVMVMTelemetry
 	Hostname    string
 	OSRelease   string
 	KernelArch  string
@@ -85,8 +116,10 @@ type HostDeltaState struct {
 	mu          sync.Mutex
 	prevCPUTot  uint64
 	prevCPUIdle uint64
-	prevSampleT time.Time
-	prevNetRX   map[string]uint64
+	prevSampleT        time.Time
+	prevVMCPUTimeNanos uint64
+	prevVMCPUSampleT   time.Time
+	prevNetRX          map[string]uint64
 	prevNetTX   map[string]uint64
 	probing     bool
 }
@@ -165,9 +198,215 @@ fi
 echo "@@END@@"
 `
 
+// kvmHandleProvider is satisfied by *kvmVNCWrappedSession and *KVMSerialConsoleSession.
+type kvmHandleProvider interface {
+	KVMHandle() (*KVMHypervisorHandle, string)
+}
+
+func isKVMTab(tab *TabSession) bool {
+	if tab == nil {
+		return false
+	}
+	if tab.Kind == TabKindKVM {
+		return true
+	}
+	if ps := tab.Session(); ps != nil {
+		if _, ok := ps.(kvmHandleProvider); ok {
+			return true
+		}
+	}
+	scheme := strings.ToLower(ExtractURIScheme(tab.RawURI))
+	return scheme == "libvirt" || scheme == "libvirt+ssh"
+}
+
+func (a *AppState) resolveKVMVMTarget(ctx context.Context, tab *TabSession) (client *libvirt.Client, vmName, hostEndpoint string, closeFn func(), isKVM bool, err error) {
+	if tab == nil {
+		return nil, "", "", nil, false, nil
+	}
+	if ps := tab.Session(); ps != nil {
+		if prov, ok := ps.(kvmHandleProvider); ok {
+			h, name := prov.KVMHandle()
+			if h != nil {
+				ep := h.HostName
+				if h.Client != nil && h.Client.SocketPath() != "" {
+					if ep != "" {
+						ep += " (" + h.Client.SocketPath() + ")"
+					} else {
+						ep = h.Client.SocketPath()
+					}
+				} else if h.Parsed.SSHHost != "" {
+					ep = h.Parsed.SSHHost
+				}
+				return h.Client, name, ep, nil, true, nil
+			}
+			return nil, name, "", nil, true, fmt.Errorf("KVM hypervisor handle unavailable for VM %q", name)
+		}
+	}
+	if tab.Kind == TabKindKVM {
+		st := getKVMStudioForTab(tab)
+		sel := strings.TrimSpace(st.SelectedVM.Peek())
+		if sel == "" {
+			return nil, "", "", nil, true, fmt.Errorf("%s", a.TP("host.kvm_no_vm_selected"))
+		}
+		targetURI := strings.TrimSpace(st.TargetURI.Peek())
+		if targetURI == "" {
+			targetURI = tab.RawURI
+		}
+		hostTab, sshSess := a.resolveBoundHostTabForKVM(tab, st)
+		h, cErr := a.ConnectKVMHypervisor(ctx, targetURI, hostTab, sshSess, nil, st.UseSudo.Peek(), st.SudoPassword.Peek())
+		if cErr != nil {
+			return nil, sel, targetURI, nil, true, cErr
+		}
+		ep := h.HostName
+		if h.Client != nil && h.Client.SocketPath() != "" {
+			if ep != "" {
+				ep += " (" + h.Client.SocketPath() + ")"
+			} else {
+				ep = h.Client.SocketPath()
+			}
+		} else if h.Parsed.SSHHost != "" {
+			ep = h.Parsed.SSHHost
+		}
+		return h.Client, sel, ep, func() { _ = h.Close() }, true, nil
+	}
+	return nil, "", "", nil, false, nil
+}
+
+// collectKVMVMTelemetry gathers live domain state, CPU %, memory, disks, NICs, guest IPs, and console channels via pkg/libvirt.
+func collectKVMVMTelemetry(ctx context.Context, client *libvirt.Client, vmName, hostEndpoint string, delta *HostDeltaState, now time.Time) HostTelemetrySnapshot {
+	snap := HostTelemetrySnapshot{
+		TargetLabel: hostEndpoint,
+		IsKVMVM:     true,
+		Hostname:    vmName,
+		UpdatedAt:   now.Format("15:04:05"),
+		KVM: &KVMVMTelemetry{
+			Name:         vmName,
+			HostEndpoint: hostEndpoint,
+		},
+	}
+	if client == nil {
+		snap.ErrorText = fmt.Sprintf("libvirt client is nil for VM %q", vmName)
+		return snap
+	}
+	domRef, err := client.LookupDomainByName(ctx, vmName)
+	if err != nil {
+		snap.ErrorText = err.Error()
+		return snap
+	}
+	info, err := client.GetDomainInfo(ctx, domRef)
+	if err != nil {
+		snap.ErrorText = err.Error()
+		return snap
+	}
+	autostart, _ := client.GetDomainAutostart(ctx, domRef)
+	hasManagedSave, _ := client.HasManagedSaveImage(ctx, domRef)
+
+	var cfg libvirt.DomainConfig
+	if rawXML, xErr := client.GetDomainXMLDesc(ctx, domRef, libvirt.DomainXMLSecure); xErr == nil && rawXML != "" {
+		if parsed, pErr := libvirt.ParseDomainXML(rawXML); pErr == nil {
+			cfg = parsed
+		}
+	}
+
+	var guestIPs []string
+	if info.State.IsActive() {
+		macs := make([]string, 0, len(cfg.Interfaces))
+		for _, nic := range cfg.Interfaces {
+			if strings.TrimSpace(nic.MAC) != "" {
+				macs = append(macs, nic.MAC)
+			}
+		}
+		guestIPs = client.ResolveDomainIPs(ctx, domRef, macs)
+	}
+
+	cpuPct := 0.0
+	hasCPUPct := false
+	if delta != nil && info.State.IsActive() {
+		delta.mu.Lock()
+		if !delta.prevVMCPUSampleT.IsZero() && info.CPUTimeNanos >= delta.prevVMCPUTimeNanos {
+			wallNanos := now.Sub(delta.prevVMCPUSampleT).Nanoseconds()
+			if wallNanos > 0 {
+				vcpus := info.NrVirtCPU
+				if vcpus == 0 {
+					vcpus = 1
+				}
+				dCPU := float64(info.CPUTimeNanos - delta.prevVMCPUTimeNanos)
+				cpuPct = clampPct((dCPU / (float64(wallNanos) * float64(vcpus))) * 100.0)
+				hasCPUPct = true
+			}
+		}
+		delta.prevVMCPUTimeNanos = info.CPUTimeNanos
+		delta.prevVMCPUSampleT = now
+		delta.mu.Unlock()
+	}
+
+	fw := cfg.Firmware
+	switch strings.ToLower(fw) {
+	case "efi", "uefi":
+		fw = "UEFI"
+	case "bios", "seabios", "":
+		fw = "SeaBIOS"
+	}
+
+	stateText := "OTHER"
+	switch info.State {
+	case libvirt.DomainRunning:
+		stateText = "RUNNING"
+	case libvirt.DomainPaused:
+		stateText = "PAUSED"
+	case libvirt.DomainShutoff, libvirt.DomainShutdown:
+		stateText = "SHUT OFF"
+	case libvirt.DomainCrashed:
+		stateText = "CRASHED"
+	case libvirt.DomainPMSuspended:
+		stateText = "SUSPENDED"
+	}
+
+	memPct := 0.0
+	if info.MaxMemKiB > 0 {
+		memPct = clampPct(float64(info.MemoryKiB) / float64(info.MaxMemKiB) * 100.0)
+	}
+
+	vm := &KVMVMTelemetry{
+		Name:              domRef.Name,
+		DomainID:          domRef.ID,
+		UUID:              libvirt.FormatUUID(domRef.UUID),
+		State:             info.State,
+		StateText:         stateText,
+		HostEndpoint:      hostEndpoint,
+		Arch:              cfg.Arch,
+		Machine:           cfg.Machine,
+		Firmware:          fw,
+		Autostart:         autostart,
+		HasManagedSave:    hasManagedSave,
+		NrVirtCPU:         info.NrVirtCPU,
+		MaxVCPU:           cfg.VCPUMax,
+		CPUTimeNanos:      info.CPUTimeNanos,
+		CPUUsagePct:       cpuPct,
+		HasCPUPct:         hasCPUPct,
+		MemoryKiB:         info.MemoryKiB,
+		MaxMemKiB:         info.MaxMemKiB,
+		Disks:             cfg.Disks,
+		NICs:              cfg.Interfaces,
+		GuestIPs:          guestIPs,
+		Graphics:          cfg.Graphics,
+		HasSerialConsole:  cfg.HasSerialConsole,
+		HasQemuGuestAgent: cfg.HasQemuGuestAgent,
+	}
+	snap.KVM = vm
+	snap.Hostname = domRef.Name
+	snap.CPUCores = int(info.NrVirtCPU)
+	snap.CPUUsagePct = cpuPct
+	snap.HasCPUPct = hasCPUPct
+	snap.MemUsedBytes = info.MemoryKiB * 1024
+	snap.MemTotalBytes = info.MaxMemKiB * 1024
+	snap.MemUsedPct = memPct
+	return snap
+}
+
 // RefreshActiveHostTelemetry triggers an asynchronous, non-blocking host status probe for tab.
 func (a *AppState) RefreshActiveHostTelemetry(tab *TabSession) {
-	if tab == nil || tab.Kind != TabKindSession {
+	if tab == nil || (tab.Kind != TabKindSession && tab.Kind != TabKindKVM) {
 		return
 	}
 	caps := tab.CapabilitiesPeek()
@@ -205,14 +444,36 @@ func (a *AppState) RefreshActiveHostTelemetry(tab *TabSession) {
 		t0 := time.Now()
 		var snap HostTelemetrySnapshot
 
-		if tab.IsLocalTerm {
+		if kvmCli, vmName, hostEP, closeFn, isKVM, kvmErr := a.resolveKVMVMTarget(ctx, tab); isKVM {
+			if closeFn != nil {
+				defer closeFn()
+			}
+			if kvmErr != nil {
+				snap = HostTelemetrySnapshot{
+					TargetLabel: hostEP,
+					IsKVMVM:     true,
+					Hostname:    vmName,
+					ProbeRTTMs:  max(int64(1), time.Since(t0).Milliseconds()),
+					UpdatedAt:   time.Now().Format("15:04:05"),
+					ErrorText:   kvmErr.Error(),
+				}
+			} else {
+				snap = collectKVMVMTelemetry(ctx, kvmCli, vmName, hostEP, tab.hostDelta, time.Now())
+				snap.ProbeRTTMs = max(int64(1), time.Since(t0).Milliseconds())
+			}
+		} else if tab.IsLocalTerm {
 			snap = collectLocalHostTelemetry(ctx, tab.hostDelta)
 			snap.ProbeRTTMs = max(int64(1), time.Since(t0).Milliseconds())
 		} else if ps := tab.Session(); ps != nil {
 			sshSess, ok := ps.(*protocol.SSHSession)
 			if !ok {
-				return
-			}
+				snap = HostTelemetrySnapshot{
+					TargetLabel: ps.URI(),
+					ProbeRTTMs:  max(int64(1), time.Since(t0).Milliseconds()),
+					UpdatedAt:   time.Now().Format("15:04:05"),
+					ErrorText:   fmt.Sprintf("host telemetry unsupported for protocol %s", ps.Protocol()),
+				}
+			} else {
 			winTarget := IsTabWindowsTarget(tab) || sshSess.DetectedServerOS() == "windows"
 			if winTarget && !IsTabWindowsTarget(tab) {
 				a.PostUI(func() { a.SetTabTargetOS(tab, "windows") })
@@ -300,6 +561,7 @@ func (a *AppState) RefreshActiveHostTelemetry(tab *TabSession) {
 						}
 					}
 				}
+			}
 			}
 		} else {
 			// SSH session still dialing
@@ -899,7 +1161,7 @@ func renderHostMonitorPanelBody(app *AppState) {
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).Children(func() {
 		ui.Dynamic(func() {
 			tab := app.ActiveTab()
-			if tab == nil || tab.Kind != TabKindSession {
+			if tab == nil || (tab.Kind != TabKindSession && tab.Kind != TabKindKVM) {
 				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(16)).Children(func() {
 					ui.Text(func() string { return app.T("outline.no_session") }).
 						Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
@@ -941,18 +1203,24 @@ func renderHostMonitorPanelBody(app *AppState) {
 				s.BorderWidth(0, 0, 1, 0),
 				s.BorderColor(s.Palette.Border),
 			).Children(func() {
-				scopeTag := "LOCAL"
-				scopeColor := s.Palette.Success
-				if !tab.IsLocalTerm {
-					scopeTag = "SSH"
-					scopeColor = s.Palette.Accent
-				}
-				ui.Text(scopeTag).Style(
-					s.Font("monospace"),
-					s.FontSize(9.5),
-					s.FontWeight(s.Bold),
-					s.TextColor(scopeColor),
-				)
+				ui.Dynamic(func() {
+					snapPeek := tab.HostInfo.Get()
+					scopeTag := "LOCAL"
+					scopeColor := s.Palette.Success
+					if snapPeek.IsKVMVM || isKVMTab(tab) {
+						scopeTag = app.T("host.kvm_scope")
+						scopeColor = s.Palette.Accent
+					} else if !tab.IsLocalTerm {
+						scopeTag = "SSH"
+						scopeColor = s.Palette.Accent
+					}
+					ui.Text(scopeTag).Style(
+						s.Font("monospace"),
+						s.FontSize(9.5),
+						s.FontWeight(s.Bold),
+						s.TextColor(scopeColor),
+					)
+				})
 				ui.Dynamic(func() {
 					rtt := tab.HostInfo.Get().ProbeRTTMs
 					if rtt > 0 {
@@ -1003,6 +1271,11 @@ func renderHostMonitorPanelBody(app *AppState) {
 						ui.Column().Style(s.Padding(18), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 							ui.Text(app.T("host.loading")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 						})
+						return
+					}
+
+					if snap.IsKVMVM && snap.KVM != nil {
+						renderKVMHostMonitorCards(app, snap)
 						return
 					}
 
@@ -1191,5 +1464,241 @@ func renderUsageMeterRow(label, detail string, pct float64) {
 			}
 			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: fillW, H: r.H}, barColor, 2.5)
 		})
+	})
+}
+
+func formatCPUTimeDuration(nanos uint64) string {
+	d := time.Duration(nanos)
+	if d < time.Second {
+		return fmt.Sprintf("%d ms", d.Milliseconds())
+	}
+	h := int(d.Hours())
+	m := int(d.Minutes()) % 60
+	sec := int(d.Seconds()) % 60
+	if h > 0 {
+		return fmt.Sprintf("%dh %02dm %02ds", h, m, sec)
+	}
+	if m > 0 {
+		return fmt.Sprintf("%dm %02ds", m, sec)
+	}
+	return fmt.Sprintf("%.1fs", d.Seconds())
+}
+
+func renderKVMHostMonitorCards(app *AppState, snap HostTelemetrySnapshot) {
+	vm := snap.KVM
+	if vm == nil {
+		return
+	}
+	boolTxt := func(b bool) string {
+		if b {
+			return app.T("host.kvm_yes")
+		}
+		return app.T("host.kvm_no")
+	}
+	stateBadge := vm.StateText
+	if stateBadge == "" {
+		stateBadge = app.T("host.kvm_state_other")
+	}
+	resBadge := ""
+	if vm.HasCPUPct && vm.MaxMemKiB > 0 {
+		resBadge = fmt.Sprintf("CPU %.0f%% · RAM %.0f%%", vm.CPUUsagePct, snap.MemUsedPct)
+	} else if vm.NrVirtCPU > 0 {
+		resBadge = fmt.Sprintf("%d vCPU", vm.NrVirtCPU)
+	}
+	diskBadge := fmt.Sprintf("%d", len(vm.Disks))
+	nicBadge := fmt.Sprintf("%d", len(vm.NICs))
+	if len(vm.GuestIPs) > 0 {
+		nicBadge = fmt.Sprintf("%d · %d IP", len(vm.NICs), len(vm.GuestIPs))
+	}
+
+	ui.Column().Style(s.Padding(7, 10, 7, 7), s.Gap(7), s.Width(s.Fill)).Children(func() {
+		// Section 1: VM State & Identity
+		renderCollapsibleHostSectionCard(app, "kvm_vm", app.T("host.kvm_sec_vm"), stateBadge, false, func() {
+			renderHostKVRow(app.T("host.kvm_state"), stateBadge)
+			if vm.DomainID > 0 {
+				renderHostKVRow(app.T("host.kvm_dom_id"), fmt.Sprintf("%d", vm.DomainID))
+			}
+			if vm.UUID != "" {
+				renderHostKVRow(app.T("host.kvm_uuid"), vm.UUID)
+			}
+			if vm.HostEndpoint != "" {
+				renderHostKVRow(app.T("host.kvm_hypervisor"), vm.HostEndpoint)
+			}
+			archMach := strings.TrimSpace(vm.Arch)
+			if vm.Machine != "" {
+				if archMach != "" {
+					archMach += " / " + vm.Machine
+				} else {
+					archMach = vm.Machine
+				}
+			}
+			if archMach != "" {
+				renderHostKVRow(app.T("host.kvm_arch_machine"), archMach)
+			}
+			if vm.Firmware != "" {
+				renderHostKVRow(app.T("host.kvm_firmware"), vm.Firmware)
+			}
+			renderHostKVRow(app.T("host.kvm_autostart"), boolTxt(vm.Autostart))
+			renderHostKVRow(app.T("host.kvm_managed_save"), boolTxt(vm.HasManagedSave))
+		})
+
+		// Section 2: vCPU & Memory
+		renderCollapsibleHostSectionCard(app, "kvm_compute", app.T("host.kvm_sec_compute"), resBadge, false, func() {
+			vcpuTxt := fmt.Sprintf("%d", vm.NrVirtCPU)
+			if vm.MaxVCPU > int(vm.NrVirtCPU) {
+				vcpuTxt = fmt.Sprintf("%d / %d", vm.NrVirtCPU, vm.MaxVCPU)
+			}
+			if vm.HasCPUPct {
+				renderUsageMeterRow(app.T("host.kvm_vcpu")+" ("+vcpuTxt+")", fmt.Sprintf("%.1f%%", vm.CPUUsagePct), vm.CPUUsagePct)
+			} else {
+				renderHostKVRow(app.T("host.kvm_vcpu"), vcpuTxt)
+			}
+			if vm.CPUTimeNanos > 0 {
+				renderHostKVRow(app.T("host.kvm_cpu_time"), formatCPUTimeDuration(vm.CPUTimeNanos))
+			}
+			if vm.MaxMemKiB > 0 {
+				renderUsageMeterRow(
+					app.T("host.kvm_memory"),
+					fmt.Sprintf("%s / %s (%.0f%%)",
+						formatByteCount(vm.MemoryKiB*1024),
+						formatByteCount(vm.MaxMemKiB*1024),
+						snap.MemUsedPct,
+					),
+					snap.MemUsedPct,
+				)
+			}
+		})
+
+		// Section 3: Virtual Disks & CD-ROMs
+		renderCollapsibleHostSectionCard(app, "kvm_disks", app.T("host.kvm_sec_disks"), diskBadge, false, func() {
+			if len(vm.Disks) == 0 {
+				ui.Text(app.T("host.kvm_no_disks")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+				return
+			}
+			for _, d := range vm.Disks {
+				disk := d
+				ui.Column().Style(s.Gap(1.5), s.Width(s.Fill)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(5), s.Width(s.Fill)).Children(func() {
+						devLbl := disk.TargetDev
+						if devLbl == "" {
+							devLbl = disk.Device
+						}
+						ui.Text(devLbl).Style(s.Font("monospace"), s.FontSize(10.5), s.FontWeight(s.Semibold))
+						meta := strings.TrimSpace(disk.Bus)
+						if disk.DriverType != "" {
+							if meta != "" {
+								meta += " · " + disk.DriverType
+							} else {
+								meta = disk.DriverType
+							}
+						}
+						if disk.Device != "" && disk.Device != "disk" {
+							meta = disk.Device + " · " + meta
+						}
+						if meta != "" {
+							ui.Text(meta).Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(s.Palette.TextMuted))
+						}
+						ui.Spacer()
+						if disk.ReadOnly {
+							ui.Text(app.T("host.kvm_ro")).Style(
+								s.Font("monospace"),
+								s.FontSize(8.5),
+								s.FontWeight(s.Bold),
+								s.TextColor(s.Palette.Warning),
+								s.Background(s.Palette.Warning.Alpha(0.14)),
+								s.Padding(0.5, 3.5),
+								s.Radius(3),
+							)
+						}
+					})
+					if disk.SourceFile != "" {
+						ui.Text(disk.SourceFile).Style(
+							s.Font("monospace"),
+							s.FontSize(9.5),
+							s.TextColor(s.Palette.TextMuted),
+							s.SingleLine(true),
+						)
+					}
+				})
+			}
+		})
+
+		// Section 4: Virtual NICs & Guest IPs
+		renderCollapsibleHostSectionCard(app, "kvm_nics", app.T("host.kvm_sec_nics"), nicBadge, false, func() {
+			if len(vm.GuestIPs) > 0 {
+				renderHostKVRow(app.T("host.kvm_guest_ips"), strings.Join(vm.GuestIPs, ", "))
+			} else if vm.State.IsActive() {
+				renderHostKVRow(app.T("host.kvm_guest_ips"), app.T("host.kvm_ip_pending"))
+			}
+			if len(vm.NICs) == 0 {
+				ui.Text(app.T("host.kvm_no_nics")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+				return
+			}
+			for _, n := range vm.NICs {
+				nic := n
+				linkState := strings.ToUpper(nic.LinkState)
+				if linkState == "" {
+					linkState = "UP"
+				}
+				linkCol := s.Palette.Success
+				if linkState == "DOWN" {
+					linkCol = s.Palette.TextMuted
+				}
+				ui.Column().Style(s.Gap(1.5), s.Width(s.Fill)).Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(5), s.Width(s.Fill)).Children(func() {
+						src := nic.Source
+						if src == "" {
+							src = nic.Type
+						}
+						ui.Text(src).Style(s.Font("monospace"), s.FontSize(10.5), s.FontWeight(s.Semibold))
+						if nic.Model != "" {
+							ui.Text(nic.Model).Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(s.Palette.TextMuted))
+						}
+						ui.Spacer()
+						ui.Text(linkState).Style(s.Font("monospace"), s.FontSize(9), s.FontWeight(s.Bold), s.TextColor(linkCol))
+					})
+					if nic.MAC != "" {
+						ui.Text(nic.MAC).Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					}
+				})
+			}
+		})
+
+		// Section 5: Display & Console Channels
+		renderCollapsibleHostSectionCard(app, "kvm_channels", app.T("host.kvm_sec_channels"), fmt.Sprintf("%d", len(vm.Graphics)), false, func() {
+			if len(vm.Graphics) == 0 {
+				ui.Text(app.T("host.kvm_no_graphics")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+			} else {
+				for _, g := range vm.Graphics {
+					gType := strings.ToUpper(g.Type)
+					addr := g.Listen
+					if g.Port > 0 {
+						if addr == "" {
+							addr = fmt.Sprintf(":%d", g.Port)
+						} else {
+							addr = fmt.Sprintf("%s:%d", addr, g.Port)
+						}
+					} else if g.Socket != "" {
+						addr = g.Socket
+					} else if g.AutoPort {
+						addr = "auto"
+					}
+					renderHostKVRow(gType, addr)
+				}
+			}
+			serVal := app.T("host.kvm_not_configured")
+			if vm.HasSerialConsole {
+				serVal = app.T("host.kvm_configured")
+			}
+			gaVal := app.T("host.kvm_not_configured")
+			if vm.HasQemuGuestAgent {
+				gaVal = app.T("host.kvm_configured")
+			}
+			renderHostKVRow(app.T("host.kvm_serial_console"), serVal)
+			renderHostKVRow(app.T("host.kvm_guest_agent"), gaVal)
+		})
+
+		ui.Text(app.T("host.updated") + ": " + snap.UpdatedAt).
+			Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(s.Palette.TextMuted))
 	})
 }

@@ -342,12 +342,15 @@ func RenderToolkitLANScannerBody(app *AppState) {
 
 		ui.Dynamic(func() {
 			_ = app.Locale.Get()
-			busy := u.LANScanning.Get()
-			lbl := app.T("mydesk.lan_scan_btn")
-			if busy {
-				lbl = app.T("mydesk.lan_scanning")
+			if u.LANScanning.Get() {
+				ui.Button(app.T("mydesk.lan_scan_stop")).
+					Style(s.BorderColor(s.Palette.Danger), s.TextColor(s.Palette.Danger), s.FontSize(10.5), s.FontWeight(s.Bold)).
+					OnClick(func() {
+						app.StopMyDeskLANScan()
+					})
+				return
 			}
-			GhostPillButton(lbl, app.TP("mydesk.lan_scan_btn"), !busy, func() {
+			GhostPillButton(app.T("mydesk.lan_scan_btn"), app.TP("mydesk.lan_scan_btn"), true, func() {
 				app.ScanMyDeskLAN()
 			})
 		})

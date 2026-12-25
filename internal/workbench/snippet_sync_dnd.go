@@ -407,6 +407,76 @@ func (a *AppState) ImportQuickCommandsFromFile(filePath, targetFolder string) (s
 	return rep, nil
 }
 
+func isLegacySubFolderPrefix(folder string) bool {
+	f := strings.TrimSpace(folder)
+	for _, p := range []string{"订阅/", "訂閱/", "Subscriptions/", "購読/"} {
+		if strings.HasPrefix(f, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func subscriptionHostFallback(rawURL string) string {
+	u := strings.TrimSpace(rawURL)
+	if idx := strings.Index(u, "://"); idx >= 0 {
+		u = u[idx+3:]
+	}
+	if idx := strings.IndexAny(u, "/?#"); idx >= 0 {
+		u = u[:idx]
+	}
+	if strings.TrimSpace(u) != "" {
+		return NormalizeFolderPath(u)
+	}
+	return "URL Feed"
+}
+
+func applySubscriptionFolderPrefix(bundle *snippetsec.Bundle, pref string) {
+	pref = NormalizeFolderPath(pref)
+	if bundle == nil || pref == "" {
+		return
+	}
+	fSet := make(map[string]bool)
+	var nextFolders []string
+	addFolder := func(f string) {
+		nf := NormalizeFolderPath(f)
+		if nf != "" && !fSet[nf] {
+			fSet[nf] = true
+			nextFolders = append(nextFolders, nf)
+		}
+	}
+	addFolder(pref)
+	for _, f := range bundle.Folders {
+		nf := NormalizeFolderPath(f)
+		if nf == "" {
+			continue
+		}
+		if nf != pref && !strings.HasPrefix(nf, pref+"/") {
+			nf = pref + "/" + nf
+		}
+		addFolder(nf)
+	}
+	for i := range bundle.Snippets {
+		sf := NormalizeFolderPath(bundle.Snippets[i].Folder)
+		if sf == "" {
+			sf = pref
+		} else if sf != pref && !strings.HasPrefix(sf, pref+"/") {
+			sf = pref + "/" + sf
+		}
+		bundle.Snippets[i].Folder = sf
+		addFolder(sf)
+
+		sfEN := NormalizeFolderPath(bundle.Snippets[i].FolderEN)
+		if sfEN == "" {
+			sfEN = pref
+		} else if sfEN != pref && !strings.HasPrefix(sfEN, pref+"/") {
+			sfEN = pref + "/" + sfEN
+		}
+		bundle.Snippets[i].FolderEN = sfEN
+	}
+	bundle.Folders = nextFolders
+}
+
 // SubscribeQuickCommandsFromURL fetches, sanitizes, audits (enforcing Stage-Only AutoSend=false & stripping escapes/Bidi),
 // merges the remote snippets, and saves the subscription metadata in Vault!
 func (a *AppState) SubscribeQuickCommandsFromURL(ctx context.Context, name, rawURL, targetFolder string, allowHTTP bool) (snippetsec.AuditReport, error) {
@@ -414,29 +484,49 @@ func (a *AppState) SubscribeQuickCommandsFromURL(ctx context.Context, name, rawU
 	if a.SnippetIO != nil {
 		cli = a.SnippetIO.HTTPClient
 	}
-	isOfficialFeed := strings.TrimSpace(rawURL) == OfficialQuickCommandsSubscriptionURL
-	if strings.TrimSpace(targetFolder) == "" && strings.TrimSpace(name) != "" && !isOfficialFeed {
-		targetFolder = a.TP("snip.sub_folder_prefix") + NormalizeFolderPath(name)
+	trimmedURL := strings.TrimSpace(rawURL)
+	trimmedName := strings.TrimSpace(name)
+	trimmedFolder := strings.TrimSpace(targetFolder)
+
+	// Migrate empty or legacy "Subscriptions/"-prefixed folders to "<SubscriptionName>" top-level folder.
+	if trimmedFolder == "" || isLegacySubFolderPrefix(trimmedFolder) {
+		if trimmedName != "" {
+			trimmedFolder = NormalizeFolderPath(trimmedName)
+		} else {
+			trimmedFolder = ""
+		}
+	} else {
+		trimmedFolder = NormalizeFolderPath(trimmedFolder)
 	}
-	bundle, rep, err := snippetsec.FetchRemoteSubscription(ctx, rawURL, targetFolder, allowHTTP, cli)
+
+	bundle, rep, err := snippetsec.FetchRemoteSubscription(ctx, trimmedURL, trimmedFolder, allowHTTP, cli)
 	if err != nil {
 		return rep, err
 	}
-	if strings.TrimSpace(name) == "" {
-		if bundle.Name != "" {
-			name = bundle.Name
+	if trimmedName == "" {
+		if strings.TrimSpace(bundle.Name) != "" {
+			trimmedName = strings.TrimSpace(bundle.Name)
 		} else {
-			name = "URL Feed"
+			trimmedName = subscriptionHostFallback(trimmedURL)
 		}
+	}
+	if trimmedFolder == "" {
+		trimmedFolder = NormalizeFolderPath(trimmedName)
+		if trimmedFolder == "" {
+			trimmedFolder = subscriptionHostFallback(trimmedURL)
+		}
+		applySubscriptionFolderPrefix(&bundle, trimmedFolder)
 	}
 
 	subID := fmt.Sprintf("sub-%d", time.Now().UnixNano())
 	subs := append([]vault.SnippetSubscription{}, a.SnippetSubscriptions.Peek()...)
 	updatedExisting := false
+	oldFolder := ""
 	for i := range subs {
-		if subs[i].URL == strings.TrimSpace(rawURL) {
-			subs[i].Name = name
-			subs[i].TargetFolder = targetFolder
+		if subs[i].URL == trimmedURL {
+			oldFolder = NormalizeFolderPath(subs[i].TargetFolder)
+			subs[i].Name = trimmedName
+			subs[i].TargetFolder = trimmedFolder
 			subs[i].AllowHTTP = allowHTTP
 			subs[i].LastSynced = time.Now().Format("01-02 15:04")
 			subs[i].SHA256Short = rep.SHA256Short
@@ -448,9 +538,9 @@ func (a *AppState) SubscribeQuickCommandsFromURL(ctx context.Context, name, rawU
 	if !updatedExisting {
 		subs = append(subs, vault.SnippetSubscription{
 			ID:           subID,
-			Name:         name,
-			URL:          strings.TrimSpace(rawURL),
-			TargetFolder: targetFolder,
+			Name:         trimmedName,
+			URL:          trimmedURL,
+			TargetFolder: trimmedFolder,
 			AllowHTTP:    allowHTTP,
 			LastSynced:   time.Now().Format("01-02 15:04"),
 			SHA256Short:  rep.SHA256Short,
@@ -458,8 +548,61 @@ func (a *AppState) SubscribeQuickCommandsFromURL(ctx context.Context, name, rawU
 		})
 	}
 
+	bundleSource := "url:" + trimmedURL
 	a.PostUI(func() {
 		a.SnippetSubscriptions.Set(subs)
+		// Prune old snippets from this subscription so migrated/renamed categories leave no duplicate root folders.
+		curQCs := a.QuickCommands.Peek()
+		prunedOldFolders := make(map[string]bool)
+		keptQCs := make([]vault.QuickCommand, 0, len(curQCs))
+		for _, qc := range curQCs {
+			if qc.Source == bundleSource {
+				if nf := NormalizeFolderPath(qc.Folder); nf != "" {
+					prunedOldFolders[nf] = true
+				}
+				continue
+			}
+			keptQCs = append(keptQCs, qc)
+		}
+		if len(keptQCs) != len(curQCs) {
+			a.QuickCommands.Set(keptQCs)
+			usedFolders := make(map[string]bool)
+			for _, qc := range keptQCs {
+				nf := NormalizeFolderPath(qc.Folder)
+				for nf != "" {
+					usedFolders[nf] = true
+					if idx := strings.LastIndex(nf, "/"); idx > 0 {
+						nf = nf[:idx]
+					} else {
+						nf = ""
+					}
+				}
+			}
+			isUnderPruned := func(f string) bool {
+				if oldFolder != "" && oldFolder != trimmedFolder && (f == oldFolder || strings.HasPrefix(f, oldFolder+"/")) {
+					return true
+				}
+				for pf := range prunedOldFolders {
+					if f == pf || strings.HasPrefix(pf, f+"/") || strings.HasPrefix(f, pf+"/") {
+						return true
+					}
+				}
+				return false
+			}
+			curFolders := a.SnippetFolders.Peek()
+			keptFolders := make([]string, 0, len(curFolders))
+			for _, f := range curFolders {
+				nf := NormalizeFolderPath(f)
+				if nf == "" {
+					continue
+				}
+				if !usedFolders[nf] && isUnderPruned(nf) && nf != trimmedFolder && !strings.HasPrefix(nf, trimmedFolder+"/") {
+					continue
+				}
+				keptFolders = append(keptFolders, nf)
+			}
+			a.SnippetFolders.Set(keptFolders)
+		}
 		a.mergeAuditedSnippetBundle(bundle)
 	})
 	return rep, nil
@@ -548,7 +691,11 @@ func (a *AppState) SyncOrOpenOfficialQuickCommandsSubscription() {
 		var firstErr error
 		for _, item := range subs {
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-			rep, err := a.SubscribeQuickCommandsFromURL(ctx, item.Name, item.URL, item.TargetFolder, item.AllowHTTP)
+			syncFolder := item.TargetFolder
+			if strings.TrimSpace(syncFolder) == "" || isLegacySubFolderPrefix(syncFolder) {
+				syncFolder = ""
+			}
+			rep, err := a.SubscribeQuickCommandsFromURL(ctx, item.Name, item.URL, syncFolder, item.AllowHTTP)
 			cancel()
 			if err != nil && firstErr == nil {
 				firstErr = err

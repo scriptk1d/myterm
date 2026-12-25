@@ -38,3 +38,18 @@ func StopAndUninstallMyDeskWindowsService() error {
 func RunMyDeskWindowsServiceDispatcher(_ string) error {
 	return errors.New("myterm-mydesk-svc SCM dispatcher is only supported on Windows hosts")
 }
+
+// EnsureMyDeskFirewallRules is a no-op stub on non-Windows platforms.
+func EnsureMyDeskFirewallRules(_ string) error {
+	return nil
+}
+
+// RemoveMyDeskFirewallRules is a no-op stub on non-Windows platforms.
+func RemoveMyDeskFirewallRules() error {
+	return nil
+}
+
+// HasMyDeskFirewallRule always returns true on non-Windows platforms so Windows firewall warmup is skipped.
+func HasMyDeskFirewallRule(_ string) bool {
+	return true
+}

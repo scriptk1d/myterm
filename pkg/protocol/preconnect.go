@@ -18,8 +18,40 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+// CustomProxyDialerResolver resolves a custom-scheme proxy URI (e.g. wg://<profile-id>)
+// into a TransportDialer.
+type CustomProxyDialerResolver func(rawURI string) (TransportDialer, error)
+
+var (
+	customProxyDialersMu sync.RWMutex
+	customProxyDialers   = map[string]CustomProxyDialerResolver{}
+)
+
+// RegisterCustomProxyDialer registers a resolver for a custom proxy URI scheme such as "wg" or "wireguard".
+func RegisterCustomProxyDialer(scheme string, resolver CustomProxyDialerResolver) {
+	s := strings.ToLower(strings.TrimSpace(scheme))
+	if s == "" || resolver == nil {
+		return
+	}
+	customProxyDialersMu.Lock()
+	customProxyDialers[s] = resolver
+	customProxyDialersMu.Unlock()
+}
+
+func resolveCustomProxyDialer(scheme, rawURI string) (TransportDialer, bool, error) {
+	customProxyDialersMu.RLock()
+	fn, ok := customProxyDialers[strings.ToLower(strings.TrimSpace(scheme))]
+	customProxyDialersMu.RUnlock()
+	if !ok {
+		return nil, false, nil
+	}
+	d, err := fn(rawURI)
+	return d, true, err
+}
 
 // CommonNetworkPreConnectFields returns standardized Schema fields for upstream proxy (`proxy_url`),
 // Wake-on-LAN (`wol_mac`, `wol_bcast`), and Port Knocking (`port_knock`) shared across network drivers.
@@ -187,7 +219,15 @@ func ProxyURIMiddleware(rawProxyURL string) (TransportMiddleware, error) {
 		}
 		return HTTPConnectMiddleware(net.JoinHostPort(host, port), auth), nil
 	default:
-		return nil, fmt.Errorf("unsupported proxy_url scheme %q (use socks5:// or http://)", u.Scheme)
+		if customDialer, found, rErr := resolveCustomProxyDialer(scheme, trimmed); found {
+			if rErr != nil {
+				return nil, rErr
+			}
+			return func(TransportDialer) TransportDialer {
+				return customDialer
+			}, nil
+		}
+		return nil, fmt.Errorf("unsupported proxy_url scheme %q (use socks5://, http://, or wg://)", u.Scheme)
 	}
 }
 

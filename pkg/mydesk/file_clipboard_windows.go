@@ -127,10 +127,6 @@ func openWin32ClipboardWithRetry(openProc *syscall.LazyProc) bool {
 }
 
 func hostOSClipboardSequenceNumber() (uint32, bool) {
-	if IsRunningAsLocalSystem() {
-		// Under LocalSystem, poll directly via user-context ReadHostOSClipboardFiles rather than Session-0/SYSTEM sequence counter.
-		return 0, false
-	}
 	if err := procGetClipSeqNumber.Find(); err != nil {
 		return 0, false
 	}
@@ -138,6 +134,10 @@ func hostOSClipboardSequenceNumber() (uint32, bool) {
 	defer runtime.UnlockOSThread()
 	_ = SyncInputThreadToActiveDesktop()
 	r, _, _ := procGetClipSeqNumber.Call()
+	if r == 0 {
+		// Session 0 without an interactive desktop returns 0; let caller throttle fallback polling.
+		return 0, false
+	}
 	return uint32(r), true
 }
 

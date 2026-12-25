@@ -282,6 +282,11 @@ func SanitizeAndAuditSnippet(in vault.QuickCommand, sourceTag string, untrustedR
 		} else if !strings.HasPrefix(out.Folder, pref+"/") && out.Folder != pref {
 			out.Folder = pref + "/" + out.Folder
 		}
+		if out.FolderEN == "" {
+			out.FolderEN = pref
+		} else if !strings.HasPrefix(out.FolderEN, pref+"/") && out.FolderEN != pref {
+			out.FolderEN = pref + "/" + out.FolderEN
+		}
 	}
 
 	switch out.LineEnding {

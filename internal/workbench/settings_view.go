@@ -39,8 +39,9 @@ type WorkbenchSettings struct {
 	HostRefreshStr       *ui.Signal[string] // "2", "3", "5", "10"
 	DefaultLogDir         *ui.Signal[string]
 	ExperimentalFeatures  *ui.Signal[bool]
-	ShowStatusBarServices *ui.Signal[bool]
-	UpdateChannel         *ui.Signal[string] // "stable" or "prerelease"
+	ShowStatusBarServices    *ui.Signal[bool]
+	UpdateChannel            *ui.Signal[string] // "stable" or "prerelease"
+	WinFirewallAuthorizedExe *ui.Signal[string]
 
 	// Tab 2: Terminal & Protocol
 	FontFamily       *ui.Signal[string]
@@ -120,8 +121,9 @@ func NewWorkbenchSettings() *WorkbenchSettings {
 		HostRefreshStr:       ui.NewSignal("3"),
 		DefaultLogDir:         ui.NewSignal(defaultLogDir),
 		ExperimentalFeatures:  ui.NewSignal(false),
-		ShowStatusBarServices: ui.NewSignal(true),
-		UpdateChannel:         ui.NewSignal("stable"),
+		ShowStatusBarServices:    ui.NewSignal(true),
+		UpdateChannel:            ui.NewSignal("stable"),
+		WinFirewallAuthorizedExe: ui.NewSignal(""),
 
 		FontFamily:       ui.NewSignal("JetBrains Mono"),
 		FontSizeStr:      ui.NewSignal("13.5"),
@@ -288,8 +290,9 @@ func (ws *WorkbenchSettings) ToVaultSettings() *vault.AppSettings {
 		HostRefreshSec:        hostSec,
 		DefaultLogDir:         strings.TrimSpace(ws.DefaultLogDir.Peek()),
 		ExperimentalFeatures:  &expFeat,
-		ShowStatusBarServices: &showSvc,
-		UpdateChannel:         strings.TrimSpace(ws.UpdateChannel.Peek()),
+		ShowStatusBarServices:    &showSvc,
+		UpdateChannel:            strings.TrimSpace(ws.UpdateChannel.Peek()),
+		WinFirewallAuthorizedExe: strings.TrimSpace(ws.WinFirewallAuthorizedExe.Peek()),
 		FontFamily:            ws.FontFamily.Peek(),
 		FontSize:              fontSz,
 		LineHeight:            lineH,
@@ -360,6 +363,9 @@ func (ws *WorkbenchSettings) ApplyFromVaultSettings(vs *vault.AppSettings) {
 		ws.UpdateChannel.Set(string(updater.NormalizeChannel(vs.UpdateChannel)))
 	} else {
 		ws.UpdateChannel.Set("stable")
+	}
+	if strings.TrimSpace(vs.WinFirewallAuthorizedExe) != "" {
+		ws.WinFirewallAuthorizedExe.Set(strings.TrimSpace(vs.WinFirewallAuthorizedExe))
 	}
 	if vs.FontFamily != "" {
 		ws.FontFamily.Set(vs.FontFamily)

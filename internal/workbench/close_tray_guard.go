@@ -222,6 +222,9 @@ func (a *AppState) ActiveRemoteActivitySummary() RemoteActivitySummary {
 	if a.IsRsyncDaemonRunning() {
 		add("[Rsync Server] " + a.RsyncDaemonListenSummary())
 	}
+	if wgSum := a.WireGuardActiveSummary(); wgSum != "" {
+		add("[WireGuard] " + wgSum)
+	}
 
 	// 7. Running or Queued File Transfers
 	if a.XferQueue != nil {
@@ -540,6 +543,7 @@ func (a *AppState) ShutdownAllRemoteServicesAndSessions() {
 		mdRelay := a.MyDeskRelay
 		cfMgr := a.CFTunnelMgr
 		a.StopRsyncDaemonServer()
+		a.StopAllWireGuardServices()
 		stopServices := func() {
 			if wsCap != nil {
 				wsCap.Close()

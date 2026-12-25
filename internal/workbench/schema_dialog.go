@@ -878,6 +878,8 @@ func renderProxyAndTLSSection(app *AppState, d *NewConnDialogState) {
 			})
 		})
 
+		RenderWireGuardBastionPicker(app, d)
+
 		ui.Row().Style(s.Gap(18), s.Wrap(true), s.Width(s.Fill)).Children(func() {
 			ui.Checkbox(d.WrapTLS, app.T("conn.wrap_tls"))
 			ui.Show(d.WrapTLS, func() {

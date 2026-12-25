@@ -31,6 +31,7 @@ import (
 	"myterm/pkg/expectrule"
 	"myterm/pkg/keyring"
 	"myterm/pkg/playbook"
+	"myterm/pkg/wireguard"
 )
 
 const (
@@ -225,8 +226,9 @@ type AppSettings struct {
 	HostRefreshSec       int    `json:"host_refresh_sec,omitempty"`
 	DefaultLogDir          string `json:"default_log_dir,omitempty"`
 	ExperimentalFeatures   *bool  `json:"experimental_features,omitempty"`
-	ShowStatusBarServices  *bool  `json:"show_statusbar_services,omitempty"`
-	UpdateChannel          string `json:"update_channel,omitempty"` // "stable" or "prerelease"
+	ShowStatusBarServices    *bool  `json:"show_statusbar_services,omitempty"`
+	UpdateChannel            string `json:"update_channel,omitempty"` // "stable" or "prerelease"
+	WinFirewallAuthorizedExe string `json:"win_firewall_authorized_exe,omitempty"`
 
 	// Terminal & Protocol
 	FontFamily            string  `json:"font_family,omitempty"`
@@ -325,6 +327,19 @@ type StoredStandaloneNote struct {
 	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
+// StoredRsyncDaemonConfig persists the embedded Toolkit Rsync Daemon configuration.
+type StoredRsyncDaemonConfig struct {
+	BindHost     string `json:"bind_host,omitempty"`
+	CustomBindIP string `json:"custom_bind_ip,omitempty"`
+	BindPort     string `json:"bind_port,omitempty"`
+	ModuleName   string `json:"module_name,omitempty"`
+	RootDir      string `json:"root_dir,omitempty"`
+	AuthUser     string `json:"auth_user,omitempty"`
+	AuthPass     string `json:"auth_pass,omitempty"`
+	Writable     bool   `json:"writable,omitempty"`
+	UseNative    bool   `json:"use_native,omitempty"`
+}
+
 type Payload struct {
 	Bookmarks                []StoredBookmark                    `json:"bookmarks"`
 	BookmarkFolders          []string                            `json:"bookmark_folders,omitempty"`
@@ -358,9 +373,11 @@ type Payload struct {
 	Settings                 *AppSettings                        `json:"settings,omitempty"`
 	MyDesk                   *StoredMyDeskConfig                 `json:"mydesk,omitempty"`
 	Cloudflare               *StoredCloudflareConfig             `json:"cloudflare,omitempty"`
+	RsyncDaemon              *StoredRsyncDaemonConfig            `json:"rsync_daemon,omitempty"`
+	WireGuard                *WireGuardVaultSection              `json:"wireguard,omitempty"`
 	KeyringEntries           []keyring.Entry                     `json:"keyring_entries,omitempty"`
 	MountedKDBXPaths         []string                            `json:"mounted_kdbx_paths,omitempty"`
-	CryptoRecipes        []StoredCryptoRecipe            `json:"crypto_recipes,omitempty"`
+	CryptoRecipes            []StoredCryptoRecipe                `json:"crypto_recipes,omitempty"`
 }
 
 type diskEnvelope struct {
@@ -652,6 +669,34 @@ func SanitizePayloadForShare(data Payload) Payload {
 		cfCopy.TunnelToken = ""
 		cfCopy.AccessTokenSecret = ""
 		cp.Cloudflare = &cfCopy
+	}
+	if data.RsyncDaemon != nil {
+		rdCopy := *data.RsyncDaemon
+		rdCopy.AuthPass = ""
+		cp.RsyncDaemon = &rdCopy
+	}
+	if data.WireGuard != nil {
+		wgCopy := *data.WireGuard
+		wgCopy.Server.PrivateKey = ""
+		if len(data.WireGuard.Server.Tenants) > 0 {
+			tns := make([]wireguard.TenantConfig, len(data.WireGuard.Server.Tenants))
+			copy(tns, data.WireGuard.Server.Tenants)
+			for i := range tns {
+				tns[i].PrivateKey = ""
+				tns[i].PresharedKey = ""
+			}
+			wgCopy.Server.Tenants = tns
+		}
+		if len(data.WireGuard.ClientProfiles) > 0 {
+			cps := make([]wireguard.ClientProfileConfig, len(data.WireGuard.ClientProfiles))
+			copy(cps, data.WireGuard.ClientProfiles)
+			for i := range cps {
+				cps[i].PrivateKey = ""
+				cps[i].PresharedKey = ""
+			}
+			wgCopy.ClientProfiles = cps
+		}
+		cp.WireGuard = &wgCopy
 	}
 	if len(data.Bookmarks) > 0 {
 		bms := make([]StoredBookmark, len(data.Bookmarks))

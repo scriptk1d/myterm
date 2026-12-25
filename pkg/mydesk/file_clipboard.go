@@ -985,6 +985,7 @@ func (s *HostServer) hostClipboardWatchLoop(ctx context.Context) {
 	defer ticker.Stop()
 
 	var lastSeqNum uint32
+	var lastFallbackPoll time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -1013,6 +1014,11 @@ func (s *HostServer) hostClipboardWatchLoop(ctx context.Context) {
 					continue
 				}
 				lastSeqNum = seq
+			} else if runtime.GOOS == "windows" {
+				if !lastFallbackPoll.IsZero() && time.Since(lastFallbackPoll) < 5*time.Second {
+					continue
+				}
+				lastFallbackPoll = time.Now()
 			}
 			files, _ = ReadHostOSClipboardFiles()
 		}

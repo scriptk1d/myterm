@@ -395,6 +395,13 @@ func (a *AppState) BuildVaultPayloadSnapshot() vault.Payload {
 			}
 			return nil
 		}(),
+		RsyncDaemon: func() *vault.StoredRsyncDaemonConfig {
+			if a.RsyncDaemonUI != nil {
+				return a.RsyncDaemonUI.ToStoredRsyncDaemonConfig()
+			}
+			return nil
+		}(),
+		WireGuard: WireGuardState(a).ToStoredWireGuardSection(),
 		KeyringEntries:    a.KeyringState().Mgr.BuiltinEntries(),
 		MountedKDBXPaths:  a.KeyringState().Mgr.MountedKDBXPaths(),
 		CryptoRecipes: a.SnapshotCryptoRecipesForVault(),

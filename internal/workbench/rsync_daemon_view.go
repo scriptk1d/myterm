@@ -24,13 +24,19 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"myterm/pkg/mydesk"
 	"myterm/pkg/protocol"
 	"myterm/pkg/rsync"
+	"myterm/pkg/vault"
 )
 
 // RsyncDaemonUIState holds reactive configuration and telemetry for myterm's built-in Rsync Server.
 type RsyncDaemonUIState struct {
 	BindAddr        *ui.Signal[string]
+	BindHost        *ui.Signal[string] // "0.0.0.0", "127.0.0.1", detected LAN IP, or "custom"
+	CustomBindIP    *ui.Signal[string]
+	BindPort        *ui.Signal[string]
+	AvailableNICs   *ui.Signal[[]mydesk.NetworkInterfaceOption]
 	ModuleName      *ui.Signal[string]
 	RootDir         *ui.Signal[string]
 	Writable        *ui.Signal[bool]
@@ -38,17 +44,17 @@ type RsyncDaemonUIState struct {
 	AuthPass        *ui.Signal[string]
 	PreferNativeBin *ui.Signal[bool]
 
-	Running     *ui.Signal[bool]
-	ShareURL    *ui.Signal[string]
-	StatsBadge  *ui.Signal[string]
-	ErrorText   *ui.Signal[string]
-	RecentLogs  *ui.Signal[[]string]
+	Running    *ui.Signal[bool]
+	ShareURL   *ui.Signal[string]
+	StatsBadge *ui.Signal[string]
+	ErrorText  *ui.Signal[string]
+	RecentLogs *ui.Signal[[]string]
 
-	mu         sync.Mutex
-	srv        *rsync.Server
-	txBytes    atomic.Uint64
-	rxBytes    atomic.Uint64
-	usingBin   bool
+	mu       sync.Mutex
+	srv      *rsync.Server
+	txBytes  atomic.Uint64
+	rxBytes  atomic.Uint64
+	usingBin bool
 }
 
 // NewRsyncDaemonUIState creates default state for the built-in Rsync Server.
@@ -57,7 +63,11 @@ func NewRsyncDaemonUIState(defaultDir string) *RsyncDaemonUIState {
 		defaultDir, _ = os.Getwd()
 	}
 	return &RsyncDaemonUIState{
-		BindAddr:        ui.NewSignal("127.0.0.1:8873"),
+		BindAddr:        ui.NewSignal("0.0.0.0:8873"),
+		BindHost:        ui.NewSignal("0.0.0.0"),
+		CustomBindIP:    ui.NewSignal(""),
+		BindPort:        ui.NewSignal("8873"),
+		AvailableNICs:   ui.NewSignalFunc(mydesk.ListBindableNetworkInterfaces(), nil),
 		ModuleName:      ui.NewSignal("share"),
 		RootDir:         ui.NewSignal(defaultDir),
 		Writable:        ui.NewSignal(true),
@@ -69,6 +79,109 @@ func NewRsyncDaemonUIState(defaultDir string) *RsyncDaemonUIState {
 		StatsBadge:      ui.NewSignal(""),
 		ErrorText:       ui.NewSignal(""),
 		RecentLogs:      ui.NewSignalFunc([]string{}, nil),
+	}
+}
+
+// RefreshRsyncDaemonNICs refreshes the bindable network interface list for the Toolkit Rsync Daemon card.
+func (a *AppState) RefreshRsyncDaemonNICs() {
+	if a == nil || a.RsyncDaemonUI == nil {
+		return
+	}
+	a.RsyncDaemonUI.AvailableNICs.Set(mydesk.ListBindableNetworkInterfaces())
+}
+
+// ToStoredRsyncDaemonConfig serializes the Toolkit Rsync Daemon settings into the encrypted vault payload.
+func (u *RsyncDaemonUIState) ToStoredRsyncDaemonConfig() *vault.StoredRsyncDaemonConfig {
+	if u == nil {
+		return nil
+	}
+	return &vault.StoredRsyncDaemonConfig{
+		BindHost:     strings.TrimSpace(u.BindHost.Peek()),
+		CustomBindIP: strings.TrimSpace(u.CustomBindIP.Peek()),
+		BindPort:     strings.TrimSpace(u.BindPort.Peek()),
+		ModuleName:   strings.TrimSpace(u.ModuleName.Peek()),
+		RootDir:      strings.TrimSpace(u.RootDir.Peek()),
+		AuthUser:     strings.TrimSpace(u.AuthUser.Peek()),
+		AuthPass:     u.AuthPass.Peek(),
+		Writable:     u.Writable.Peek(),
+		UseNative:    u.PreferNativeBin.Peek(),
+	}
+}
+
+// ApplyStoredRsyncDaemonConfig restores persisted Toolkit Rsync Daemon settings from the vault payload.
+func (u *RsyncDaemonUIState) ApplyStoredRsyncDaemonConfig(cfg *vault.StoredRsyncDaemonConfig) {
+	if u == nil || cfg == nil {
+		return
+	}
+	if h := strings.TrimSpace(cfg.BindHost); h != "" {
+		u.BindHost.Set(h)
+	}
+	u.CustomBindIP.Set(strings.TrimSpace(cfg.CustomBindIP))
+	if p := strings.TrimSpace(cfg.BindPort); p != "" {
+		u.BindPort.Set(p)
+	}
+	if m := strings.TrimSpace(cfg.ModuleName); m != "" {
+		u.ModuleName.Set(m)
+	}
+	if d := strings.TrimSpace(cfg.RootDir); d != "" {
+		u.RootDir.Set(d)
+	}
+	u.AuthUser.Set(strings.TrimSpace(cfg.AuthUser))
+	u.AuthPass.Set(cfg.AuthPass)
+	u.Writable.Set(cfg.Writable)
+	u.PreferNativeBin.Set(cfg.UseNative)
+	u.syncBindAddrFromParts()
+}
+
+func (u *RsyncDaemonUIState) effectiveBindHost() string {
+	h := strings.TrimSpace(u.BindHost.Peek())
+	if h == "custom" {
+		cip := strings.TrimSpace(u.CustomBindIP.Peek())
+		if cip != "" {
+			return cip
+		}
+		return "0.0.0.0"
+	}
+	if h == "" {
+		return "0.0.0.0"
+	}
+	return h
+}
+
+func (u *RsyncDaemonUIState) effectiveBindPort() string {
+	p := strings.TrimSpace(u.BindPort.Peek())
+	if p == "" {
+		return "8873"
+	}
+	return p
+}
+
+func (u *RsyncDaemonUIState) syncBindAddrFromParts() string {
+	addr := net.JoinHostPort(u.effectiveBindHost(), u.effectiveBindPort())
+	u.BindAddr.Set(addr)
+	return addr
+}
+
+// OpenRsyncDaemonInToolkit reveals the right-dock Toolkit and expands the built-in Rsync Server card.
+func (a *AppState) OpenRsyncDaemonInToolkit() {
+	if a == nil {
+		return
+	}
+	a.RightDockOpen.Set(true)
+	a.RevealPanel(PanelTunnels)
+	a.SetToolkitSectionExpanded("rsync_daemon", true)
+}
+
+// ApplyRsyncDaemonBindLive hot-rebinds the running Rsync daemon without requiring manual stop/start.
+func (a *AppState) ApplyRsyncDaemonBindLive() {
+	if a == nil || a.RsyncDaemonUI == nil {
+		return
+	}
+	u := a.RsyncDaemonUI
+	u.syncBindAddrFromParts()
+	a.SaveVault()
+	if a.IsRsyncDaemonRunning() {
+		_, _ = a.StartRsyncDaemonServer()
 	}
 }
 
@@ -114,13 +227,29 @@ func sanitizeRsyncModuleName(raw string) string {
 	return b.String()
 }
 
+func primaryLANIPv4ForRsyncShare() string {
+	for _, nic := range mydesk.ListBindableNetworkInterfaces() {
+		if nic.IsWildcard || nic.IsLoopback {
+			continue
+		}
+		if ip := strings.TrimSpace(nic.IP); ip != "" {
+			return ip
+		}
+	}
+	return ""
+}
+
 func buildRsyncShareDisplayURL(boundAddr, modName, authUser string) string {
 	host, port, err := net.SplitHostPort(boundAddr)
 	if err != nil {
 		return "rsync://" + boundAddr + "/" + modName + "/"
 	}
 	if host == "" || host == "0.0.0.0" || host == "::" {
-		host = "127.0.0.1"
+		if lanIP := primaryLANIPv4ForRsyncShare(); lanIP != "" {
+			host = lanIP
+		} else {
+			host = "127.0.0.1"
+		}
 	}
 	hostPort := net.JoinHostPort(host, port)
 	if u := strings.TrimSpace(authUser); u != "" {
@@ -205,7 +334,10 @@ func (a *AppState) StartRsyncDaemonServer() (string, error) {
 	u.ModuleName.Set(modName)
 	bindAddr := strings.TrimSpace(u.BindAddr.Peek())
 	if bindAddr == "" {
-		bindAddr = "127.0.0.1:8873"
+		bindAddr = u.syncBindAddrFromParts()
+	}
+	if bindAddr == "" {
+		bindAddr = "0.0.0.0:8873"
 		u.BindAddr.Set(bindAddr)
 	}
 
@@ -359,11 +491,89 @@ func renderRsyncDaemonControlsBody(app *AppState, compact bool) {
 	errTxt := u.ErrorText.Get()
 
 	ui.Column().Style(s.Gap(8), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
-		// Row 1: Listen Address + Module Name
+		// Row 1: NIC Selector Dropdown + Refresh NICs + Port (always editable, hot-rebinds while running)
+		nics := u.AvailableNICs.Get()
+		selectedHost := strings.TrimSpace(u.BindHost.Get())
+		if selectedHost == "" {
+			selectedHost = "0.0.0.0"
+		}
+		nicValues := make([]string, 0, len(nics)+1)
+		nicDisplayLabels := make([]string, 0, len(nics)+1)
+		hostByLabel := make(map[string]string, len(nics)+1)
+		labelByHost := make(map[string]string, len(nics)+1)
+		seenHost := false
+		for _, nic := range nics {
+			val := strings.TrimSpace(nic.IP)
+			if val == "" {
+				continue
+			}
+			lbl := nic.DisplayLabel()
+			if nic.IsWildcard {
+				lbl = app.T("rsync.srv_nic_all")
+			} else if nic.IsLoopback && (nic.Name == "" || nic.Name == "lo") {
+				lbl = app.T("rsync.srv_nic_loopback")
+			}
+			if val == selectedHost {
+				seenHost = true
+			}
+			nicValues = append(nicValues, val)
+			nicDisplayLabels = append(nicDisplayLabels, lbl)
+			hostByLabel[lbl] = val
+			labelByHost[val] = lbl
+		}
+		customLbl := app.T("rsync.srv_nic_custom")
+		nicValues = append(nicValues, "custom")
+		nicDisplayLabels = append(nicDisplayLabels, customLbl)
+		hostByLabel[customLbl] = "custom"
+		labelByHost["custom"] = customLbl
+		if !seenHost && selectedHost != "custom" {
+			u.CustomBindIP.Set(selectedHost)
+			selectedHost = "custom"
+			u.BindHost.Set("custom")
+		}
+		_ = nicValues
+
+		selectedLabel := labelByHost[selectedHost]
+		if selectedLabel == "" {
+			selectedLabel = customLbl
+		}
+		labelSig := ui.NewSignal(selectedLabel)
+
+		ui.Column().Style(s.Gap(3), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
+				ui.Text(app.T("rsync.srv_nic_lbl")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				GhostIconButton(IconRefresh, app.TP("rsync.srv_refresh_nics"), false, func() {
+					app.RefreshRsyncDaemonNICs()
+				})
+			})
+			ui.Select(labelSig, nicDisplayLabels).
+				OnChange(func() {
+					next := hostByLabel[labelSig.Peek()]
+					if next == "" {
+						return
+					}
+					u.BindHost.Set(next)
+					if next != "custom" {
+						app.ApplyRsyncDaemonBindLive()
+					}
+				}).
+				Style(s.FontSize(11), s.Width(s.Fill), s.MinWidth(0))
+		})
+
+		if selectedHost == "custom" {
+			ui.Column().Style(s.Gap(3), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
+				ui.Text(app.T("rsync.srv_custom_ip_lbl")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				ui.TextInput(u.CustomBindIP).Placeholder("192.168.1.50").
+					OnChange(func() { app.ApplyRsyncDaemonBindLive() }).
+					Style(s.Font("monospace"), s.FontSize(11), s.Width(s.Fill), s.MinWidth(0), s.MaxHeight(30))
+			})
+		}
+
 		ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Align(s.End), s.MinWidth(0)).Children(func() {
-			ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
-				ui.Text(app.T("rsync.srv_bind_lbl")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-				ui.TextInput(u.BindAddr).Placeholder("0.0.0.0:8873").Disabled(running).
+			ui.Column().Style(s.Gap(3), s.MaxWidth(100), s.MinWidth(72)).Children(func() {
+				ui.Text(app.T("rsync.srv_port_lbl")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				ui.TextInput(u.BindPort).Placeholder("8873").
+					OnChange(func() { app.ApplyRsyncDaemonBindLive() }).
 					Style(s.Font("monospace"), s.FontSize(11), s.Width(s.Fill), s.MinWidth(0), s.MaxHeight(30))
 			})
 			ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
@@ -372,6 +582,9 @@ func renderRsyncDaemonControlsBody(app *AppState, compact bool) {
 					Style(s.Font("monospace"), s.FontSize(11), s.Width(s.Fill), s.MinWidth(0), s.MaxHeight(30))
 			})
 		})
+		if running {
+			ui.Text(app.T("rsync.srv_hot_rebind_note")).Style(s.FontSize(9.5), s.TextColor(s.Palette.TextMuted))
+		}
 
 		// Row 2: Shared Root Directory + Picker
 		ui.Column().Style(s.Gap(3), s.Width(s.Fill), s.MinWidth(0)).Children(func() {

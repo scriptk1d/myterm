@@ -333,8 +333,14 @@ func TestPhase85_3_ZeroBuiltInSnippetsRepoSubscriptionAndCompiledWindowsExeClean
 		t.Fatalf("expected 130 subscribed official quick commands, got %d", got)
 	}
 	subs := app.SnippetSubscriptions.Peek()
-	if len(subs) != 1 || subs[0].URL != OfficialQuickCommandsSubscriptionURL || subs[0].TargetFolder != "" {
-		t.Fatalf("expected official subscription saved at root folder, got %+v", subs)
+	wantTop := NormalizeFolderPath(OfficialQuickCommandsSubscriptionName)
+	if len(subs) != 1 || subs[0].URL != OfficialQuickCommandsSubscriptionURL || subs[0].TargetFolder != wantTop {
+		t.Fatalf("expected official subscription saved under %q, got %+v", wantTop, subs)
+	}
+	for _, qc := range app.QuickCommands.Peek() {
+		if qc.Folder != wantTop && !strings.HasPrefix(qc.Folder, wantTop+"/") {
+			t.Fatalf("expected official snippet %q under %q/<Category>, got folder %q", qc.Label, wantTop, qc.Folder)
+		}
 	}
 
 	// Cross-compile actual Windows PE executable and scan raw binary bytes for AV-flagged signatures!

@@ -6,11 +6,12 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"os"
-	"context"
 	"os/signal"
 	"runtime"
 	"strings"
@@ -236,6 +237,9 @@ func main() {
 		enforceNativeSquareCorners(win)
 		appState.BindWindow(win)
 		appState.SchedulePostStartupOpsCountsWarmup(380 * time.Millisecond)
+		if runtime.GOOS == "windows" {
+			go TriggerWindowsFirstRunFirewallWarmup(appState)
+		}
 
 		mygo.App.OnLocaleChanged(func(string) {
 			appState.PostUI(func() {
@@ -311,4 +315,51 @@ func main() {
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// TriggerWindowsFirstRunFirewallWarmup ensures inbound firewall authorization on Windows first launch.
+// It runs asynchronously off the UI thread with zero startup blocking.
+func TriggerWindowsFirstRunFirewallWarmup(appState *workbench.AppState) {
+	if runtime.GOOS != "windows" || appState == nil || appState.Settings == nil || appState.Settings.WinFirewallAuthorizedExe == nil {
+		return
+	}
+	exePath, err := os.Executable()
+	if err != nil || strings.TrimSpace(exePath) == "" {
+		return
+	}
+	exePath = strings.TrimSpace(exePath)
+	if strings.EqualFold(strings.TrimSpace(appState.Settings.WinFirewallAuthorizedExe.Peek()), exePath) {
+		return
+	}
+	if mydesk.HasMyDeskFirewallRule(exePath) {
+		appState.PostUI(func() {
+			appState.Settings.WinFirewallAuthorizedExe.Set(exePath)
+			appState.SaveVault()
+		})
+		return
+	}
+	if mydesk.IsCurrentProcessElevated() {
+		if err := mydesk.EnsureMyDeskFirewallRules(exePath); err == nil {
+			appState.PostUI(func() {
+				appState.Settings.WinFirewallAuthorizedExe.Set(exePath)
+				appState.SaveVault()
+			})
+		}
+		return
+	}
+	// Non-elevated interactive session: bind temporary non-loopback TCP4 + UDP4 sockets briefly
+	// to trigger Windows Defender Firewall's native interactive allow prompt before Session-0 service install.
+	tcpLn, tcpErr := net.Listen("tcp4", "0.0.0.0:0")
+	udpConn, udpErr := net.ListenPacket("udp4", "0.0.0.0:0")
+	time.Sleep(2500 * time.Millisecond)
+	if tcpErr == nil && tcpLn != nil {
+		_ = tcpLn.Close()
+	}
+	if udpErr == nil && udpConn != nil {
+		_ = udpConn.Close()
+	}
+	appState.PostUI(func() {
+		appState.Settings.WinFirewallAuthorizedExe.Set(exePath)
+		appState.SaveVault()
+	})
 }

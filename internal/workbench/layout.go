@@ -258,6 +258,7 @@ func RenderRootView(app *AppState) {
 					RenderCrontabEditorModal(app)
 					RenderS3ManagerDialog(app)
 					RenderRsyncDialog(app)
+					RenderWireGuardStudioModal(app)
 					RenderTmuxManagerDialog(app)
 					RenderSSHConfigCenterTabDialog(app)
 					RenderKeyringStudioDialog(app)

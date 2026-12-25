@@ -469,7 +469,7 @@ func (c *Client) Push(ctx context.Context, opts TransferOptions) (TransferResult
 	})
 	muxW := NewMuxWriter(conn)
 
-	items, baseDir, err := walkLocalItems(opts.LocalPath)
+	items, baseDir, err := walkLocalItems(ctx, opts.LocalPath)
 	if err != nil {
 		return TransferResult{}, err
 	}
@@ -566,7 +566,7 @@ func (c *Client) VFSOp(ctx context.Context, t Target, op, arg string) error {
 
 // SyncLocal performs a pure-Go block-delta sync between two local paths (used when local rsync binary is missing).
 func SyncLocal(ctx context.Context, srcPath, dstPath string, opts TransferOptions) (TransferResult, error) {
-	items, baseDir, err := walkLocalItems(srcPath)
+	items, baseDir, err := walkLocalItems(ctx, srcPath)
 	if err != nil {
 		return TransferResult{}, err
 	}
@@ -673,8 +673,11 @@ func SyncLocal(ctx context.Context, srcPath, dstPath string, opts TransferOption
 		for _, it := range items {
 			keep[it.Path] = true
 		}
-		if dstItems, _, dWalkErr := walkLocalItems(dstPath); dWalkErr == nil {
+		if dstItems, _, dWalkErr := walkLocalItems(ctx, dstPath); dWalkErr == nil {
 			for i := len(dstItems) - 1; i >= 0; i-- {
+				if err := ctx.Err(); err != nil {
+					return res, err
+				}
 				di := dstItems[i]
 				if di.Path == "" || di.Path == "." || keep[di.Path] {
 					continue
@@ -697,7 +700,12 @@ func SyncLocal(ctx context.Context, srcPath, dstPath string, opts TransferOption
 	return res, nil
 }
 
-func walkLocalItems(localPath string) ([]FileItem, string, error) {
+func walkLocalItems(ctx context.Context, localPath string) ([]FileItem, string, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+	}
 	st, err := os.Stat(localPath)
 	if err != nil {
 		return nil, "", err
@@ -712,6 +720,11 @@ func walkLocalItems(localPath string) ([]FileItem, string, error) {
 	}
 	var items []FileItem
 	err = filepath.WalkDir(localPath, func(p string, d fs.DirEntry, wErr error) error {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
 		if wErr != nil {
 			return wErr
 		}

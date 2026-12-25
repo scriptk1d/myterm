@@ -13,6 +13,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -45,6 +47,14 @@ type FilerAdvancedUIState struct {
 	SymlinkOpen   *ui.Signal[bool]
 	SymlinkTarget *ui.Signal[string]
 	SymlinkPath   *ui.Signal[string]
+
+	searchMu     sync.Mutex
+	searchCancel context.CancelFunc
+	searchSeq    atomic.Uint64
+
+	syncMu     sync.Mutex
+	syncCancel context.CancelFunc
+	syncSeq    atomic.Uint64
 }
 
 // NewFilerAdvancedUIState constructs reactive state for Filer's advanced operations.
@@ -82,6 +92,24 @@ func (a *AppState) OpenFilerSearchModal() {
 	a.FilerAdv.SearchOpen.Set(true)
 }
 
+// StopFilerSearch cancels any running recursive file/content search and resets busy state.
+func (a *AppState) StopFilerSearch() {
+	if a == nil || a.FilerAdv == nil {
+		return
+	}
+	st := a.FilerAdv
+	st.searchSeq.Add(1)
+	st.searchMu.Lock()
+	cancel := st.searchCancel
+	st.searchCancel = nil
+	st.searchMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	st.SearchBusy.Set(false)
+	st.SearchStatus.Set("Search cancelled.")
+}
+
 // RunFilerSearch executes recursive filename and optional content search on the active VFS or local folder.
 func (a *AppState) RunFilerSearch() {
 	if a == nil || a.FilerAdv == nil || a.FilerAdv.SearchBusy.Peek() {
@@ -97,11 +125,19 @@ func (a *AppState) RunFilerSearch() {
 	isRemote := a.IsRemoteFiler()
 	vfs := a.activeVFS
 
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	runID := st.searchSeq.Add(1)
+	st.searchMu.Lock()
+	if st.searchCancel != nil {
+		st.searchCancel()
+	}
+	st.searchCancel = cancel
+	st.searchMu.Unlock()
+
 	st.SearchBusy.Set(true)
 	st.SearchStatus.Set("Searching...")
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 
 		var hits []vfsops.SearchHit
@@ -113,8 +149,18 @@ func (a *AppState) RunFilerSearch() {
 		}
 
 		a.PostUI(func() {
+			if st.searchSeq.Load() != runID {
+				return
+			}
+			st.searchMu.Lock()
+			st.searchCancel = nil
+			st.searchMu.Unlock()
 			st.SearchBusy.Set(false)
 			if err != nil {
+				if ctx.Err() == context.Canceled {
+					st.SearchStatus.Set("Search cancelled.")
+					return
+				}
 				st.SearchStatus.Set("Search error: " + err.Error())
 				return
 			}
@@ -150,6 +196,24 @@ func (a *AppState) OpenDirectorySyncModal() {
 	a.FilerAdv.SyncOpen.Set(true)
 }
 
+// StopDirectorySync cancels any running directory diff scan or incremental sync and resets busy state.
+func (a *AppState) StopDirectorySync() {
+	if a == nil || a.FilerAdv == nil {
+		return
+	}
+	st := a.FilerAdv
+	st.syncSeq.Add(1)
+	st.syncMu.Lock()
+	cancel := st.syncCancel
+	st.syncCancel = nil
+	st.syncMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	st.SyncBusy.Set(false)
+	st.SyncStatus.Set("Sync cancelled.")
+}
+
 // ComputeDirectorySyncDiff compares `SyncLocalDir` and `SyncRemoteDir` and populates `SyncDiffs`.
 func (a *AppState) ComputeDirectorySyncDiff() {
 	if a == nil || a.FilerAdv == nil || a.FilerAdv.SyncBusy.Peek() {
@@ -167,16 +231,34 @@ func (a *AppState) ComputeDirectorySyncDiff() {
 	lDir := strings.TrimSpace(st.SyncLocalDir.Peek())
 	rDir := strings.TrimSpace(st.SyncRemoteDir.Peek())
 
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	runID := st.syncSeq.Add(1)
+	st.syncMu.Lock()
+	if st.syncCancel != nil {
+		st.syncCancel()
+	}
+	st.syncCancel = cancel
+	st.syncMu.Unlock()
+
 	st.SyncBusy.Set(true)
 	st.SyncStatus.Set("Comparing directory trees...")
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		diffs, err := vfsops.CompareDirectories(ctx, lDir, vfs, rDir, false, 6)
 		a.PostUI(func() {
+			if st.syncSeq.Load() != runID {
+				return
+			}
+			st.syncMu.Lock()
+			st.syncCancel = nil
+			st.syncMu.Unlock()
 			st.SyncBusy.Set(false)
 			if err != nil {
+				if ctx.Err() == context.Canceled {
+					st.SyncStatus.Set("Compare cancelled.")
+					return
+				}
 				st.SyncStatus.Set("Compare error: " + err.Error())
 				return
 			}
@@ -209,18 +291,36 @@ func (a *AppState) ExecuteDirectorySync() {
 	mode := vfsops.SyncDirection(st.SyncDirection.Peek())
 	diffs := st.SyncDiffs.Peek()
 
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	runID := st.syncSeq.Add(1)
+	st.syncMu.Lock()
+	if st.syncCancel != nil {
+		st.syncCancel()
+	}
+	st.syncCancel = cancel
+	st.syncMu.Unlock()
+
 	st.SyncBusy.Set(true)
 	st.SyncStatus.Set("Synchronizing...")
 
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		var err error
 		if len(diffs) == 0 {
 			diffs, err = vfsops.CompareDirectories(ctx, lDir, vfs, rDir, false, 6)
 			if err != nil {
 				a.PostUI(func() {
+					if st.syncSeq.Load() != runID {
+						return
+					}
+					st.syncMu.Lock()
+					st.syncCancel = nil
+					st.syncMu.Unlock()
 					st.SyncBusy.Set(false)
+					if ctx.Err() == context.Canceled {
+						st.SyncStatus.Set("Sync cancelled.")
+						return
+					}
 					st.SyncStatus.Set("Compare error: " + err.Error())
 				})
 				return
@@ -234,10 +334,23 @@ func (a *AppState) ExecuteDirectorySync() {
 		a.UpdateLiveTransferProgress("Sync ⇄ "+filepath.Base(lDir), 0, max(int64(1), plannedBytes), 0, advProg)
 		sum, sErr := vfsops.SyncDirectories(ctx, lDir, vfs, rDir, diffs, mode)
 		a.CompleteLiveTransferProgress("Sync ⇄ "+filepath.Base(lDir), sum.BytesMoved, sErr, advProg)
-		remDiffs, _ := vfsops.CompareDirectories(ctx, lDir, vfs, rDir, false, 6)
+		var remDiffs []vfsops.DiffEntry
+		if ctx.Err() == nil {
+			remDiffs, _ = vfsops.CompareDirectories(ctx, lDir, vfs, rDir, false, 6)
+		}
 		a.PostUI(func() {
+			if st.syncSeq.Load() != runID {
+				return
+			}
+			st.syncMu.Lock()
+			st.syncCancel = nil
+			st.syncMu.Unlock()
 			st.SyncBusy.Set(false)
 			if sErr != nil {
+				if ctx.Err() == context.Canceled {
+					st.SyncStatus.Set("Sync cancelled.")
+					return
+				}
 				st.SyncStatus.Set("Sync error: " + sErr.Error())
 				return
 			}
@@ -452,7 +565,13 @@ func RenderFilerAdvancedModals(app *AppState) {
 						ui.TextInput(st.SearchContent).Placeholder("Optional text inside files...").OnSubmit(func() { app.RunFilerSearch() }).Style(s.Font("monospace"), s.Width(s.Fill))
 					})
 					ui.Dynamic(func() {
-						ui.PrimaryButton(app.T("fileradv.run_search")).Disabled(st.SearchBusy.Get()).OnClick(func() { app.RunFilerSearch() })
+						if st.SearchBusy.Get() {
+							ui.Button(app.T("filer.search_stop")).
+								Style(s.BorderColor(s.Palette.Danger), s.TextColor(s.Palette.Danger), s.FontWeight(s.Bold)).
+								OnClick(func() { app.StopFilerSearch() })
+						} else {
+							ui.PrimaryButton(app.T("fileradv.run_search")).OnClick(func() { app.RunFilerSearch() })
+						}
 					})
 				})
 
@@ -560,12 +679,18 @@ func RenderFilerAdvancedModals(app *AppState) {
 					ui.Dynamic(func() {
 						busy := st.SyncBusy.Get()
 						ui.Row().Style(s.Gap(6)).Children(func() {
-							ui.Button(app.T("fileradv.compute_diff")).Disabled(busy).OnClick(func() {
-								app.ComputeDirectorySyncDiff()
-							})
-							ui.PrimaryButton(app.T("fileradv.run_sync")).Disabled(busy).OnClick(func() {
-								app.ExecuteDirectorySync()
-							})
+							if busy {
+								ui.Button(app.T("filer.sync_stop")).
+									Style(s.BorderColor(s.Palette.Danger), s.TextColor(s.Palette.Danger), s.FontWeight(s.Bold)).
+									OnClick(func() { app.StopDirectorySync() })
+							} else {
+								ui.Button(app.T("fileradv.compute_diff")).OnClick(func() {
+									app.ComputeDirectorySyncDiff()
+								})
+								ui.PrimaryButton(app.T("fileradv.run_sync")).OnClick(func() {
+									app.ExecuteDirectorySync()
+								})
+							}
 						})
 					})
 				})
