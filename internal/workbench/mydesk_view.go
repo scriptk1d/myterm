@@ -920,25 +920,28 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 		},
 		func() {
 			// 1. Host Device ID & E2EE Access Password Row (Hardware-Bound Fixed ID + Vault Persistence)
-			ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
-				ui.Column().Style(s.Gap(2), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
-					ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+			// Split into separate label & input rows so InfoHelpPopover height never offsets the right TextInput.
+			ui.Column().Style(s.Gap(3), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
+					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
 						ui.Text(func() string { return app.T("mydesk.lbl_device_id") }).
 							Style(s.FontSize(9.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 						InfoHelpPopover(app, func() string { return app.T("mydesk.desc") })
 					})
+					ui.Row().Style(s.Align(s.Center), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+						ui.Text(func() string { return app.T("mydesk.lbl_password") }).
+							Style(s.FontSize(9.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					})
+				})
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 					ui.TextInput(u.DeviceID).
 						Tooltip(app.TP("mydesk.device_id_bound_tip")).
 						OnChange(func() { _ = app.SaveVault() }).
-						Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Semibold), s.Width(s.Fill), s.MinWidth(0))
-				})
-				ui.Column().Style(s.Gap(2), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
-					ui.Text(func() string { return app.T("mydesk.lbl_password") }).
-						Style(s.FontSize(9.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Semibold), s.Height(28), s.Grow(1), s.Basis(0), s.MinWidth(0))
 					ui.TextInput(u.AccessPassword).
 						Password(true).
 						OnChange(func() { _ = app.SaveVault() }).
-						Style(s.Font("monospace"), s.FontSize(11), s.Width(s.Fill), s.MinWidth(0))
+						Style(s.Font("monospace"), s.FontSize(11.5), s.Height(28), s.Grow(1), s.Basis(0), s.MinWidth(0))
 				})
 			})
 
