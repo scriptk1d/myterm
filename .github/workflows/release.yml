@@ -70,14 +70,14 @@ jobs:
           go run ./scripts/build_agents.go -tier all -out release-agent-assets
 
       - name: Upload Core embedded agent payloads for desktop packagers
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: internal-core-prebuilt-agents
           path: core-prebuilt-agents/*.gz
           if-no-files-found: error
 
       - name: Upload all 17 standalone agent payloads for Release mirror
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-remote-agents
           path: release-agent-assets/*
@@ -127,7 +127,7 @@ jobs:
           ls -lh release-assets/
 
       - name: Upload Linux release assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-linux-${{ matrix.arch }}
           path: release-assets/*
@@ -205,7 +205,7 @@ jobs:
           ls -lh release-assets/
 
       - name: Upload standalone multi-arch archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-standalone-${{ matrix.goos }}-${{ matrix.goarch }}
           path: release-assets/*
@@ -263,7 +263,7 @@ jobs:
           Get-ChildItem release-assets
 
       - name: Upload Windows release assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-windows-${{ matrix.arch }}
           path: release-assets/*
@@ -339,7 +339,7 @@ jobs:
           ls -lh release-assets/
 
       - name: Upload macOS release assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-macos-all
           path: release-assets/*
@@ -371,7 +371,7 @@ jobs:
           ls -lh release-assets/
 
       - name: Upload mydeskd Linux & Windows binaries
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-mydeskd-linux-windows
           path: release-assets/*
