@@ -696,6 +696,9 @@ func PopulateToolsMenu(m *ui.Menu, app *AppState) {
 				app.RefreshServerWorkloads(cur)
 			})
 		}
+		sub.Item(app.TP("kvm.menu_studio")).OnClick(func() {
+			app.OpenKVMWorkbenchTab("", cur, "")
+		})
 	})
 
 	// Category 4: Unified Automation, Cluster Batch & Command History

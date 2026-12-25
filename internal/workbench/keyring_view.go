@@ -920,7 +920,7 @@ func (a *AppState) ApplyKeyringEntryToNewConnDraft(d *NewConnDialogState, drvNam
 // DriverSupportsKeyringCredentials reports whether drvName accepts user/password/key/token credentials.
 func DriverSupportsKeyringCredentials(drvName string) bool {
 	switch drvName {
-	case "ssh", "sftp", "mydesk", "rdp", "vnc", "ftp", "s3":
+	case "ssh", "sftp", "mydesk", "rdp", "vnc", "libvirt", "ftp", "s3":
 		return true
 	default:
 		return false

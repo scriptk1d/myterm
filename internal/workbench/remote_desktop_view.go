@@ -1180,7 +1180,7 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 						s.BorderWidth(0, 0, 1, 0),
 						s.BorderColor(s.Palette.Border),
 					).Children(func() {
-						// 1. Unified 24px Segmented Scale Capsule: [自适应 | 1:1]
+						// 1. Unified 24px Segmented Scale Capsule: [Fit | 1:1]
 						fit := dv.ScaleToFit.Get()
 						ui.Row().Style(
 							s.Height(24),
@@ -1234,6 +1234,46 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 								}
 							})
 						})
+
+						// 2a. KVM Virtual Machine Quick Actions (Serial Console, Guest SSH Jump, Live ISO, Power & Config)
+						if scheme == "libvirt" || scheme == "libvirt+ssh" {
+							if parsedLV, pErr := ParseLibvirtConnectionURI(tab.RawURI); pErr == nil && parsedLV.VMName != "" {
+								vmName := parsedLV.VMName
+								deskPill("KVM Serial Console", app.T("kvm.btn_console"), app.TP("kvm.btn_console"), IconTerminal, false, func() {
+									app.OpenKVMDirectVMView(tab.RawURI, nil, vmName, "console")
+								})
+								deskPill("KVM Guest SSH", app.T("kvm.btn_guest_ssh"), app.TP("kvm.btn_guest_ssh"), IconGlobe, false, func() {
+									app.OpenKVMDirectVMView(tab.RawURI, nil, vmName, "ssh")
+								})
+								deskPill("KVM Config", app.T("kvm.btn_config_snap"), app.TP("kvm.btn_config_snap"), IconSettings, false, func() {
+									stTab := app.OpenKVMWorkbenchTab(tab.RawURI, nil, vmName)
+									if stTab != nil {
+										getKVMStudioForTab(stTab).InspectorTab.Set("storage")
+									}
+								})
+								deskMenuPill("KVM Power", app.T("kvm.btn_power_menu"), app.TP("kvm.btn_power_menu"), IconServer, false, func(m *ui.Menu) {
+									m.Item(app.TP("kvm.act_shutdown")).OnClick(func() {
+										app.ExecuteKVMLifecycleAction(nil, nil, tab.RawURI, nil, vmName, "shutdown")
+									})
+									m.Item(app.TP("kvm.act_reboot")).OnClick(func() {
+										app.ExecuteKVMLifecycleAction(nil, nil, tab.RawURI, nil, vmName, "reboot")
+									})
+									m.Item(app.TP("kvm.act_reset")).OnClick(func() {
+										app.ExecuteKVMLifecycleAction(nil, nil, tab.RawURI, nil, vmName, "reset")
+									})
+									m.Item(app.TP("kvm.act_pause")).OnClick(func() {
+										app.ExecuteKVMLifecycleAction(nil, nil, tab.RawURI, nil, vmName, "pause")
+									})
+									m.Item(app.TP("kvm.act_resume")).OnClick(func() {
+										app.ExecuteKVMLifecycleAction(nil, nil, tab.RawURI, nil, vmName, "resume")
+									})
+									m.Separator()
+									m.Item(app.TP("kvm.act_destroy")).OnClick(func() {
+										app.ExecuteKVMLifecycleAction(nil, nil, tab.RawURI, nil, vmName, "destroy")
+									})
+								})
+							}
+						}
 
 						// 2. MyDesk Display, Resolution & Quality/FPS Menus (all uniform 24px pills!)
 						if scheme == "mydesk" {
@@ -1953,7 +1993,7 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 
 					// If the user right-clicks on the remote desktop while a freshly dragged/copied file batch
 					// is still streaming to the Host's OS clipboard, wait for `MsgClipFilesReady` before opening
-					// the remote context menu so "Paste / 粘贴" is active instead of greyed out!
+					// the remote context menu so "Paste" is active instead of greyed out!
 					if pe.Button == 1 {
 						if mdSess, isMD := tab.Session().(*mydesk.ClientSession); isMD && mdSess != nil {
 							if pe.Kind == ui.PointerPress && mdSess.HasPendingLocalClipFilesSync() {

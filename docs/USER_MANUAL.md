@@ -453,6 +453,7 @@ Click the **Gear** icon on the top-right titlebar (or press `Ctrl+,`) to configu
 | `sftp://` | SFTP Remote File System Browser & Concurrent Queue | `sftp://ops@10.24.8.15:22/srv/edge` |
 | `mydesk://` | Zero-Trust E2EE Remote Desktop (LAN UDP / P2P / Relay + VFS + PTY) | `mydesk://415-829-603` or `mydesk://192.168.10.42:21119` |
 | `rdp://` / `rdps://` | Graphical Windows Remote Desktop + `[MS-RDPECLIP]` File Paste | `rdp://Administrator@10.0.0.50:3389` |
+| `libvirt://` / `libvirt+ssh://` | Pure-Go KVM / QEMU Libvirt XDR RPC (Embedded VNC, Serial Console, Guest SSH Jump & KVM Studio) | `libvirt+ssh://root@10.20.1.50:22/system?vm=ubuntu-2404&view=vnc` |
 | `vnc://` | Graphical RFB / VNC Remote Desktop | `vnc://10.0.0.60:5901` |
 | `serial://` | Local & Remote SSH Hardware UART / RS-232 / RS-485 Bridge | `serial:///dev/ttyUSB0?baud=115200&data=8&stop=1&parity=N` |
 | `s3://` / `s3s://` | Multi-Vendor S3 Object Storage (`AWS`, `R2`, `OSS`, `COS`, `MinIO`, ...) | `s3s://accessKey@oss-ap-southeast-1.aliyuncs.com/my-bucket` |
@@ -461,6 +462,40 @@ Click the **Gear** icon on the top-right titlebar (or press `Ctrl+,`) to configu
 | `telnet://` | Legacy Telnet Terminal & Equipment Console | `telnet://192.168.1.1:23` |
 | `tcp://` / `udp://` | Raw Stream & Datagram Hex Packet Analyzer / Transmitter | `udp://10.24.8.15:2405` |
 | `ws://` / `wss://` | WebSocket Binary/Text Stream & Cloudflare Access Bridge | `wss://ssh-tunnel.example.com` |
+
+
+
+---
+
+## 18. Native Pure-Go KVM / Libvirt Virtualization Workbench (`virt-manager` Integration)
+
+`myterm` includes a built-in, zero-CGO (`CGO_ENABLED=0`) Libvirt XDR binary RPC client (`pkg/libvirt`) that manages both local and remote Linux KVM/QEMU hypervisors directly over Unix domain sockets (`/var/run/libvirt/libvirt-sock`, `/run/libvirt/virtqemud-sock`) or multiplexed SSH `direct-streamlocal@openssh.com` channels — requiring **zero `virsh` CLI scraping** and **zero public VNC/SPICE port exposure**.
+
+### Connecting to a Hypervisor or Directly to a Virtual Machine
+
+1. **From an Active SSH Session (`Containers & VMs -> VMs`)**: Connect to any Linux KVM host via SSH and switch the right-dock **Containers & VMs** panel to **VMs**. `myterm` automatically tunnels to `libvirt-sock` (prompting for `sudo` relay elevation if your SSH user is not in the `libvirt` group) and displays live VM cards with 1-click **Console**, **VNC Desktop**, **Guest SSH**, and **Config & Snapshots** actions.
+2. **From `New Multi-Protocol Session -> Desktop -> Libvirt`**: Choose **Reuse Saved SSH Host Bookmark**, **Custom SSH Host**, or **Local Libvirt (`qemu:///system` / `session`)**, click **Fetch VM List** to probe remote VMs live, and either open the whole-host **KVM Virtualization Studio** or bookmark a specific VM with **Auto-start VM if shut off** and your preferred entry view (`Smart Auto`, `Embedded VNC`, `Serial Console`, `Guest SSH`, or `KVM Studio`).
+
+![Native Pure-Go KVM Virtualization Studio, Storage Volumes & Live CD-ROM ISO Hot-Mount](images/manual/19_kvm_libvirt_virtualization_studio.png)
+
+### 7-Tab `virt-manager` VM Inspector & Quick-Create VM Wizard
+
+- **7-Tab VM Configuration & Lifecycle**: Manage power states (`Start`, `ACPI Shutdown`, `Force Power Off`, `Reboot`, `Hard Reset`, `Pause/Resume`, `Managed Save`, `Autostart`, `Undefine`), adjust vCPUs and RAM while preserving PCI topologies, hot-mount or eject CD-ROM `.iso` media live (browsing remote hypervisor directories over SFTP), toggle virtual NIC link states, create/revert/delete snapshots, and preview Raw Domain XML edits via Myers Side-by-Side Diff.
+- **Quick-Create KVM Virtual Machine Wizard**: Click **`+ New VM`** to allocate a new `qcow2` volume inside a Libvirt storage pool (or attach an existing disk image + installer ISO) and boot a VirtIO-optimized `x86_64` (`q35`/`pc`, `UEFI`/`SeaBIOS`) or `aarch64` (`virt`, `UEFI`) guest in seconds.
+- **Dual-Mode SPICE Compatibility**: When opening a SPICE-only VM, `myterm` offers both **1-Click Enable Embedded VNC** (preserving existing SPICE tags) and **Open External `virt-viewer` via SSH Tunnel** (forwarding an ephemeral `127.0.0.1:<port>` listener over SSH).
+
+![Quick-Create KVM Virtual Machine Wizard](images/manual/20_kvm_new_connection_and_quick_create_wizard.png)
+
+![SSH-Tunneled Embedded GPU VNC Desktop with Top KVM Quick-Action HUD](images/manual/21_kvm_embedded_vnc_and_serial_console.png)
+
+---
+
+## 19. Visual Cryptography Pipeline Studio & KeePass (`.kdbx`) Keyring
+
+- **Visual Cryptography & Encoding Workbench (`82` Pure-Go Operations)**: Chain encoding, AEAD/block/stream encryption (`AES-GCM`, `ChaCha20-Poly1305`, `Twofish`, `Blowfish`), hashing/HMAC/CRC, KDFs (`Argon2id`, `scrypt`, `PBKDF2`, `HKDF`, `bcrypt`), RSA/Ed25519/ECDSA/X25519/JWT/X.509 operations, compression, magic format detection, and 1-click reversible pipeline inversion in a dedicated main-view tab or resizable dialog.
+- **KeePass-Compatible (`.kdbx` 3.1 / 4.x) Connection Keyring**: Mount external `.kdbx` vaults alongside the built-in keyring, generate high-entropy passwords, passphrases, OpenSSH keypairs, and live TOTP codes, and bind credentials to any protocol bookmark via `?keyring_id=<uuid>` with zero plaintext secrets stored in connection URIs.
+
+![Visual Cryptography & Encoding Workbench and KeePass Keyring](images/manual/22_cryptolab_and_keepass_keyring_studio.png)
 
 ---
 

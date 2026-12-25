@@ -239,7 +239,14 @@ func TestPhase62CheckboxFreeMultiSelectModeAndCloudflaredUpdateDeleteGUI(t *test
 		}
 
 		if shotsDir := strings.TrimSpace(os.Getenv("MYTERM_MANUAL_SHOTS_DIR")); shotsDir != "" {
+			app.SetLanguage("en-US")
+			if app.IsSnippetBilingualEnabled() {
+				app.ToggleSnippetBilingualMode()
+			}
+			tt.Advance(60 * time.Millisecond)
 			exportManualShot(t, tt, shotsDir, "17_cloudflare_account_named_tunnel_studio.png")
+			app.SetLanguage("zh-CN")
+			tt.Advance(30 * time.Millisecond)
 		}
 
 		// Step C: Click Delete (`CJK`) -> stops active tunnel and deletes the managed binary cleanly from disk!
@@ -345,14 +352,14 @@ func TestPhase62MultiRelayRegistryDiscoveryAndFourStageMyDeskGUI(t *testing.T) {
 	}
 
 	mgr := app.ensureMyDeskRelayMgr()
-	mgr.DraftName.Set("新加坡主中继")
+	mgr.DraftName.Set("Singapore-Primary")
 	mgr.DraftAddr.Set(addrSG)
 	mgr.DraftToken.Set("sg-relay-tok-2026")
 	if err := tt.Click(app.T("mydesk.relay.btn_save_test")); err != nil {
 		t.Fatalf("click save_test for Relay-SG: %v", err)
 	}
 
-	mgr.DraftName.Set("上海备份中继")
+	mgr.DraftName.Set("Frankfurt-Backup")
 	mgr.DraftAddr.Set(addrBak)
 	mgr.DraftToken.Set("bak-relay-tok-2026")
 	if err := tt.Click(app.T("mydesk.relay.btn_save_test")); err != nil {
@@ -416,7 +423,14 @@ func TestPhase62MultiRelayRegistryDiscoveryAndFourStageMyDeskGUI(t *testing.T) {
 	tt.Advance(60 * time.Millisecond)
 
 	if shotsDir := strings.TrimSpace(os.Getenv("MYTERM_MANUAL_SHOTS_DIR")); shotsDir != "" {
+		app.SetLanguage("en-US")
+		if app.IsSnippetBilingualEnabled() {
+			app.ToggleSnippetBilingualMode()
+		}
+		tt.Advance(60 * time.Millisecond)
 		exportManualShot(t, tt, shotsDir, "18_mydesk_multi_relay_and_device_discovery.png")
+		app.SetLanguage("zh-CN")
+		tt.Advance(30 * time.Millisecond)
 	}
 
 	// Click Connect (`CJK`) -> establishes live E2EE remote desktop tab through Relay-SG -> UDP P2P!

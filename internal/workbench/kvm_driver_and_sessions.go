@@ -1,0 +1,1166 @@
+// SPDX-License-Identifier: LicenseRef-MIT-No-Anthropic AND LicenseRef-MITNC-1.1
+// Copyright (c) 2026 scriptk1d
+
+/**
+ * @file kvm_driver_and_sessions.go
+ * @brief ProtocolRegistry driver for libvirt:// and libvirt+ssh://, hypervisor SSH/Unix socket connector,
+ *        VIR_NET_STREAM serial console StreamSession, SSH-tunneled embedded VNC & Guest SSH ProxyJump,
+ *        and ephemeral SPICE loopback tunnel + local virt-viewer/remote-viewer launcher.
+ * @ingroup workbench
+ */
+package workbench
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os/exec"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"myterm/pkg/libvirt"
+	"myterm/pkg/protocol"
+	"myterm/pkg/remotedesk"
+	"myterm/pkg/sysfallback"
+)
+
+// TabKindKVM identifies the dedicated center-workspace KVM Virtualization Workbench tab (virt-manager studio).
+const TabKindKVM TabKind = "kvm"
+
+// RegisterLibvirtDriver registers the pure-Go KVM/Libvirt driver ("libvirt", schemes "libvirt" & "libvirt+ssh").
+func RegisterLibvirtDriver(app *AppState, reg *protocol.ProtocolRegistry) {
+	if reg == nil {
+		return
+	}
+	_ = reg.Register(&LibvirtProtocolDriver{App: app})
+}
+
+// LibvirtProtocolDriver implements protocol.Driver for libvirt:// and libvirt+ssh:// URIs.
+type LibvirtProtocolDriver struct {
+	App *AppState
+}
+
+func (d *LibvirtProtocolDriver) Meta() protocol.DriverMeta {
+	return protocol.DriverMeta{
+		Name:        "libvirt",
+		DisplayName: "KVM / Libvirt Virtual Machine (XDR RPC over Local / SSH Tunnel)",
+		Category:    "Graphical Desktop",
+		Description: "Zero-CGO pure-Go Libvirt XDR RPC client connecting directly to local or SSH-tunneled libvirtd/virtqemud sockets for embedded VNC graphics, VIR_NET_STREAM serial console, Guest SSH jump, and VM lifecycle/hardware management.",
+		Schemes:     []string{"libvirt", "libvirt+ssh"},
+	}
+}
+
+func (d *LibvirtProtocolDriver) Schema() protocol.ConfigSchema {
+	return protocol.ConfigSchema{
+		Title: "KVM / Libvirt Hypervisor & Virtual Machine Connection",
+		Fields: []protocol.FieldSpec{
+			{
+				Key:         "host",
+				Label:       "Hypervisor Host ('local' or SSH Host/IP)",
+				Group:       "Basic",
+				Placeholder: "local or 192.168.1.50",
+				Type:        protocol.FieldString,
+				Default:     "local",
+			},
+			{
+				Key:     "port",
+				Label:   "SSH Port",
+				Group:   "Basic",
+				Type:    protocol.FieldInt,
+				Default: 22,
+			},
+			{
+				Key:         "user",
+				Label:       "SSH Username",
+				Group:       "Authentication",
+				Placeholder: "root",
+				Type:        protocol.FieldString,
+			},
+			{
+				Key:         "password",
+				Label:       "SSH Password",
+				Group:       "Authentication",
+				Type:        protocol.FieldSecret,
+			},
+			{
+				Key:     "path",
+				Label:   "Libvirt Mode (/system or /session)",
+				Group:   "Basic",
+				Type:    protocol.FieldString,
+				Default: "/system",
+			},
+			{
+				Key:         "vm",
+				Label:       "Target Virtual Machine Name (Empty = Whole-Host KVM Studio)",
+				Group:       "Virtual Machine",
+				Placeholder: "ubuntu-2404",
+				Type:        protocol.FieldString,
+			},
+			{
+				Key:     "view",
+				Label:   "Entry View (auto / vnc / console / ssh / studio)",
+				Group:   "Virtual Machine",
+				Type:    protocol.FieldString,
+				Default: "auto",
+			},
+			{
+				Key:     "autostart",
+				Label:   "Auto-start VM if shut off",
+				Group:   "Virtual Machine",
+				Type:    protocol.FieldBool,
+				Default: true,
+			},
+			{
+				Key:         "ssh_bookmark",
+				Label:       "Saved SSH Bookmark ID",
+				Group:       "Authentication",
+				Type:        protocol.FieldString,
+			},
+			{
+				Key:         "guest_user",
+				Label:       "Guest SSH Username",
+				Group:       "Virtual Machine",
+				Placeholder: "root",
+				Type:        protocol.FieldString,
+			},
+			{
+				Key:         "socket",
+				Label:       "Custom Libvirt Unix Socket Path",
+				Group:       "Advanced",
+				Placeholder: "/var/run/libvirt/libvirt-sock",
+				Type:        protocol.FieldString,
+			},
+		},
+	}
+}
+
+// Open connects directly to a target KVM Virtual Machine (returning a VNCSession, KVMSerialConsoleSession, or Guest SSHSession).
+func (d *LibvirtProtocolDriver) Open(ctx context.Context, req protocol.OpenRequest) (protocol.Session, error) {
+	if d.App == nil {
+		return nil, errors.New("workbench state unavailable for libvirt driver")
+	}
+	return d.App.openLibvirtVMSessionBlocking(ctx, req)
+}
+
+// ParsedLibvirtURI holds normalized hypervisor and target VM parameters parsed from a libvirt:// or libvirt+ssh:// URI.
+type ParsedLibvirtURI struct {
+	RawURI        string
+	Scheme        string // "libvirt" or "libvirt+ssh"
+	IsSSH         bool
+	SSHHost       string
+	SSHPort       int
+	SSHUser       string
+	SSHPassword   string
+	SSHBookmarkID string
+	KeyringID     string
+	DriverMode    string // "system" or "session"
+	LibvirtURI    string // "qemu:///system" or "qemu:///session"
+	CustomSocket  string
+	TCPAddr       string
+	VMName        string
+	View          string // "auto", "vnc", "console", "ssh", "studio"
+	AutoStartVM   bool
+	GuestUser     string
+	GuestPassword string
+	GuestPort     int
+	HostKeyPolicy string
+	InjectOSC     string
+}
+
+// ParseLibvirtConnectionURI parses any libvirt:// or libvirt+ssh:// URI into structured parameters.
+func ParseLibvirtConnectionURI(rawURI string) (ParsedLibvirtURI, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURI))
+	if err != nil {
+		return ParsedLibvirtURI{}, err
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	q := u.Query()
+	host := strings.TrimSpace(u.Hostname())
+	port := 22
+	if pStr := u.Port(); pStr != "" {
+		if p, pErr := strconv.Atoi(pStr); pErr == nil && p > 0 {
+			port = p
+		}
+	}
+	user := ""
+	pass := ""
+	if u.User != nil {
+		user = u.User.Username()
+		pass, _ = u.User.Password()
+	}
+	if qPass := q.Get("password"); qPass != "" && pass == "" {
+		pass = qPass
+	}
+
+	sshBM := strings.TrimSpace(q.Get("ssh_bookmark"))
+	isSSH := scheme == "libvirt+ssh" || sshBM != "" || (host != "" && !strings.EqualFold(host, "local") && host != "localhost" && host != "127.0.0.1")
+	if strings.EqualFold(q.Get("transport"), "tcp") {
+		isSSH = false
+	}
+
+	mode := "system"
+	cleanPath := strings.Trim(strings.ToLower(strings.TrimSpace(u.Path)), "/")
+	if cleanPath == "session" || strings.EqualFold(q.Get("mode"), "session") {
+		mode = "session"
+	}
+	lvURI := "qemu:///" + mode
+
+	view := strings.ToLower(strings.TrimSpace(q.Get("view")))
+	if view == "" {
+		view = "auto"
+	}
+	autoStart := true
+	if as := strings.ToLower(strings.TrimSpace(q.Get("autostart"))); as == "0" || as == "false" || as == "no" {
+		autoStart = false
+	}
+	gPort := 22
+	if gp, gpErr := strconv.Atoi(strings.TrimSpace(q.Get("guest_port"))); gpErr == nil && gp > 0 {
+		gPort = gp
+	}
+	tcpAddr := ""
+	if strings.EqualFold(q.Get("transport"), "tcp") && host != "" {
+		tp := port
+		if u.Port() == "" {
+			tp = 16509
+		}
+		tcpAddr = net.JoinHostPort(host, strconv.Itoa(tp))
+	}
+
+	return ParsedLibvirtURI{
+		RawURI:        rawURI,
+		Scheme:        scheme,
+		IsSSH:         isSSH,
+		SSHHost:       host,
+		SSHPort:       port,
+		SSHUser:       user,
+		SSHPassword:   pass,
+		SSHBookmarkID: sshBM,
+		KeyringID:     strings.TrimSpace(q.Get("keyring_id")),
+		DriverMode:    mode,
+		LibvirtURI:    lvURI,
+		CustomSocket:  strings.TrimSpace(q.Get("socket")),
+		TCPAddr:       tcpAddr,
+		VMName:        strings.TrimSpace(q.Get("vm")),
+		View:          view,
+		AutoStartVM:   autoStart,
+		GuestUser:     strings.TrimSpace(q.Get("guest_user")),
+		GuestPassword: q.Get("guest_password"),
+		GuestPort:     gPort,
+		HostKeyPolicy: strings.TrimSpace(q.Get("host_key_policy")),
+		InjectOSC:     strings.TrimSpace(q.Get("inject_osc")),
+	}, nil
+}
+
+// IsLibvirtWholeHostStudioURI reports whether rawURI targets the full-host KVM Virtualization Studio rather than a single VM session.
+func IsLibvirtWholeHostStudioURI(rawURI string) bool {
+	sch := ExtractURIScheme(rawURI)
+	if sch != "libvirt" && sch != "libvirt+ssh" {
+		return false
+	}
+	parsed, err := ParseLibvirtConnectionURI(rawURI)
+	if err != nil {
+		return false
+	}
+	return parsed.VMName == "" || parsed.View == "studio"
+}
+
+// BuildCanonicalLibvirtURI formats a clean libvirt:// or libvirt+ssh:// URI from structured parameters.
+func BuildCanonicalLibvirtURI(p ParsedLibvirtURI) string {
+	scheme := "libvirt"
+	hostPart := "local"
+	var userInfo *url.Userinfo
+	if p.IsSSH {
+		scheme = "libvirt+ssh"
+		h := strings.TrimSpace(p.SSHHost)
+		if h == "" || strings.EqualFold(h, "local") {
+			h = "ssh-bookmark"
+		}
+		port := p.SSHPort
+		if port <= 0 {
+			port = 22
+		}
+		if port != 22 && h != "ssh-bookmark" {
+			hostPart = net.JoinHostPort(h, strconv.Itoa(port))
+		} else {
+			hostPart = h
+		}
+		if strings.TrimSpace(p.SSHUser) != "" {
+			if p.SSHPassword != "" && p.KeyringID == "" {
+				userInfo = url.UserPassword(strings.TrimSpace(p.SSHUser), p.SSHPassword)
+			} else {
+				userInfo = url.User(strings.TrimSpace(p.SSHUser))
+			}
+		}
+	}
+	mode := p.DriverMode
+	if mode != "session" {
+		mode = "system"
+	}
+	q := url.Values{}
+	if p.VMName != "" {
+		q.Set("vm", p.VMName)
+		view := p.View
+		if view == "" {
+			view = "auto"
+		}
+		q.Set("view", view)
+		if !p.AutoStartVM {
+			q.Set("autostart", "0")
+		}
+	}
+	if p.SSHBookmarkID != "" {
+		q.Set("ssh_bookmark", p.SSHBookmarkID)
+	}
+	if p.KeyringID != "" {
+		q.Set("keyring_id", p.KeyringID)
+	}
+	if p.CustomSocket != "" {
+		q.Set("socket", p.CustomSocket)
+	}
+	if p.GuestUser != "" {
+		q.Set("guest_user", p.GuestUser)
+	}
+	if p.GuestPassword != "" {
+		q.Set("guest_password", p.GuestPassword)
+	}
+	if p.GuestPort > 0 && p.GuestPort != 22 {
+		q.Set("guest_port", strconv.Itoa(p.GuestPort))
+	}
+	if p.HostKeyPolicy != "" {
+		q.Set("host_key_policy", p.HostKeyPolicy)
+	}
+	if p.InjectOSC != "" {
+		q.Set("inject_osc", p.InjectOSC)
+	}
+	u := url.URL{
+		Scheme:   scheme,
+		User:     userInfo,
+		Host:     hostPart,
+		Path:     "/" + mode,
+		RawQuery: q.Encode(),
+	}
+	return u.String()
+}
+
+// KVMHypervisorHandle bundles an active *libvirt.Client together with its optional backing *protocol.SSHSession
+// so VNC/SPICE socket dialing, Guest SSH jump, and SFTP file browsing reuse the exact same authenticated tunnel.
+type KVMHypervisorHandle struct {
+	Parsed   ParsedLibvirtURI
+	Client   *libvirt.Client
+	SSHSess  *protocol.SSHSession
+	OwnsSSH  bool
+	HostName string
+}
+
+func (h *KVMHypervisorHandle) Close() error {
+	var err error
+	if h == nil {
+		return nil
+	}
+	if h.Client != nil {
+		err = h.Client.Close()
+	}
+	if h.OwnsSSH && h.SSHSess != nil {
+		_ = h.SSHSess.Close()
+	}
+	return err
+}
+
+// DialHypervisorUnix opens a Unix domain socket on the hypervisor (locally or over SSH streamlocal).
+func (h *KVMHypervisorHandle) DialHypervisorUnix(ctx context.Context, sockPath string) (net.Conn, error) {
+	if h.SSHSess != nil {
+		return h.SSHSess.DialUnix(ctx, sockPath)
+	}
+	var d net.Dialer
+	return d.DialContext(ctx, "unix", sockPath)
+}
+
+// DialHypervisorTCP opens a TCP stream on the hypervisor (locally or over SSH direct-tcpip).
+func (h *KVMHypervisorHandle) DialHypervisorTCP(ctx context.Context, addr string) (net.Conn, error) {
+	if h.SSHSess != nil {
+		return h.SSHSess.Dialer().DialContext(ctx, "tcp", addr)
+	}
+	var d net.Dialer
+	return d.DialContext(ctx, "tcp", addr)
+}
+
+// ConnectKVMHypervisor establishes a pure-Go Libvirt RPC connection to a local or SSH-tunneled hypervisor.
+func (a *AppState) ConnectKVMHypervisor(
+	ctx context.Context,
+	rawURI string,
+	boundTab *TabSession,
+	boundSSH *protocol.SSHSession,
+	extraOverrides protocol.ConfigMap,
+	useSudo bool,
+	sudoPassword string,
+) (*KVMHypervisorHandle, error) {
+	parsed, err := ParseLibvirtConnectionURI(rawURI)
+	if err != nil {
+		return nil, err
+	}
+
+	var sshSess *protocol.SSHSession
+	ownsSSH := false
+
+	// 1. Reuse explicitly bound SSHSession or active SSH tab if matching!
+	if boundSSH != nil {
+		sshSess = boundSSH
+	} else if boundTab != nil {
+		if s, ok := boundTab.Session().(*protocol.SSHSession); ok && s != nil {
+			sshSess = s
+		}
+	}
+
+	// 2. Dial SSH hypervisor via Registry (inheriting Saved SSH Bookmark, Keyring, HostKey & MultiplexPool!)
+	if parsed.IsSSH && sshSess == nil {
+		sshURI := ""
+		if parsed.SSHBookmarkID != "" {
+			for _, bm := range a.Bookmarks.Peek() {
+				if bm.ID == parsed.SSHBookmarkID && ExtractURIScheme(bm.URI) == "ssh" {
+					sshURI = bm.URI
+					break
+				}
+			}
+		}
+		if sshURI == "" {
+			host := strings.TrimSpace(parsed.SSHHost)
+			if host == "" || host == "ssh-bookmark" {
+				return nil, errors.New("missing SSH hypervisor host address")
+			}
+			port := parsed.SSHPort
+			if port <= 0 {
+				port = 22
+			}
+			user := strings.TrimSpace(parsed.SSHUser)
+			if user == "" {
+				user = "root"
+			}
+			var uiPart *url.Userinfo
+			if parsed.SSHPassword != "" {
+				uiPart = url.UserPassword(user, parsed.SSHPassword)
+			} else {
+				uiPart = url.User(user)
+			}
+			q := url.Values{}
+			if parsed.KeyringID != "" {
+				q.Set("keyring_id", parsed.KeyringID)
+			}
+			su := url.URL{
+				Scheme:   "ssh",
+				User:     uiPart,
+				Host:     net.JoinHostPort(host, strconv.Itoa(port)),
+				RawQuery: q.Encode(),
+			}
+			sshURI = su.String()
+		}
+
+		// Reuse an already-open healthy SSH tab to the exact same URI if present!
+		for _, t := range a.Tabs.Peek() {
+			if t != nil && !t.Disconnected.Peek() && t.RawURI == sshURI {
+				if s, ok := t.Session().(*protocol.SSHSession); ok && s != nil {
+					sshSess = s
+					if sudoPassword == "" {
+						sudoPassword = a.CachedSessionSudoPassword(t)
+						if sudoPassword != "" {
+							useSudo = true
+						}
+					}
+					break
+				}
+			}
+		}
+
+		if sshSess == nil {
+			var opts []protocol.OpenOption
+			if hk := a.HostKeyCallbackForConnect(); hk != nil {
+				opts = append(opts, protocol.WithHostKeyCallback(hk))
+			}
+			opts = append(opts, protocol.WithAuthPromptCallback(a.PromptSSHAuthChallenge))
+			mergedOverrides := make(protocol.ConfigMap)
+			if krOv, _, krErr := a.ResolveKeyringForURI(sshURI); krErr == nil && len(krOv) > 0 {
+				for k, v := range krOv {
+					mergedOverrides[k] = v
+				}
+			}
+			if parsed.KeyringID != "" && len(mergedOverrides) == 0 {
+				if krOv, _, krErr := a.ResolveKeyringForURI(rawURI); krErr == nil {
+					for k, v := range krOv {
+						mergedOverrides[k] = v
+					}
+				}
+			}
+			for k, v := range extraOverrides {
+				if k == "password" && v != "" {
+					mergedOverrides[k] = v
+				}
+			}
+			if len(mergedOverrides) > 0 {
+				opts = append(opts, protocol.WithConfigOverrides(mergedOverrides))
+			}
+			rawS, oErr := a.Registry.OpenURI(ctx, sshURI, opts...)
+			if oErr != nil {
+				return nil, fmt.Errorf("SSH tunnel to KVM host failed: %w", oErr)
+			}
+			castSSH, ok := rawS.(*protocol.SSHSession)
+			if !ok || castSSH == nil {
+				_ = rawS.Close()
+				return nil, errors.New("unexpected non-SSH session for KVM tunnel")
+			}
+			sshSess = castSSH
+			ownsSSH = true
+		}
+	}
+
+	if boundTab != nil && sudoPassword == "" {
+		if pw := a.CachedSessionSudoPassword(boundTab); pw != "" {
+			sudoPassword = pw
+			useSudo = true
+		} else if boundTab.OpsState != nil && boundTab.OpsState.SudoPassword.Peek() != "" {
+			sudoPassword = boundTab.OpsState.SudoPassword.Peek()
+			useSudo = boundTab.OpsState.UseSudo.Peek() || true
+		}
+	}
+
+	connOpts := libvirt.ConnectOptions{
+		URI:          parsed.LibvirtURI,
+		SocketPath:   parsed.CustomSocket,
+		TCPAddr:      parsed.TCPAddr,
+		UseSudo:      useSudo,
+		SudoPassword: sudoPassword,
+	}
+
+	if a.OpsDialUnixHook != nil && sshSess == nil && !parsed.IsSSH {
+		connOpts.DialUnix = func(c context.Context, sock string) (net.Conn, error) {
+			return a.OpsDialUnixHook(c, boundTab, sock)
+		}
+	} else if sshSess != nil {
+		connOpts.DialUnix = sshSess.DialUnix
+		connOpts.DialTCP = func(c context.Context, addr string) (net.Conn, error) {
+			return sshSess.Dialer().DialContext(c, "tcp", addr)
+		}
+		connOpts.Exec = sshSess.ExecCommand
+		connOpts.StreamExec = sshSess.ExecStream
+	} else {
+		connOpts.Exec = func(c context.Context, cmd string) (string, error) {
+			if a.OpsExecHook != nil {
+				return a.OpsExecHook(c, boundTab, cmd)
+			}
+			return sysfallback.ExecHostShCommand(c, cmd, nil)
+		}
+		connOpts.StreamExec = func(c context.Context, cmd string, stdin io.Reader, stdout, stderr io.Writer) error {
+			if a.OpsStreamExecHook != nil {
+				return a.OpsStreamExecHook(c, boundTab, cmd, stdin, stdout, stderr)
+			}
+			if runtime.GOOS == "windows" {
+				return errors.New("local libvirt unix socket unavailable on Windows; use libvirt+ssh:// to connect to a Linux KVM host")
+			}
+			ec := exec.CommandContext(c, "sh", "-c", cmd)
+			sysfallback.HideSubprocessWindow(ec)
+			ec.Stdin = stdin
+			ec.Stdout = stdout
+			ec.Stderr = stderr
+			return ec.Run()
+		}
+	}
+
+	lvCli, err := libvirt.Connect(ctx, connOpts)
+	if err != nil {
+		if ownsSSH && sshSess != nil {
+			_ = sshSess.Close()
+		}
+		return nil, err
+	}
+
+	hn, _ := lvCli.GetHostname(ctx)
+	if hn == "" {
+		if parsed.IsSSH && parsed.SSHHost != "" {
+			hn = parsed.SSHHost
+		} else {
+			hn = "localhost"
+		}
+	}
+
+	return &KVMHypervisorHandle{
+		Parsed:   parsed,
+		Client:   lvCli,
+		SSHSess:  sshSess,
+		OwnsSSH:  ownsSSH,
+		HostName: hn,
+	}, nil
+}
+
+// openLibvirtVMSessionBlocking implements LibvirtProtocolDriver.Open for direct VM connections (VNC / Serial Console / Guest SSH).
+func (a *AppState) openLibvirtVMSessionBlocking(ctx context.Context, req protocol.OpenRequest) (protocol.Session, error) {
+	boundSSH := protocol.BoundSSHSessionFromContext(ctx)
+	handle, err := a.ConnectKVMHypervisor(ctx, req.URI, nil, boundSSH, req.Config, false, "")
+	if err != nil {
+		return nil, err
+	}
+
+	vmName := strings.TrimSpace(handle.Parsed.VMName)
+	if vmName == "" {
+		vmName = strings.TrimSpace(req.Config.String("vm"))
+	}
+	if vmName == "" {
+		_ = handle.Close()
+		return nil, errors.New("no virtual machine name specified in libvirt URI")
+	}
+
+	domRef, err := handle.Client.LookupDomainByName(ctx, vmName)
+	if err != nil {
+		if u, uErr := libvirt.ParseUUID(vmName); uErr == nil {
+			domRef, err = handle.Client.LookupDomainByUUID(ctx, u)
+		}
+		if err != nil {
+			_ = handle.Close()
+			return nil, fmt.Errorf("lookup VM %q: %w", vmName, err)
+		}
+	}
+
+	info, err := handle.Client.GetDomainInfo(ctx, domRef)
+	if err != nil {
+		_ = handle.Close()
+		return nil, err
+	}
+
+	// Auto-start VM if shut off and autostart-on-connect is enabled!
+	if !info.State.IsActive() {
+		if handle.Parsed.AutoStartVM {
+			if sErr := handle.Client.StartDomain(ctx, domRef); sErr != nil {
+				_ = handle.Close()
+				return nil, fmt.Errorf("auto-start VM %q failed: %w", domRef.Name, sErr)
+			}
+			deadline := time.Now().Add(4 * time.Second)
+			for time.Now().Before(deadline) {
+				if inf, iErr := handle.Client.GetDomainInfo(ctx, domRef); iErr == nil && inf.State.IsActive() {
+					info = inf
+					break
+				}
+				time.Sleep(120 * time.Millisecond)
+			}
+			// Re-lookup so active domain ID (> 0) is populated.
+			if refreshed, lErr := handle.Client.LookupDomainByName(ctx, domRef.Name); lErr == nil {
+				domRef = refreshed
+			}
+		} else {
+			_ = handle.Close()
+			return nil, fmt.Errorf("virtual machine %q is currently %s (enable auto-start or boot it in KVM Studio)", domRef.Name, info.State.String())
+		}
+	}
+
+	xmlStr, err := handle.Client.GetDomainXMLDesc(ctx, domRef, libvirt.DomainXMLSecure)
+	if err != nil {
+		_ = handle.Close()
+		return nil, err
+	}
+	domCfg, _ := libvirt.ParseDomainXML(xmlStr)
+
+	view := handle.Parsed.View
+	if view == "" {
+		view = "auto"
+	}
+
+	tryVNC := func() (protocol.Session, error) {
+		vncGfx, ok := domCfg.PreferredVNC()
+		if !ok {
+			return nil, errors.New("no VNC graphics device configured on VM")
+		}
+		if vncGfx.Socket == "" && vncGfx.Port <= 0 {
+			return nil, errors.New("VNC port is not yet assigned by hypervisor")
+		}
+		listenHost := strings.TrimSpace(vncGfx.Listen)
+		if listenHost == "" || listenHost == "0.0.0.0" || listenHost == "::" {
+			listenHost = "127.0.0.1"
+		}
+		vncSess, vErr := remotedesk.DialVNC(ctx, remotedesk.VNCConfig{
+			SessionID: fmt.Sprintf("kvm-vnc-%s-%d", domRef.Name, time.Now().UnixNano()),
+			URI:       req.URI,
+			Host:      listenHost,
+			Port:      max(5900, vncGfx.Port),
+			Password:  vncGfx.Passwd,
+			Shared:    true,
+			Dial: func(dCtx context.Context, _, _ string) (net.Conn, error) {
+				if vncGfx.Socket != "" {
+					if c, uErr := handle.DialHypervisorUnix(dCtx, vncGfx.Socket); uErr == nil {
+						return c, nil
+					}
+				}
+				return handle.DialHypervisorTCP(dCtx, net.JoinHostPort(listenHost, strconv.Itoa(vncGfx.Port)))
+			},
+		})
+		if vErr != nil {
+			return nil, vErr
+		}
+		return &kvmVNCWrappedSession{
+			VNCSession: vncSess,
+			handle:     handle,
+			vmName:     domRef.Name,
+			rawURI:     req.URI,
+		}, nil
+	}
+
+	tryGuestSSH := func() (protocol.Session, error) {
+		var macs []string
+		for _, nic := range domCfg.Interfaces {
+			if nic.MAC != "" {
+				macs = append(macs, nic.MAC)
+			}
+		}
+		ips := handle.Client.ResolveDomainIPs(ctx, domRef, macs)
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("guest IP not yet discovered for VM %q (check DHCP lease or qemu-guest-agent)", domRef.Name)
+		}
+		guestIP := ips[0]
+		gUser := handle.Parsed.GuestUser
+		if gUser == "" {
+			gUser = handle.Parsed.SSHUser
+		}
+		if gUser == "" {
+			gUser = "root"
+		}
+		gPort := handle.Parsed.GuestPort
+		if gPort <= 0 {
+			gPort = 22
+		}
+		gQuery := url.Values{}
+		if rawU, uErr := url.Parse(req.URI); uErr == nil {
+			if hkp := strings.TrimSpace(rawU.Query().Get("host_key_policy")); hkp != "" {
+				gQuery.Set("host_key_policy", hkp)
+			}
+			if ioFlag := strings.TrimSpace(rawU.Query().Get("inject_osc")); ioFlag != "" {
+				gQuery.Set("inject_osc", ioFlag)
+			}
+		}
+		var gUserInfo *url.Userinfo
+		if gPass := strings.TrimSpace(req.Config.String("guest_password")); gPass != "" {
+			gUserInfo = url.UserPassword(gUser, gPass)
+		} else if rawU, uErr := url.Parse(req.URI); uErr == nil && rawU.Query().Get("guest_password") != "" {
+			gUserInfo = url.UserPassword(gUser, rawU.Query().Get("guest_password"))
+		} else {
+			gUserInfo = url.User(gUser)
+		}
+		guestURI := (&url.URL{
+			Scheme:   "ssh",
+			User:     gUserInfo,
+			Host:     net.JoinHostPort(guestIP, strconv.Itoa(gPort)),
+			RawQuery: gQuery.Encode(),
+		}).String()
+
+		var opts []protocol.OpenOption
+		if gQuery.Get("host_key_policy") != "insecure" {
+			if hk := a.HostKeyCallbackForConnect(); hk != nil {
+				opts = append(opts, protocol.WithHostKeyCallback(hk))
+			}
+		}
+		opts = append(opts, protocol.WithAuthPromptCallback(a.PromptSSHAuthChallenge))
+		if handle.SSHSess != nil {
+			hostDialer := handle.SSHSess.Dialer()
+			opts = append(opts, protocol.WithMiddlewares(func(_ protocol.TransportDialer) protocol.TransportDialer {
+				return hostDialer
+			}))
+		}
+		gSess, gErr := a.Registry.OpenURI(ctx, guestURI, opts...)
+		if gErr != nil {
+			return nil, gErr
+		}
+		// Keep handle SSH alive if owned; close only the short-lived XDR RPC channel.
+		_ = handle.Client.Close()
+		return gSess, nil
+	}
+
+	tryConsole := func() (protocol.Session, error) {
+		cStream, cErr := handle.Client.OpenDomainConsole(ctx, domRef, "", true)
+		if cErr != nil {
+			return nil, cErr
+		}
+		return newKVMSerialConsoleSession(req.URI, domRef.Name, handle, cStream), nil
+	}
+
+	notifySPICECompatIfOnlySPICE := func() {
+		_, hasVNC := domCfg.PreferredVNC()
+		spiceGfx, hasSPICE := domCfg.PreferredSPICE()
+		if !hasVNC && hasSPICE {
+			rawCopy := req.URI
+			vmCopy := domRef.Name
+			a.PostUI(func() {
+				a.OpenKVMSPICECompatModal(rawCopy, vmCopy, spiceGfx)
+			})
+		}
+	}
+
+	switch view {
+	case "vnc":
+		sess, vErr := tryVNC()
+		if vErr != nil {
+			notifySPICECompatIfOnlySPICE()
+			_ = handle.Close()
+			return nil, vErr
+		}
+		return sess, nil
+
+	case "ssh":
+		sess, sErr := tryGuestSSH()
+		if sErr != nil {
+			_ = handle.Close()
+			return nil, sErr
+		}
+		return sess, nil
+
+	case "console":
+		sess, cErr := tryConsole()
+		if cErr != nil {
+			_ = handle.Close()
+			return nil, cErr
+		}
+		return sess, nil
+
+	default: // "auto": Embedded VNC -> (SPICE prompt + Guest SSH / Serial Console fallback)
+		if sess, vErr := tryVNC(); vErr == nil {
+			return sess, nil
+		}
+		notifySPICECompatIfOnlySPICE()
+		if sess, sErr := tryGuestSSH(); sErr == nil {
+			return sess, nil
+		}
+		if sess, cErr := tryConsole(); cErr == nil {
+			return sess, nil
+		}
+		_ = handle.Close()
+		return nil, fmt.Errorf("unable to connect to VM %q via VNC, Guest SSH, or Serial Console", domRef.Name)
+	}
+}
+
+// kvmVNCWrappedSession wraps *remotedesk.VNCSession so closing the VM desktop tab also cleans up the KVMHypervisorHandle cleanly.
+type kvmVNCWrappedSession struct {
+	*remotedesk.VNCSession
+	handle    *KVMHypervisorHandle
+	vmName    string
+	rawURI    string
+	closeOnce sync.Once
+}
+
+func (w *kvmVNCWrappedSession) Protocol() string     { return "libvirt-vnc" }
+func (w *kvmVNCWrappedSession) URI() string          { return w.rawURI }
+func (w *kvmVNCWrappedSession) DesktopTitle() string { return "KVM · " + w.vmName }
+
+func (w *kvmVNCWrappedSession) Close() error {
+	err := w.VNCSession.Close()
+	w.closeOnce.Do(func() {
+		if w.handle != nil {
+			_ = w.handle.Close()
+		}
+	})
+	return err
+}
+
+// ============================================================================
+// KVMSerialConsoleSession — protocol.StreamSession over VIR_NET_STREAM
+// ============================================================================
+
+type KVMSerialConsoleSession struct {
+	id        string
+	rawURI    string
+	vmName    string
+	handle    *KVMHypervisorHandle
+	stream    *libvirt.ConsoleStream
+	startedAt time.Time
+
+	rxBytes  atomic.Uint64
+	txBytes  atomic.Uint64
+	rxFrames atomic.Uint64
+	txFrames atomic.Uint64
+
+	mu       sync.RWMutex
+	state    protocol.SessionState
+	taps     map[int]func(protocol.Frame)
+	stateCBs map[int]func(protocol.SessionState, error)
+	nextCB   int
+	closed   atomic.Bool
+}
+
+var _ protocol.StreamSession = (*KVMSerialConsoleSession)(nil)
+
+func newKVMSerialConsoleSession(rawURI, vmName string, handle *KVMHypervisorHandle, stream *libvirt.ConsoleStream) *KVMSerialConsoleSession {
+	return &KVMSerialConsoleSession{
+		id:        fmt.Sprintf("kvm-console-%s-%d", vmName, time.Now().UnixNano()),
+		rawURI:    rawURI,
+		vmName:    vmName,
+		handle:    handle,
+		stream:    stream,
+		startedAt: time.Now(),
+		state:     protocol.StateConnected,
+		taps:      make(map[int]func(protocol.Frame)),
+		stateCBs:  make(map[int]func(protocol.SessionState, error)),
+	}
+}
+
+func (s *KVMSerialConsoleSession) ID() string       { return s.id }
+func (s *KVMSerialConsoleSession) Protocol() string { return "libvirt-console" }
+func (s *KVMSerialConsoleSession) URI() string      { return s.rawURI }
+func (s *KVMSerialConsoleSession) Stats() protocol.SessionStats {
+	return protocol.SessionStats{
+		RXBytes:   s.rxBytes.Load(),
+		TXBytes:   s.txBytes.Load(),
+		RXFrames:  s.rxFrames.Load(),
+		TXFrames:  s.txFrames.Load(),
+		StartedAt: s.startedAt,
+	}
+}
+func (s *KVMSerialConsoleSession) Resize(_, _ int) error                                { return nil }
+func (s *KVMSerialConsoleSession) SetControlLine(_ protocol.ControlLine, _ bool) error  { return nil }
+func (s *KVMSerialConsoleSession) ControlLines() (map[protocol.ControlLine]bool, error) { return nil, nil }
+func (s *KVMSerialConsoleSession) SendBreak(_ time.Duration) error                      { return nil }
+
+func (s *KVMSerialConsoleSession) State() protocol.SessionState {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state
+}
+
+func (s *KVMSerialConsoleSession) Tap(fn func(protocol.Frame)) func() {
+	s.mu.Lock()
+	id := s.nextCB
+	s.nextCB++
+	s.taps[id] = fn
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.taps, id)
+		s.mu.Unlock()
+	}
+}
+
+func (s *KVMSerialConsoleSession) OnStateChange(fn func(protocol.SessionState, error)) func() {
+	s.mu.Lock()
+	id := s.nextCB
+	s.nextCB++
+	s.stateCBs[id] = fn
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.stateCBs, id)
+		s.mu.Unlock()
+	}
+}
+
+func (s *KVMSerialConsoleSession) emitFrame(dir protocol.Direction, data []byte) {
+	s.mu.RLock()
+	cbs := make([]func(protocol.Frame), 0, len(s.taps))
+	for _, fn := range s.taps {
+		cbs = append(cbs, fn)
+	}
+	s.mu.RUnlock()
+	if len(cbs) == 0 {
+		return
+	}
+	cp := append([]byte(nil), data...)
+	f := protocol.Frame{
+		Timestamp: time.Now(),
+		Direction: dir,
+		Payload:   cp,
+	}
+	for _, fn := range cbs {
+		fn(f)
+	}
+}
+
+func (s *KVMSerialConsoleSession) setState(next protocol.SessionState, err error) {
+	s.mu.Lock()
+	s.state = next
+	cbs := make([]func(protocol.SessionState, error), 0, len(s.stateCBs))
+	for _, fn := range s.stateCBs {
+		cbs = append(cbs, fn)
+	}
+	s.mu.Unlock()
+	for _, fn := range cbs {
+		fn(next, err)
+	}
+}
+
+func (s *KVMSerialConsoleSession) Read(p []byte) (int, error) {
+	n, err := s.stream.Read(p)
+	if n > 0 {
+		s.rxBytes.Add(uint64(n))
+		s.rxFrames.Add(1)
+		s.emitFrame(protocol.DirRX, p[:n])
+	}
+	if err != nil && !s.closed.Load() {
+		if errors.Is(err, io.EOF) {
+			s.setState(protocol.StateClosed, nil)
+		} else {
+			s.setState(protocol.StateError, err)
+		}
+	}
+	return n, err
+}
+
+func (s *KVMSerialConsoleSession) Write(p []byte) (int, error) {
+	if s.closed.Load() {
+		return 0, io.ErrClosedPipe
+	}
+	n, err := s.stream.Write(p)
+	if n > 0 {
+		s.txBytes.Add(uint64(n))
+		s.txFrames.Add(1)
+		s.emitFrame(protocol.DirTX, p[:n])
+	}
+	return n, err
+}
+
+func (s *KVMSerialConsoleSession) Close() error {
+	if s.closed.CompareAndSwap(false, true) {
+		_ = s.stream.Close()
+		if s.handle != nil {
+			_ = s.handle.Close()
+		}
+		s.setState(protocol.StateClosed, nil)
+	}
+	return nil
+}
+
+// ============================================================================
+// Ephemeral Loopback SPICE Tunnel + Local virt-viewer / remote-viewer Launcher
+// ============================================================================
+
+// LaunchSPICEExternalViewerViaTunnel creates a local 127.0.0.1:0 loopback forwarder tunneling to the hypervisor's
+// private SPICE TCP port or Unix domain socket, copies the spice://127.0.0.1:<port> URL to clipboard,
+// and launches local remote-viewer / virt-viewer asynchronously without blocking the Main UI Thread.
+func (a *AppState) LaunchSPICEExternalViewerViaTunnel(rawHypervisorURI, vmName string, spiceGfx libvirt.DomainGraphics) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		handle, err := a.ConnectKVMHypervisor(ctx, rawHypervisorURI, nil, nil, nil, false, "")
+		cancel()
+		if err != nil {
+			a.PostUI(func() {
+				a.StatusBanner.Set("SPICE tunnel failed: " + err.Error())
+			})
+			return
+		}
+
+		// Re-fetch live SPICE port/socket in case VM just booted
+		rCtx, rCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if ref, lErr := handle.Client.LookupDomainByName(rCtx, vmName); lErr == nil {
+			if xmlStr, xErr := handle.Client.GetDomainXMLDesc(rCtx, ref, libvirt.DomainXMLSecure); xErr == nil {
+				if cfg, pErr := libvirt.ParseDomainXML(xmlStr); pErr == nil {
+					if g, ok := cfg.PreferredSPICE(); ok {
+						spiceGfx = g
+					}
+				}
+			}
+		}
+		rCancel()
+		// Close RPC client; keep SSH tunnel handle open for port forwarding!
+		_ = handle.Client.Close()
+		handle.Client = nil
+
+		if spiceGfx.Socket == "" && spiceGfx.Port <= 0 {
+			_ = handle.Close()
+			a.PostUI(func() {
+				a.StatusBanner.Set("SPICE port is not active (ensure VM is running)")
+			})
+			return
+		}
+
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			_ = handle.Close()
+			a.PostUI(func() {
+				a.StatusBanner.Set("Local SPICE listener error: " + err.Error())
+			})
+			return
+		}
+
+		localAddr := ln.Addr().String()
+		spiceURL := "spice://" + localAddr
+		if spiceGfx.Passwd != "" {
+			spiceURL += "?password=" + url.QueryEscape(spiceGfx.Passwd)
+		}
+
+		listenHost := strings.TrimSpace(spiceGfx.Listen)
+		if listenHost == "" || listenHost == "0.0.0.0" || listenHost == "::" {
+			listenHost = "127.0.0.1"
+		}
+
+		// Auto-expire idle ephemeral listener after 30 minutes or when viewer disconnects.
+		go func() {
+			defer func() {
+				_ = ln.Close()
+				_ = handle.Close()
+			}()
+			var activeConns atomic.Int32
+			hadClient := false
+			go func() {
+				time.Sleep(30 * time.Minute)
+				if activeConns.Load() == 0 {
+					_ = ln.Close()
+				}
+			}()
+			for {
+				clientConn, aErr := ln.Accept()
+				if aErr != nil {
+					return
+				}
+				hadClient = true
+				activeConns.Add(1)
+				go func(cc net.Conn) {
+					defer func() {
+						_ = cc.Close()
+						if activeConns.Add(-1) == 0 && hadClient {
+							// Keep listener alive briefly for SPICE multi-channel connections (display/inputs/cursor/main)!
+							time.Sleep(45 * time.Second)
+							if activeConns.Load() == 0 {
+								_ = ln.Close()
+							}
+						}
+					}()
+					dCtx, dCancel := context.WithTimeout(context.Background(), 8*time.Second)
+					var remoteConn net.Conn
+					var dErr error
+					if spiceGfx.Socket != "" {
+						remoteConn, dErr = handle.DialHypervisorUnix(dCtx, spiceGfx.Socket)
+					} else {
+						remoteConn, dErr = handle.DialHypervisorTCP(dCtx, net.JoinHostPort(listenHost, strconv.Itoa(spiceGfx.Port)))
+					}
+					dCancel()
+					if dErr != nil {
+						return
+					}
+					defer remoteConn.Close()
+					done := make(chan struct{}, 2)
+					go func() { _, _ = io.Copy(remoteConn, cc); done <- struct{}{} }()
+					go func() { _, _ = io.Copy(cc, remoteConn); done <- struct{}{} }()
+					<-done
+				}(clientConn)
+			}
+		}()
+
+		// Launch local remote-viewer / virt-viewer if available, else fall back to OS URI handler.
+		launched := false
+		for _, binName := range []string{"remote-viewer", "virt-viewer"} {
+			if binPath, lErr := exec.LookPath(binName); lErr == nil && binPath != "" {
+				cmd := exec.Command(binPath, "--title", "myterm SPICE · "+vmName, "spice://"+localAddr)
+				sysfallback.HideSubprocessWindow(cmd)
+				if sErr := cmd.Start(); sErr == nil {
+					launched = true
+					go func() { _ = cmd.Wait() }()
+					break
+				}
+			}
+		}
+		if !launched {
+			_ = sysfallback.OpenHostURLOrFile(spiceURL)
+		}
+
+		a.PostUI(func() {
+			a.CopyTextToClipboard(spiceURL)
+			a.StatusBanner.Set(fmt.Sprintf(a.TP("kvm.spice_tunnel_ok"), spiceURL))
+		})
+	}()
+}

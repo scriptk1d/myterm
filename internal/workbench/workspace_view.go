@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"myterm/pkg/protocol"
+	"myterm/pkg/remotedesk"
 )
 
 // RenderCenterWorkspace mounts the unified flat tab strip and seamless single-pane or multi-pane split viewport
@@ -249,6 +250,10 @@ func renderSingleTabBody(app *AppState, tab *TabSession) {
 	}
 	if tab.Kind == TabKindCrypto {
 		RenderCryptoLabTab(app, tab)
+		return
+	}
+	if tab.Kind == TabKindKVM {
+		RenderKVMStudioTab(app, tab)
 		return
 	}
 	renderActiveTabWorkspace(app, tab)
@@ -604,7 +609,22 @@ func renderTabStrip(app *AppState) {
 					})
 					return
 				}
-				if tab.Kind == TabKindPacket || tab.Kind == TabKindInspector || tab.Kind == TabKindCrypto {
+				if tab.Kind == TabKindPacket || tab.Kind == TabKindInspector || tab.Kind == TabKindCrypto || tab.Kind == TabKindKVM {
+					return
+				}
+				if sch := ExtractURIScheme(tab.RawURI); sch == "libvirt" || sch == "libvirt+ssh" {
+					if parsedLV, pErr := ParseLibvirtConnectionURI(tab.RawURI); pErr == nil && parsedLV.VMName != "" {
+						ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+							if _, isDesk := tab.Session().(remotedesk.DesktopSession); !isDesk {
+								GhostPillButton(app.T("kvm.btn_vnc"), parsedLV.VMName, false, func() {
+									app.OpenKVMDirectVMView(tab.RawURI, nil, parsedLV.VMName, "vnc")
+								})
+							}
+							GhostPillButton(app.T("kvm.btn_config_snap"), parsedLV.VMName, false, func() {
+								app.OpenKVMWorkbenchTab(tab.RawURI, nil, parsedLV.VMName)
+							})
+						})
+					}
 					return
 				}
 				caps := tab.Capabilities()
@@ -1054,8 +1074,11 @@ func renderActiveTabWorkspace(app *AppState, tab *TabSession) {
 		ui.Dynamic(func() {
 			caps := tab.Capabilities()
 			if caps.IsGraphicalDesk {
-				RenderRemoteDesktopPane(app, tab)
-				return
+				_, isDeskSess := tab.Session().(remotedesk.DesktopSession)
+				if isDeskSess || ((tab.Connecting.Get() || tab.Disconnected.Get()) && ViewMode(tab.Mode.Get()) != ViewModeVT) {
+					RenderRemoteDesktopPane(app, tab)
+					return
+				}
 			}
 
 			if caps.IsPureVFS {

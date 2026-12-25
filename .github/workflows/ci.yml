@@ -2,11 +2,11 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, dev, develop, "feat/**"]
     paths-ignore:
       - "myterm_source_payload.tar.gz"
   pull_request:
-    branches: [main, master]
+    branches: [main, master, dev, develop, "feat/**"]
   workflow_dispatch:
 
 permissions:

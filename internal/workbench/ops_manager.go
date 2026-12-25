@@ -438,11 +438,14 @@ func (a *AppState) RefreshServerWorkloads(tab *TabSession) {
 		defer cancel()
 
 		var (
-			ep     containerctl.RuntimeEndpoint
-			ctrs   []containerctl.ContainerInfo
-			ctrErr error
-			vmOut  string
-			wg     sync.WaitGroup
+			ep         containerctl.RuntimeEndpoint
+			ctrs       []containerctl.ContainerInfo
+			ctrErr     error
+			vmOut      string
+			lvVMs      []ServerWorkloadItem
+			lvPerm     *containerctlPermAlias
+			lvHandled  bool
+			wg         sync.WaitGroup
 		)
 		vmCtx, vmCancel := context.WithTimeout(ctx, 4*time.Second)
 		defer vmCancel()
@@ -464,6 +467,12 @@ func (a *AppState) RefreshServerWorkloads(tab *TabSession) {
 		}
 		go func() {
 			defer wg.Done()
+			if !winTarget {
+				lvVMs, lvPerm, lvHandled = a.probeLibvirtWorkloadsOnTab(vmCtx, tab, useSudo, sudoPW)
+				if lvHandled && lvPerm == nil {
+					return
+				}
+			}
 			if a.OpsDialUnixHook != nil && a.OpsExecHook == nil {
 				return
 			}
@@ -479,7 +488,19 @@ func (a *AppState) RefreshServerWorkloads(tab *TabSession) {
 		}()
 		wg.Wait()
 		_, vRT, vmParsed := ParseOpsDiscoveryOutput(vmOut)
+		if lvHandled && len(lvVMs) > 0 {
+			vRT = "libvirt"
+			vmParsed = append(lvVMs, vmParsed...)
+		}
 		var vmPermErr *containerctl.PermissionDeniedError
+		if lvPerm != nil {
+			vmPermErr = &containerctl.PermissionDeniedError{
+				Runtime:           "virsh",
+				SocketPath:        lvPerm.SocketPath,
+				Detail:            lvPerm.Detail,
+				SuggestedGroupCmd: lvPerm.SuggestedGroupCmd,
+			}
+		}
 		for _, ln := range strings.Split(vmOut, "\n") {
 			ln = strings.TrimSpace(strings.TrimRight(ln, "\r"))
 			if strings.HasPrefix(ln, "__VM_PERM__|") {
@@ -658,6 +679,16 @@ func (a *AppState) RunWorkloadLifecycleAction(tab *TabSession, item ServerWorklo
 	ops := tab.OpsState
 	a.StatusBanner.Set(fmt.Sprintf("%s %s …", action, item.Name))
 
+	if item.Kind == WorkloadVM && (item.Runtime == "virsh" || item.Runtime == "libvirt") && item.SocketPath != "" {
+		lvAct := action
+		if lvAct == "stop" {
+			lvAct = "shutdown"
+		} else if lvAct == "restart" {
+			lvAct = "reboot"
+		}
+		a.ExecuteKVMLifecycleAction(nil, nil, "", tab, item.Name, lvAct)
+		return
+	}
 	if item.Kind == WorkloadContainer {
 		cli := a.NewContainerClientForTab(tab)
 		ep := ops.Endpoint.Peek()
@@ -1159,6 +1190,9 @@ func BuildWorkloadInteractiveShellCommand(item ServerWorkloadItem, targetOS stri
 func (a *AppState) OpenWorkloadInteractiveTerminal(srcTab *TabSession, item ServerWorkloadItem) *TabSession {
 	if srcTab == nil {
 		return nil
+	}
+	if item.Kind == WorkloadVM && (item.Runtime == "virsh" || item.Runtime == "libvirt") && item.SocketPath != "" {
+		return a.OpenKVMDirectVMView("", srcTab, item.Name, "console")
 	}
 	targetOS := PeekTabTargetOS(srcTab)
 	useSudo := srcTab.OpsState != nil && srcTab.OpsState.UseSudo.Peek()
@@ -2112,6 +2146,8 @@ func renderWorkloadCard(app *AppState, tab *TabSession, item ServerWorkloadItem)
 		ContextMenu(func(m *ui.Menu) {
 			if item.Kind == WorkloadContainer {
 				populateContainerExtendedMenu(m, app, tab, item)
+			} else if item.Runtime == "virsh" || item.Runtime == "libvirt" {
+				populateKVMVMContextMenu(m, app, nil, nil, "", tab, item.Name, item.Running, item.Paused)
 			}
 		}).
 		Style(
@@ -2168,6 +2204,19 @@ func renderWorkloadCard(app *AppState, tab *TabSession, item ServerWorkloadItem)
 				}).Label(app.TP(termKey) + " " + item.Name)
 			}
 
+			if item.Kind == WorkloadVM && (item.Runtime == "virsh" || item.Runtime == "libvirt") {
+				GhostPillButton(app.T("kvm.btn_vnc"), app.TP("kvm.btn_vnc")+" ("+item.Name+")", true, func() {
+					app.OpenKVMDirectVMView("", tab, item.Name, "vnc")
+				}).Label("VNC " + item.Name)
+				if item.IPAddress != "" {
+					GhostPillButton(app.T("kvm.btn_guest_ssh"), item.IPAddress, false, func() {
+						app.OpenKVMDirectVMView("", tab, item.Name, "ssh")
+					}).Label("Guest SSH " + item.Name)
+				}
+				GhostPillButton(app.T("kvm.btn_config_snap"), app.TP("kvm.btn_config_snap")+" ("+item.Name+")", false, func() {
+					app.OpenKVMWorkbenchTab("", tab, item.Name)
+				}).Label("Config " + item.Name)
+			}
 			if item.Kind == WorkloadContainer || item.Runtime == "virsh" {
 				GhostPillButton(app.T("ops.btn_logs"), app.TP("ops.btn_logs")+" ("+item.Name+")", isLogsFocused, func() {
 					app.FetchWorkloadLogs(tab, item)

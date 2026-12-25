@@ -177,3 +177,5 @@
  * @defgroup sysfallback Cross-Platform OS Fallback, Encoding Normalizer & Path Confinement Foundation (pkg/sysfallback)
  * @brief Multi-tier privilege escalation (`uid==0 -> sudo -> doas -> su`), Windows UTF-8/UTF-16/GB18030 mixed-stream decoder, `CREATE_NO_WINDOW` subprocess helper, and `CWE-22` symlink/path-traversal confinement.
  */
+
+/** @defgroup libvirt Pure-Go Libvirt XDR Binary RPC & KVM Virtualization Engine (`pkg/libvirt`) */

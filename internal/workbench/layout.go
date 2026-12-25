@@ -261,6 +261,7 @@ func RenderRootView(app *AppState) {
 					RenderSSHConfigCenterTabDialog(app)
 					RenderKeyringStudioDialog(app)
 					RenderCryptoLabStudioDialog(app)
+					RenderKVMModals(app)
 					RenderVisualFilePickerModal(app)
 					RenderSudoPromptDialog(app)
 
@@ -1374,6 +1375,8 @@ func mountCommandPalette(app *AppState) {
 			app.OpenS3ManagerModal()
 		case "ops.playbook_studio":
 			app.OpenPlaybookStudioModal()
+		case "ops.kvm_studio":
+			app.OpenKVMWorkbenchTab("", app.ActiveTab(), "")
 		case "app.about":
 			app.OpenAboutDialog()
 		case "zoom.reset":
