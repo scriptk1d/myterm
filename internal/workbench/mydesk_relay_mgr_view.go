@@ -419,6 +419,7 @@ func (a *AppState) AddOrSaveMyDeskRelayServer(name, addr, token string) (vault.S
 		mgr.ActiveHostRelayID.Set(saved.ID)
 		a.MyDeskUI.RelayAddr.Set(saved.Addr)
 		a.MyDeskUI.RelayToken.Set(saved.Token)
+		a.ApplyMyDeskRelayConfigLive()
 	}
 
 	if a.DraftState != nil && a.DraftState.SelectedDriver.Peek() == "mydesk" {
@@ -461,6 +462,7 @@ func (a *AppState) DeleteMyDeskRelayServer(id string) {
 		mgr.SelectedConnectRelayID.Set("")
 		a.MyDeskUI.RelayAddr.Set("")
 		a.MyDeskUI.RelayToken.Set("")
+		a.ApplyMyDeskRelayConfigLive()
 	} else {
 		defSrv, _ := findDefaultRelayServer(next)
 		if mgr.SelectedConnectRelayID.Peek() == id {
@@ -470,9 +472,7 @@ func (a *AppState) DeleteMyDeskRelayServer(id string) {
 			mgr.ActiveHostRelayID.Set(defSrv.ID)
 			a.MyDeskUI.RelayAddr.Set(defSrv.Addr)
 			a.MyDeskUI.RelayToken.Set(defSrv.Token)
-			if a.MyDeskUI.Running.Peek() {
-				a.RequestStartMyDeskHostAsync()
-			}
+			a.ApplyMyDeskRelayConfigLive()
 		}
 	}
 
@@ -532,11 +532,7 @@ func (a *AppState) UseMyDeskRelayForLocalHost(id string) {
 		mgr.ActiveHostRelayID.Set("none")
 		a.MyDeskUI.RelayAddr.Set("")
 		a.MyDeskUI.RelayToken.Set("")
-		a.SyncMyDeskWindowsServiceConfigIfInstalled()
-		_ = a.SaveVault()
-		if a.MyDeskUI.Running.Peek() {
-			a.RequestStartMyDeskHostAsync()
-		}
+		a.ApplyMyDeskRelayConfigLive()
 		return
 	}
 	srv, ok := findRelayServerByID(mgr.Servers.Peek(), id)
@@ -546,11 +542,7 @@ func (a *AppState) UseMyDeskRelayForLocalHost(id string) {
 	mgr.ActiveHostRelayID.Set(srv.ID)
 	a.MyDeskUI.RelayAddr.Set(srv.Addr)
 	a.MyDeskUI.RelayToken.Set(srv.Token)
-	a.SyncMyDeskWindowsServiceConfigIfInstalled()
-	_ = a.SaveVault()
-	if a.MyDeskUI.Running.Peek() {
-		a.RequestStartMyDeskHostAsync()
-	}
+	a.ApplyMyDeskRelayConfigLive()
 }
 
 // SelectMyDeskConnectRelay selects which saved Relay Server is used for outbound MyDesk Device-ID connections.

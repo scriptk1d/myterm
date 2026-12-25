@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -623,16 +624,43 @@ func RenderToolkitRelayHubBody(app *AppState) {
 		app.MyDeskUI = NewMyDeskUIState()
 	}
 	u := app.MyDeskUI
+	c := ui.Current()
+	var cancelHubBindDebounce func()
+	ui.OnCleanup(func() {
+		if cancelHubBindDebounce != nil {
+			cancelHubBindDebounce()
+		}
+	})
 
 	ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 		ui.TextInput(u.HubBindAddr).
 			Placeholder("0.0.0.0:21118").
-			OnChange(func() { _ = app.SaveVault() }).
+			OnChange(func() {
+				if cancelHubBindDebounce != nil {
+					cancelHubBindDebounce()
+					cancelHubBindDebounce = nil
+				}
+				_ = app.SaveVault()
+				if u.HubRunning.Peek() && isValidDebouncedBindAddr(u.HubBindAddr.Peek()) {
+					cancelHubBindDebounce = c.After(550*time.Millisecond, func() {
+						cancelHubBindDebounce = nil
+						app.ApplyMyDeskRelayHubBindLive()
+					})
+				}
+			}).
+			OnSubmit(func() {
+				if cancelHubBindDebounce != nil {
+					cancelHubBindDebounce()
+					cancelHubBindDebounce = nil
+				}
+				app.ApplyMyDeskRelayHubBindLive()
+			}).
 			Style(s.Font("monospace"), s.FontSize(10.5), s.Grow(3), s.Basis(0), s.MinWidth(0))
 		ui.TextInput(u.HubToken).
 			Password(true).
 			Placeholder(app.TP("mydesk.relay_token_ph")).
-			OnChange(func() { _ = app.SaveVault() }).
+			OnChange(func() { app.ApplyMyDeskRelayHubTokenLive() }).
+			OnSubmit(func() { app.ApplyMyDeskRelayHubTokenLive() }).
 			Style(s.Font("monospace"), s.FontSize(10.5), s.Grow(2), s.Basis(0), s.MinWidth(0))
 	})
 

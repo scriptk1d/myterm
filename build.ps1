@@ -2,7 +2,7 @@
 # Copyright (c) 2026 scriptk1d
 $ErrorActionPreference = "Stop"
 
-$ExpectedVersion = "2.3.0"
+$ExpectedVersion = "2.3.1"
 
 if (-not (Test-Path "go.mod")) {
     Write-Error "go.mod not found in $(Get-Location). Run this script from the myterm root directory."

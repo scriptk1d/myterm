@@ -289,6 +289,107 @@ func webshareDecodeJPEGToRGBA(jpg []byte) (*image.RGBA, error) {
 	return imageToRGBA(img), nil
 }
 
+// ApplyWebShareSourceModeLive hot-switches the active Web Screen Share capture target (`screen:*`, `window`, `session`)
+// and pushes an immediate frame update to connected MJPEG viewers without restarting the HTTP listener.
+func (a *AppState) ApplyWebShareSourceModeLive() {
+	if a == nil {
+		return
+	}
+	if a.WebShareUI == nil {
+		a.WebShareUI = NewWebShareUIState()
+	}
+	ws := a.WebShareUI
+	a.SyncWebShareTargetFromUI(false)
+	if !ws.Running.Peek() {
+		return
+	}
+	mode := ws.SourceMode.Peek()
+	if strings.HasPrefix(mode, "screen") && webshare.IsWaylandSession() && ws.capturer != nil && !ws.capturer.IsWaylandPortalActive() {
+		if ws.Authorizing.Peek() {
+			return
+		}
+		ws.Authorizing.Set(true)
+		a.StatusBanner.Set(a.TP("webshare.auth_hint"))
+		capEngine := ws.capturer
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 95*time.Second)
+			err := capEngine.PrepareSession(ctx, mode, 78)
+			cancel()
+			a.PostUI(func() {
+				ws.Authorizing.Set(false)
+				if err != nil {
+					ws.ErrorText.Set(err.Error())
+					return
+				}
+				ws.ErrorText.Set("")
+				if a.WebStreamer != nil {
+					a.WebStreamer.RefreshNow()
+				}
+			})
+		}()
+		return
+	}
+	if ws.capturer != nil && strings.HasPrefix(mode, "screen") {
+		ws.capturer.RefreshDisplays()
+	}
+	if a.WebStreamer != nil {
+		a.WebStreamer.RefreshNow()
+	}
+}
+
+// ApplyWebShareFPSLive hot-updates the live Web Screen Share frame rate without restarting the HTTP listener.
+func (a *AppState) ApplyWebShareFPSLive(fps int) {
+	if a == nil {
+		return
+	}
+	if a.WebShareUI == nil {
+		a.WebShareUI = NewWebShareUIState()
+	}
+	if fps < 1 {
+		fps = 1
+	} else if fps > 30 {
+		fps = 30
+	}
+	a.WebShareUI.FPS.Set(strconv.Itoa(fps))
+	if a.WebStreamer != nil && a.WebStreamer.IsRunning() {
+		a.WebStreamer.SetFPS(fps)
+	}
+}
+
+// RebindWebScreenShareLive hot-rebinds the running Web Screen Share HTTP listener while preserving the share token,
+// PIN, pause state, and active OS screen capture stream.
+func (a *AppState) RebindWebScreenShareLive(copyURL bool) error {
+	if a == nil || a.WebStreamer == nil || !a.WebStreamer.IsRunning() {
+		return nil
+	}
+	if a.WebShareUI == nil {
+		a.WebShareUI = NewWebShareUIState()
+	}
+	ws := a.WebShareUI
+	bind := strings.TrimSpace(ws.BindAddr.Peek())
+	if bind == "" {
+		bind = "0.0.0.0:8788"
+	}
+	shareURL, err := a.WebStreamer.Rebind(bind, false)
+	if err != nil {
+		ws.ErrorText.Set(err.Error())
+		if a.StatusBanner != nil {
+			a.StatusBanner.Set("Web Share error: " + err.Error())
+		}
+		return err
+	}
+	ws.ErrorText.Set("")
+	ws.ShareURL.Set(shareURL)
+	ws.Status.Set(shareURL)
+	if copyURL {
+		a.CopyTextToClipboard(shareURL)
+		if a.StatusBanner != nil {
+			a.StatusBanner.Set(fmt.Sprintf(a.TP("webshare.sharing_url_fmt"), shareURL))
+		}
+	}
+	return nil
+}
+
 // RequestStartWebScreenShareAsync initiates screen sharing without blocking the UI thread:
 // on Wayland (`xdg-desktop-portal` `org.freedesktop.portal.ScreenCast`), it asynchronously opens the
 // system Screen Recording Permission & Monitor Picker dialog before starting the HTTP stream.
@@ -542,9 +643,13 @@ func RenderWebScreenShareCard(app *AppState) {
 		})
 	}
 	poll()
+	var cancelBindDebounce func()
 	ui.OnCleanup(func() {
 		if stopPoll != nil {
 			stopPoll()
+		}
+		if cancelBindDebounce != nil {
+			cancelBindDebounce()
 		}
 	})
 
@@ -579,15 +684,47 @@ func RenderWebScreenShareCard(app *AppState) {
 				opts := app.webShareSourceOptions(mons)
 				ui.SelectNamed(ws.SourceMode, opts, func(v string) string {
 					return app.webShareSourceLabel(v, mons)
+				}).OnChange(func() {
+					app.ApplyWebShareSourceModeLive()
 				}).Style(s.Width(s.Fill), s.MinWidth(0))
 			})
 
 			ui.Row().Style(s.Gap(6), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
-				ui.TextInput(ws.BindAddr).Placeholder("0.0.0.0:8788").Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0))
+				ui.TextInput(ws.BindAddr).
+					Placeholder("0.0.0.0:8788").
+					OnChange(func() {
+						if cancelBindDebounce != nil {
+							cancelBindDebounce()
+							cancelBindDebounce = nil
+						}
+						if ws.Running.Peek() && isValidDebouncedBindAddr(ws.BindAddr.Peek()) {
+							cancelBindDebounce = c.After(550*time.Millisecond, func() {
+								cancelBindDebounce = nil
+								if ws.Running.Peek() {
+									_ = app.RebindWebScreenShareLive(false)
+								}
+							})
+						}
+					}).
+					OnSubmit(func() {
+						if cancelBindDebounce != nil {
+							cancelBindDebounce()
+							cancelBindDebounce = nil
+						}
+						if ws.Running.Peek() {
+							_ = app.RebindWebScreenShareLive(true)
+						}
+					}).
+					Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0))
 				ui.TextInput(ws.AccessPIN).
 					Password(true).
 					Placeholder(app.T("webshare.pin_ph")).
 					OnChange(func() {
+						if app.WebStreamer != nil {
+							app.WebStreamer.UpdateAccessPIN(ws.AccessPIN.Peek())
+						}
+					}).
+					OnSubmit(func() {
 						if app.WebStreamer != nil {
 							app.WebStreamer.UpdateAccessPIN(ws.AccessPIN.Peek())
 						}

@@ -298,6 +298,84 @@ func (s *EmbeddedTFTPServer) Status() (running bool, addr, root string) {
 	return s.running, s.listen, s.rootDir
 }
 
+// SetAllowWrite hot-toggles TFTP WRQ (file upload) permission on a running or idle TFTP server.
+func (s *EmbeddedTFTPServer) SetAllowWrite(allow bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	changed := s.allowPut != allow
+	running := s.running
+	s.allowPut = allow
+	s.mu.Unlock()
+	if running && changed {
+		if allow {
+			s.emitLog("TFTP WRQ hot-updated -> writable")
+		} else {
+			s.emitLog("TFTP WRQ hot-updated -> read-only")
+		}
+	}
+}
+
+// AllowWrite reports whether TFTP WRQ (upload) requests are currently permitted.
+func (s *EmbeddedTFTPServer) AllowWrite() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	allow := s.allowPut
+	s.mu.RUnlock()
+	return allow
+}
+
+// SetRootDir hot-switches the directory served by the embedded TFTP server after verifying it exists.
+func (s *EmbeddedTFTPServer) SetRootDir(rootDir string) error {
+	if s == nil {
+		return errors.New("nil tftp server")
+	}
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return err
+	}
+	if st, err := os.Stat(absRoot); err != nil || !st.IsDir() {
+		return fmt.Errorf("tftp root %q is not a valid directory", absRoot)
+	}
+	s.mu.Lock()
+	changed := s.rootDir != absRoot
+	running := s.running
+	s.rootDir = absRoot
+	s.mu.Unlock()
+	if running && changed {
+		s.emitLog(fmt.Sprintf("TFTP root hot-switched -> %s", absRoot))
+	}
+	return nil
+}
+
+// Rebind hot-rebinds a running TFTP server to a new UDP `listenAddr` while preserving `rootDir` and `allowPut`.
+func (s *EmbeddedTFTPServer) Rebind(listenAddr string) error {
+	if s == nil {
+		return errors.New("nil tftp server")
+	}
+	s.mu.RLock()
+	running := s.running
+	curAddr := s.listen
+	root := s.rootDir
+	allow := s.allowPut
+	s.mu.RUnlock()
+	if !running {
+		return errors.New("tftp server is not running")
+	}
+	if listenAddr == curAddr {
+		return nil
+	}
+	s.Stop()
+	if err := s.Start(listenAddr, root, allow); err != nil {
+		_ = s.Start(curAddr, root, allow)
+		return err
+	}
+	return nil
+}
+
 func (s *EmbeddedTFTPServer) Start(listenAddr, rootDir string, allowWrite bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -313,7 +391,13 @@ func (s *EmbeddedTFTPServer) Start(listenAddr, rootDir string, allowWrite bool) 
 	}
 
 	readHandler := func(filename string, rf io.ReaderFrom) error {
-		target, err := safeJoin(absRoot, filename)
+		s.mu.RLock()
+		curRoot := s.rootDir
+		s.mu.RUnlock()
+		if curRoot == "" {
+			curRoot = absRoot
+		}
+		target, err := safeJoin(curRoot, filename)
 		if err != nil {
 			return err
 		}
@@ -334,11 +418,18 @@ func (s *EmbeddedTFTPServer) Start(listenAddr, rootDir string, allowWrite bool) 
 	}
 
 	writeHandler := func(filename string, wt io.WriterTo) error {
-		if !allowWrite {
+		s.mu.RLock()
+		curAllow := s.allowPut
+		curRoot := s.rootDir
+		s.mu.RUnlock()
+		if curRoot == "" {
+			curRoot = absRoot
+		}
+		if !curAllow {
 			s.emitLog(fmt.Sprintf("TFTP WRQ %s rejected (read-only mode)", filename))
 			return errors.New("tftp server is in read-only mode")
 		}
-		target, err := safeJoin(absRoot, filename)
+		target, err := safeJoin(curRoot, filename)
 		if err != nil {
 			return err
 		}

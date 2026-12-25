@@ -1,11 +1,11 @@
 /**
  * @file phase64_v200_full_walkthrough_and_perf_test.go
- * @brief Comprehensive `myterm v2.3.0` Official Release live GPU click-through audit across every major
- *        workbench feature: Welcome cards, visible `v2.3.0` badge, Explorer & QuickBar checkbox-free
+ * @brief Comprehensive `myterm v2.3.1` Official Release live GPU click-through audit across every major
+ *        workbench feature: Welcome cards, visible `v2.3.1` badge, Explorer & QuickBar checkbox-free
  *        multi-select, Dual-Pane Filer, smart conditional dropdowns across all 4 `New Connection` protocol
  *        families, zero-scroll 2-column MyDesk Relay-ID form with clean `mydesk://<device_id>?relay=...`
  *        URI preview, Unified Relay Server selector in Public TCP/UDP Port Penetration, S3 Manager,
- *        Cluster Batch Runner, Tunnel & Chain Studio, Settings, and About `v2.3.0`.
+ *        Cluster Batch Runner, Tunnel & Chain Studio, Settings, and About `v2.3.1`.
  * @ingroup workbench
  */
 package workbench
@@ -52,12 +52,12 @@ func TestPhase64V200FullWorkbenchClickThroughAndUnifiedUX(t *testing.T) {
 
 	shotsDir := strings.TrimSpace(os.Getenv("MYTERM_V200_SHOTS_DIR"))
 
-	// 1. Official v2.3.0 version visibility on main window
-	if AppVersion != "2.3.0" {
-		t.Fatalf("expected AppVersion == 2.3.0, got %q", AppVersion)
+	// 1. Official v2.3.1 version visibility on main window
+	if AppVersion != "2.3.1" {
+		t.Fatalf("expected AppVersion == 2.3.1, got %q", AppVersion)
 	}
-	if !tt.HasText("v2.3.0") {
-		t.Fatal("expected visible v2.3.0 badge rendered in custom GPU title bar and status bar")
+	if !tt.HasText("v2.3.1") {
+		t.Fatal("expected visible v2.3.1 badge rendered in custom GPU title bar and status bar")
 	}
 
 	// 2. Toolkit -> Public Port Penetration BEFORE adding any relay:
@@ -173,7 +173,7 @@ func TestPhase64V200FullWorkbenchClickThroughAndUnifiedUX(t *testing.T) {
 	app.NewConnOpen.Set(false)
 	tt.Advance(40 * time.Millisecond)
 
-	// 4. Walk through S3 Manager, Cluster Batch Runner, Tunnel & Chain Studio, Settings, and About v2.3.0!
+	// 4. Walk through S3 Manager, Cluster Batch Runner, Tunnel & Chain Studio, Settings, and About v2.3.1!
 	app.OpenS3ManagerModal()
 	tt.Advance(50 * time.Millisecond)
 	if !app.S3UI.Open.Peek() {
@@ -212,8 +212,8 @@ func TestPhase64V200FullWorkbenchClickThroughAndUnifiedUX(t *testing.T) {
 
 	app.OpenAboutDialog()
 	tt.Advance(50 * time.Millisecond)
-	if !tt.HasText("v2.3.0") || !tt.HasText("MIT NO Anthropic") {
-		t.Fatal("expected About dialog to display v2.3.0 and MIT NO Anthropic License")
+	if !tt.HasText("v2.3.1") || !tt.HasText("MIT NO Anthropic") {
+		t.Fatal("expected About dialog to display v2.3.1 and MIT NO Anthropic License")
 	}
 	if shotsDir != "" {
 		exportManualShot(t, tt, shotsDir, "v200_04_about_v200_official.png")

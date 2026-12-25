@@ -46,8 +46,8 @@ func waitUntilS3Test(t *testing.T, tt *ui.Tester, desc string, cond func() bool)
 }
 
 func TestPhase31MultiVendorS3WorkbenchAndRealWorldResilienceEndToEnd(t *testing.T) {
-	if workbench.AppVersion != "2.3.0" {
-		t.Fatalf("expected AppVersion 2.3.0, got %s", workbench.AppVersion)
+	if workbench.AppVersion != "2.3.1" {
+		t.Fatalf("expected AppVersion 2.3.1, got %s", workbench.AppVersion)
 	}
 
 	// 1. Mock Multi-Bucket S3 Server supporting both full-account keys (`AK_S3_MGR`) and bucket-scoped tokens (`AK_R2_SCOPED`, 403 on ListBuckets!)

@@ -1277,7 +1277,7 @@ func (s *nativePipeWireStream) Stop() {
 		}
 		select {
 		case <-s.doneCh:
-		case <-time.After(2 * time.Second):
+		case <-time.After(300 * time.Millisecond):
 		}
 		pwSessMu.Lock()
 		delete(pwSessions, s.id)

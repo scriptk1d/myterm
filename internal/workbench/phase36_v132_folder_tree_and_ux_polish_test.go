@@ -23,8 +23,8 @@ import (
 )
 
 func TestPhase36JSONFolderTreeUXKeyboardNavAndSidebarPolishEndToEnd(t *testing.T) {
-	if workbench.AppVersion != "2.3.0" {
-		t.Fatalf("expected AppVersion 2.3.0, got %s", workbench.AppVersion)
+	if workbench.AppVersion != "2.3.1" {
+		t.Fatalf("expected AppVersion 2.3.1, got %s", workbench.AppVersion)
 	}
 	if workbench.IconFolderOpen == nil || len(workbench.IconFolderOpen.Unsupported()) != 0 {
 		t.Fatalf("IconFolderOpen has unsupported SVG operations: %v", workbench.IconFolderOpen.Unsupported())

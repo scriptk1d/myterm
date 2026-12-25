@@ -420,4 +420,117 @@ func TestWaylandPortalStreamPositionAndGeometry(t *testing.T) {
 	if !has || got != want {
 		t.Fatalf("LatestFrameGeometry mismatch: got (%v, %v), want (%v, true)", got, has, want)
 	}
+
+	// Verify 175% Wayland fractional scaling + 2560px PipeWire cap -> stream logical space mapping
+	lx, ly := MapFramePixelToWaylandStreamLogical(1280, 720, 2560, 1440, 2194, 1234)
+	if lx < 1096.5 || lx > 1098.0 || ly < 616.5 || ly > 618.0 {
+		t.Fatalf("MapFramePixelToWaylandStreamLogical mismatch: got (%.2f, %.2f), want ~(1097.4, 617.4)", lx, ly)
+	}
+}
+
+func TestWaylandPortalRemoteDesktopNotifyWireAndInstantClose(t *testing.T) {
+	sockDir, err := os.MkdirTemp("/tmp", "mt-rddbus-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(sockDir)
+	sockPath := filepath.Join(sockDir, "bus")
+
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sockPath, Net: "unix"})
+	if err != nil {
+		t.Fatalf("ListenUnix: %v", err)
+	}
+	defer ln.Close()
+
+	type notifyEvent struct {
+		member string
+		stream uint32
+		x, y   float64
+		iArg   int32
+		uArg   uint32
+	}
+	eventsCh := make(chan notifyEvent, 16)
+
+	go func() {
+		uc, aErr := ln.AcceptUnix()
+		if aErr != nil {
+			return
+		}
+		defer uc.Close()
+		srv := &portalDBusConn{conn: uc}
+		for {
+			msg, mErr := srv.readMessage(context.Background())
+			if mErr != nil {
+				return
+			}
+			dec := &dbusDecoder{data: msg.body}
+			switch msg.member {
+			case "NotifyPointerMotionAbsolute":
+				_, _ = dec.readString()
+				_, _ = dec.readValue("a{sv}")
+				st, _ := dec.readUint32()
+				xv, _ := dec.readValue("d")
+				yv, _ := dec.readValue("d")
+				xf, _ := xv.(float64)
+				yf, _ := yv.(float64)
+				eventsCh <- notifyEvent{member: msg.member, stream: st, x: xf, y: yf}
+			case "NotifyPointerButton", "NotifyKeyboardKeysym":
+				_, _ = dec.readString()
+				_, _ = dec.readValue("a{sv}")
+				iv, _ := dec.readInt32()
+				uv, _ := dec.readUint32()
+				eventsCh <- notifyEvent{member: msg.member, iArg: iv, uArg: uv}
+			}
+		}
+	}()
+
+	cliConn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: sockPath, Net: "unix"})
+	if err != nil {
+		t.Fatalf("DialUnix: %v", err)
+	}
+	dbc := &portalDBusConn{conn: cliConn}
+	defer dbc.Close()
+
+	var cap waylandPortalCapturer
+	cap.streamWidth = 2194
+	cap.streamHeight = 1234
+	cap.authorized.Store(true)
+	cap.activeInput.Store(&portalRemoteInputTarget{
+		dbc:         dbc,
+		sessionPath: "/org/freedesktop/portal/desktop/session/1_99/test",
+		nodeID:      77,
+		devices:     3,
+	})
+
+	if !cap.InjectPointer(1280, 720, 2560, 1440, 1) {
+		t.Fatal("InjectPointer returned false")
+	}
+	if !cap.InjectKey(0xff0d, true) {
+		t.Fatal("InjectKey returned false")
+	}
+
+	ev1 := <-eventsCh
+	if ev1.member != "NotifyPointerMotionAbsolute" || ev1.stream != 77 || ev1.x < 1096 || ev1.x > 1099 || ev1.y < 616 || ev1.y > 619 {
+		t.Fatalf("unexpected motion event: %+v", ev1)
+	}
+	ev2 := <-eventsCh
+	if ev2.member != "NotifyPointerButton" || ev2.iArg != 0x110 || ev2.uArg != 1 {
+		t.Fatalf("unexpected button event: %+v", ev2)
+	}
+	ev3 := <-eventsCh
+	if ev3.member != "NotifyKeyboardKeysym" || ev3.iArg != 0xff0d || ev3.uArg != 1 {
+		t.Fatalf("unexpected key event: %+v", ev3)
+	}
+
+	// Verify Close() immediately cancels an in-flight auth context without stalling
+	slowCtx, slowCancel := context.WithCancel(context.Background())
+	cap.setActiveAuthCancel(slowCancel)
+	t0 := time.Now()
+	cap.Close()
+	if slowCtx.Err() == nil {
+		t.Fatal("expected Close() to cancel active auth context immediately")
+	}
+	if elapsed := time.Since(t0); elapsed > 200*time.Millisecond {
+		t.Fatalf("Close() took too long: %v", elapsed)
+	}
 }

@@ -92,8 +92,9 @@ func (s *EmbeddedVNCServer) Start(cfg VNCServerConfig) (string, error) {
 	}
 	boundAddr := ln.Addr().String()
 	if cfg.FrameSource == nil {
+		deskName := cfg.DesktopName
 		cfg.FrameSource = func() *image.RGBA {
-			return s.renderInteractiveLiveDesktop(boundAddr, cfg.DesktopName, cfg.ReadOnly)
+			return s.renderInteractiveLiveDesktop(s.Addr(), deskName, s.IsReadOnly())
 		}
 	}
 
@@ -139,6 +140,110 @@ func (s *EmbeddedVNCServer) Addr() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.bindAddr
+}
+
+// SetPassword hot-updates the VNC RFB 3.8 authentication password for subsequent client connections.
+func (s *EmbeddedVNCServer) SetPassword(password string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.cfg.Password = password
+	s.mu.Unlock()
+}
+
+// Password returns the active VNC authentication password.
+func (s *EmbeddedVNCServer) Password() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.RLock()
+	pw := s.cfg.Password
+	s.mu.RUnlock()
+	return pw
+}
+
+// SetReadOnly hot-toggles Read-Only vs Read-Write input mode across both active and future VNC viewer sessions.
+func (s *EmbeddedVNCServer) SetReadOnly(readOnly bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.cfg.ReadOnly = readOnly
+	s.mu.Unlock()
+}
+
+// IsReadOnly reports whether the embedded VNC server currently blocks remote pointer/keyboard/clipboard injection.
+func (s *EmbeddedVNCServer) IsReadOnly() bool {
+	if s == nil {
+		return true
+	}
+	s.mu.RLock()
+	ro := s.cfg.ReadOnly
+	s.mu.RUnlock()
+	return ro
+}
+
+// Rebind hot-rebinds the running VNC RFB 3.8 TCP listener to `bindAddr` while preserving live Password and ReadOnly settings.
+func (s *EmbeddedVNCServer) Rebind(bindAddr string) (string, error) {
+	if s == nil {
+		return "", fmt.Errorf("nil vnc server")
+	}
+	addr := bindAddr
+	if addr == "" {
+		addr = "127.0.0.1:5900"
+	}
+	s.mu.Lock()
+	if !s.running.Load() {
+		s.cfg.BindAddr = addr
+		s.mu.Unlock()
+		return "", fmt.Errorf("vnc server is not running")
+	}
+	if addr == s.bindAddr && s.ln != nil {
+		s.mu.Unlock()
+		return s.bindAddr, nil
+	}
+	prevAddr := s.bindAddr
+	oldLn := s.ln
+	s.ln = nil
+	s.mu.Unlock()
+
+	if oldLn != nil {
+		_ = oldLn.Close()
+	}
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		if prevAddr != "" {
+			if rLn, rErr := net.Listen("tcp", prevAddr); rErr == nil {
+				s.mu.Lock()
+				if s.running.Load() {
+					s.ln = rLn
+					s.bindAddr = rLn.Addr().String()
+					s.mu.Unlock()
+					go s.acceptLoop(rLn)
+				} else {
+					s.mu.Unlock()
+					_ = rLn.Close()
+				}
+			}
+		}
+		return "", err
+	}
+	boundAddr := ln.Addr().String()
+	s.mu.Lock()
+	if !s.running.Load() {
+		s.mu.Unlock()
+		_ = ln.Close()
+		return "", fmt.Errorf("vnc server stopped during rebind")
+	}
+	s.ln = ln
+	s.bindAddr = boundAddr
+	s.cfg.BindAddr = boundAddr
+	s.mu.Unlock()
+
+	go s.acceptLoop(ln)
+	return boundAddr, nil
 }
 
 func (s *EmbeddedVNCServer) recordInteractiveEvent(ev VNCServerEvent) {
@@ -343,7 +448,8 @@ func (s *EmbeddedVNCServer) serveClient(conn net.Conn, cfg VNCServerConfig) {
 	}
 
 	// 2. Security Types
-	if cfg.Password == "" {
+	livePassword := s.Password()
+	if livePassword == "" {
 		if err := writeAll([]byte{1, 1}); err != nil {
 			return
 		}
@@ -373,7 +479,7 @@ func (s *EmbeddedVNCServer) serveClient(conn net.Conn, cfg VNCServerConfig) {
 		if _, err := io.ReadFull(conn, gotResp[:]); err != nil {
 			return
 		}
-		wantResp, err := VNCEncryptChallenge(challenge, cfg.Password)
+		wantResp, err := VNCEncryptChallenge(challenge, livePassword)
 		if err != nil || subtle.ConstantTimeCompare(gotResp[:], wantResp[:]) != 1 {
 			reason := []byte("invalid VNC password")
 			failMsg := make([]byte, 8+len(reason))
@@ -508,7 +614,7 @@ func (s *EmbeddedVNCServer) serveClient(conn net.Conn, cfg VNCServerConfig) {
 			if _, err := io.ReadFull(conn, kev[:]); err != nil {
 				return
 			}
-			if !cfg.ReadOnly {
+			if !s.IsReadOnly() {
 				ev := VNCServerEvent{
 					Kind:   "key",
 					Down:   kev[0] != 0,
@@ -524,7 +630,7 @@ func (s *EmbeddedVNCServer) serveClient(conn net.Conn, cfg VNCServerConfig) {
 			if _, err := io.ReadFull(conn, pev[:]); err != nil {
 				return
 			}
-			if !cfg.ReadOnly {
+			if !s.IsReadOnly() {
 				ev := VNCServerEvent{
 					Kind:       "pointer",
 					ButtonMask: pev[0],
@@ -549,7 +655,7 @@ func (s *EmbeddedVNCServer) serveClient(conn net.Conn, cfg VNCServerConfig) {
 			if _, err := io.ReadFull(conn, txt); err != nil {
 				return
 			}
-			if !cfg.ReadOnly {
+			if !s.IsReadOnly() {
 				ev := VNCServerEvent{Kind: "cut_text", Text: string(txt)}
 				s.recordInteractiveEvent(ev)
 				if cfg.OnEvent != nil {

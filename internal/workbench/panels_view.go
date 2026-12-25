@@ -8,6 +8,7 @@ package workbench
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -1775,11 +1776,50 @@ func renderTunnelsPanelBody(app *AppState) {
 							},
 							nil,
 							func() {
+								tftpCtx := ui.Current()
+								var cancelTFTPBindDebounce func()
+								ui.OnCleanup(func() {
+									if cancelTFTPBindDebounce != nil {
+										cancelTFTPBindDebounce()
+									}
+								})
 								ui.TextInput(app.TFTPBindAddr).
 									Placeholder("127.0.0.1:6969 or 0.0.0.0:69").
+									OnChange(func() {
+										if cancelTFTPBindDebounce != nil {
+											cancelTFTPBindDebounce()
+											cancelTFTPBindDebounce = nil
+										}
+										if app.TFTPRunning.Peek() && isValidDebouncedBindAddr(app.TFTPBindAddr.Peek()) {
+											cancelTFTPBindDebounce = tftpCtx.After(550*time.Millisecond, func() {
+												cancelTFTPBindDebounce = nil
+												if app.TFTPRunning.Peek() && app.TFTPServer != nil && app.TFTPServer.IsRunning() {
+													if err := app.TFTPServer.Rebind(strings.TrimSpace(app.TFTPBindAddr.Peek())); err != nil {
+														app.StatusBanner.Set("TFTP error: " + err.Error())
+													}
+												}
+											})
+										}
+									}).
+									OnSubmit(func() {
+										if cancelTFTPBindDebounce != nil {
+											cancelTFTPBindDebounce()
+											cancelTFTPBindDebounce = nil
+										}
+										if app.TFTPRunning.Peek() && app.TFTPServer != nil && app.TFTPServer.IsRunning() {
+											if err := app.TFTPServer.Rebind(strings.TrimSpace(app.TFTPBindAddr.Peek())); err != nil {
+												app.StatusBanner.Set("TFTP error: " + err.Error())
+											}
+										}
+									}).
 									Style(s.Font("monospace"), s.Width(s.Fill))
 								ui.Dynamic(func() {
-									ui.Checkbox(app.TFTPAllowWrite, app.T("tunnels.tftp_wrq"))
+									ui.Checkbox(app.TFTPAllowWrite, app.T("tunnels.tftp_wrq")).
+										OnChange(func() {
+											if app.TFTPServer != nil {
+												app.TFTPServer.SetAllowWrite(app.TFTPAllowWrite.Peek())
+											}
+										})
 								})
 								ui.Dynamic(func() {
 									logs := app.TFTPLogs.Get()

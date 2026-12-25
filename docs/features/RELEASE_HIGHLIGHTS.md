@@ -4,6 +4,15 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.3.1 — Adaptive Cross-OS HiDPI Remote Desktop, Native Wayland Portal Control & Live Service Hot-Updates
+
+- **Adaptive Cross-OS HiDPI & Fractional-Scale Coordinate Mapping (`pkg/mydesk`, `pkg/webshare`)**: Automatic backing-pixel to Quartz logical-point translation on macOS Retina & multi-monitor layouts (`CGDisplayBounds`), and live Wayland `ScreenCast` stream logical geometry / XWayland root-screen auto-adaptation on Linux fractional scaling (125% / 150% / 175% / 200%).
+- **Zero-Helper Native Linux Wayland Remote Control**: Direct `org.freedesktop.portal.RemoteDesktop` + `ScreenCast` session negotiation (`NotifyPointerMotionAbsolute`, `NotifyPointerButton`, `NotifyPointerAxisDiscrete`, `NotifyKeyboardKeysym`) with non-blocking async authorization/teardown and VFR fast-ready PipeWire/GStreamer capture.
+- **Live Running-Service Hot-Updates Across All Toolkit Daemons**: Modify MyDesk Host password, Device ID, quality preset, UDP P2P toggle, listen NIC/port, and Relay binding; Self-Hosted Relay Hub token/port; HTTP Temporary File Share directory/PIN/upload/port; Computer Screen Web Share source/PIN/FPS/port; and Embedded VNC/TFTP settings live without interrupting active screen capture sessions.
+- **Workbench Modal & Welcome Layout Polish**: Fixed-aspect non-overflowing pop-up modal containers, aligned MyDesk Host Device ID & Access Password rows, and uniform welcome screen quick-action tiles.
+
+---
+
 ## v2.3.0 — Visual Cryptography Workbench, KeePass `.kdbx` Keyring & Multi-Relay Architecture
 
 - **Visual Cryptography & Encoding Pipeline Studio (`pkg/cryptolab`)**: 82 pure-Go operations across encoding, symmetric AEAD/block/stream ciphers, digests/MACs/checksums, KDFs, asymmetric/JWT/X.509/OpenSSH tools, compression, magic format detection, and reversible pipelines.

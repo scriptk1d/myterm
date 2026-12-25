@@ -241,6 +241,27 @@ func (rs *RelayServer) IsRunning() bool {
 	return running
 }
 
+// SetRelayToken hot-updates the required authentication token on a running Relay Hub without dropping active sessions.
+func (rs *RelayServer) SetRelayToken(token string) {
+	if rs == nil {
+		return
+	}
+	rs.mu.Lock()
+	rs.relayToken = strings.TrimSpace(token)
+	rs.mu.Unlock()
+}
+
+// RelayToken returns the currently enforced authentication token on the Relay Hub.
+func (rs *RelayServer) RelayToken() string {
+	if rs == nil {
+		return ""
+	}
+	rs.mu.Lock()
+	tok := rs.relayToken
+	rs.mu.Unlock()
+	return tok
+}
+
 // Snapshot returns an atomic point-in-time status snapshot of the Relay Hub.
 func (rs *RelayServer) Snapshot() RelaySnapshot {
 	rs.mu.Lock()

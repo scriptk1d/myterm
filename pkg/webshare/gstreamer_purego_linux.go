@@ -12,6 +12,9 @@ package webshare
 import (
 	"bytes"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
 	"image/jpeg"
 	"os"
 	"strings"
@@ -25,6 +28,7 @@ import (
 
 const (
 	gstStateNull          int32 = 1
+	gstStatePaused        int32 = 3
 	gstStatePlaying       int32 = 4
 	gstStateChangeFailure int32 = 0
 )
@@ -43,6 +47,7 @@ var (
 	gstParseLaunch          func(desc *byte, errOut **cGError) uintptr
 	gstBinGetByName         func(bin uintptr, name *byte) uintptr
 	gstElementSetState      func(elem uintptr, state int32) int32
+	gstElementGetState      func(elem uintptr, state *int32, pending *int32, timeout uint64) int32
 	gstSampleGetBuffer      func(sample uintptr) uintptr
 	gstBufferExtractDup     func(buf uintptr, offset uintptr, size uintptr, dest *uintptr, destSize *uintptr)
 	gstMiniObjectUnref      func(miniObj uintptr)
@@ -58,7 +63,7 @@ func openFirstSharedLib(candidates []string) (uintptr, error) {
 		if name == "" {
 			continue
 		}
-		h, err := purego.Dlopen(name, purego.RTLD_LAZY|purego.RTLD_LOCAL)
+		h, err := purego.Dlopen(name, purego.RTLD_NOW|purego.RTLD_GLOBAL)
 		if err == nil && h != 0 {
 			return h, nil
 		}
@@ -124,6 +129,7 @@ func ensureLibGStreamerLoaded() error {
 			bind(gstH, &gstParseLaunch, "gst_parse_launch") &&
 			bind(gstH, &gstBinGetByName, "gst_bin_get_by_name") &&
 			bind(gstH, &gstElementSetState, "gst_element_set_state") &&
+			bind(gstH, &gstElementGetState, "gst_element_get_state") &&
 			bind(gstH, &gstSampleGetBuffer, "gst_sample_get_buffer") &&
 			bind(gstH, &gstBufferExtractDup, "gst_buffer_extract_dup") &&
 			bind(gstH, &gstMiniObjectUnref, "gst_mini_object_unref") &&
@@ -156,6 +162,7 @@ func startNativeGStreamerPipeWireCapturer(owner *waylandPortalCapturer, pwFD int
 	}
 
 	launchCandidates := []string{
+		fmt.Sprintf("pipewiresrc fd=%d path=%d keepalive-time=100 do-timestamp=true ! videoconvert ! videorate drop-only=true max-rate=15 ! jpegenc quality=%d ! appsink name=sink max-buffers=2 drop=true", dupFD, nodeID, quality),
 		fmt.Sprintf("pipewiresrc fd=%d path=%d do-timestamp=true ! videoconvert ! videorate drop-only=true max-rate=15 ! jpegenc quality=%d ! appsink name=sink max-buffers=2 drop=true", dupFD, nodeID, quality),
 		fmt.Sprintf("pipewiresrc fd=%d path=%d do-timestamp=true ! videoconvert ! jpegenc quality=%d ! appsink name=sink max-buffers=2 drop=true", dupFD, nodeID, quality),
 	}
@@ -224,7 +231,7 @@ func startNativeGStreamerPipeWireCapturer(owner *waylandPortalCapturer, pwFD int
 				return
 			default:
 			}
-			sample := gstAppSinkTryPullSample(sink, 200_000_000) // 200ms in ns
+			sample := gstAppSinkTryPullSample(sink, 80_000_000) // 80ms in ns
 			if sample == 0 {
 				continue
 			}
@@ -268,20 +275,60 @@ func startNativeGStreamerPipeWireCapturer(owner *waylandPortalCapturer, pwFD int
 			close(stopCh)
 			select {
 			case <-doneCh:
-			case <-time.After(2 * time.Second):
+			case <-time.After(300 * time.Millisecond):
 			}
 		})
 	}
 
-	select {
-	case ok := <-firstCh:
-		if ok {
-			return stopFn, nil
+	// VFR static-screen fast-ready fallback: on damage-driven Wayland compositors (KDE KWin 6, GNOME Mutter, Hyprland),
+	// no PipeWire frame is pushed while desktop pixels are completely motionless right after clicking "Share".
+	// If the pipeline stays healthy (non-failure state) after 600ms, seed an initial geometry frame so startup completes
+	// sub-second and live frames overwrite it as soon as any pixel changes.
+	vfrTimer := time.NewTimer(600 * time.Millisecond)
+	defer vfrTimer.Stop()
+	deadlineTimer := time.NewTimer(3500 * time.Millisecond)
+	defer deadlineTimer.Stop()
+
+	for {
+		select {
+		case ok := <-firstCh:
+			if ok {
+				return stopFn, nil
+			}
+			stopFn()
+			return nil, fmt.Errorf("libgstreamer-1.0: stream ended before first frame")
+		case <-vfrTimer.C:
+			var curSt, pendSt int32
+			ret := gstElementGetState(pipeline, &curSt, &pendSt, 0)
+			if ret != gstStateChangeFailure && (curSt >= gstStatePaused || pendSt >= gstStatePaused) {
+				if owner != nil {
+					owner.frameMu.Lock()
+					if len(owner.latestJPG) == 0 {
+						sw, sh := owner.streamWidth, owner.streamHeight
+						if sw <= 0 || sh <= 0 {
+							sw, sh = 1920, 1080
+						}
+						if sw > 2560 {
+							sh = max(1, (sh*2560)/sw)
+							sw = 2560
+						}
+						seed := image.NewRGBA(image.Rect(0, 0, sw, sh))
+						draw.Draw(seed, seed.Bounds(), &image.Uniform{C: color.RGBA{R: 18, G: 20, B: 28, A: 255}}, image.Point{}, draw.Src)
+						var jb bytes.Buffer
+						if jpeg.Encode(&jb, seed, &jpeg.Options{Quality: 70}) == nil {
+							owner.latestJPG = jb.Bytes()
+							owner.latestW = sw
+							owner.latestH = sh
+							owner.frameSeq++
+						}
+					}
+					owner.frameMu.Unlock()
+				}
+				return stopFn, nil
+			}
+		case <-deadlineTimer.C:
+			stopFn()
+			return nil, fmt.Errorf("libgstreamer-1.0: timed out waiting for PipeWire node #%d", nodeID)
 		}
-		stopFn()
-		return nil, fmt.Errorf("libgstreamer-1.0: stream ended before first frame")
-	case <-time.After(3500 * time.Millisecond):
-		stopFn()
-		return nil, fmt.Errorf("libgstreamer-1.0: timed out waiting for PipeWire node #%d", nodeID)
 	}
 }

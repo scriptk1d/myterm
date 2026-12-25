@@ -18,6 +18,7 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -111,6 +112,17 @@ func (e *dbusEncoder) writeUint32(v uint32) {
 	e.buf = append(e.buf, tmp[:]...)
 }
 
+func (e *dbusEncoder) writeInt32(v int32) {
+	e.writeUint32(uint32(v))
+}
+
+func (e *dbusEncoder) writeFloat64(v float64) {
+	e.align(8)
+	var tmp [8]byte
+	binary.LittleEndian.PutUint64(tmp[:], math.Float64bits(v))
+	e.buf = append(e.buf, tmp[:]...)
+}
+
 func (e *dbusEncoder) writeBool(v bool) {
 	if v {
 		e.writeUint32(1)
@@ -150,6 +162,12 @@ func (e *dbusEncoder) writeVariant(v dbusVariant) {
 	case "u":
 		u, _ := v.val.(uint32)
 		e.writeUint32(u)
+	case "i":
+		iv, _ := v.val.(int32)
+		e.writeInt32(iv)
+	case "d":
+		fv, _ := v.val.(float64)
+		e.writeFloat64(fv)
 	case "b":
 		b, _ := v.val.(bool)
 		e.writeBool(b)
@@ -341,15 +359,51 @@ func (d *dbusDecoder) readValue(sig string) (any, error) {
 		}
 		d.pos += 2
 		return uint16(0), nil
-	case sig == "x", sig == "t", sig == "d":
+	case sig == "t":
 		if err := d.align(8); err != nil {
 			return nil, err
 		}
 		if d.pos+8 > len(d.data) {
 			return nil, io.ErrUnexpectedEOF
 		}
+		var u uint64
+		if d.bigEnd {
+			u = binary.BigEndian.Uint64(d.data[d.pos : d.pos+8])
+		} else {
+			u = binary.LittleEndian.Uint64(d.data[d.pos : d.pos+8])
+		}
 		d.pos += 8
-		return uint64(0), nil
+		return u, nil
+	case sig == "x":
+		if err := d.align(8); err != nil {
+			return nil, err
+		}
+		if d.pos+8 > len(d.data) {
+			return nil, io.ErrUnexpectedEOF
+		}
+		var u uint64
+		if d.bigEnd {
+			u = binary.BigEndian.Uint64(d.data[d.pos : d.pos+8])
+		} else {
+			u = binary.LittleEndian.Uint64(d.data[d.pos : d.pos+8])
+		}
+		d.pos += 8
+		return int64(u), nil
+	case sig == "d":
+		if err := d.align(8); err != nil {
+			return nil, err
+		}
+		if d.pos+8 > len(d.data) {
+			return nil, io.ErrUnexpectedEOF
+		}
+		var u uint64
+		if d.bigEnd {
+			u = binary.BigEndian.Uint64(d.data[d.pos : d.pos+8])
+		} else {
+			u = binary.LittleEndian.Uint64(d.data[d.pos : d.pos+8])
+		}
+		d.pos += 8
+		return math.Float64frombits(u), nil
 	case sig == "s", sig == "o":
 		return d.readString()
 	case sig == "g":
@@ -478,6 +532,7 @@ func (d *dbusDecoder) readValue(sig string) (any, error) {
 
 type portalDBusConn struct {
 	conn       *net.UnixConn
+	writeMu    sync.Mutex
 	nextSerial atomic.Uint32
 	uniqueName string
 
@@ -666,13 +721,13 @@ func (c *portalDBusConn) ensureBytes(need int) error {
 	return nil
 }
 
-func (c *portalDBusConn) sendCall(dest, objPath, iface, member, sig string, body []byte) (uint32, error) {
+func (c *portalDBusConn) sendCallWithFlags(flags byte, dest, objPath, iface, member, sig string, body []byte) (uint32, error) {
 	serial := c.nextSerial.Add(1)
 
 	var msg dbusEncoder
 	msg.writeByte('l')
 	msg.writeByte(dbusMsgMethodCall)
-	msg.writeByte(0)
+	msg.writeByte(flags)
 	msg.writeByte(1)
 	msg.writeUint32(uint32(len(body)))
 	msg.writeUint32(serial)
@@ -707,8 +762,20 @@ func (c *portalDBusConn) sendCall(dest, objPath, iface, member, sig string, body
 	msg.align(8)
 	msg.buf = append(msg.buf, body...)
 
+	c.writeMu.Lock()
 	_, err := c.conn.Write(msg.buf)
+	c.writeMu.Unlock()
 	return serial, err
+}
+
+func (c *portalDBusConn) sendCall(dest, objPath, iface, member, sig string, body []byte) (uint32, error) {
+	return c.sendCallWithFlags(0, dest, objPath, iface, member, sig, body)
+}
+
+func (c *portalDBusConn) sendNoReplyCall(dest, objPath, iface, member, sig string, body []byte) error {
+	// D-Bus header flag 0x01 = NO_REPLY_EXPECTED
+	_, err := c.sendCallWithFlags(0x01, dest, objPath, iface, member, sig, body)
+	return err
 }
 
 func (c *portalDBusConn) readMessage(ctx context.Context) (*dbusMessage, error) {
@@ -819,10 +886,14 @@ func (c *portalDBusConn) waitReply(ctx context.Context, callSerial uint32) (*dbu
 }
 
 func (c *portalDBusConn) callPortalRequest(ctx context.Context, member, sig string, body []byte, predictedReqPath string) (uint32, map[string]any, error) {
+	return c.callPortalRequestIface(ctx, "org.freedesktop.portal.ScreenCast", member, sig, body, predictedReqPath)
+}
+
+func (c *portalDBusConn) callPortalRequestIface(ctx context.Context, iface, member, sig string, body []byte, predictedReqPath string) (uint32, map[string]any, error) {
 	serial, err := c.sendCall(
 		"org.freedesktop.portal.Desktop",
 		"/org/freedesktop/portal/desktop",
-		"org.freedesktop.portal.ScreenCast",
+		iface,
 		member,
 		sig,
 		body,
@@ -876,18 +947,37 @@ func (c *portalDBusConn) callPortalRequest(ctx context.Context, member, sig stri
 }
 
 // ============================================================================
-// Wayland Portal ScreenCast + PipeWire Continuous MJPEG Stream Manager
+// Wayland Portal ScreenCast + RemoteDesktop + PipeWire Stream Manager
 // ============================================================================
 
+type portalRemoteInputTarget struct {
+	dbc         *portalDBusConn
+	sessionPath string
+	nodeID      uint32
+	devices     uint32 // 1 = KEYBOARD, 2 = POINTER
+}
+
 type waylandPortalCapturer struct {
-	mu           sync.Mutex
-	dbusConn     *portalDBusConn
-	sessionPath  string
-	restoreToken string
-	pwFD         int
-	nodeID       uint32
-	pipelineName string
-	authorized   atomic.Bool
+	mu             sync.Mutex
+	dbusConn       *portalDBusConn
+	sessionPath    string
+	restoreToken   string
+	restoreTokenRD string
+	pwFD           int
+	nodeID         uint32
+	pipelineName   string
+	authorized     atomic.Bool
+	activeInput    atomic.Pointer[portalRemoteInputTarget]
+	lastFailUnixNs atomic.Int64
+
+	cancelMu   sync.Mutex
+	authCancel context.CancelFunc
+
+	inputMu     sync.Mutex
+	prevButtons uint8
+	hasLastPtr  bool
+	lastLX      float64
+	lastLY      float64
 
 	nativeStop func()
 	proc       *exec.Cmd
@@ -909,20 +999,70 @@ func (w *waylandPortalCapturer) IsAuthorized() bool {
 	return w.authorized.Load()
 }
 
+func (w *waylandPortalCapturer) HasRemoteInput() bool {
+	t := w.activeInput.Load()
+	return w.authorized.Load() && t != nil && (t.devices&(1|2)) != 0
+}
+
+func (w *waylandPortalCapturer) ClearAuthBackoff() {
+	w.lastFailUnixNs.Store(0)
+}
+
+func (w *waylandPortalCapturer) InAuthBackoff() bool {
+	ts := w.lastFailUnixNs.Load()
+	if ts <= 0 {
+		return false
+	}
+	return time.Since(time.Unix(0, ts)) < 25*time.Second
+}
+
+func (w *waylandPortalCapturer) setActiveAuthCancel(cancel context.CancelFunc) {
+	w.cancelMu.Lock()
+	w.authCancel = cancel
+	w.cancelMu.Unlock()
+}
+
+func (w *waylandPortalCapturer) cancelActiveAuth() {
+	w.cancelMu.Lock()
+	fn := w.authCancel
+	w.authCancel = nil
+	w.cancelMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (w *waylandPortalCapturer) CancelPendingAuth() {
+	w.cancelActiveAuth()
+}
+
 func (w *waylandPortalCapturer) ResetSelection() {
+	w.cancelActiveAuth()
+	w.ClearAuthBackoff()
 	w.mu.Lock()
 	w.restoreToken = ""
+	w.restoreTokenRD = ""
 	w.closeLocked()
 	w.mu.Unlock()
 }
 
 func (w *waylandPortalCapturer) Close() {
+	// Mark unauthorized and abort any in-flight portal D-Bus / PipeWire negotiation BEFORE acquiring w.mu
+	// so UI stop actions return immediately instead of waiting behind long portal timeouts.
+	w.authorized.Store(false)
+	w.activeInput.Store(nil)
+	w.lastFailUnixNs.Store(time.Now().UnixNano())
+	w.cancelActiveAuth()
+
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.closeLocked()
 }
 
 func (w *waylandPortalCapturer) closeLocked() {
+	w.authorized.Store(false)
+	w.activeInput.Store(nil)
+
 	if w.nativeStop != nil {
 		stop := w.nativeStop
 		w.nativeStop = nil
@@ -944,7 +1084,7 @@ func (w *waylandPortalCapturer) closeLocked() {
 	}
 	if w.dbusConn != nil {
 		if w.sessionPath != "" {
-			_, _ = w.dbusConn.sendCall(
+			_ = w.dbusConn.sendNoReplyCall(
 				"org.freedesktop.portal.Desktop",
 				w.sessionPath,
 				"org.freedesktop.portal.Session",
@@ -956,10 +1096,14 @@ func (w *waylandPortalCapturer) closeLocked() {
 		w.dbusConn.Close()
 		w.dbusConn = nil
 	}
-	w.authorized.Store(false)
 	w.sessionPath = ""
 	w.nodeID = 0
 	w.pipelineName = ""
+
+	w.inputMu.Lock()
+	w.prevButtons = 0
+	w.hasLastPtr = false
+	w.inputMu.Unlock()
 
 	w.frameMu.Lock()
 	w.streamPosX = 0
@@ -976,142 +1120,71 @@ func (w *waylandPortalCapturer) closeLocked() {
 // AuthorizeAndStart negotiates Wayland ScreenCast permission via `xdg-desktop-portal` (triggering the OS screen picker
 // dialog if not already authorized) and starts the continuous background PipeWire -> MJPEG stream.
 func (w *waylandPortalCapturer) AuthorizeAndStart(ctx context.Context, jpegQuality int) error {
+	return w.AuthorizeAndStartEx(ctx, jpegQuality, false)
+}
+
+// AuthorizeAndStartEx negotiates Wayland screen capture (and, when `wantRemoteInput` is true, native compositor-level
+// keyboard & absolute stream-logical pointer control via `org.freedesktop.portal.RemoteDesktop`) and starts the PipeWire stream.
+func (w *waylandPortalCapturer) AuthorizeAndStartEx(parentCtx context.Context, jpegQuality int, wantRemoteInput bool) (retErr error) {
+	ctx, cancelAuth := context.WithCancel(parentCtx)
+	w.setActiveAuthCancel(cancelAuth)
+	defer func() {
+		cancelAuth()
+		w.setActiveAuthCancel(nil)
+		if retErr != nil {
+			w.lastFailUnixNs.Store(time.Now().UnixNano())
+		} else {
+			w.lastFailUnixNs.Store(0)
+		}
+	}()
+
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if w.dbusConn != nil && w.nodeID != 0 && (w.nativeStop != nil || w.proc != nil) {
-		return nil
+		if !wantRemoteInput || w.HasRemoteInput() {
+			return nil
+		}
 	}
 	w.closeLocked()
 	if jpegQuality < 35 || jpegQuality > 95 {
 		jpegQuality = 78
 	}
 
-	initCtx, initCancel := context.WithTimeout(ctx, 8*time.Second)
-	dbc, err := dialPortalDBus(initCtx)
-	initCancel()
-	if err != nil {
-		return fmt.Errorf("无法连接 Wayland D-Bus 会话总线: %w", err)
-	}
-
-	stamp := strconv.FormatInt(time.Now().UnixNano()%1_000_000, 10)
-	sender := dbc.senderToken()
-
-	// 1. CreateSession
-	csTok := "myterm_cs_" + stamp
-	sessTok := "myterm_sess_" + stamp
-	var csBody dbusEncoder
-	csBody.writeVarDict(map[string]dbusVariant{
-		"handle_token":         {sig: "s", val: csTok},
-		"session_handle_token": {sig: "s", val: sessTok},
-	})
-	csCtx, csCancel := context.WithTimeout(ctx, 10*time.Second)
-	code, csRes, err := dbc.callPortalRequest(
-		csCtx,
-		"CreateSession",
-		"a{sv}",
-		csBody.buf,
-		"/org/freedesktop/portal/desktop/request/"+sender+"/"+csTok,
+	var (
+		dbc           *portalDBusConn
+		sessHandle    string
+		chosen        portalStreamDesc
+		grantedDevs   uint32
+		negotiatedRD  bool
 	)
-	csCancel()
-	if err != nil || code != 0 {
-		dbc.Close()
-		return fmt.Errorf("Wayland ScreenCast CreateSession 失败 (code=%d): %v", code, err)
-	}
-	sessHandle, _ := csRes["session_handle"].(string)
-	if sessHandle == "" {
-		sessHandle = "/org/freedesktop/portal/desktop/session/" + sender + "/" + sessTok
-	}
 
-	// 2. SelectSources (types=1|2 Monitor+Window, cursor_mode=2 Embedded Cursor, persist_mode=2)
-	ssTok := "myterm_ss_" + stamp
-	ssOpts := map[string]dbusVariant{
-		"handle_token": {sig: "s", val: ssTok},
-		"types":        {sig: "u", val: uint32(1 | 2)},
-		"multiple":     {sig: "b", val: false},
-		"cursor_mode":  {sig: "u", val: uint32(2)},
-		"persist_mode": {sig: "u", val: uint32(2)},
-	}
-	if w.restoreToken != "" {
-		ssOpts["restore_token"] = dbusVariant{sig: "s", val: w.restoreToken}
-	}
-	var ssBody dbusEncoder
-	ssBody.writeString(sessHandle)
-	ssBody.writeVarDict(ssOpts)
-
-	ssCtx, ssCancel := context.WithTimeout(ctx, 10*time.Second)
-	code, _, err = dbc.callPortalRequest(
-		ssCtx,
-		"SelectSources",
-		"oa{sv}",
-		ssBody.buf,
-		"/org/freedesktop/portal/desktop/request/"+sender+"/"+ssTok,
-	)
-	ssCancel()
-	if err != nil || code != 0 {
-		// Retry without persist_mode / cursor_mode=2 for older xdg-desktop-portal versions
-		var ssFallback dbusEncoder
-		ssFallback.writeString(sessHandle)
-		ssFallback.writeVarDict(map[string]dbusVariant{
-			"handle_token": {sig: "s", val: ssTok + "_fb"},
-			"types":        {sig: "u", val: uint32(1 | 2)},
-			"multiple":     {sig: "b", val: false},
-		})
-		ssCtx2, ssCancel2 := context.WithTimeout(ctx, 10*time.Second)
-		code, _, err = dbc.callPortalRequest(
-			ssCtx2,
-			"SelectSources",
-			"oa{sv}",
-			ssFallback.buf,
-			"/org/freedesktop/portal/desktop/request/"+sender+"/"+ssTok+"_fb",
-		)
-		ssCancel2()
-		if err != nil || code != 0 {
-			dbc.Close()
-			return fmt.Errorf("Wayland ScreenCast SelectSources 失败 (code=%d): %v", code, err)
+	if wantRemoteInput {
+		rdConn, rdSess, rdStream, rdDevs, userCanceled, rdErr := w.tryNegotiateRemoteDesktopLocked(ctx)
+		if userCanceled {
+			return rdErr
+		}
+		if rdErr == nil && rdConn != nil && rdStream.NodeID != 0 {
+			dbc = rdConn
+			sessHandle = rdSess
+			chosen = rdStream
+			grantedDevs = rdDevs
+			negotiatedRD = true
 		}
 	}
 
-	// 3. Start -> Triggers native Wayland OS Screen Recording Permission & Monitor Selection Dialog!
-	stTok := "myterm_st_" + stamp
-	var stBody dbusEncoder
-	stBody.writeString(sessHandle)
-	stBody.writeString("") // parent_window
-	stBody.writeVarDict(map[string]dbusVariant{
-		"handle_token": {sig: "s", val: stTok},
-	})
-	// Allow up to 90s for user to choose screen/window and click "Share" in the system dialog
-	stCtx, stCancel := context.WithTimeout(ctx, 90*time.Second)
-	code, stRes, err := dbc.callPortalRequest(
-		stCtx,
-		"Start",
-		"osa{sv}",
-		stBody.buf,
-		"/org/freedesktop/portal/desktop/request/"+sender+"/"+stTok,
-	)
-	stCancel()
-	if err != nil {
-		dbc.Close()
-		return fmt.Errorf("Wayland 系统录屏授权请求失败: %w", err)
+	if !negotiatedRD {
+		scConn, scSess, scStream, scErr := w.negotiateScreenCastOnlyLocked(ctx)
+		if scErr != nil {
+			return scErr
+		}
+		dbc = scConn
+		sessHandle = scSess
+		chosen = scStream
 	}
-	if code == 1 {
-		dbc.Close()
-		return fmt.Errorf("已在系统弹窗中取消 Wayland 屏幕共享授权")
-	}
-	if code != 0 {
-		dbc.Close()
-		return fmt.Errorf("Wayland 系统拒绝了屏幕共享请求 (code=%d)", code)
-	}
-
-	if tok, ok := stRes["restore_token"].(string); ok && tok != "" {
-		w.restoreToken = tok
-	}
-	streams, _ := stRes["streams"].([]portalStreamDesc)
-	if len(streams) == 0 || streams[0].NodeID == 0 {
-		dbc.Close()
-		return fmt.Errorf("Wayland Portal 未返回有效的 PipeWire 视频流节点")
-	}
-	chosen := streams[0]
 
 	// 4. OpenPipeWireRemote -> Receives authorized PipeWire Unix socket FD via SCM_RIGHTS
 	var pwBody dbusEncoder
@@ -1161,9 +1234,19 @@ func (w *waylandPortalCapturer) AuthorizeAndStart(ctx context.Context, jpegQuali
 		w.closeLocked()
 		return err
 	}
+	if negotiatedRD && grantedDevs != 0 {
+		w.activeInput.Store(&portalRemoteInputTarget{
+			dbc:         dbc,
+			sessionPath: sessHandle,
+			nodeID:      chosen.NodeID,
+			devices:     grantedDevs,
+		})
+	} else {
+		w.activeInput.Store(nil)
+	}
 	w.authorized.Store(true)
 
-	// Keep D-Bus socket drained in background so xdg-desktop-portal keeps the PipeWire stream alive!
+	// Keep D-Bus socket drained in background so xdg-desktop-portal keeps the PipeWire & RemoteDesktop session alive!
 	go func(conn *portalDBusConn) {
 		var tmp [2048]byte
 		for {
@@ -1174,6 +1257,314 @@ func (w *waylandPortalCapturer) AuthorizeAndStart(ctx context.Context, jpegQuali
 		}
 	}(dbc)
 	return nil
+}
+
+func (w *waylandPortalCapturer) tryNegotiateRemoteDesktopLocked(ctx context.Context) (
+	dbc *portalDBusConn,
+	sessHandle string,
+	chosen portalStreamDesc,
+	grantedDevs uint32,
+	userCanceled bool,
+	err error,
+) {
+	const rdIface = "org.freedesktop.portal.RemoteDesktop"
+	const scIface = "org.freedesktop.portal.ScreenCast"
+
+	initCtx, initCancel := context.WithTimeout(ctx, 8*time.Second)
+	dbc, err = dialPortalDBus(initCtx)
+	initCancel()
+	if err != nil {
+		return nil, "", portalStreamDesc{}, 0, false, fmt.Errorf("无法连接 Wayland D-Bus 会话总线: %w", err)
+	}
+
+	stamp := strconv.FormatInt(time.Now().UnixNano()%1_000_000, 10)
+	sender := dbc.senderToken()
+
+	// 1. RemoteDesktop.CreateSession
+	csTok := "myterm_rdcs_" + stamp
+	sessTok := "myterm_rdsess_" + stamp
+	var csBody dbusEncoder
+	csBody.writeVarDict(map[string]dbusVariant{
+		"handle_token":         {sig: "s", val: csTok},
+		"session_handle_token": {sig: "s", val: sessTok},
+	})
+	csCtx, csCancel := context.WithTimeout(ctx, 8*time.Second)
+	code, csRes, err := dbc.callPortalRequestIface(
+		csCtx,
+		rdIface,
+		"CreateSession",
+		"a{sv}",
+		csBody.buf,
+		"/org/freedesktop/portal/desktop/request/"+sender+"/"+csTok,
+	)
+	csCancel()
+	if err != nil || code != 0 {
+		dbc.Close()
+		return nil, "", portalStreamDesc{}, 0, ctx.Err() != nil, fmt.Errorf("RemoteDesktop.CreateSession failed (code=%d): %v", code, err)
+	}
+	sessHandle, _ = csRes["session_handle"].(string)
+	if sessHandle == "" {
+		sessHandle = "/org/freedesktop/portal/desktop/session/" + sender + "/" + sessTok
+	}
+
+	// 2. RemoteDesktop.SelectDevices (types=1|2 Keyboard+Pointer, persist_mode=2)
+	sdTok := "myterm_rdsd_" + stamp
+	sdOpts := map[string]dbusVariant{
+		"handle_token": {sig: "s", val: sdTok},
+		"types":        {sig: "u", val: uint32(1 | 2)},
+		"persist_mode": {sig: "u", val: uint32(2)},
+	}
+	if w.restoreTokenRD != "" {
+		sdOpts["restore_token"] = dbusVariant{sig: "s", val: w.restoreTokenRD}
+	}
+	var sdBody dbusEncoder
+	sdBody.writeString(sessHandle)
+	sdBody.writeVarDict(sdOpts)
+
+	sdCtx, sdCancel := context.WithTimeout(ctx, 8*time.Second)
+	code, _, err = dbc.callPortalRequestIface(
+		sdCtx,
+		rdIface,
+		"SelectDevices",
+		"oa{sv}",
+		sdBody.buf,
+		"/org/freedesktop/portal/desktop/request/"+sender+"/"+sdTok,
+	)
+	sdCancel()
+	if err != nil || code != 0 {
+		// Retry without v2 persist_mode / restore_token
+		var sdFallback dbusEncoder
+		sdFallback.writeString(sessHandle)
+		sdFallback.writeVarDict(map[string]dbusVariant{
+			"handle_token": {sig: "s", val: sdTok + "_fb"},
+			"types":        {sig: "u", val: uint32(1 | 2)},
+		})
+		sdCtx2, sdCancel2 := context.WithTimeout(ctx, 8*time.Second)
+		code, _, err = dbc.callPortalRequestIface(
+			sdCtx2,
+			rdIface,
+			"SelectDevices",
+			"oa{sv}",
+			sdFallback.buf,
+			"/org/freedesktop/portal/desktop/request/"+sender+"/"+sdTok+"_fb",
+		)
+		sdCancel2()
+		if err != nil || code != 0 {
+			dbc.Close()
+			return nil, "", portalStreamDesc{}, 0, ctx.Err() != nil, fmt.Errorf("RemoteDesktop.SelectDevices failed (code=%d): %v", code, err)
+		}
+	}
+
+	// 3. ScreenCast.SelectSources on the same RemoteDesktop session
+	ssTok := "myterm_rdss_" + stamp
+	var ssBody dbusEncoder
+	ssBody.writeString(sessHandle)
+	ssBody.writeVarDict(map[string]dbusVariant{
+		"handle_token": {sig: "s", val: ssTok},
+		"types":        {sig: "u", val: uint32(1 | 2)},
+		"multiple":     {sig: "b", val: false},
+		"cursor_mode":  {sig: "u", val: uint32(2)},
+	})
+	ssCtx, ssCancel := context.WithTimeout(ctx, 8*time.Second)
+	code, _, err = dbc.callPortalRequestIface(
+		ssCtx,
+		scIface,
+		"SelectSources",
+		"oa{sv}",
+		ssBody.buf,
+		"/org/freedesktop/portal/desktop/request/"+sender+"/"+ssTok,
+	)
+	ssCancel()
+	if err != nil || code != 0 {
+		var ssFallback dbusEncoder
+		ssFallback.writeString(sessHandle)
+		ssFallback.writeVarDict(map[string]dbusVariant{
+			"handle_token": {sig: "s", val: ssTok + "_fb"},
+			"types":        {sig: "u", val: uint32(1 | 2)},
+			"multiple":     {sig: "b", val: false},
+		})
+		ssCtx2, ssCancel2 := context.WithTimeout(ctx, 8*time.Second)
+		code, _, err = dbc.callPortalRequestIface(
+			ssCtx2,
+			scIface,
+			"SelectSources",
+			"oa{sv}",
+			ssFallback.buf,
+			"/org/freedesktop/portal/desktop/request/"+sender+"/"+ssTok+"_fb",
+		)
+		ssCancel2()
+		if err != nil || code != 0 {
+			dbc.Close()
+			return nil, "", portalStreamDesc{}, 0, ctx.Err() != nil, fmt.Errorf("RemoteDesktop+ScreenCast.SelectSources failed (code=%d): %v", code, err)
+		}
+	}
+
+	// 4. RemoteDesktop.Start -> unified Wayland OS Screen Share + Remote Input Control dialog!
+	stTok := "myterm_rdst_" + stamp
+	var stBody dbusEncoder
+	stBody.writeString(sessHandle)
+	stBody.writeString("")
+	stBody.writeVarDict(map[string]dbusVariant{
+		"handle_token": {sig: "s", val: stTok},
+	})
+	stCtx, stCancel := context.WithTimeout(ctx, 90*time.Second)
+	code, stRes, err := dbc.callPortalRequestIface(
+		stCtx,
+		rdIface,
+		"Start",
+		"osa{sv}",
+		stBody.buf,
+		"/org/freedesktop/portal/desktop/request/"+sender+"/"+stTok,
+	)
+	stCancel()
+	if err != nil {
+		dbc.Close()
+		return nil, "", portalStreamDesc{}, 0, ctx.Err() != nil, fmt.Errorf("Wayland 远程控制授权请求失败: %w", err)
+	}
+	if code == 1 {
+		dbc.Close()
+		return nil, "", portalStreamDesc{}, 0, true, fmt.Errorf("已在系统弹窗中取消 Wayland 屏幕共享与远程控制授权")
+	}
+	if code != 0 {
+		dbc.Close()
+		return nil, "", portalStreamDesc{}, 0, true, fmt.Errorf("Wayland 系统拒绝了远程控制请求 (code=%d)", code)
+	}
+
+	if tok, ok := stRes["restore_token"].(string); ok && tok != "" {
+		w.restoreTokenRD = tok
+	}
+	if devs, ok := stRes["devices"].(uint32); ok {
+		grantedDevs = devs
+	}
+	streams, _ := stRes["streams"].([]portalStreamDesc)
+	if len(streams) == 0 || streams[0].NodeID == 0 {
+		dbc.Close()
+		return nil, "", portalStreamDesc{}, 0, false, fmt.Errorf("Wayland RemoteDesktop Portal 未返回有效的 PipeWire 视频流节点")
+	}
+	return dbc, sessHandle, streams[0], grantedDevs, false, nil
+}
+
+func (w *waylandPortalCapturer) negotiateScreenCastOnlyLocked(ctx context.Context) (*portalDBusConn, string, portalStreamDesc, error) {
+	initCtx, initCancel := context.WithTimeout(ctx, 8*time.Second)
+	dbc, err := dialPortalDBus(initCtx)
+	initCancel()
+	if err != nil {
+		return nil, "", portalStreamDesc{}, fmt.Errorf("无法连接 Wayland D-Bus 会话总线: %w", err)
+	}
+
+	stamp := strconv.FormatInt(time.Now().UnixNano()%1_000_000, 10)
+	sender := dbc.senderToken()
+
+	csTok := "myterm_cs_" + stamp
+	sessTok := "myterm_sess_" + stamp
+	var csBody dbusEncoder
+	csBody.writeVarDict(map[string]dbusVariant{
+		"handle_token":         {sig: "s", val: csTok},
+		"session_handle_token": {sig: "s", val: sessTok},
+	})
+	csCtx, csCancel := context.WithTimeout(ctx, 10*time.Second)
+	code, csRes, err := dbc.callPortalRequest(
+		csCtx,
+		"CreateSession",
+		"a{sv}",
+		csBody.buf,
+		"/org/freedesktop/portal/desktop/request/"+sender+"/"+csTok,
+	)
+	csCancel()
+	if err != nil || code != 0 {
+		dbc.Close()
+		return nil, "", portalStreamDesc{}, fmt.Errorf("Wayland ScreenCast CreateSession 失败 (code=%d): %v", code, err)
+	}
+	sessHandle, _ := csRes["session_handle"].(string)
+	if sessHandle == "" {
+		sessHandle = "/org/freedesktop/portal/desktop/session/" + sender + "/" + sessTok
+	}
+
+	ssTok := "myterm_ss_" + stamp
+	ssOpts := map[string]dbusVariant{
+		"handle_token": {sig: "s", val: ssTok},
+		"types":        {sig: "u", val: uint32(1 | 2)},
+		"multiple":     {sig: "b", val: false},
+		"cursor_mode":  {sig: "u", val: uint32(2)},
+		"persist_mode": {sig: "u", val: uint32(2)},
+	}
+	if w.restoreToken != "" {
+		ssOpts["restore_token"] = dbusVariant{sig: "s", val: w.restoreToken}
+	}
+	var ssBody dbusEncoder
+	ssBody.writeString(sessHandle)
+	ssBody.writeVarDict(ssOpts)
+
+	ssCtx, ssCancel := context.WithTimeout(ctx, 10*time.Second)
+	code, _, err = dbc.callPortalRequest(
+		ssCtx,
+		"SelectSources",
+		"oa{sv}",
+		ssBody.buf,
+		"/org/freedesktop/portal/desktop/request/"+sender+"/"+ssTok,
+	)
+	ssCancel()
+	if err != nil || code != 0 {
+		var ssFallback dbusEncoder
+		ssFallback.writeString(sessHandle)
+		ssFallback.writeVarDict(map[string]dbusVariant{
+			"handle_token": {sig: "s", val: ssTok + "_fb"},
+			"types":        {sig: "u", val: uint32(1 | 2)},
+			"multiple":     {sig: "b", val: false},
+		})
+		ssCtx2, ssCancel2 := context.WithTimeout(ctx, 10*time.Second)
+		code, _, err = dbc.callPortalRequest(
+			ssCtx2,
+			"SelectSources",
+			"oa{sv}",
+			ssFallback.buf,
+			"/org/freedesktop/portal/desktop/request/"+sender+"/"+ssTok+"_fb",
+		)
+		ssCancel2()
+		if err != nil || code != 0 {
+			dbc.Close()
+			return nil, "", portalStreamDesc{}, fmt.Errorf("Wayland ScreenCast SelectSources 失败 (code=%d): %v", code, err)
+		}
+	}
+
+	stTok := "myterm_st_" + stamp
+	var stBody dbusEncoder
+	stBody.writeString(sessHandle)
+	stBody.writeString("")
+	stBody.writeVarDict(map[string]dbusVariant{
+		"handle_token": {sig: "s", val: stTok},
+	})
+	stCtx, stCancel := context.WithTimeout(ctx, 90*time.Second)
+	code, stRes, err := dbc.callPortalRequest(
+		stCtx,
+		"Start",
+		"osa{sv}",
+		stBody.buf,
+		"/org/freedesktop/portal/desktop/request/"+sender+"/"+stTok,
+	)
+	stCancel()
+	if err != nil {
+		dbc.Close()
+		return nil, "", portalStreamDesc{}, fmt.Errorf("Wayland 系统录屏授权请求失败: %w", err)
+	}
+	if code == 1 {
+		dbc.Close()
+		return nil, "", portalStreamDesc{}, fmt.Errorf("已在系统弹窗中取消 Wayland 屏幕共享授权")
+	}
+	if code != 0 {
+		dbc.Close()
+		return nil, "", portalStreamDesc{}, fmt.Errorf("Wayland 系统拒绝了屏幕共享请求 (code=%d)", code)
+	}
+
+	if tok, ok := stRes["restore_token"].(string); ok && tok != "" {
+		w.restoreToken = tok
+	}
+	streams, _ := stRes["streams"].([]portalStreamDesc)
+	if len(streams) == 0 || streams[0].NodeID == 0 {
+		dbc.Close()
+		return nil, "", portalStreamDesc{}, fmt.Errorf("Wayland Portal 未返回有效的 PipeWire 视频流节点")
+	}
+	return dbc, sessHandle, streams[0], nil
 }
 
 type pipewireCmdCandidate struct {
@@ -1380,9 +1771,20 @@ func (w *waylandPortalCapturer) startPipeWirePipelineLocked(quality int) error {
 	// shuts down the previous remote Unix stream socket at the kernel level.
 	w.refreshPipeWireFDLocked()
 
-	// Tier 2 (Isolated CLI Subprocess Engine): prefer out-of-process `gst-launch-1.0` / `python3` / `ffmpeg`
-	// over in-process `dlopen(libgstreamer-1.0.so.0)` so GStreamer's VA-API / GLib state never collides with
-	// or deadlocks GTK4's main loop inside the GUI host process.
+	// Tier 2 (In-Process Zero-CLI GStreamer Engine): `libgstreamer-1.0.so.0` + `libgstapp-1.0.so.0` via `purego`
+	// (`RTLD_NOW|RTLD_GLOBAL` required for GStreamer plugin dynamic symbol binding) for vendor-tiled GPU DMA-BUF modifiers.
+	gstStopFn, gstErr := startNativeGStreamerPipeWireCapturer(w, w.pwFD, w.nodeID, quality)
+	if gstErr == nil && gstStopFn != nil {
+		w.nativeStop = gstStopFn
+		w.pipelineName = "libgstreamer-1.0 (native purego)"
+		return nil
+	}
+	if gstErr != nil && !strings.Contains(gstErr.Error(), "dlopen ") {
+		diagErrs = append(diagErrs, gstErr.Error())
+		w.refreshPipeWireFDLocked()
+	}
+
+	// Tier 3 (Verified CLI Fallbacks): only runs genuinely installed PipeWire-capable GStreamer / input-demuxer tools.
 	cands := w.buildPipeWireCandidates(quality)
 	for idx, cand := range cands {
 		if idx > 0 && cand.useFD3 {
@@ -1455,20 +1857,6 @@ func (w *waylandPortalCapturer) startPipeWirePipelineLocked(quality int) error {
 				diagErrs = append(diagErrs, cand.name+" timed out waiting for first PipeWire frame")
 			}
 		}
-	}
-
-	// Tier 3 (In-Process Zero-CLI GStreamer Fallback): only used when no CLI GStreamer/FFmpeg binary is installed.
-	if len(cands) > 0 {
-		w.refreshPipeWireFDLocked()
-	}
-	gstStopFn, gstErr := startNativeGStreamerPipeWireCapturer(w, w.pwFD, w.nodeID, quality)
-	if gstErr == nil && gstStopFn != nil {
-		w.nativeStop = gstStopFn
-		w.pipelineName = "libgstreamer-1.0 (native purego)"
-		return nil
-	}
-	if gstErr != nil && !strings.Contains(gstErr.Error(), "dlopen ") {
-		diagErrs = append(diagErrs, gstErr.Error())
 	}
 
 	if len(diagErrs) == 0 {
@@ -1588,4 +1976,140 @@ func (w *waylandPortalCapturer) LatestFrameGeometry() (image.Rectangle, bool) {
 		return image.Rect(posX, posY, posX+sw, posY+sh), true
 	}
 	return image.Rectangle{}, false
+}
+
+// MapFramePixelToWaylandStreamLogical converts a captured frame pixel `(x, y)` inside `[0..frameW-1, 0..frameH-1]`
+// into the Wayland ScreenCast stream's own logical coordinate space `[0..streamW, 0..streamH]`
+// (as expected by `org.freedesktop.portal.RemoteDesktop.NotifyPointerMotionAbsolute`, independent of
+// monitor fractional scaling 100%/125%/150%/175%/200%, multi-monitor position, or PipeWire downscaling).
+func MapFramePixelToWaylandStreamLogical(x, y, frameW, frameH, streamW, streamH int) (float64, float64) {
+	if frameW > 0 && frameH > 0 && streamW > 0 && streamH > 0 {
+		cx := max(0, min(frameW-1, x))
+		cy := max(0, min(frameH-1, y))
+		lx := (float64(cx) + 0.5) * float64(streamW) / float64(frameW)
+		ly := (float64(cy) + 0.5) * float64(streamH) / float64(frameH)
+		return lx, ly
+	}
+	return float64(x), float64(y)
+}
+
+// InjectPointer dispatches absolute stream-relative pointer motion, button press/release, and scroll wheel events
+// via `org.freedesktop.portal.RemoteDesktop` when POINTER access (`devices & 2`) was granted by the Wayland compositor.
+func (w *waylandPortalCapturer) InjectPointer(x, y, frameW, frameH int, buttonMask uint8) bool {
+	tgt := w.activeInput.Load()
+	if !w.authorized.Load() || tgt == nil || tgt.dbc == nil || tgt.sessionPath == "" || (tgt.devices&2) == 0 {
+		return false
+	}
+
+	w.frameMu.RLock()
+	sw, sh := w.streamWidth, w.streamHeight
+	lw, lh := w.latestW, w.latestH
+	w.frameMu.RUnlock()
+	if frameW <= 0 || frameH <= 0 {
+		frameW, frameH = lw, lh
+	}
+	lx, ly := MapFramePixelToWaylandStreamLogical(x, y, frameW, frameH, sw, sh)
+
+	const (
+		rdIface        = "org.freedesktop.portal.RemoteDesktop"
+		maskLeft       = uint8(1 << 0)
+		maskMiddle     = uint8(1 << 1)
+		maskRight      = uint8(1 << 2)
+		maskWheelUp    = uint8(1 << 3)
+		maskWheelDown  = uint8(1 << 4)
+		evdevBtnLeft   = int32(0x110)
+		evdevBtnRight  = int32(0x111)
+		evdevBtnMiddle = int32(0x112)
+	)
+
+	w.inputMu.Lock()
+	defer w.inputMu.Unlock()
+
+	if !w.hasLastPtr || math.Abs(lx-w.lastLX) > 0.01 || math.Abs(ly-w.lastLY) > 0.01 {
+		var body dbusEncoder
+		body.writeString(tgt.sessionPath)
+		body.writeVarDict(nil)
+		body.writeUint32(tgt.nodeID)
+		body.writeFloat64(lx)
+		body.writeFloat64(ly)
+		if err := tgt.dbc.sendNoReplyCall("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", rdIface, "NotifyPointerMotionAbsolute", "oa{sv}udd", body.buf); err != nil {
+			return false
+		}
+		w.lastLX, w.lastLY = lx, ly
+		w.hasLastPtr = true
+	}
+
+	buttons := []struct {
+		mask  uint8
+		evdev int32
+	}{
+		{maskLeft, evdevBtnLeft},
+		{maskMiddle, evdevBtnMiddle},
+		{maskRight, evdevBtnRight},
+	}
+	for _, b := range buttons {
+		wasDown := (w.prevButtons & b.mask) != 0
+		nowDown := (buttonMask & b.mask) != 0
+		if nowDown != wasDown {
+			var state uint32
+			if nowDown {
+				state = 1
+			}
+			var body dbusEncoder
+			body.writeString(tgt.sessionPath)
+			body.writeVarDict(nil)
+			body.writeInt32(b.evdev)
+			body.writeUint32(state)
+			if err := tgt.dbc.sendNoReplyCall("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", rdIface, "NotifyPointerButton", "oa{sv}iu", body.buf); err != nil {
+				return false
+			}
+		}
+	}
+
+	if (buttonMask & maskWheelUp) != 0 {
+		var body dbusEncoder
+		body.writeString(tgt.sessionPath)
+		body.writeVarDict(nil)
+		body.writeUint32(0) // Vertical scroll axis
+		body.writeInt32(-1)
+		_ = tgt.dbc.sendNoReplyCall("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", rdIface, "NotifyPointerAxisDiscrete", "oa{sv}ui", body.buf)
+	}
+	if (buttonMask & maskWheelDown) != 0 {
+		var body dbusEncoder
+		body.writeString(tgt.sessionPath)
+		body.writeVarDict(nil)
+		body.writeUint32(0) // Vertical scroll axis
+		body.writeInt32(1)
+		_ = tgt.dbc.sendNoReplyCall("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", rdIface, "NotifyPointerAxisDiscrete", "oa{sv}ui", body.buf)
+	}
+
+	w.prevButtons = buttonMask & (maskLeft | maskMiddle | maskRight)
+	return true
+}
+
+// InjectKey dispatches an X11 keysym press/release directly to the Wayland compositor
+// via `org.freedesktop.portal.RemoteDesktop.NotifyKeyboardKeysym` when KEYBOARD access (`devices & 1`) was granted.
+func (w *waylandPortalCapturer) InjectKey(keysym uint32, down bool) bool {
+	tgt := w.activeInput.Load()
+	if !w.authorized.Load() || tgt == nil || tgt.dbc == nil || tgt.sessionPath == "" || (tgt.devices&1) == 0 {
+		return false
+	}
+	var state uint32
+	if down {
+		state = 1
+	}
+	var body dbusEncoder
+	body.writeString(tgt.sessionPath)
+	body.writeVarDict(nil)
+	body.writeInt32(int32(keysym))
+	body.writeUint32(state)
+	err := tgt.dbc.sendNoReplyCall(
+		"org.freedesktop.portal.Desktop",
+		"/org/freedesktop/portal/desktop",
+		"org.freedesktop.portal.RemoteDesktop",
+		"NotifyKeyboardKeysym",
+		"oa{sv}iu",
+		body.buf,
+	)
+	return err == nil
 }

@@ -200,6 +200,14 @@ func (c *HostScreenCapturer) IsWaylandPortalActive() bool {
 	return c.wayland.IsAuthorized()
 }
 
+// CancelPendingWaylandAuth immediately aborts any in-flight Wayland Portal D-Bus permission wait without acquiring the session mutex.
+func (c *HostScreenCapturer) CancelPendingWaylandAuth() {
+	if c == nil {
+		return
+	}
+	c.wayland.CancelPendingAuth()
+}
+
 // ResetWaylandSelection clears the cached Wayland ScreenCast stream/restore token so the next start pops up the OS screen picker again.
 func (c *HostScreenCapturer) ResetWaylandSelection() {
 	c.wayland.ResetSelection()
@@ -208,6 +216,16 @@ func (c *HostScreenCapturer) ResetWaylandSelection() {
 // PrepareSession pre-authorizes OS screen-recording permission when required (specifically Wayland xdg-desktop-portal
 // `org.freedesktop.portal.ScreenCast`, which opens the native system monitor/window selection popup).
 func (c *HostScreenCapturer) PrepareSession(ctx context.Context, sourceMode string, jpegQuality int) error {
+	return c.prepareSessionInternal(ctx, sourceMode, jpegQuality, false)
+}
+
+// PrepareRemoteDesktopSession pre-authorizes both Wayland screen capture and native compositor-level remote mouse/keyboard
+// input (`org.freedesktop.portal.RemoteDesktop` + `ScreenCast`), falling back to `ScreenCast` if `RemoteDesktop` is unsupported.
+func (c *HostScreenCapturer) PrepareRemoteDesktopSession(ctx context.Context, sourceMode string, jpegQuality int) error {
+	return c.prepareSessionInternal(ctx, sourceMode, jpegQuality, true)
+}
+
+func (c *HostScreenCapturer) prepareSessionInternal(ctx context.Context, sourceMode string, jpegQuality int, wantRemoteInput bool) error {
 	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(sourceMode)), "screen") {
 		return nil
 	}
@@ -217,10 +235,37 @@ func (c *HostScreenCapturer) PrepareSession(ctx context.Context, sourceMode stri
 	if explicitX11 != "" || !IsWaylandSession() {
 		return nil
 	}
-	if _, _, _, gErr := tryCaptureWaylandGrimJPEG(image.Rectangle{}, jpegQuality); gErr == nil {
-		return nil
+	if !wantRemoteInput {
+		if _, _, _, gErr := tryCaptureWaylandGrimJPEG(image.Rectangle{}, jpegQuality); gErr == nil {
+			return nil
+		}
 	}
-	return c.wayland.AuthorizeAndStart(ctx, jpegQuality)
+	c.wayland.ClearAuthBackoff()
+	return c.wayland.AuthorizeAndStartEx(ctx, jpegQuality, wantRemoteInput)
+}
+
+// HasWaylandRemoteInput reports whether native Wayland compositor remote input (`org.freedesktop.portal.RemoteDesktop`) is active.
+func (c *HostScreenCapturer) HasWaylandRemoteInput() bool {
+	if c == nil || !IsWaylandSession() {
+		return false
+	}
+	return c.wayland.HasRemoteInput()
+}
+
+// WaylandInjectPointer injects stream-logical absolute pointer motion, buttons, and wheel steps via `org.freedesktop.portal.RemoteDesktop`.
+func (c *HostScreenCapturer) WaylandInjectPointer(x, y, frameW, frameH int, buttonMask uint8) bool {
+	if c == nil || !IsWaylandSession() {
+		return false
+	}
+	return c.wayland.InjectPointer(x, y, frameW, frameH, buttonMask)
+}
+
+// WaylandInjectKey injects an X11 keysym press/release via `org.freedesktop.portal.RemoteDesktop`.
+func (c *HostScreenCapturer) WaylandInjectKey(keysym uint32, down bool) bool {
+	if c == nil || !IsWaylandSession() {
+		return false
+	}
+	return c.wayland.InjectKey(keysym, down)
 }
 
 func (c *HostScreenCapturer) resolveTargetDisplay(sourceMode string) (targetKey string, crop image.Rectangle, label string, monitorIdx int) {
@@ -409,6 +454,9 @@ func (c *HostScreenCapturer) captureLegacyFallback(sourceMode string, jpegQualit
 		}
 		if jpg, w, h, gErr := tryCaptureWaylandGrimJPEG(useCrop, jpegQuality); gErr == nil && len(jpg) > 0 {
 			return nil, jpg, w, h, outOrigin, label, nil
+		}
+		if c.wayland.InAuthBackoff() {
+			return nil, nil, 0, 0, outOrigin, label, fmt.Errorf("Wayland 屏幕共享尚未授权或已关闭")
 		}
 		authCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		aErr := c.wayland.AuthorizeAndStart(authCtx, jpegQuality)

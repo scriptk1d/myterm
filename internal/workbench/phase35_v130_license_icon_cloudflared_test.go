@@ -1,6 +1,6 @@
 /**
  * @file phase35_v130_license_icon_cloudflared_test.go
- * @brief End-to-end race-tested verification of myterm v2.3.0 across all three user requirements:
+ * @brief End-to-end race-tested verification of myterm v2.3.1 across all three user requirements:
  *        1. Open-source license switched to `MIT NO Anthropic` across `LICENSE`, `mygo.json`, `AppLicenseName`,
  *           `FormatVersionAndCopyrightReport()`, About dialog, and 4-language (`en`, `zh-CN`, `zh-TW`, `ja`) notices.
  *        2. Cross-platform application icon fix (`pkg/appicon`, `IconAppBrand` vector emblem with 0 unsupported SVG ops,
@@ -39,8 +39,8 @@ import (
 )
 
 func TestPhase35AllV130LicenseIconAndCloudflaredEndToEnd(t *testing.T) {
-	if workbench.AppVersion != "2.3.0" {
-		t.Fatalf("expected AppVersion 2.3.0, got %s", workbench.AppVersion)
+	if workbench.AppVersion != "2.3.1" {
+		t.Fatalf("expected AppVersion 2.3.1, got %s", workbench.AppVersion)
 	}
 	if workbench.AppLicenseName != "MIT NO Anthropic & MITNC-1.1" {
 		t.Fatalf("expected AppLicenseName 'MIT NO Anthropic & MITNC-1.1', got %q", workbench.AppLicenseName)
@@ -48,8 +48,8 @@ func TestPhase35AllV130LicenseIconAndCloudflaredEndToEnd(t *testing.T) {
 
 	// 1. Verify MIT NO Anthropic & MITNC-1.1 Multi-License across CLI report, root LICENSE, mygo.json, and all 4 locales
 	report := workbench.FormatVersionAndCopyrightReport()
-	if !strings.Contains(report, "v2.3.0") || !strings.Contains(report, "License:   MIT NO Anthropic & MITNC-1.1") {
-		t.Fatalf("FormatVersionAndCopyrightReport missing v2.3.0 or MIT NO Anthropic & MITNC-1.1:\n%s", report)
+	if !strings.Contains(report, "v2.3.1") || !strings.Contains(report, "License:   MIT NO Anthropic & MITNC-1.1") {
+		t.Fatalf("FormatVersionAndCopyrightReport missing v2.3.1 or MIT NO Anthropic & MITNC-1.1:\n%s", report)
 	}
 
 	repoRoot := filepath.Clean(filepath.Join("..", ".."))
@@ -86,7 +86,7 @@ func TestPhase35AllV130LicenseIconAndCloudflaredEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(mygoBytes, &mygoCfg); err != nil {
 		t.Fatalf("Unmarshal mygo.json: %v", err)
 	}
-	if mygoCfg.Version != "2.3.0" || !strings.Contains(strings.ToLower(mygoCfg.License), "no-anthropic") || !strings.Contains(strings.ToLower(mygoCfg.License), "mitnc-1.1") {
+	if mygoCfg.Version != "2.3.1" || !strings.Contains(strings.ToLower(mygoCfg.License), "no-anthropic") || !strings.Contains(strings.ToLower(mygoCfg.License), "mitnc-1.1") {
 		t.Fatalf("unexpected mygo.json version/license: %+v", mygoCfg)
 	}
 	if mygoCfg.Windows.Icon != "assets/icon.ico" {

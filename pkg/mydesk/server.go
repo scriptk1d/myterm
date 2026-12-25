@@ -222,7 +222,10 @@ type HostServer struct {
 	listen       string
 	deviceID     string
 	hostname     string
+	serverCtx    context.Context
 	cancel       context.CancelFunc
+	relayCancel  context.CancelFunc
+	relayEpoch   uint64
 
 	capturer         *webshare.HostScreenCapturer
 	captureBackend   atomic.Value // string ("dxgi", "gdi", "x11", "coregraphics")
@@ -392,8 +395,20 @@ func (s *HostServer) Start(cfg HostConfig) (string, error) {
 		s.capturer.SetX11Display(cfg.X11Display)
 		if cfg.CustomCapturer == nil {
 			prepCtx, prepCancel := context.WithTimeout(context.Background(), 95*time.Second)
-			_ = s.capturer.PrepareSession(prepCtx, cfg.SourceDisplay, 80)
+			prepErr := s.capturer.PrepareRemoteDesktopSession(prepCtx, cfg.SourceDisplay, 80)
 			prepCancel()
+			if prepErr != nil && strings.TrimSpace(cfg.X11Display) == "" && webshare.IsWaylandSession() {
+				errMsg := prepErr.Error()
+				if errors.Is(prepErr, context.Canceled) || strings.Contains(errMsg, "取消") || strings.Contains(errMsg, "拒绝") {
+					if udpLn != nil {
+						_ = udpLn.Close()
+					}
+					if ln != nil {
+						_ = ln.Close()
+					}
+					return "", prepErr
+				}
+			}
 		}
 	}
 
@@ -404,6 +419,9 @@ func (s *HostServer) Start(cfg HostConfig) (string, error) {
 	} else {
 		inp = NewOSInputInjector(cfg.X11Display)
 		ownInp = true
+		if wb, ok := inp.(interface{ BindWaylandCapturer(*webshare.HostScreenCapturer) }); ok && s.capturer != nil {
+			wb.BindWaylandCapturer(s.capturer)
+		}
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -438,9 +456,11 @@ func (s *HostServer) Start(cfg HostConfig) (string, error) {
 	s.lanResponder = lanResp
 	s.listen = actualAddr
 	s.deviceID = devID
+	s.serverCtx = ctx
 	s.cancel = cancel
 	s.input = inp
 	s.ownInput = ownInp
+	s.restartRelayLoopLocked()
 	s.mu.Unlock()
 
 	if ln != nil {
@@ -449,33 +469,78 @@ func (s *HostServer) Start(cfg HostConfig) (string, error) {
 	if udpLn != nil {
 		go s.acceptLoop(ctx, udpLn, TransportLANDirectUDP)
 	}
-	if strings.TrimSpace(cfg.RelayAddr) != "" {
-		go runHostRelayControlLoop(
-			ctx,
-			strings.TrimSpace(cfg.RelayAddr),
-			strings.TrimSpace(cfg.RelayToken),
-			devID,
-			cfg.DisableUDP,
-			func(connected bool, errMsg string) {
-				s.relayConnected.Store(connected)
-				s.setRelayError(errMsg)
-			},
-			func(tunnelConn net.Conn, viaRelay bool, transportMode string) {
-				go s.serveConnWithTransport(ctx, tunnelConn, viaRelay, transportMode)
-			},
-		)
-	}
 	go s.captureBroadcastLoop(ctx)
 	go s.hostClipboardWatchLoop(ctx)
 
 	return actualAddr, nil
 }
 
+// restartRelayLoopLocked cancels any active outbound Relay Hub registration loop and launches a new one
+// if `s.cfg.RelayAddr` is non-empty and the server is running. Caller must hold `s.mu.Lock()`.
+func (s *HostServer) restartRelayLoopLocked() {
+	if s.relayCancel != nil {
+		s.relayCancel()
+		s.relayCancel = nil
+	}
+	s.relayEpoch++
+	epoch := s.relayEpoch
+	s.relayConnected.Store(false)
+	s.setRelayError("")
+
+	if s.serverCtx == nil || s.cancel == nil {
+		return
+	}
+	relayAddr := strings.TrimSpace(s.cfg.RelayAddr)
+	if relayAddr == "" {
+		return
+	}
+	relayTok := strings.TrimSpace(s.cfg.RelayToken)
+	devID := s.deviceID
+	disableUDP := s.cfg.DisableUDP
+	parentCtx := s.serverCtx
+	rCtx, rCancel := context.WithCancel(parentCtx)
+	s.relayCancel = rCancel
+
+	go runHostRelayControlLoop(
+		rCtx,
+		relayAddr,
+		relayTok,
+		devID,
+		disableUDP,
+		func(connected bool, errMsg string) {
+			s.mu.RLock()
+			same := s.cancel != nil && s.relayEpoch == epoch
+			s.mu.RUnlock()
+			if !same {
+				return
+			}
+			s.relayConnected.Store(connected)
+			s.setRelayError(errMsg)
+		},
+		func(tunnelConn net.Conn, viaRelay bool, transportMode string) {
+			go s.serveConnWithTransport(parentCtx, tunnelConn, viaRelay, transportMode)
+		},
+	)
+}
+
+// CancelPendingPrepare immediately aborts any in-flight OS screen-share permission prompt (e.g. Wayland Portal dialog)
+// so an overlapping stop/cancel action never waits for a dialog timeout.
+func (s *HostServer) CancelPendingPrepare() {
+	if s == nil || s.capturer == nil {
+		return
+	}
+	s.capturer.CancelPendingWaylandAuth()
+}
+
 // Stop terminates the MyDesk Host Server, disconnects all viewers, and releases OS capture/input handles.
 func (s *HostServer) Stop() {
 	s.mu.Lock()
+	relayCancel := s.relayCancel
+	s.relayCancel = nil
+	s.relayEpoch++
 	cancel := s.cancel
 	s.cancel = nil
+	s.serverCtx = nil
 	ln := s.ln
 	udpLn := s.udpLn
 	lanResp := s.lanResponder
@@ -488,6 +553,10 @@ func (s *HostServer) Stop() {
 	s.input = nil
 	s.ownInput = false
 	s.mu.Unlock()
+
+	if relayCancel != nil {
+		relayCancel()
+	}
 
 	s.uacProxyMu.Lock()
 	uacP := s.uacProxy
@@ -739,7 +808,7 @@ func (s *HostServer) SwitchHostOSResolution(width, height int) error {
 	if s.capturer != nil {
 		s.capturer.RefreshDisplays()
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		_ = s.capturer.PrepareSession(ctx, srcDisp, 80)
+		_ = s.capturer.PrepareRemoteDesktopSession(ctx, srcDisp, 80)
 		cancel()
 	}
 	s.viewersMu.RLock()
@@ -908,6 +977,326 @@ func (s *HostServer) SetTargetFPS(fps int) {
 	s.wakeCapture()
 }
 
+// SetAccessPassword hot-updates the E2EE Access Password for subsequent incoming viewer handshakes
+// without restarting listeners, dropping connected sessions, or closing active OS screen capture streams.
+func (s *HostServer) SetAccessPassword(password string) error {
+	if s == nil {
+		return errors.New("mydesk: nil host server")
+	}
+	pw := strings.TrimSpace(password)
+	if pw == "" {
+		return errors.New("mydesk: access password cannot be empty")
+	}
+	s.mu.Lock()
+	changed := s.cfg.AccessPassword != pw
+	s.cfg.AccessPassword = pw
+	s.mu.Unlock()
+	if changed && s.limiter != nil {
+		s.limiter.mu.Lock()
+		clear(s.limiter.failures)
+		s.limiter.mu.Unlock()
+	}
+	return nil
+}
+
+// AccessPassword returns the active E2EE Access Password configured on the HostServer.
+func (s *HostServer) AccessPassword() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.RLock()
+	pw := s.cfg.AccessPassword
+	s.mu.RUnlock()
+	return pw
+}
+
+// SetDeviceID hot-updates the Host's canonical Device ID and re-registers on the Public Relay Hub if active.
+func (s *HostServer) SetDeviceID(id string) (string, error) {
+	if s == nil {
+		return "", errors.New("mydesk: nil host server")
+	}
+	norm := NormalizeDeviceID(id)
+	if norm == "" {
+		return "", errors.New("mydesk: invalid device ID")
+	}
+	pretty := formatPrettyDeviceID(norm)
+	s.mu.Lock()
+	changed := s.deviceID != pretty
+	s.deviceID = pretty
+	s.cfg.DeviceID = pretty
+	if changed && s.cancel != nil {
+		s.restartRelayLoopLocked()
+	}
+	s.mu.Unlock()
+	return pretty, nil
+}
+
+// SetQualityMode hot-updates the HostServer's codec quality preset (`"auto"`, `"lossless"`, `"balanced"`, `"low_bandwidth"`),
+// immediately applying it to active viewers and forcing a fresh keyframe.
+func (s *HostServer) SetQualityMode(mode string) {
+	if s == nil {
+		return
+	}
+	qMode := strings.ToLower(strings.TrimSpace(mode))
+	switch qMode {
+	case "lossless", "balanced", "low_bandwidth", "auto":
+	default:
+		qMode = "auto"
+	}
+	s.mu.Lock()
+	s.cfg.QualityMode = qMode
+	s.mu.Unlock()
+
+	s.viewersMu.RLock()
+	list := make([]*hostViewer, 0, len(s.viewers))
+	for _, v := range s.viewers {
+		if !v.closed.Load() {
+			list = append(list, v)
+		}
+	}
+	s.viewersMu.RUnlock()
+
+	for _, v := range list {
+		v.ctrlMu.Lock()
+		v.qualityMode = qMode
+		v.ctrlMu.Unlock()
+		v.forceKey.Store(true)
+		s.pushDisplayListToViewer(v)
+	}
+	s.wakeCapture()
+}
+
+// SetRelayConfig hot-switches (or disables when `relayAddr == ""`) outbound Public NAT Relay Hub registration
+// without restarting direct listeners, dropping LAN viewers, or tearing down OS screen capture sessions.
+func (s *HostServer) SetRelayConfig(relayAddr, relayToken string) error {
+	if s == nil {
+		return errors.New("mydesk: nil host server")
+	}
+	cleanAddr := strings.TrimSpace(relayAddr)
+	cleanTok := strings.TrimSpace(relayToken)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	bind := strings.TrimSpace(s.cfg.BindAddr)
+	relayOnly := strings.EqualFold(bind, "relay-only") || bind == "-"
+	if s.cancel != nil && relayOnly && cleanAddr == "" {
+		return errors.New("mydesk: relay-only mode requires a non-empty relay server address")
+	}
+	if s.cfg.RelayAddr == cleanAddr && s.cfg.RelayToken == cleanTok {
+		return nil
+	}
+	s.cfg.RelayAddr = cleanAddr
+	s.cfg.RelayToken = cleanTok
+	if s.cancel != nil {
+		if relayOnly {
+			s.listen = "relay://" + cleanAddr
+		}
+		s.restartRelayLoopLocked()
+	}
+	return nil
+}
+
+// SetPreferUDPP2P hot-toggles direct UDP streaming and Relay UDP P2P hole-punch negotiation while running.
+func (s *HostServer) SetPreferUDPP2P(prefer bool) {
+	if s == nil {
+		return
+	}
+	disableUDP := !prefer
+
+	var oldUDP *UDPListener
+	var newUDP *UDPListener
+	var acceptCtx context.Context
+
+	s.mu.Lock()
+	if s.cfg.DisableUDP == disableUDP {
+		s.mu.Unlock()
+		return
+	}
+	s.cfg.DisableUDP = disableUDP
+	if s.cancel != nil {
+		if disableUDP {
+			oldUDP = s.udpLn
+			s.udpLn = nil
+		} else if s.udpLn == nil && s.ln != nil && s.listen != "" && !strings.HasPrefix(s.listen, "relay://") {
+			if uLn, err := ListenUDPStreams(s.listen); err == nil && uLn != nil {
+				s.udpLn = uLn
+				newUDP = uLn
+				acceptCtx = s.serverCtx
+			}
+		}
+		if strings.TrimSpace(s.cfg.RelayAddr) != "" {
+			s.restartRelayLoopLocked()
+		}
+	}
+	s.mu.Unlock()
+
+	if oldUDP != nil {
+		_ = oldUDP.Close()
+	}
+	if newUDP != nil && acceptCtx != nil {
+		go s.acceptLoop(acceptCtx, newUDP, TransportLANDirectUDP)
+	}
+}
+
+// RebindListenAddr hot-rebinds the HostServer's direct TCP/UDP listeners and LAN discovery responder
+// to `bindAddr` while keeping OS screen capture (e.g. Wayland PipeWire/Portal), input injection, and Relay registration intact.
+func (s *HostServer) RebindListenAddr(bindAddr string) (string, error) {
+	if s == nil {
+		return "", errors.New("mydesk: nil host server")
+	}
+	bind := strings.TrimSpace(bindAddr)
+	relayOnly := strings.EqualFold(bind, "relay-only") || bind == "-"
+
+	s.mu.Lock()
+	if s.cancel == nil {
+		s.cfg.BindAddr = bind
+		s.mu.Unlock()
+		return "", nil
+	}
+	if relayOnly && strings.TrimSpace(s.cfg.RelayAddr) == "" {
+		s.mu.Unlock()
+		return "", errors.New("mydesk: relay-only mode requires a non-empty relay server address")
+	}
+	prevBind := s.cfg.BindAddr
+	prevActual := s.listen
+	oldLn := s.ln
+	oldUDP := s.udpLn
+	oldLAN := s.lanResponder
+	disableUDP := s.cfg.DisableUDP
+	disableLAN := s.cfg.DisableLANDiscovery
+	discPort := s.cfg.DiscoveryPort
+	relayAddr := strings.TrimSpace(s.cfg.RelayAddr)
+	srvCtx := s.serverCtx
+
+	if !relayOnly {
+		if bind == "" {
+			bind = fmt.Sprintf("0.0.0.0:%d", DefaultDirectPort)
+		}
+		if bind == prevActual && oldLn != nil {
+			s.cfg.BindAddr = bind
+			s.mu.Unlock()
+			return prevActual, nil
+		}
+	}
+
+	s.ln = nil
+	s.udpLn = nil
+	s.lanResponder = nil
+	s.mu.Unlock()
+
+	if oldLAN != nil {
+		_ = oldLAN.Close()
+	}
+	if oldUDP != nil {
+		_ = oldUDP.Close()
+	}
+	if oldLn != nil {
+		_ = oldLn.Close()
+	}
+
+	bindListeners := func(target string) (net.Listener, *UDPListener, *LANDiscoveryResponder, string, error) {
+		isRO := strings.EqualFold(target, "relay-only") || target == "-"
+		if isRO {
+			return nil, nil, nil, "relay://" + relayAddr, nil
+		}
+		t := target
+		if t == "" {
+			t = fmt.Sprintf("0.0.0.0:%d", DefaultDirectPort)
+		}
+		ln, err := net.Listen("tcp", t)
+		if err != nil {
+			return nil, nil, nil, "", err
+		}
+		actual := ln.Addr().String()
+		var bh string
+		var dPort int
+		if h, pStr, sErr := net.SplitHostPort(actual); sErr == nil {
+			bh = h
+			dPort, _ = strconv.Atoi(pStr)
+		}
+		var uLn *UDPListener
+		if !disableUDP {
+			uLn, _ = ListenUDPStreams(actual)
+		}
+		var lResp *LANDiscoveryResponder
+		if srvCtx != nil && dPort > 0 && !disableLAN && discPort >= 0 {
+			wantsDefault := discPort > 0 || !strings.HasSuffix(strings.TrimSpace(t), ":0")
+			if wantsDefault {
+				lResp, _ = startLANDiscoveryResponder(srvCtx, s, bh, dPort, discPort)
+			}
+		}
+		return ln, uLn, lResp, actual, nil
+	}
+
+	newLn, newUDP, newLAN, actualAddr, err := bindListeners(bind)
+	if err != nil {
+		// Best-effort rollback to previous listen address so the running HostServer does not go deaf on a bad port conflict.
+		restoreTarget := prevActual
+		if restoreTarget == "" || strings.HasPrefix(restoreTarget, "relay://") {
+			restoreTarget = prevBind
+		}
+		if rLn, rUDP, rLAN, rActual, rErr := bindListeners(restoreTarget); rErr == nil {
+			s.mu.Lock()
+			if s.cancel != nil {
+				s.ln = rLn
+				s.udpLn = rUDP
+				s.lanResponder = rLAN
+				s.listen = rActual
+				rCtx := s.serverCtx
+				s.mu.Unlock()
+				if rLn != nil && rCtx != nil {
+					go s.acceptLoop(rCtx, rLn, TransportLANDirectTCP)
+				}
+				if rUDP != nil && rCtx != nil {
+					go s.acceptLoop(rCtx, rUDP, TransportLANDirectUDP)
+				}
+			} else {
+				s.mu.Unlock()
+				if rLAN != nil {
+					_ = rLAN.Close()
+				}
+				if rUDP != nil {
+					_ = rUDP.Close()
+				}
+				if rLn != nil {
+					_ = rLn.Close()
+				}
+			}
+		}
+		return "", err
+	}
+
+	s.mu.Lock()
+	if s.cancel == nil {
+		s.mu.Unlock()
+		if newLAN != nil {
+			_ = newLAN.Close()
+		}
+		if newUDP != nil {
+			_ = newUDP.Close()
+		}
+		if newLn != nil {
+			_ = newLn.Close()
+		}
+		return "", errors.New("mydesk: host server stopped during rebind")
+	}
+	s.cfg.BindAddr = bind
+	s.ln = newLn
+	s.udpLn = newUDP
+	s.lanResponder = newLAN
+	s.listen = actualAddr
+	acceptCtx := s.serverCtx
+	s.mu.Unlock()
+
+	if newLn != nil && acceptCtx != nil {
+		go s.acceptLoop(acceptCtx, newLn, TransportLANDirectTCP)
+	}
+	if newUDP != nil && acceptCtx != nil {
+		go s.acceptLoop(acceptCtx, newUDP, TransportLANDirectUDP)
+	}
+	return actualAddr, nil
+}
+
 // SetSourceDisplay hot-switches the captured physical monitor (`"screen:primary"`, `"screen:all"`, `"screen:0"`, ...)
 // and forces an immediate keyframe across all connected viewers.
 func (s *HostServer) SetSourceDisplay(source string) {
@@ -921,7 +1310,7 @@ func (s *HostServer) SetSourceDisplay(source string) {
 	if s.capturer != nil {
 		s.capturer.RefreshDisplays()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = s.capturer.PrepareSession(ctx, src, 80)
+		_ = s.capturer.PrepareRemoteDesktopSession(ctx, src, 80)
 		cancel()
 	}
 	s.viewersMu.RLock()

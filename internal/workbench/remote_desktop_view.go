@@ -2011,6 +2011,27 @@ func (a *AppState) StartEmbeddedVNCService() (string, error) {
 	return addr, nil
 }
 
+// RebindEmbeddedVNCServiceLive hot-rebinds the running RFB 3.8 VNC Server listener while keeping live Password and ReadOnly settings.
+func (a *AppState) RebindEmbeddedVNCServiceLive() error {
+	if a == nil || a.VNCServer == nil || !a.VNCServer.Running() {
+		return nil
+	}
+	if a.VNCServiceUI == nil {
+		a.VNCServiceUI = NewVNCServiceUIState()
+	}
+	vs := a.VNCServiceUI
+	addr, err := a.VNCServer.Rebind(strings.TrimSpace(vs.BindAddr.Peek()))
+	if err != nil {
+		vs.Status.Set("VNC error: " + err.Error())
+		if a.StatusBanner != nil {
+			a.StatusBanner.Set("VNC Service error: " + err.Error())
+		}
+		return err
+	}
+	vs.Status.Set("vnc://" + addr + " (RFB 3.8 Online)")
+	return nil
+}
+
 // StopEmbeddedVNCService stops the built-in RFB 3.8 VNC Server.
 func (a *AppState) StopEmbeddedVNCService() {
 	if a.VNCServer != nil {
@@ -2070,6 +2091,13 @@ func RenderEmbeddedVNCServiceCard(app *AppState) {
 		app.VNCServiceUI = NewVNCServiceUIState()
 	}
 	vs := app.VNCServiceUI
+	c := ui.Current()
+	var cancelBindDebounce func()
+	ui.OnCleanup(func() {
+		if cancelBindDebounce != nil {
+			cancelBindDebounce()
+		}
+	})
 
 	RenderToolkitCollapsibleSection(
 		app,
@@ -2094,15 +2122,61 @@ func RenderEmbeddedVNCServiceCard(app *AppState) {
 		nil,
 		func() {
 			ui.Row().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
-				ui.TextInput(vs.BindAddr).Placeholder("127.0.0.1:5900").Style(s.Font("monospace"), s.Grow(1))
-				ui.TextInput(vs.Password).Password(true).Placeholder(app.T("vncsrv.password_ph")).Style(s.Font("monospace"), s.Width(130))
+				ui.TextInput(vs.BindAddr).
+					Placeholder("127.0.0.1:5900").
+					OnChange(func() {
+						if cancelBindDebounce != nil {
+							cancelBindDebounce()
+							cancelBindDebounce = nil
+						}
+						if vs.Running.Peek() && isValidDebouncedBindAddr(vs.BindAddr.Peek()) {
+							cancelBindDebounce = c.After(550*time.Millisecond, func() {
+								cancelBindDebounce = nil
+								if vs.Running.Peek() {
+									_ = app.RebindEmbeddedVNCServiceLive()
+								}
+							})
+						}
+					}).
+					OnSubmit(func() {
+						if cancelBindDebounce != nil {
+							cancelBindDebounce()
+							cancelBindDebounce = nil
+						}
+						if vs.Running.Peek() {
+							_ = app.RebindEmbeddedVNCServiceLive()
+						}
+					}).
+					Style(s.Font("monospace"), s.Grow(1))
+				ui.TextInput(vs.Password).
+					Password(true).
+					Placeholder(app.T("vncsrv.password_ph")).
+					OnChange(func() {
+						if app.VNCServer != nil {
+							app.VNCServer.SetPassword(vs.Password.Peek())
+						}
+					}).
+					OnSubmit(func() {
+						if app.VNCServer != nil {
+							app.VNCServer.SetPassword(vs.Password.Peek())
+						}
+					}).
+					Style(s.Font("monospace"), s.Width(130))
 			})
 
 			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-				ui.Checkbox(vs.ReadOnly, app.T("vncsrv.readonly"))
+				ui.Checkbox(vs.ReadOnly, app.T("vncsrv.readonly")).
+					OnChange(func() {
+						if app.VNCServer != nil {
+							app.VNCServer.SetReadOnly(vs.ReadOnly.Peek())
+						}
+					})
 				ui.Show(vs.Running, func() {
 					GhostPillButton(app.T("vncsrv.open_local"), "vnc://...", true, func() {
 						addr := strings.TrimSpace(vs.BindAddr.Peek())
+						if app.VNCServer != nil && app.VNCServer.Addr() != "" {
+							addr = app.VNCServer.Addr()
+						}
 						pw := vs.Password.Peek()
 						uri := "vnc://" + addr
 						if pw != "" {

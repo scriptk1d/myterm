@@ -1,6 +1,6 @@
 /**
  * @file phase66_v220_vim_paste_and_unified_studios_test.go
- * @brief End-to-end verification of `myterm v2.3.0`:
+ * @brief End-to-end verification of `myterm v2.3.1`:
  *        1. Zero-delay `Ctrl+Shift+V` paste inside `vim` / Alternate-Screen TUIs (selective clipboard format
  *           filtering avoiding non-MIME X11 target timeouts, `cmdblock.Tracker` Alternate-Screen & Bracketed-Paste
  *           isolation, and Alternate-Screen Paste Firewall bypass).
@@ -64,8 +64,8 @@ func TestPhase66VimPasteIsolationAndUnifiedVisualStudios(t *testing.T) {
 	app.ApplyBuiltinTheme("Dracula")
 	tt.Advance(50 * time.Millisecond)
 
-	if !tt.HasText("v2.3.0") {
-		t.Fatal("expected visible v2.3.0 version badge in workbench chrome")
+	if !tt.HasText("v2.3.1") {
+		t.Fatal("expected visible v2.3.1 version badge in workbench chrome")
 	}
 
 	shotDir := strings.TrimSpace(os.Getenv("MYTERM_V220_SHOTS"))

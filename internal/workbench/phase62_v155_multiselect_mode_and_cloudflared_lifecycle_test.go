@@ -1,6 +1,6 @@
 /**
  * @file phase62_v155_multiselect_mode_and_cloudflared_lifecycle_test.go
- * @brief Live MyGo GPU harness end-to-end verification of `myterm v2.3.0`:
+ * @brief Live MyGo GPU harness end-to-end verification of `myterm v2.3.1`:
  *        1. Checkbox-free explicit Multi-Select mode in Explorer & QuickBar (zero checkbox boxes in both normal
  *           and multi-select modes; multi-selection active strictly after entering Multi-Select mode; crisp
  *           accent highlight & inline Batch Action Bar; Filer file-management checkboxes preserved).
@@ -258,7 +258,7 @@ func TestPhase62CheckboxFreeMultiSelectModeAndCloudflaredUpdateDeleteGUI(t *test
 }
 
 func TestPhase62MultiRelayRegistryDiscoveryAndFourStageMyDeskGUI(t *testing.T) {
-	// 1. Verify 4-locale completeness for all v2.3.0 keys
+	// 1. Verify 4-locale completeness for all v2.3.1 keys
 	v155Keys := []string{
 		"msel.enter_mode",
 		"msel.exit_mode",

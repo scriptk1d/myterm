@@ -1674,6 +1674,9 @@ func (a *AppState) RefreshFiler(dir string) {
 		}
 		SortFilerItemsByMode(items, sortBy, sortDesc)
 		a.localFilerDir = dir
+		if a.TFTPServer != nil && a.TFTPServer.IsRunning() {
+			_ = a.TFTPServer.SetRootDir(dir)
+		}
 		a.FilerDir.Set(dir)
 		a.FilerItems.Set(items)
 		a.PruneFilerSelectionToCurrentItems(items)

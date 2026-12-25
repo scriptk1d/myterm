@@ -4,7 +4,7 @@
 
 /**
  * @file phase67_v230_cryptolab_keepass_keyring_test.go
- * @brief End-to-end verification of `myterm v2.3.0`:
+ * @brief End-to-end verification of `myterm v2.3.1`:
  *        1. Visual Cryptographic & Encoding Pipeline Studio (`pkg/cryptolab` + `RenderCryptoLabStudioDialog`):
  *           82 operations across 8 categories, Magic auto-detection, AES-256-GCM -> Base64 pipeline + 1-click
  *           `InvertActiveRecipe` round-trip, custom recipe vault persistence, and 1-click save to Keyring.
@@ -144,8 +144,8 @@ func TestPhase67CryptoWorkbenchKeePassKeyringAndLiveSSHBinding(t *testing.T) {
 	app.ApplyBuiltinTheme("Dracula")
 	tt.Advance(50 * time.Millisecond)
 
-	if AppVersion != "2.3.0" || !tt.HasText("v2.3.0") {
-		t.Fatalf("expected visible v2.3.0 version badge, got AppVersion=%q", AppVersion)
+	if AppVersion != "2.3.1" || !tt.HasText("v2.3.1") {
+		t.Fatalf("expected visible v2.3.1 version badge, got AppVersion=%q", AppVersion)
 	}
 
 	shotDir := strings.TrimSpace(os.Getenv("MYTERM_V230_SHOTS"))
@@ -344,7 +344,7 @@ func TestPhase67CryptoWorkbenchKeePassKeyringAndLiveSSHBinding(t *testing.T) {
 	}
 
 	// -------------------------------------------------------------------------
-	// 4. Verify 100% 4-Locale Parity Across All UI Keys (incl. v2.3.0)
+	// 4. Verify 100% 4-Locale Parity Across All UI Keys (incl. v2.3.1)
 	// -------------------------------------------------------------------------
 	allKeys := make(map[string]bool)
 	for _, cat := range uiCatalogs {

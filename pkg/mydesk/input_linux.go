@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"myterm/pkg/remotedesk"
+	"myterm/pkg/webshare"
 )
 
 const (
@@ -58,6 +59,15 @@ type linuxInputInjector struct {
 	lastX           int
 	lastY           int
 	clipCache       string
+	waylandCap      *webshare.HostScreenCapturer
+}
+
+// BindWaylandCapturer links the active Wayland portal capturer so mouse and keyboard events use
+// native compositor-level `org.freedesktop.portal.RemoteDesktop` stream-logical coordinates when granted.
+func (inj *linuxInputInjector) BindWaylandCapturer(cap *webshare.HostScreenCapturer) {
+	inj.mu.Lock()
+	inj.waylandCap = cap
+	inj.mu.Unlock()
 }
 
 // SetCaptureOrigin sets the global logical display origin of the active captured monitor.
@@ -124,10 +134,26 @@ func (inj *linuxInputInjector) Close() error {
 
 func (inj *linuxInputInjector) MoveAndButton(x, y int, buttonMask uint8) error {
 	inj.mu.Lock()
+	wCap := inj.waylandCap
+	fw, fh := inj.frameW, inj.frameH
+	inj.mu.Unlock()
+
+	if wCap != nil && wCap.WaylandInjectPointer(x, y, fw, fh, buttonMask) {
+		return nil
+	}
+
+	inj.mu.Lock()
 	defer inj.mu.Unlock()
 
+	// When falling back to XWayland XTEST under a Wayland session, XTestFakeInput operates in XWayland's
+	// own root window coordinate space (rootW x rootH) rather than the Wayland compositor's logical size.
+	logW, logH := inj.logicalW, inj.logicalH
+	if webshare.IsWaylandSession() && inj.displayOverride == "" && inj.originX == 0 && inj.originY == 0 {
+		logW, logH = 0, 0
+	}
+
 	if err := inj.ensureXTestLocked(); err == nil && inj.conn != nil && inj.xtestOpcode != 0 {
-		tx, ty := ResolveLinuxPointerTarget(x, y, inj.originX, inj.originY, inj.logicalW, inj.logicalH, inj.frameW, inj.frameH, inj.rootW, inj.rootH)
+		tx, ty := ResolveLinuxPointerTarget(x, y, inj.originX, inj.originY, logW, logH, inj.frameW, inj.frameH, inj.rootW, inj.rootH)
 		if !inj.hasLast || tx != inj.lastX || ty != inj.lastY {
 			if err := inj.sendXTestFakeInputLocked(x11EvtMotionNotify, 0, inj.rootWin, int16(tx), int16(ty)); err != nil {
 				inj.resetConnLocked()
@@ -173,11 +199,19 @@ func (inj *linuxInputInjector) MoveAndButton(x, y int, buttonMask uint8) error {
 		return nil
 	}
 
-	tx, ty := ResolveLinuxPointerTarget(x, y, inj.originX, inj.originY, inj.logicalW, inj.logicalH, inj.frameW, inj.frameH, inj.rootW, inj.rootH)
+	tx, ty := ResolveLinuxPointerTarget(x, y, inj.originX, inj.originY, logW, logH, inj.frameW, inj.frameH, inj.rootW, inj.rootH)
 	return inj.fallbackMoveAndButtonLocked(tx, ty, buttonMask)
 }
 
 func (inj *linuxInputInjector) Key(keysym uint32, scancode uint16, down bool) error {
+	inj.mu.Lock()
+	wCap := inj.waylandCap
+	inj.mu.Unlock()
+
+	if wCap != nil && wCap.WaylandInjectKey(keysym, down) {
+		return nil
+	}
+
 	inj.mu.Lock()
 	defer inj.mu.Unlock()
 

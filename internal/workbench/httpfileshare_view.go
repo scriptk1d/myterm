@@ -176,6 +176,40 @@ func (a *AppState) StopHTTPFileShare() {
 	a.StatusBanner.Set(a.TP("fileshare.stopped"))
 }
 
+// RebindHTTPFileShareLive hot-rebinds the running HTTP Temporary File Share service to `uiState.BindAddr`
+// while preserving transfer statistics, recent logs, shared directory, PIN, and upload permissions.
+func (a *AppState) RebindHTTPFileShareLive(copyURL bool) error {
+	if a == nil || a.HTTPFileServer == nil || !a.HTTPFileServer.IsRunning() {
+		return nil
+	}
+	if a.HTTPFileShareUI == nil {
+		a.HTTPFileShareUI = NewHTTPFileShareUIState(a.localFilerDir)
+	}
+	uiState := a.HTTPFileShareUI
+	bind := strings.TrimSpace(uiState.BindAddr.Peek())
+	if bind == "" {
+		bind = "0.0.0.0:8799"
+	}
+	shareURL, err := a.HTTPFileServer.Rebind(bind, false)
+	if err != nil {
+		uiState.ErrorText.Set(err.Error())
+		if a.StatusBanner != nil {
+			a.StatusBanner.Set(a.TP("fileshare.err_prefix") + err.Error())
+		}
+		return err
+	}
+	uiState.ErrorText.Set("")
+	uiState.ShareURL.Set(shareURL)
+	a.syncHTTPFileShareStats()
+	if copyURL {
+		a.CopyTextToClipboard(shareURL)
+		if a.StatusBanner != nil {
+			a.StatusBanner.Set(a.TP("fileshare.started_copied") + ": " + shareURL)
+		}
+	}
+	return nil
+}
+
 // SetHTTPFileShareDirectory updates the shared folder (resolving parent directory if a file path is dropped)
 // and hot-switches the running HTTP server root immediately.
 func (a *AppState) SetHTTPFileShareDirectory(dirPath string) {
@@ -250,6 +284,13 @@ func RenderHTTPFileShareCard(app *AppState) {
 		app.HTTPFileShareUI = NewHTTPFileShareUIState(app.localFilerDir)
 	}
 	uiState := app.HTTPFileShareUI
+	c := ui.Current()
+	var cancelBindDebounce func()
+	ui.OnCleanup(func() {
+		if cancelBindDebounce != nil {
+			cancelBindDebounce()
+		}
+	})
 
 	RenderToolkitCollapsibleSection(
 		app,
@@ -285,6 +326,20 @@ func RenderHTTPFileShareCard(app *AppState) {
 						ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 							ui.TextInput(uiState.RootDir).
 								Placeholder(app.TP("fileshare.dir_ph")).
+								OnChange(func() {
+									if app.HTTPFileServer == nil || !app.HTTPFileServer.IsRunning() {
+										return
+									}
+									trimmed := strings.TrimSpace(uiState.RootDir.Peek())
+									if trimmed == "" {
+										return
+									}
+									if fi, err := os.Stat(trimmed); err == nil && fi.IsDir() {
+										if err := app.HTTPFileServer.SetRootDir(trimmed); err == nil {
+											uiState.ErrorText.Set("")
+										}
+									}
+								}).
 								OnSubmit(func() {
 									app.SetHTTPFileShareDirectory(uiState.RootDir.Peek())
 								}).
@@ -345,10 +400,38 @@ func RenderHTTPFileShareCard(app *AppState) {
 					ui.Row().Style(s.Gap(5), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 						ui.TextInput(uiState.BindAddr).
 							Placeholder("0.0.0.0:8799").
+							OnChange(func() {
+								if cancelBindDebounce != nil {
+									cancelBindDebounce()
+									cancelBindDebounce = nil
+								}
+								if uiState.Running.Peek() && isValidDebouncedBindAddr(uiState.BindAddr.Peek()) {
+									cancelBindDebounce = c.After(550*time.Millisecond, func() {
+										cancelBindDebounce = nil
+										if uiState.Running.Peek() {
+											_ = app.RebindHTTPFileShareLive(false)
+										}
+									})
+								}
+							}).
+							OnSubmit(func() {
+								if cancelBindDebounce != nil {
+									cancelBindDebounce()
+									cancelBindDebounce = nil
+								}
+								if uiState.Running.Peek() {
+									_ = app.RebindHTTPFileShareLive(true)
+								}
+							}).
 							Style(s.Font("monospace"), s.FontSize(11), s.Grow(1), s.Basis(0), s.MinWidth(0))
 						ui.TextInput(uiState.AccessPIN).
 							Placeholder(app.TP("webshare.pin_ph")).
 							OnChange(func() {
+								if app.HTTPFileServer != nil && app.HTTPFileServer.IsRunning() {
+									app.HTTPFileServer.UpdateAccessPIN(uiState.AccessPIN.Peek())
+								}
+							}).
+							OnSubmit(func() {
 								if app.HTTPFileServer != nil && app.HTTPFileServer.IsRunning() {
 									app.HTTPFileServer.UpdateAccessPIN(uiState.AccessPIN.Peek())
 								}
@@ -406,7 +489,7 @@ func RenderHTTPFileShareCard(app *AppState) {
 								GhostPillButton(app.T("cftunnel.expose_public_btn"), app.TP("cftunnel.title"), false, func() {
 									_, _ = app.ExposeLocalShareViaCloudflare(app.TP("fileshare.title"), uiState.ShareURL.Peek())
 								})
-								if uiState.AllowUpload.Get() {
+								ui.Show(uiState.AllowUpload, func() {
 									GhostPillButton(app.T("fileshare.copy_curl"), app.TP("fileshare.copy_curl"), false, func() {
 										u := strings.TrimRight(uiState.ShareURL.Peek(), "/")
 										pin := strings.TrimSpace(uiState.AccessPIN.Peek())
@@ -418,7 +501,7 @@ func RenderHTTPFileShareCard(app *AppState) {
 										app.CopyTextToClipboard(cmd)
 										app.StatusBanner.Set(app.TP("fileshare.copied_curl") + ": " + cmd)
 									})
-								}
+								})
 							})
 
 							ui.Dynamic(func() {

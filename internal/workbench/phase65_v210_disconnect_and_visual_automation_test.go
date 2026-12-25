@@ -52,8 +52,8 @@ func TestPhase65V210InstantDisconnectAndVisualAutomationStudio(t *testing.T) {
 	})
 	tt.Advance(80 * time.Millisecond)
 
-	if !tt.HasText("v2.3.0") {
-		t.Fatal("expected visible v2.3.0 badge in workbench chrome")
+	if !tt.HasText("v2.3.1") {
+		t.Fatal("expected visible v2.3.1 badge in workbench chrome")
 	}
 
 	// -------------------------------------------------------------------------
@@ -68,6 +68,10 @@ func TestPhase65V210InstantDisconnectAndVisualAutomationStudio(t *testing.T) {
 	app.MyDeskUI.RelayAddr.Set(relayAddr)
 	app.MyDeskUI.RelayToken.Set("v210-disc-tok")
 
+	t.Setenv("WAYLAND_DISPLAY", "")
+	t.Setenv("XDG_SESSION_TYPE", "")
+	app.MyDeskUI.BindAddr.Set("127.0.0.1:0")
+	app.MyDeskUI.DiscoveryPort = -1
 	app.MyDeskUI.DeviceID.Set("804-612-937")
 	app.MyDeskUI.AccessPassword.Set("PassV210#Ok")
 	app.MyDeskUI.RequireApproval.Set(false)

@@ -357,8 +357,8 @@ func startMockOSSFolderServer(t *testing.T) (*httptest.Server, func(bucket, key 
 }
 
 func TestPhase32AllV127FeaturesAndOSSFolderUploadEndToEnd(t *testing.T) {
-	if workbench.AppVersion != "2.3.0" {
-		t.Fatalf("expected AppVersion 2.3.0, got %s", workbench.AppVersion)
+	if workbench.AppVersion != "2.3.1" {
+		t.Fatalf("expected AppVersion 2.3.1, got %s", workbench.AppVersion)
 	}
 
 	// -------------------------------------------------------------------------

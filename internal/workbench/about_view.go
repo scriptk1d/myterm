@@ -23,8 +23,8 @@ import (
 	"myterm/pkg/updater"
 )
 
-// Build-time overridable version (`-ldflags "-X myterm/internal/workbench.AppVersion=2.3.0"`).
-var AppVersion = "2.3.0"
+// Build-time overridable version (`-ldflags "-X myterm/internal/workbench.AppVersion=2.3.1"`).
+var AppVersion = "2.3.1"
 
 const (
 	AppName           = "myterm"

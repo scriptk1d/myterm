@@ -75,6 +75,7 @@ type Streamer struct {
 	ln          net.Listener
 	httpSrv     *http.Server
 	stopCapture chan struct{}
+	fpsUpdateCh chan int
 
 	token        string
 	accessPIN    string
@@ -219,6 +220,7 @@ func (s *Streamer) Start(cfg Config) (string, error) {
 	lanIP := DetectPreferredLANIP()
 	actualAddr := ln.Addr().String()
 	stopCh := make(chan struct{})
+	fpsCh := make(chan int, 1)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleHTTP)
@@ -237,6 +239,7 @@ func (s *Streamer) Start(cfg Config) (string, error) {
 	s.ln = ln
 	s.httpSrv = srv
 	s.stopCapture = stopCh
+	s.fpsUpdateCh = fpsCh
 	s.accessPIN = strings.TrimSpace(cfg.AccessPIN)
 	s.title = title
 	s.fps = fps
@@ -253,7 +256,7 @@ func (s *Streamer) Start(cfg Config) (string, error) {
 	go func() {
 		_ = srv.Serve(ln)
 	}()
-	go s.captureLoop(stopCh, fps)
+	go s.captureLoop(stopCh, fpsCh, fps)
 
 	return s.ShareURL(), nil
 }
@@ -271,6 +274,7 @@ func (s *Streamer) Stop() {
 	srv := s.httpSrv
 	ln := s.ln
 	s.stopCapture = nil
+	s.fpsUpdateCh = nil
 	s.httpSrv = nil
 	s.ln = nil
 	s.mu.Unlock()
@@ -323,20 +327,199 @@ func (s *Streamer) IsPaused() bool {
 	return s.paused
 }
 
-// RotateToken generates a new random share link token, immediately invalidating previously shared URLs.
+func (s *Streamer) disconnectSubscribers() {
+	s.subMu.Lock()
+	for id, ch := range s.subscribers {
+		close(ch)
+		delete(s.subscribers, id)
+	}
+	s.subMu.Unlock()
+}
+
+// RefreshNow triggers an immediate frame capture and MJPEG broadcast when running and unpaused
+// (used when the presenter hot-switches the screen/window/session capture source).
+func (s *Streamer) RefreshNow() {
+	if s == nil {
+		return
+	}
+	s.mu.RLock()
+	active := s.running && !s.paused
+	s.mu.RUnlock()
+	if active {
+		go s.captureAndBroadcastOnce()
+	}
+}
+
+// SetFPS dynamically adjusts the live capture frame rate (`1..30` FPS) without restarting the HTTP listener.
+func (s *Streamer) SetFPS(fps int) {
+	if s == nil {
+		return
+	}
+	if fps < 1 {
+		fps = 1
+	} else if fps > 30 {
+		fps = 30
+	}
+	s.mu.Lock()
+	s.fps = fps
+	ch := s.fpsUpdateCh
+	s.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- fps:
+		default:
+			select {
+			case <-ch:
+			default:
+			}
+			select {
+			case ch <- fps:
+			default:
+			}
+		}
+	}
+}
+
+// SetQuality dynamically adjusts JPEG encoding quality (`35..95`) and triggers an immediate frame refresh.
+func (s *Streamer) SetQuality(q int) {
+	if s == nil {
+		return
+	}
+	if q < 35 || q > 95 {
+		q = 78
+	}
+	s.mu.Lock()
+	s.jpegQuality = q
+	s.mu.Unlock()
+	s.RefreshNow()
+}
+
+// Rebind hot-rebinds the running HTTP Streamer listener to `bindAddr` while preserving the share token,
+// PIN, pause state, frame counters, and active background screen capture loop.
+func (s *Streamer) Rebind(bindAddr string, allowFallback bool) (string, error) {
+	if s == nil {
+		return "", fmt.Errorf("nil streamer")
+	}
+	bind := strings.TrimSpace(bindAddr)
+	if bind == "" {
+		bind = "0.0.0.0:8788"
+	}
+
+	s.mu.Lock()
+	if !s.running {
+		s.mu.Unlock()
+		return "", fmt.Errorf("webshare streamer is not running")
+	}
+	if bind == s.listenAddr && s.ln != nil {
+		s.mu.Unlock()
+		return s.ShareURL(), nil
+	}
+	prevListen := s.listenAddr
+	oldSrv := s.httpSrv
+	oldLn := s.ln
+	s.httpSrv = nil
+	s.ln = nil
+	s.mu.Unlock()
+
+	s.disconnectSubscribers()
+	if oldSrv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		_ = oldSrv.Shutdown(ctx)
+		cancel()
+	}
+	if oldLn != nil {
+		_ = oldLn.Close()
+	}
+
+	openLn := func(target string, fallback bool) (net.Listener, error) {
+		ln, err := net.Listen("tcp", target)
+		if err != nil && fallback {
+			host, _, splitErr := net.SplitHostPort(target)
+			if splitErr != nil {
+				host = "0.0.0.0"
+			}
+			ln, err = net.Listen("tcp", net.JoinHostPort(host, "0"))
+		}
+		return ln, err
+	}
+
+	newHTTPServer := func() *http.Server {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/", s.handleHTTP)
+		return &http.Server{
+			Handler:           mux,
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+	}
+
+	ln, err := openLn(bind, allowFallback)
+	if err != nil {
+		if prevListen != "" {
+			if rLn, rErr := openLn(prevListen, false); rErr == nil {
+				rSrv := newHTTPServer()
+				s.mu.Lock()
+				if s.running {
+					s.ln = rLn
+					s.httpSrv = rSrv
+					s.listenAddr = rLn.Addr().String()
+					s.mu.Unlock()
+					go func() { _ = rSrv.Serve(rLn) }()
+				} else {
+					s.mu.Unlock()
+					_ = rLn.Close()
+				}
+			}
+		}
+		return "", err
+	}
+
+	srv := newHTTPServer()
+	actualAddr := ln.Addr().String()
+	lanIP := DetectPreferredLANIP()
+
+	s.mu.Lock()
+	if !s.running {
+		s.mu.Unlock()
+		_ = ln.Close()
+		return "", fmt.Errorf("webshare streamer stopped during rebind")
+	}
+	s.ln = ln
+	s.httpSrv = srv
+	s.listenAddr = actualAddr
+	s.lanIP = lanIP
+	s.mu.Unlock()
+
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	return s.ShareURL(), nil
+}
+
+// RotateToken generates a new random share link token, immediately invalidating previously shared URLs and open MJPEG streams.
 func (s *Streamer) RotateToken() string {
 	nt := generateShareToken()
 	s.mu.Lock()
 	s.token = nt
 	s.mu.Unlock()
+	s.disconnectSubscribers()
 	return s.ShareURL()
 }
 
-// UpdateAccessPIN updates the optional viewer PIN without restarting the listener.
+// UpdateAccessPIN updates the optional viewer PIN without restarting the listener, disconnecting unauthenticated MJPEG streams when a new PIN is enforced.
 func (s *Streamer) UpdateAccessPIN(pin string) {
+	clean := strings.TrimSpace(pin)
 	s.mu.Lock()
-	s.accessPIN = strings.TrimSpace(pin)
+	changed := s.accessPIN != clean
+	s.accessPIN = clean
 	s.mu.Unlock()
+	if changed {
+		s.pinGuardMu.Lock()
+		clear(s.pinFails)
+		s.pinGuardMu.Unlock()
+		if clean != "" {
+			s.disconnectSubscribers()
+		}
+	}
 }
 
 // ShareURL returns the browser-ready shareable URL (using the detected LAN IPv4 when bound to 0.0.0.0 / ::).
@@ -383,7 +566,7 @@ func (s *Streamer) Stats() StatsSnapshot {
 	}
 }
 
-func (s *Streamer) captureLoop(stopCh <-chan struct{}, fps int) {
+func (s *Streamer) captureLoop(stopCh <-chan struct{}, fpsCh <-chan int, fps int) {
 	interval := time.Second / time.Duration(max(1, fps))
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -392,6 +575,11 @@ func (s *Streamer) captureLoop(stopCh <-chan struct{}, fps int) {
 		select {
 		case <-stopCh:
 			return
+		case nextFPS := <-fpsCh:
+			if nextFPS > 0 && nextFPS != fps {
+				fps = nextFPS
+				ticker.Reset(time.Second / time.Duration(max(1, fps)))
+			}
 		case <-ticker.C:
 			s.captureAndBroadcastOnce()
 		}

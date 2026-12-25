@@ -663,8 +663,10 @@ func RenderCloudflareTunnelCard(app *AppState) {
 			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(4), s.Wrap(true), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 				InfoHelpPopover(app, func() string { return app.T("cftunnel.desc") })
 				ui.Select(u.EdgeIPVersion, []string{"auto", "4", "6"}).
+					OnChange(func() { _ = app.SaveVault() }).
 					Style(s.Width(66), s.MinWidth(0))
-				ui.Checkbox(u.PostQuantum, app.TP("cftunnel.post_quantum"))
+				ui.Checkbox(u.PostQuantum, app.TP("cftunnel.post_quantum")).
+					OnChange(func() { _ = app.SaveVault() })
 				GhostIconButton(IconRefresh, app.TP("cftunnel.detect_btn"), false, func() {
 					app.RefreshCloudflaredBinaryStatus()
 				})
@@ -834,18 +836,22 @@ func RenderCloudflareTunnelCard(app *AppState) {
 
 					ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 						ui.Select(u.QuickProtocol, []string{"auto", "quic", "http2"}).
+							OnChange(func() { _ = app.SaveVault() }).
 							Style(s.Grow(2), s.Basis(0), s.MinWidth(0))
 						ui.TextInput(u.QuickAllowedMail).
 							Placeholder(app.TP("cftunnel.mail_ph")).
+							OnChange(func() { _ = app.SaveVault() }).
 							Style(s.Font("monospace"), s.FontSize(10.5), s.Grow(3), s.Basis(0), s.MinWidth(0))
 					})
 
 					ui.TextInput(u.QuickHostHeader).
 						Placeholder(app.TP("cftunnel.host_hdr_ph")).
+						OnChange(func() { _ = app.SaveVault() }).
 						Style(s.Font("monospace"), s.FontSize(10), s.Width(s.Fill), s.MinWidth(0))
 
 					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(5), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
-						ui.Checkbox(u.QuickNoTLSVerify, app.TP("cftunnel.no_tls_verify"))
+						ui.Checkbox(u.QuickNoTLSVerify, app.TP("cftunnel.no_tls_verify")).
+							OnChange(func() { _ = app.SaveVault() })
 						GhostPillButton(app.T("cftunnel.start_quick_btn"), app.TP("cftunnel.start_quick_btn"), true, func() {
 							_, _ = app.StartCloudflareQuickTunnel()
 						})
@@ -866,6 +872,7 @@ func RenderCloudflareTunnelCard(app *AppState) {
 						Style(s.Font("monospace"), s.FontSize(10.5), s.Width(s.Fill), s.MinWidth(0))
 					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(5), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 						ui.Select(u.TokenProtocol, []string{"auto", "quic", "http2"}).
+							OnChange(func() { _ = app.SaveVault() }).
 							Style(s.Width(96), s.MinWidth(0))
 						GhostPillButton(app.T("cftunnel.start_token_btn"), app.TP("cftunnel.start_token_btn"), true, func() {
 							_, _ = app.StartCloudflareTokenTunnel()
@@ -884,24 +891,29 @@ func RenderCloudflareTunnelCard(app *AppState) {
 
 					ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 						ui.Select(u.AccessScheme, []string{"ssh", "sftp", "rdp", "vnc", "mydesk", "tcp"}).
+							OnChange(func() { _ = app.SaveVault() }).
 							Style(s.Grow(1), s.Basis(0), s.MinWidth(0))
 						ui.TextInput(u.AccessUser).
 							Placeholder(app.TP("cftunnel.access_user_ph")).
+							OnChange(func() { _ = app.SaveVault() }).
 							Style(s.Font("monospace"), s.FontSize(10.5), s.Grow(1), s.Basis(0), s.MinWidth(0))
 					})
 
 					ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 						ui.TextInput(u.AccessTokenID).
 							Placeholder("CF-Access-Client-Id (Optional)").
+							OnChange(func() { _ = app.SaveVault() }).
 							Style(s.Font("monospace"), s.FontSize(10), s.Grow(1), s.Basis(0), s.MinWidth(0))
 						ui.TextInput(u.AccessTokenSecret).
 							Password(true).
 							Placeholder("Client-Secret (Optional)").
+							OnChange(func() { _ = app.SaveVault() }).
 							Style(s.Font("monospace"), s.FontSize(10), s.Grow(1), s.Basis(0), s.MinWidth(0))
 					})
 
 					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(4), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
-						ui.Checkbox(u.AccessUseCLI, app.TP("cftunnel.access_use_cli"))
+						ui.Checkbox(u.AccessUseCLI, app.TP("cftunnel.access_use_cli")).
+							OnChange(func() { _ = app.SaveVault() })
 						GhostPillButton(app.T("cftunnel.access_connect_btn"), app.TP("cftunnel.access_connect_btn"), true, func() {
 							_, _, _ = app.StartCloudflareAccessAndOpenSession(true)
 						})

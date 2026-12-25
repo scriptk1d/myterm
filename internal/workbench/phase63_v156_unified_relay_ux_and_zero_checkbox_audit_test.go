@@ -1,13 +1,13 @@
 /**
  * @file phase63_v156_unified_relay_ux_and_zero_checkbox_audit_test.go
- * @brief End-to-end verification of `myterm v2.3.0`:
+ * @brief End-to-end verification of `myterm v2.3.1`:
  *        1. Static source guard & live GPU verification that `IconSquareEmpty` and `IconCheckSquare` never appear
  *           anywhere outside File Management (`filer_view.go`, `file_picker_drop.go`, `icons.go`), while explicit
  *           Multi-Select Mode supports checkbox-free row selection and independent folder chevron expand/collapse.
  *        2. Unified non-fragmented MyDesk Relay UX: single authoritative `RenderMyDeskRelayManagerModal` for all
  *           Relay CRUD, consolidated `Toolkit` sidebar (no duplicate standalone Relay Registry card, no truncated
  *           self-hosted relay title), and pure zero-CRUD `New Connection -> Graphical Desktop -> MyDesk` selector.
- *        3. Visible runtime `v2.3.0` version indicator and nested-extraction guard in `build.sh`.
+ *        3. Visible runtime `v2.3.1` version indicator and nested-extraction guard in `build.sh`.
  * @ingroup workbench
  */
 package workbench
@@ -126,12 +126,12 @@ func TestPhase63UnifiedNonFragmentedRelayUXAndCheckboxFreeLiveGUI(t *testing.T) 
 	})
 	tt.Advance(80 * time.Millisecond)
 
-	// 1. Verify visible runtime version badge `v2.3.0` on main workbench
-	if AppVersion != "2.3.0" {
-		t.Fatalf("expected AppVersion 2.3.0, got %q", AppVersion)
+	// 1. Verify visible runtime version badge `v2.3.1` on main workbench
+	if AppVersion != "2.3.1" {
+		t.Fatalf("expected AppVersion 2.3.1, got %q", AppVersion)
 	}
-	if !tt.HasText("v2.3.0") {
-		t.Fatal("expected visible v2.3.0 version badge in custom title bar & status bar")
+	if !tt.HasText("v2.3.1") {
+		t.Fatal("expected visible v2.3.1 version badge in custom title bar & status bar")
 	}
 
 	// 2. Verify Toolkit sidebar has consolidated MyDesk (no separate duplicate Relay Registry card,

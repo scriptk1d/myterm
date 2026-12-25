@@ -137,9 +137,16 @@ func (s *Server) UpdateAccessPIN(pin string) {
 	if s == nil {
 		return
 	}
+	clean := strings.TrimSpace(pin)
 	s.mu.Lock()
-	s.accessPIN = strings.TrimSpace(pin)
+	changed := s.accessPIN != clean
+	s.accessPIN = clean
 	s.mu.Unlock()
+	if changed {
+		s.pinGuardMu.Lock()
+		clear(s.pinFails)
+		s.pinGuardMu.Unlock()
+	}
 }
 
 // SetRootDir updates the shared directory live after verifying it exists and is a directory.
@@ -254,7 +261,133 @@ func (s *Server) Start(cfg Config) (string, error) {
 
 	go func() {
 		_ = srv.Serve(ln)
-		s.running.Store(false)
+		s.mu.Lock()
+		if s.httpSrv == srv {
+			s.running.Store(false)
+		}
+		s.mu.Unlock()
+	}()
+
+	return shareURL, nil
+}
+
+// Rebind hot-rebinds the running HTTP Temporary File Share server to a new `bindAddr`
+// while preserving the shared root directory, access PIN, upload permission, session cookie key,
+// transfer statistics, and recent activity logs.
+func (s *Server) Rebind(bindAddr string, allowFallback bool) (string, error) {
+	if s == nil {
+		return "", fmt.Errorf("nil server")
+	}
+	bind := strings.TrimSpace(bindAddr)
+	if bind == "" {
+		bind = "0.0.0.0:8799"
+	}
+
+	s.mu.Lock()
+	if !s.running.Load() {
+		s.mu.Unlock()
+		return "", fmt.Errorf("http file share server is not running")
+	}
+	if bind == s.listenAddr && s.listener != nil {
+		url := s.shareURL
+		s.mu.Unlock()
+		return url, nil
+	}
+	prevListen := s.listenAddr
+	oldSrv := s.httpSrv
+	oldLn := s.listener
+	s.httpSrv = nil
+	s.listener = nil
+	s.mu.Unlock()
+
+	if oldLn != nil {
+		_ = oldLn.Close()
+	}
+	if oldSrv != nil {
+		_ = oldSrv.Close()
+	}
+
+	openLn := func(target string, fallback bool) (net.Listener, error) {
+		ln, err := net.Listen("tcp", target)
+		if err != nil && fallback {
+			host, _, splitErr := net.SplitHostPort(target)
+			if splitErr != nil {
+				host = "0.0.0.0"
+			}
+			ln, err = net.Listen("tcp", net.JoinHostPort(host, "0"))
+		}
+		return ln, err
+	}
+
+	buildHTTPServer := func() *http.Server {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/__api/login", s.handleLogin)
+		mux.HandleFunc("/__api/upload", s.handleMultipartUpload)
+		mux.HandleFunc("/__api/mkdir", s.handleMkdir)
+		mux.HandleFunc("/", s.handleBrowseOrTransfer)
+		secHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("X-Frame-Options", "DENY")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+			w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")
+			mux.ServeHTTP(w, r)
+		})
+		return &http.Server{
+			Handler:           secHandler,
+			ReadHeaderTimeout: 15 * time.Second,
+		}
+	}
+
+	ln, err := openLn(bind, allowFallback)
+	if err != nil {
+		if prevListen != "" {
+			if rLn, rErr := openLn(prevListen, false); rErr == nil {
+				rSrv := buildHTTPServer()
+				rActual := rLn.Addr().String()
+				s.mu.Lock()
+				s.httpSrv = rSrv
+				s.listener = rLn
+				s.listenAddr = rActual
+				s.shareURL = buildLANShareURL(rActual)
+				s.running.Store(true)
+				s.mu.Unlock()
+				go func() {
+					_ = rSrv.Serve(rLn)
+					s.mu.Lock()
+					if s.httpSrv == rSrv {
+						s.running.Store(false)
+					}
+					s.mu.Unlock()
+				}()
+			} else {
+				s.running.Store(false)
+			}
+		} else {
+			s.running.Store(false)
+		}
+		return "", err
+	}
+
+	actualAddr := ln.Addr().String()
+	shareURL := buildLANShareURL(actualAddr)
+	srv := buildHTTPServer()
+
+	s.mu.Lock()
+	s.httpSrv = srv
+	s.listener = ln
+	s.listenAddr = actualAddr
+	s.shareURL = shareURL
+	s.running.Store(true)
+	s.mu.Unlock()
+
+	go func() {
+		_ = srv.Serve(ln)
+		s.mu.Lock()
+		if s.httpSrv == srv {
+			s.running.Store(false)
+		}
+		s.mu.Unlock()
 	}()
 
 	return shareURL, nil
