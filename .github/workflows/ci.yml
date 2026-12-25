@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install headless CJK font for deterministic UI text metrics
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-wqy-microhei
@@ -95,7 +95,7 @@ jobs:
             ext: ""
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Go toolchain
         uses: actions/setup-go@v5
