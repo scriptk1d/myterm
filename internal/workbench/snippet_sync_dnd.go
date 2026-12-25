@@ -379,8 +379,8 @@ func NewSnippetIOModalState() *SnippetIOModalState {
 		ExportPath:   ui.NewSignal(defExp),
 		ImportPath:   ui.NewSignal(""),
 		TargetFolder: ui.NewSignal(""),
-		SubName:      ui.NewSignal(""),
-		SubURL:       ui.NewSignal(""),
+		SubName:      ui.NewSignal(OfficialQuickCommandsSubscriptionName),
+		SubURL:       ui.NewSignal(OfficialQuickCommandsSubscriptionURL),
 		AllowHTTP:    ui.NewSignal(false),
 		Busy:         ui.NewSignal(false),
 		AuditBanner:  ui.NewSignal(""),
@@ -414,7 +414,8 @@ func (a *AppState) SubscribeQuickCommandsFromURL(ctx context.Context, name, rawU
 	if a.SnippetIO != nil {
 		cli = a.SnippetIO.HTTPClient
 	}
-	if strings.TrimSpace(targetFolder) == "" && strings.TrimSpace(name) != "" {
+	isOfficialFeed := strings.TrimSpace(rawURL) == OfficialQuickCommandsSubscriptionURL
+	if strings.TrimSpace(targetFolder) == "" && strings.TrimSpace(name) != "" && !isOfficialFeed {
 		targetFolder = a.TP("snip.sub_folder_prefix") + NormalizeFolderPath(name)
 	}
 	bundle, rep, err := snippetsec.FetchRemoteSubscription(ctx, rawURL, targetFolder, allowHTTP, cli)
@@ -462,6 +463,108 @@ func (a *AppState) SubscribeQuickCommandsFromURL(ctx context.Context, name, rawU
 		a.mergeAuditedSnippetBundle(bundle)
 	})
 	return rep, nil
+}
+
+// OpenOfficialQuickCommandsSubscriptionModal opens the Quick Command I/O modal on the URL Subscription tab
+// pre-populated with `OfficialQuickCommandsSubscriptionURL`.
+func (a *AppState) OpenOfficialQuickCommandsSubscriptionModal() {
+	if a == nil {
+		return
+	}
+	if a.SnippetIO == nil {
+		a.SnippetIO = NewSnippetIOModalState()
+	}
+	if strings.TrimSpace(a.SnippetIO.SubURL.Peek()) == "" {
+		a.SnippetIO.SubName.Set(OfficialQuickCommandsSubscriptionName)
+		a.SnippetIO.SubURL.Set(OfficialQuickCommandsSubscriptionURL)
+		a.SnippetIO.TargetFolder.Set("")
+	}
+	a.SnippetIO.ActiveTab.Set("url")
+	a.SnippetIO.Open.Set(true)
+}
+
+// SubscribeOfficialQuickCommandsAsync subscribes to and fetches `OfficialQuickCommandsSubscriptionURL` asynchronously.
+// If the network fetch fails (e.g. air-gapped host), it opens the URL/File subscription modal with diagnostic status.
+func (a *AppState) SubscribeOfficialQuickCommandsAsync() {
+	if a == nil {
+		return
+	}
+	if a.SnippetIO == nil {
+		a.SnippetIO = NewSnippetIOModalState()
+	}
+	ioState := a.SnippetIO
+	if ioState.Busy.Peek() {
+		return
+	}
+	ioState.SubName.Set(OfficialQuickCommandsSubscriptionName)
+	ioState.SubURL.Set(OfficialQuickCommandsSubscriptionURL)
+	ioState.TargetFolder.Set("")
+	ioState.Busy.Set(true)
+	a.StatusBanner.Set("Subscribing " + OfficialQuickCommandsSubscriptionURL + " …")
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		rep, err := a.SubscribeQuickCommandsFromURL(ctx, OfficialQuickCommandsSubscriptionName, OfficialQuickCommandsSubscriptionURL, "", false)
+		a.PostUI(func() {
+			ioState.Busy.Set(false)
+			if err != nil {
+				msg := "Subscription failed: " + err.Error()
+				ioState.AuditOK.Set(false)
+				ioState.AuditBanner.Set(msg)
+				ioState.ActiveTab.Set("url")
+				ioState.Open.Set(true)
+				a.StatusBanner.Set(msg)
+				return
+			}
+			summary := formatSnippetAuditSummary(rep)
+			ioState.AuditOK.Set(true)
+			ioState.AuditBanner.Set(summary)
+			a.StatusBanner.Set(summary)
+		})
+	}()
+}
+
+// SyncOrOpenOfficialQuickCommandsSubscription refreshes all active remote snippet subscriptions if any exist,
+// or subscribes directly to the official repository feed when no subscriptions are configured yet.
+func (a *AppState) SyncOrOpenOfficialQuickCommandsSubscription() {
+	if a == nil {
+		return
+	}
+	subs := a.SnippetSubscriptions.Peek()
+	if len(subs) == 0 {
+		a.SubscribeOfficialQuickCommandsAsync()
+		return
+	}
+	if a.SnippetIO == nil {
+		a.SnippetIO = NewSnippetIOModalState()
+	}
+	if a.SnippetIO.Busy.Peek() {
+		return
+	}
+	a.SnippetIO.Busy.Set(true)
+	go func() {
+		total := 0
+		var firstErr error
+		for _, item := range subs {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			rep, err := a.SubscribeQuickCommandsFromURL(ctx, item.Name, item.URL, item.TargetFolder, item.AllowHTTP)
+			cancel()
+			if err != nil && firstErr == nil {
+				firstErr = err
+			} else {
+				total += rep.TotalImported
+			}
+		}
+		a.PostUI(func() {
+			a.SnippetIO.Busy.Set(false)
+			if firstErr != nil {
+				a.StatusBanner.Set("Subscription sync error: " + firstErr.Error())
+				return
+			}
+			a.StatusBanner.Set(fmt.Sprintf("Synced %d subscribed quick commands", total))
+		})
+	}()
 }
 
 // DeleteSnippetSubscription removes a saved remote URL subscription record from Vault.
@@ -628,9 +731,16 @@ func RenderSnippetImportExportAndSubModal(app *AppState) {
 					})
 
 					ui.Column().Style(s.Gap(3), s.Width(s.Fill)).Children(func() {
-						ui.Text(app.T("snippet.sub_url")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+						ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+							ui.Text(app.T("snippet.sub_url")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+							GhostPillButton(app.T("snippet.sub_official_preset"), OfficialQuickCommandsSubscriptionURL, false, func() {
+								ioState.SubName.Set(OfficialQuickCommandsSubscriptionName)
+								ioState.SubURL.Set(OfficialQuickCommandsSubscriptionURL)
+								ioState.TargetFolder.Set("")
+							})
+						})
 						ui.TextInput(ioState.SubURL).
-							Placeholder("https://example.com/snippets/devops.json").
+							Placeholder(OfficialQuickCommandsSubscriptionURL).
 							Style(s.Font("monospace"), s.Width(s.Fill))
 					})
 

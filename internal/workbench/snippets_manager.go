@@ -882,13 +882,17 @@ func (a *AppState) dispatchQuickCommandInternal(qc vault.QuickCommand, forceStag
 	if forceExecute && !forceStageOnly && !qc.IsHex {
 		qc.AppendLF = true
 		if qc.LineEnding == "" || qc.LineEnding == "none" {
-			qc.LineEnding = "lf"
+			if effTarget == "windows" || activeOS == "windows" {
+				qc.LineEnding = "cr"
+			} else {
+				qc.LineEnding = "lf"
+			}
 		}
 	}
-	a.dispatchResolvedQuickCommand(qc, qc.Payload, forceStageOnly)
+	a.dispatchResolvedQuickCommand(qc, qc.Payload, forceStageOnly, forceExecute)
 }
 
-func (a *AppState) dispatchResolvedQuickCommand(qc vault.QuickCommand, resolvedPayload string, forceStageOnly bool) {
+func (a *AppState) dispatchResolvedQuickCommand(qc vault.QuickCommand, resolvedPayload string, forceStageOnly bool, forceExecute bool) {
 	tab := a.ActiveTab()
 	if tab == nil || tab.Kind != TabKindSession {
 		a.StatusBanner.Set("Open or select a session tab first")
@@ -920,7 +924,7 @@ func (a *AppState) dispatchResolvedQuickCommand(qc vault.QuickCommand, resolvedP
 				hazards = append(hazards, hz)
 			}
 			a.Settings.pasteGuardTabID = tab.ID
-			a.Settings.pasteGuardAppendNL = false
+			a.Settings.pasteGuardAppendNL = forceExecute && !forceStageOnly
 			a.Settings.PasteGuardText.Set(resolvedPayload)
 			a.Settings.PasteGuardHazards.Set(hazards)
 			a.Settings.PasteGuardLines.Set(max(1, assess.LineCount))
@@ -954,22 +958,28 @@ func (a *AppState) dispatchResolvedQuickCommand(qc vault.QuickCommand, resolvedP
 		}
 		a.StatusBanner.Set(fmt.Sprintf(a.TP("snippet.host_adapted_fmt"), hostBadge))
 	}
-	autoSend := isSnippetAutoSend(qc) && !forceStageOnly && !qc.Untrusted && !crossOSMismatch
+	allowAuto := isSnippetAutoSend(qc) && !qc.Untrusted
+	if forceExecute && !forceStageOnly {
+		allowAuto = true
+	}
+	autoSend := allowAuto && !forceStageOnly && !crossOSMismatch
 
 	if !autoSend {
-		// Stage without sending Enter: paste straight into VT prompt without newline, or stage in composer!
+		stagedPayload := strings.TrimRight(resolvedPayload, "\r\n")
+		// Stage without sending Enter: paste straight into VT prompt without newline and shift focus directly to the terminal!
 		if !qc.IsHex && tab.Term != nil && caps.AllowVT && ViewMode(tab.Mode.Peek()) == ViewModeVT {
-			if !a.InterceptOrAllowPaste(tab, resolvedPayload, false) {
-				tab.Term.Paste(resolvedPayload)
-				tab.setOptimisticTyped(tab.getOptimisticTyped() + resolvedPayload)
+			if !a.InterceptOrAllowPaste(tab, stagedPayload, false) {
+				tab.Term.Paste(stagedPayload)
+				tab.setOptimisticTyped(tab.getOptimisticTyped() + stagedPayload)
 				if forceStageOnly {
 					a.StatusBanner.Set(a.TP("snippet.staged_no_enter_msg"))
 				}
+				a.FocusTabTerminal(tab)
 			}
 			return
 		}
 		if caps.AllowPacketTx {
-			tab.SendInput.Set(resolvedPayload)
+			tab.SendInput.Set(stagedPayload)
 			if qc.IsHex {
 				tab.SendFormat.Set("Hex")
 			} else {
@@ -978,19 +988,20 @@ func (a *AppState) dispatchResolvedQuickCommand(qc vault.QuickCommand, resolvedP
 			if forceStageOnly {
 				a.StatusBanner.Set(a.TP("snippet.staged_no_enter_msg"))
 			}
+			a.FocusTabTerminal(tab)
 			return
 		}
 		if caps.AllowLocalBar && !qc.IsHex {
 			tab.LocalComposerOn.Set(true)
-			tab.LocalCmdDraft.Set(resolvedPayload)
+			tab.LocalCmdDraft.Set(stagedPayload)
 			if forceStageOnly {
 				a.StatusBanner.Set(a.TP("snippet.staged_no_enter_msg"))
 			}
+			a.FocusTabTerminal(tab)
 			return
 		}
 	}
 
-	var wire []byte
 	if qc.IsHex {
 		clean := strings.NewReplacer(" ", "", "0x", "", "\n", "", "\r", "", "\t", "").Replace(resolvedPayload)
 		b, err := hex.DecodeString(clean)
@@ -998,16 +1009,20 @@ func (a *AppState) dispatchResolvedQuickCommand(qc vault.QuickCommand, resolvedP
 			a.StatusBanner.Set("Snippet Hex error: " + err.Error())
 			return
 		}
-		wire = b
 		a.RecordPacketHistory(resolvedPayload)
-	} else {
-		if a.InterceptOrAllowPaste(tab, resolvedPayload, false) {
-			return
-		}
-		wire = []byte(resolvedPayload + resolvedSnippetEOL(qc))
-		a.RecordCommandHistory(resolvedPayload)
+		a.dispatchBytesWithSync(tab, b)
+		a.FocusTabTerminal(tab)
+		return
 	}
-	a.dispatchBytesWithSync(tab, wire)
+
+	if a.InterceptOrAllowPaste(tab, resolvedPayload, true) {
+		return
+	}
+	a.RecordCommandHistory(strings.TrimSpace(resolvedPayload))
+	effTarget, _ := a.EffectiveSnippetTargetPeek()
+	isWinCmd := effTarget == "windows" || targetOS == "windows" || SnippetOSCompatibility(qc) == "windows" || looksLikeNativePowerShellPayload(resolvedPayload)
+	a.DispatchShellCommandExecute(tab, resolvedPayload, resolvedSnippetEOL(qc), isWinCmd)
+	a.FocusTabTerminal(tab)
 }
 
 func truncateSnippetMenuRunes(text string, maxRunes int) string {
@@ -1783,13 +1798,31 @@ func renderSnippetLibraryPanelBody(app *AppState, horizontal bool) {
 					})
 
 					ui.Show(func() bool { return len(flatRowsMemo.Get()) == 0 }, func() {
-						ui.Column().Style(s.Padding(18, 10), s.Align(s.Center), s.Gap(6), s.Width(s.Fill)).Children(func() {
+						ui.Column().Style(s.Padding(18, 12), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
 							ui.Text(func() string {
 								if NormalizeFolderPath(qbFocusSig.Get()) != "" {
 									return app.T("tree.empty_folder")
 								}
+								if len(app.QuickCommands.Get()) == 0 && strings.TrimSpace(app.SnippetFilter.Get()) == "" {
+									return app.T("snippet.empty_sub_hint")
+								}
 								return app.T("snippet.empty_hint")
-							}).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+							}).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
+							ui.Show(func() bool {
+								return len(app.QuickCommands.Get()) == 0 && strings.TrimSpace(app.SnippetFilter.Get()) == "" && NormalizeFolderPath(qbFocusSig.Get()) == ""
+							}, func() {
+								ui.Row().Style(s.Gap(6), s.Wrap(true), s.Justify(s.Center), s.Width(s.Fill)).Children(func() {
+									ui.PrimaryButton(func() string { return app.T("snippet.sub_official_btn") }).
+										Tooltip(OfficialQuickCommandsSubscriptionURL).
+										OnClick(func() {
+											app.SubscribeOfficialQuickCommandsAsync()
+										})
+									ui.Button(func() string { return app.T("snippet.io_tab_url") }).
+										OnClick(func() {
+											app.OpenOfficialQuickCommandsSubscriptionModal()
+										})
+								})
+							})
 						})
 					})
 
@@ -2685,7 +2718,7 @@ func RenderSnippetManagerDialogs(app *AppState) {
 					qc.LineEnding = "lf"
 				}
 			}
-			app.dispatchResolvedQuickCommand(qc, expanded, noEnter)
+			app.dispatchResolvedQuickCommand(qc, expanded, noEnter, forceExec && !noEnter)
 		}
 
 		ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
@@ -2774,7 +2807,7 @@ func RenderSnippetManagerDialogs(app *AppState) {
 					qc.LineEnding = "lf"
 				}
 			}
-			app.dispatchResolvedQuickCommand(qc, edited, noEnter)
+			app.dispatchResolvedQuickCommand(qc, edited, noEnter, !noEnter)
 		}
 
 		ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {

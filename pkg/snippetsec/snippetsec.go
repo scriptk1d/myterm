@@ -203,6 +203,17 @@ func DetectCommandInjectionRisks(payload string, isHex bool) []string {
 	return risks
 }
 
+func truncateRunesClean(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes])
+}
+
 func sanitizeFolderPath(p string) string {
 	p = strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
 	var cleanParts []string
@@ -211,9 +222,7 @@ func sanitizeFolderPath(p string) string {
 		if seg == "" || seg == "." || seg == ".." {
 			continue
 		}
-		if len(seg) > 48 {
-			seg = seg[:48]
-		}
+		seg = truncateRunesClean(seg, 64)
 		cleanParts = append(cleanParts, seg)
 	}
 	return strings.Join(cleanParts, "/")
@@ -226,11 +235,14 @@ func SanitizeAndAuditSnippet(in vault.QuickCommand, sourceTag string, untrustedR
 	var totalEsc, totalBidi int
 
 	lbl, e1, b1 := StripTerminalEscapeAndTrojanRunes(strings.TrimSpace(out.Label))
+	lblEN, e1b, b1b := StripTerminalEscapeAndTrojanRunes(strings.TrimSpace(out.LabelEN))
+	folderEN, e1c, b1c := StripTerminalEscapeAndTrojanRunes(strings.TrimSpace(out.FolderEN))
 	trig, e2, b2 := StripTerminalEscapeAndTrojanRunes(strings.TrimLeft(strings.TrimSpace(out.Trigger), "/"))
 	desc, e3, b3 := StripTerminalEscapeAndTrojanRunes(strings.TrimSpace(out.Description))
+	descEN, e3b, b3b := StripTerminalEscapeAndTrojanRunes(strings.TrimSpace(out.DescriptionEN))
 	pay, e4, b4 := StripTerminalEscapeAndTrojanRunes(out.Payload)
-	totalEsc = e1 + e2 + e3 + e4
-	totalBidi = b1 + b2 + b3 + b4
+	totalEsc = e1 + e1b + e1c + e2 + e3 + e3b + e4
+	totalBidi = b1 + b1b + b1c + b2 + b3 + b3b + b4
 
 	if len(pay) > MaxSnippetPayloadBytes {
 		pay = pay[:MaxSnippetPayloadBytes]
@@ -250,21 +262,20 @@ func SanitizeAndAuditSnippet(in vault.QuickCommand, sourceTag string, untrustedR
 			lbl = first
 		}
 	}
-	if len(lbl) > 80 {
-		lbl = lbl[:80]
-	}
-	if len(trig) > 32 {
-		trig = trig[:32]
-	}
-	if len(desc) > 160 {
-		desc = desc[:160]
-	}
+	lbl = truncateRunesClean(lbl, 80)
+	lblEN = truncateRunesClean(lblEN, 96)
+	trig = truncateRunesClean(trig, 32)
+	desc = truncateRunesClean(desc, 160)
+	descEN = truncateRunesClean(descEN, 180)
 
 	out.Label = lbl
+	out.LabelEN = lblEN
 	out.Trigger = trig
 	out.Description = desc
+	out.DescriptionEN = descEN
 	out.Payload = pay
 	out.Folder = sanitizeFolderPath(out.Folder)
+	out.FolderEN = sanitizeFolderPath(folderEN)
 	if pref := sanitizeFolderPath(overrideFolderPrefix); pref != "" {
 		if out.Folder == "" {
 			out.Folder = pref

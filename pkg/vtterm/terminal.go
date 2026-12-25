@@ -899,9 +899,7 @@ func (t *Terminal) write(p []byte) {
 	onDirChange := t.opts.OnDirChange
 	if t.term != nil {
 		t.resetLeftModes()
-		if runtime.GOOS == "windows" {
-			t.input.track(p)
-		}
+		t.input.track(p)
 		if t.opts.ShellIntegration {
 			var resume func(int) bool
 			written := 0
@@ -1254,6 +1252,102 @@ func (t *Terminal) Send(data []byte) {
 	if len(data) > 0 {
 		t.in.push(append([]byte(nil), data...))
 	}
+}
+
+// IsWin32InputMode reports whether ConPTY Win32 Input Mode (DEC private mode 9001) is currently active.
+func (t *Terminal) IsWin32InputMode() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	on := t.input.on
+	t.mu.Unlock()
+	return on
+}
+
+// EncodeEnterKey encodes an authentic interactive Enter keystroke: when ConPTY Win32 Input Mode (DEC 9001)
+// is active on Windows, it emits a VK_RETURN (0x0D) key-down + key-up record sequence so PowerShell PSReadLine
+// executes AcceptLine immediately instead of treating raw LF as Ctrl+J AddLine (>>); otherwise it emits CR (\r).
+func (t *Terminal) EncodeEnterKey() []byte {
+	if t == nil {
+		return []byte("\r")
+	}
+	t.mu.Lock()
+	w32 := t.input.on
+	t.mu.Unlock()
+	if w32 {
+		down := encodeWin32Key(vt.KeyEvent{Action: vt.KeyPress, Key: vt.KeyEnter, Unshifted: '\r'})
+		up := encodeWin32Key(vt.KeyEvent{Action: vt.KeyRelease, Key: vt.KeyEnter, Unshifted: '\r'})
+		out := make([]byte, 0, len(down)+len(up))
+		out = append(out, down...)
+		out = append(out, up...)
+		return out
+	}
+	return []byte("\r")
+}
+
+// SendEnterKey scrolls to the active prompt, clears any selection, and dispatches an authentic Enter keystroke.
+func (t *Terminal) SendEnterKey() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	if t.term != nil {
+		t.term.ScrollToBottom()
+		t.term.SetSelection(nil)
+	}
+	w32 := t.input.on
+	t.mu.Unlock()
+	var seq []byte
+	if w32 {
+		down := encodeWin32Key(vt.KeyEvent{Action: vt.KeyPress, Key: vt.KeyEnter, Unshifted: '\r'})
+		up := encodeWin32Key(vt.KeyEvent{Action: vt.KeyRelease, Key: vt.KeyEnter, Unshifted: '\r'})
+		seq = append(append(make([]byte, 0, len(down)+len(up)), down...), up...)
+	} else {
+		seq = []byte("\r")
+	}
+	t.in.push(seq)
+	t.redraw()
+}
+
+// Focus transfers keyboard focus directly onto this terminal's mounted UI view element,
+// posting a follow-up microtask so focus is retained even when invoked from a button click handler.
+func (t *Terminal) Focus() bool {
+	if t == nil || t.v == nil {
+		return false
+	}
+	v := t.v
+	root := v.root
+	if !root.Valid() {
+		return false
+	}
+	root.Focus()
+	if c := v.posts.Load(); c != nil {
+		c.Post(func() {
+			if v.root == root && root.Valid() {
+				root.Focus()
+			}
+		})
+	}
+	return true
+}
+
+// Focused reports whether this terminal's mounted UI view currently owns keyboard focus.
+func (t *Terminal) Focused() bool {
+	if t == nil || t.v == nil {
+		return false
+	}
+	return vFocused(t.v)
+}
+
+func vFocused(v *view) bool {
+	if v == nil {
+		return false
+	}
+	if v.root.Valid() && v.root.Focused() {
+		return true
+	}
+	return v.focused
 }
 
 // Feed shows data as if the program wrote it: text and escape sequences.

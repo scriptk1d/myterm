@@ -62,11 +62,14 @@ type StoredBookmark struct {
 
 // QuickCommand serializes a QuickBar command snippet or hex macro item.
 type QuickCommand struct {
-	ID           string   `json:"id"`
-	Label        string   `json:"label"`
-	Folder       string   `json:"folder,omitempty"`
-	Trigger      string   `json:"trigger,omitempty"`
-	Description  string   `json:"description,omitempty"`
+	ID            string   `json:"id"`
+	Label         string   `json:"label"`
+	LabelEN       string   `json:"label_en,omitempty"`
+	Folder        string   `json:"folder,omitempty"`
+	FolderEN      string   `json:"folder_en,omitempty"`
+	Trigger       string   `json:"trigger,omitempty"`
+	Description   string   `json:"description,omitempty"`
+	DescriptionEN string   `json:"description_en,omitempty"`
 	Payload      string   `json:"payload"`
 	IsHex        bool     `json:"is_hex"`
 	AppendLF     bool     `json:"append_lf"`

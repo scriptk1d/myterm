@@ -183,6 +183,10 @@ func TestPhase15And16LeftSidebarMouseDragAndHexReverseReplay(t *testing.T) {
 	}
 
 	// Also test QuickBar snippet reordering & folder nesting
+	if len(app.QuickCommands.Peek()) < 2 {
+		app.SaveOrUpdateSnippet(vault.QuickCommand{Label: "P15 Item A", Payload: "uptime", LineEnding: "lf", AppendLF: true})
+		app.SaveOrUpdateSnippet(vault.QuickCommand{Label: "P15 Item B", Payload: "whoami", LineEnding: "lf", AppendLF: true})
+	}
 	qcs := app.QuickCommands.Peek()
 	if len(qcs) < 2 || !app.ReorderOrMoveSnippet(qcs[1].ID, qcs[0].ID, "自定义运维组") {
 		t.Fatal("expected ReorderOrMoveSnippet to reorder and assign folder")

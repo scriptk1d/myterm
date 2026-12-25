@@ -8,6 +8,7 @@
 package workbench
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,35 +17,44 @@ import (
 )
 
 func TestPhase27_1_Catalog108BilingualCompletenessAndUniqueness(t *testing.T) {
-	entries := BuiltInSnippetEntries()
-	if len(entries) != 130 {
-		t.Fatalf("expected 130 built-in bilingual snippets, got %d", len(entries))
+	// Default binary catalog must be empty (0 embedded command strings); official pack lives in snippets/quick-commands.json
+	if entries := BuiltInSnippetEntries(); len(entries) != 0 {
+		t.Fatalf("expected 0 embedded built-in snippets in binary, got %d", len(entries))
+	}
+	app := NewAppState()
+	defer app.ShutdownAll()
+	if _, err := app.ImportQuickCommandsFromFile(filepath.Join("..", "..", "snippets", "quick-commands.json"), ""); err != nil {
+		t.Fatalf("import official quick-commands.json failed: %v", err)
+	}
+	cmds := app.QuickCommands.Peek()
+	if len(cmds) != 130 {
+		t.Fatalf("expected 130 official bilingual snippets in quick-commands.json, got %d", len(cmds))
 	}
 
-	seenID := make(map[string]bool, len(entries))
-	seenTrigger := make(map[string]bool, len(entries))
+	seenID := make(map[string]bool, len(cmds))
+	seenTrigger := make(map[string]bool, len(cmds))
 	foldersZH := make(map[string]bool, 16)
 	foldersEN := make(map[string]bool, 16)
 
-	for _, e := range entries {
-		if e.ID == "" || e.FolderZH == "" || e.FolderEN == "" || e.LabelZH == "" || e.LabelEN == "" || e.DescZH == "" || e.DescEN == "" || e.Payload == "" || e.Trigger == "" {
-			t.Fatalf("incomplete bilingual metadata on built-in snippet %+v", e)
+	for _, e := range cmds {
+		if e.ID == "" || e.Folder == "" || e.FolderEN == "" || e.Label == "" || e.LabelEN == "" || e.Description == "" || e.DescriptionEN == "" || e.Payload == "" || e.Trigger == "" {
+			t.Fatalf("incomplete bilingual metadata on official snippet %+v", e)
 		}
-		if e.LabelZH == e.LabelEN || e.FolderZH == e.FolderEN {
+		if e.Label == e.LabelEN || e.Folder == e.FolderEN {
 			t.Fatalf("expected distinct Chinese and English labels/folders on %s: %+v", e.ID, e)
 		}
 		if seenID[e.ID] {
-			t.Fatalf("duplicate built-in snippet ID %q", e.ID)
+			t.Fatalf("duplicate official snippet ID %q", e.ID)
 		}
 		seenID[e.ID] = true
 
 		trig := strings.ToLower(e.Trigger)
 		if seenTrigger[trig] {
-			t.Fatalf("duplicate built-in snippet trigger %q on %s", e.Trigger, e.ID)
+			t.Fatalf("duplicate official snippet trigger %q on %s", e.Trigger, e.ID)
 		}
 		seenTrigger[trig] = true
 
-		foldersZH[e.FolderZH] = true
+		foldersZH[e.Folder] = true
 		foldersEN[e.FolderEN] = true
 	}
 
@@ -55,6 +65,9 @@ func TestPhase27_1_Catalog108BilingualCompletenessAndUniqueness(t *testing.T) {
 
 func TestPhase27_2_BilingualDisplaySwitchCrossLanguageSearchAndLSP(t *testing.T) {
 	app, tt := newIsolatedTestApp(t)
+	if _, err := app.ImportQuickCommandsFromFile(filepath.Join("..", "..", "snippets", "quick-commands.json"), ""); err != nil {
+		t.Fatalf("import official snippets: %v", err)
+	}
 	app.RevealPanel(PanelQuickBar)
 	tt.Advance(25 * time.Millisecond)
 
@@ -112,6 +125,7 @@ func TestPhase27_2_BilingualDisplaySwitchCrossLanguageSearchAndLSP(t *testing.T)
 	// 3. Custom user rename is strictly preserved across all language/bilingual modes!
 	edited := zombieQC
 	edited.Label = "My Custom Zombie Check"
+	edited.LabelEN = ""
 	app.ToggleSnippetBilingualMode() // back to bilingual ON
 	if got := app.FormatSnippetLabelDisplayPeek(edited); got != "My Custom Zombie Check" {
 		t.Fatalf("expected custom user label preserved, got %q", got)
@@ -149,12 +163,12 @@ func TestPhase27_2_BilingualDisplaySwitchCrossLanguageSearchAndLSP(t *testing.T)
 		{ID: "qc-my-team", Label: "团队专属发布脚本", Folder: "团队目录", Trigger: "deploy-team", Payload: "./deploy.sh"},
 	}
 	merged := MergeBuiltInQuickCommands(legacy)
-	if want := len(BuiltInSnippetEntries()) + 1; len(merged) != want {
-		t.Fatalf("expected %d built-ins + 1 custom = %d snippets, got %d", want-1, want, len(merged))
+	if len(merged) != 2 {
+		t.Fatalf("expected 2 legacy user snippets preserved without embedded built-ins, got %d", len(merged))
 	}
 	for _, m := range merged {
-		if m.ID == "qc-31" && m.Folder != "08 · Kubernetes 集群排障" {
-			t.Fatalf("expected legacy folder migrated to '08 · Kubernetes 集群排障', got %q", m.Folder)
+		if m.ID == "qc-31" && m.Folder != catContZH {
+			t.Fatalf("expected legacy folder migrated to %q, got %q", catContZH, m.Folder)
 		}
 		if m.ID == "qc-my-team" && m.Folder != "团队目录" {
 			t.Fatalf("expected custom user folder preserved, got %q", m.Folder)

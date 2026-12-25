@@ -235,6 +235,7 @@ func main() {
 		appicon.ApplyWindowIcon(win)
 		enforceNativeSquareCorners(win)
 		appState.BindWindow(win)
+		appState.SchedulePostStartupOpsCountsWarmup(380 * time.Millisecond)
 
 		mygo.App.OnLocaleChanged(func(string) {
 			appState.PostUI(func() {

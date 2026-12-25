@@ -122,6 +122,11 @@ func TestPhase80MarkdownRunbookCodeBlockSendToChosenTerminalAndUserHomeContext(t
 	tt.Advance(30 * time.Millisecond)
 
 	wantLinuxCmd := "echo \"RUNBOOK_LINUX_OK\"\nuname -sr\n"
+	lnxDeadline := time.Now().Add(800 * time.Millisecond)
+	for time.Now().Before(lnxDeadline) && recLinux.written() != wantLinuxCmd {
+		tt.Advance(20 * time.Millisecond)
+		time.Sleep(15 * time.Millisecond)
+	}
 	if got := recLinux.written(); got != wantLinuxCmd {
 		t.Fatalf("Code Block 1 dispatched to Linux terminal mismatch:\ngot:  %q\nwant: %q", got, wantLinuxCmd)
 	}
@@ -144,7 +149,12 @@ func TestPhase80MarkdownRunbookCodeBlockSendToChosenTerminalAndUserHomeContext(t
 	if app.ActiveTabID.Peek() != termWin.ID {
 		t.Fatalf("expected picking Win-Node from Send-to-Terminal menu to focus Win-Node tab")
 	}
-	wantWinCmd := "Get-Service -Name WinRM\r\n"
+	wantWinCmd := "Get-Service -Name WinRM\r"
+	winDeadline := time.Now().Add(800 * time.Millisecond)
+	for time.Now().Before(winDeadline) && recWin.written() != wantWinCmd {
+		tt.Advance(20 * time.Millisecond)
+		time.Sleep(15 * time.Millisecond)
+	}
 	if got := recWin.written(); got != wantWinCmd {
 		t.Fatalf("Code Block 2 dispatched to Windows terminal mismatch:\ngot:  %q\nwant: %q", got, wantWinCmd)
 	}

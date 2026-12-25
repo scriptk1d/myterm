@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: LicenseRef-MIT-No-Anthropic AND LicenseRef-MITNC-1.1
+// Copyright (c) 2026 scriptk1d
+
 /**
  * @file snippet_host_adapter.go
  * @brief Host-type-aware Quick Command (Snippet) target profile resolver and automatic cross-OS shell command
@@ -46,7 +49,7 @@ func (a *AppState) ActiveTabIsSerialSessionPeek() bool {
 	return false
 }
 
-// EffectiveSnippetTargetForTab resolves the effective QuickBar target profile (`"windows"`, `"darwin"`, `"linux"`,
+// EffectiveSnippetTarget resolves the effective QuickBar target profile (`"windows"`, `"darwin"`, `"linux"`,
 // `"embedded"`, or `"all"`) given the user's filter selector (`targetMode`), `osFilterOn`, and the active session tab.
 func (a *AppState) EffectiveSnippetTarget() (effectiveMode string, activeOS string) {
 	osOn := a.IsSnippetOSFilterEnabled()
@@ -107,23 +110,22 @@ func (a *AppState) EffectiveSnippetTargetPeek() (effectiveMode string, activeOS 
 	}
 }
 
-// IsSnippetCompatibleWithDarwin checks whether a POSIX snippet makes sense on macOS (`darwin`),
-// filtering out Linux-only `linPEAS`, `systemd`, `journalctl`, `/proc/`, `iptables/ufw/nft`, and `apt/dnf` commands
-// that have no direct automatic Darwin conversion.
+// IsSnippetCompatibleWithDarwin checks whether a POSIX snippet applies on macOS (`darwin`),
+// filtering out Linux-specific systemd/journalctl/procfs/netfilter commands in official categories
+// while always keeping custom user-authored snippets visible.
 func IsSnippetCompatibleWithDarwin(qc vault.QuickCommand) bool {
 	if qc.IsHex {
 		return true
 	}
 	nf := strings.TrimSpace(qc.Folder)
-	if nf == catLinPeasZH || nf == catLinPeasEN || nf == catWinZH || nf == catWinEN || nf == catWinPeasZH || nf == catWinPeasEN {
+	if nf == catLinAuditZH || nf == catLinAuditEN || nf == catWinZH || nf == catWinEN || nf == catWinAuditZH || nf == catWinAuditEN ||
+		strings.HasPrefix(nf, "11 · ") || strings.HasPrefix(nf, "13 · ") || strings.HasPrefix(nf, "14 · ") {
 		return false
 	}
 	if _, ok := lookupSemanticHostEquivalent(qc, "darwin"); ok {
 		return true
 	}
-	ensureBuiltInSnippetIndex()
-	if _, isBuiltIn := builtInByIDMap[qc.ID]; !isBuiltIn {
-		// Custom user snippets are always shown and adapted if possible.
+	if !IsBuiltInSnippetFolder(nf) && !IsBuiltInSnippetFolder(qc.FolderEN) {
 		return true
 	}
 	pay := qc.Payload
@@ -171,21 +173,21 @@ func lookupSemanticHostEquivalent(qc vault.QuickCommand, normOS string) (string,
 	case "windows":
 		switch {
 		case id == "qc-1" || trig == "sysinfo":
-			return `$os=Get-CimInstance Win32_OperatingSystem; [PSCustomObject]@{Caption=$os.Caption;Version=$os.Version;Uptime=((Get-Date)-$os.LastBootUpTime).ToString('dd\.hh\:mm\:ss')}; Get-NetIPAddress -AddressFamily IPv4 | Where-Object IPAddress -ne '127.0.0.1' | Select-Object InterfaceAlias,IPAddress,PrefixLength | Format-Table -AutoSize`, true
+			return `[System.Environment]::OSVersion | Format-List; Get-NetIPAddress -AddressFamily IPv4 | Where-Object IPAddress -ne '127.0.0.1' | Select-Object InterfaceAlias,IPAddress,PrefixLength | Format-Table -AutoSize`, true
 		case id == "qc-10" || trig == "topcpu":
-			return `Get-Process | Sort-Object CPU -Descending | Select-Object -First 15 Id,ProcessName,@{N='CPU_s';E={[math]::Round($_.CPU,1)}},@{N='MemMB';E={[math]::Round($_.WorkingSet64/1MB,1)}} | Format-Table -AutoSize`, true
+			return `Get-Process | Sort-Object CPU -Descending | Select-Object -First 15 Id,ProcessName,CPU,WorkingSet64 | Format-Table -AutoSize`, true
 		case id == "qc-11" || trig == "topmem":
-			return `Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 15 Id,ProcessName,@{N='MemMB';E={[math]::Round($_.WorkingSet64/1MB,1)}},CPU | Format-Table -AutoSize`, true
+			return `Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 15 Id,ProcessName,WorkingSet64,CPU | Format-Table -AutoSize`, true
 		case id == "qc-12" || trig == "diskcheck":
-			return `Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Select-Object DeviceID,VolumeName,@{N='TotalGB';E={[math]::Round($_.Size/1GB,1)}},@{N='FreeGB';E={[math]::Round($_.FreeSpace/1GB,1)}},@{N='FreePct';E={[math]::Round(($_.FreeSpace/$_.Size)*100,1)}} | Format-Table -AutoSize`, true
+			return `Get-PSDrive -PSProvider FileSystem | Select-Object Name,Used,Free | Format-Table -AutoSize`, true
 		case id == "qc-40" || trig == "hwspec":
-			return `Get-ComputerInfo -Property WindowsProductName,WindowsVersion,OsArchitecture,CsProcessors,CsTotalPhysicalMemory`, true
+			return `Get-ComputerInfo -Property WindowsProductName,WindowsVersion,OsArchitecture`, true
 		case id == "qc-2" || trig == "ports":
-			return `Get-NetTCPConnection -State Listen | Select-Object LocalAddress,LocalPort,OwningProcess,@{N='Process';E={(Get-Process -Id $_.OwningProcess -EA SilentlyContinue).ProcessName}} | Sort-Object LocalPort | Format-Table -AutoSize`, true
+			return `Get-NetTCPConnection -State Listen | Select-Object LocalAddress,LocalPort,OwningProcess | Sort-Object LocalPort | Format-Table -AutoSize`, true
 		case id == "qc-4" || trig == "ncprobe":
 			return `Test-NetConnection -ComputerName {{host=127.0.0.1}} -Port {{port=443}} -InformationLevel Detailed`, true
 		case id == "qc-15" || trig == "who-port":
-			return `Get-NetTCPConnection -LocalPort {{port=8080}} -EA SilentlyContinue | Select-Object LocalAddress,LocalPort,State,OwningProcess,@{N='Process';E={(Get-Process -Id $_.OwningProcess -EA SilentlyContinue).ProcessName}} | Format-Table -AutoSize`, true
+			return `Get-NetTCPConnection -LocalPort {{port=8080}} -EA SilentlyContinue | Select-Object LocalAddress,LocalPort,State,OwningProcess | Format-Table -AutoSize`, true
 		case id == "qc-16" || trig == "tcpstates":
 			return `Get-NetTCPConnection | Group-Object State | Select-Object Count,Name | Sort-Object Count -Descending | Format-Table -AutoSize`, true
 		}
@@ -206,8 +208,6 @@ func lookupSemanticHostEquivalent(qc vault.QuickCommand, normOS string) (string,
 			return "nc -zv -w 3 {{host=127.0.0.1}} {{port=443}}", true
 		case id == "qc-103" || trig == "ps-sysinfo" || id == "qc-112" || trig == "ps-hotfix":
 			return "uname -a && uptime && (ip -br addr 2>/dev/null || ifconfig)", true
-		case id == "qc-117" || trig == "wp-privs":
-			return "id && (sudo -n -l 2>/dev/null || true)", true
 		}
 	}
 	return "", false
@@ -234,13 +234,12 @@ func replaceDoubleAmpersandOutsideQuotes(in string) string {
 			continue
 		}
 		if !inSingle && !inDouble && ch == '&' && i+1 < len(in) && in[i+1] == '&' {
-			// Trim trailing space already written before &&
 			cur := b.String()
 			trimmed := strings.TrimRight(cur, " \t")
 			b.Reset()
 			b.WriteString(trimmed)
 			b.WriteString("; ")
-			i++ // skip second '&'
+			i++
 			for i+1 < len(in) && (in[i+1] == ' ' || in[i+1] == '\t') {
 				i++
 			}
@@ -256,6 +255,7 @@ func looksLikeNativePowerShellPayload(pay string) bool {
 		"Get-CimInstance", "Get-Process", "Get-NetTCPConnection", "Get-WinEvent",
 		"Select-Object", "Where-Object", "Format-Table", "[PSCustomObject]",
 		"Test-NetConnection", "$env:", "-EA SilentlyContinue", "Get-ItemProperty",
+		"Get-PSDrive", "Get-ComputerInfo", "Get-Service", "Get-ScheduledTask",
 	} {
 		if strings.Contains(pay, tok) {
 			return true
@@ -270,7 +270,6 @@ func translatePOSIXToWindowsPowerShell(pay string) (string, bool) {
 		return pay, false
 	}
 
-	// Refuse heuristic mangling on intricate POSIX-only shell scripts (`awk`, `/proc/`, `systemctl`, `for ... in ...; do`)
 	for _, unsafeTok := range []string{
 		"awk ", "/proc/", "systemctl ", "journalctl ", "iptables ", "find / ",
 		"do [ ", "IFS=", "sestatus", "getcap ", "tmux ", "screen -",
@@ -282,7 +281,6 @@ func translatePOSIXToWindowsPowerShell(pay string) (string, bool) {
 
 	out := trimmed
 
-	// 1. Standalone / single-command POSIX -> PowerShell idioms
 	switch {
 	case out == "ls -la" || out == "ls -al" || out == "ls -lah" || out == "ll":
 		return "Get-ChildItem -Force", true
@@ -291,9 +289,9 @@ func translatePOSIXToWindowsPowerShell(pay string) (string, bool) {
 	case out == "ip addr" || out == "ip a" || out == "ip -br addr" || out == "ip -br a" || out == "ifconfig":
 		return "Get-NetIPAddress -AddressFamily IPv4 | Select-Object InterfaceAlias,IPAddress,PrefixLength | Format-Table -AutoSize", true
 	case out == "free -h" || out == "free -m":
-		return "Get-CimInstance Win32_OperatingSystem | Select-Object @{N='TotalGB';E={[math]::Round($_.TotalVisibleMemorySize/1MB,2)}},@{N='FreeGB';E={[math]::Round($_.FreePhysicalMemory/1MB,2)}}", true
+		return "[System.GC]::GetGCMemoryInfo() | Format-List", true
 	case out == "df -h" || out == "df -hT":
-		return "Get-PSDrive -PSProvider FileSystem | Select-Object Name,@{N='UsedGB';E={[math]::Round($_.Used/1GB,2)}},@{N='FreeGB';E={[math]::Round($_.Free/1GB,2)}} | Format-Table -AutoSize", true
+		return "Get-PSDrive -PSProvider FileSystem | Select-Object Name,Used,Free | Format-Table -AutoSize", true
 	case out == "ss -tulpn" || out == "netstat -tulpn":
 		return "Get-NetTCPConnection -State Listen | Select-Object LocalAddress,LocalPort,OwningProcess | Sort-Object LocalPort | Format-Table -AutoSize", true
 	case strings.HasPrefix(out, "which ") && !strings.ContainsAny(out, "|;&"):
@@ -307,7 +305,6 @@ func translatePOSIXToWindowsPowerShell(pay string) (string, bool) {
 		return `$env:` + m[1] + `="` + m[2] + `"`, true
 	}
 
-	// 2. Multi-stage cross-platform pipeline adaptations (Docker, Kubernetes, Git, Python, Curl, Custom Commands)
 	if strings.HasPrefix(out, "python3 ") {
 		out = "python " + strings.TrimPrefix(out, "python3 ")
 	}
@@ -333,7 +330,6 @@ func translatePOSIXToWindowsPowerShell(pay string) (string, bool) {
 		return seg
 	})
 
-	// Unwrap `(cmd 2>$null)` subshells left behind after stripping `|| true`
 	if strings.Contains(out, "(git stash show") && strings.HasSuffix(out, ")") {
 		out = strings.Replace(out, "(git stash show", "git stash show", 1)
 		out = strings.TrimSuffix(out, ")")
@@ -394,16 +390,13 @@ func translateWindowsToPOSIX(pay string, normOS string) (string, bool) {
 	case "get-childitem", "gci":
 		return "ls -la", true
 	}
-	if strings.HasPrefix(trimmed, "Test-NetConnection ") {
-		// Leave parameterized `ps-tnc` to lookupSemanticHostEquivalent; handle custom Test-NetConnection if simple
-		return pay, false
-	}
 	return pay, false
 }
 
 // AdaptQuickCommandForTargetOS automatically converts a QuickCommand's shell syntax, tool flags, and line ending
 // to match the connected target host's OS (`"windows"`, `"darwin"`, `"linux"`), leaving raw Hex frames and
-// embedded Serial/AT/U-Boot commands untouched.
+// embedded Serial/AT/U-Boot commands untouched. On Windows, `"cr"` (`\r`) is selected instead of `"lf"` (`\n`)
+// so PowerShell PSReadLine executes AcceptLine instead of entering `>> ` continuation mode.
 func AdaptQuickCommandForTargetOS(qc vault.QuickCommand, targetOS string) (adapted vault.QuickCommand, converted bool) {
 	adapted = qc
 	if qc.IsHex {
@@ -418,33 +411,32 @@ func AdaptQuickCommandForTargetOS(qc vault.QuickCommand, targetOS string) (adapt
 		return adapted, false
 	}
 
-	// 1. Direct semantic equivalent mapping for built-in or trigger-matched OS diagnostic commands
 	if eqPayload, ok := lookupSemanticHostEquivalent(qc, normOS); ok && eqPayload != "" && eqPayload != qc.Payload {
 		adapted.Payload = eqPayload
 		if normOS == "windows" {
-			adapted.LineEnding = "crlf"
-		} else if adapted.LineEnding == "crlf" {
+			adapted.LineEnding = "cr"
+		} else if adapted.LineEnding == "crlf" || adapted.LineEnding == "cr" {
 			adapted.LineEnding = "lf"
 		}
 		return adapted, true
 	}
 
-	// 2. General shell pipeline & command syntax conversion across POSIX <-> PowerShell and GNU <-> BSD/macOS
 	switch normOS {
 	case "windows":
 		if nextPay, ok := translatePOSIXToWindowsPowerShell(qc.Payload); ok {
 			adapted.Payload = nextPay
-			adapted.LineEnding = "crlf"
+			adapted.LineEnding = "cr"
 			return adapted, true
 		}
-		// Even when syntax is already portable (e.g. `kubectl config get-contexts`), ensure CRLF on Windows
-		if SnippetOSCompatibility(qc) == "any" && (adapted.LineEnding == "" || adapted.LineEnding == "lf") {
-			adapted.LineEnding = "crlf"
+		if adapted.LineEnding == "" || adapted.LineEnding == "lf" || adapted.LineEnding == "crlf" {
+			if SnippetOSCompatibility(qc) != "posix" || looksLikeNativePowerShellPayload(qc.Payload) {
+				adapted.LineEnding = "cr"
+			}
 		}
 	case "darwin":
 		if nextPay, ok := translateLinuxToDarwinBSD(qc.Payload); ok {
 			adapted.Payload = nextPay
-			if adapted.LineEnding == "crlf" {
+			if adapted.LineEnding == "crlf" || adapted.LineEnding == "cr" {
 				adapted.LineEnding = "lf"
 			}
 			return adapted, true
@@ -452,7 +444,7 @@ func AdaptQuickCommandForTargetOS(qc vault.QuickCommand, targetOS string) (adapt
 	case "linux":
 		if nextPay, ok := translateWindowsToPOSIX(qc.Payload, "linux"); ok {
 			adapted.Payload = nextPay
-			if adapted.LineEnding == "crlf" {
+			if adapted.LineEnding == "crlf" || adapted.LineEnding == "cr" {
 				adapted.LineEnding = "lf"
 			}
 			return adapted, true

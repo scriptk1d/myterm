@@ -197,6 +197,8 @@ type TabSession struct {
 	SelectedPeer *ui.Signal[string]
 
 	Term             *terminal.Terminal
+	TermFocusSeq     *ui.Signal[uint64]
+	termFocusMu      sync.Mutex
 	FindBarOpen      *ui.Signal[bool]
 	FindQuery        *ui.Signal[string]
 	FindStatus       *ui.Signal[string]
@@ -351,6 +353,19 @@ func (t *TabSession) Session() protocol.Session {
 
 func (t *TabSession) SelectedFrame() (FrameRow, bool) {
 	return FindFrameBySeqBinary(t.Frames.Get(), t.SelectedSeq.Get())
+}
+
+// EnsureTermFocusSignal lazily initializes and returns the per-tab reactive terminal focus counter.
+func (t *TabSession) EnsureTermFocusSignal() *ui.Signal[uint64] {
+	if t == nil {
+		return ui.NewSignal[uint64](0)
+	}
+	t.termFocusMu.Lock()
+	defer t.termFocusMu.Unlock()
+	if t.TermFocusSeq == nil {
+		t.TermFocusSeq = ui.NewSignal[uint64](0)
+	}
+	return t.TermFocusSeq
 }
 
 // AppState is the root reactive store driving the entire myterm Native UI workbench.
@@ -2472,6 +2487,9 @@ func (a *AppState) openProtocolSessionInternal(
 			if curCaps.AllowHostInfo {
 				a.RefreshActiveHostTelemetry(tab)
 			}
+			if curCaps.AllowOpsManager && a.OpsExecHook == nil && a.OpsDialUnixHook == nil {
+				a.ScheduleTabOpsCountsWarmup(tab, 420*time.Millisecond)
+			}
 			a.StatusBanner.Set("Connected " + CompactEndpoint(tab.Subtitle.Peek()))
 			a.appendOutline(tab, "Session Active", CompactEndpoint(tab.Subtitle.Peek()), 0, 0)
 		})
@@ -3076,6 +3094,119 @@ func (a *AppState) DispatchBytesByScope(tab *TabSession, scope string, payload [
 			opts.Broadcast = tab.SendBroadcast.Peek()
 		}
 		go a.sendPayloadToTab(tab, payload, opts)
+	}
+}
+
+// FocusTabTerminal moves keyboard focus straight into `tab`'s active terminal viewport (or input bar)
+// so pressing Enter immediately after staging a Quick Command executes in the terminal instead of re-clicking the button.
+func (a *AppState) FocusTabTerminal(tab *TabSession) {
+	if a == nil || tab == nil {
+		return
+	}
+	if a.ActiveTabID != nil && a.ActiveTabID.Peek() != tab.ID {
+		a.SetActiveTab(tab.ID)
+	}
+	tab.EnsureTermFocusSignal().Update(func(v uint64) uint64 { return v + 1 })
+	if tab.Term != nil {
+		tab.Term.Focus()
+	}
+	a.PostUI(func() {
+		tab.EnsureTermFocusSignal().Update(func(v uint64) uint64 { return v + 1 })
+		if tab.Term != nil {
+			tab.Term.Focus()
+		}
+	})
+}
+
+// DispatchShellCommandExecute dispatches an interactive shell command and triggers authentic Enter execution
+// across `tab` (and any synchronized tabs on the same SyncChannel). On Windows ConPTY / PowerShell PSReadLine,
+// it separates command text from the Enter keystroke and never transmits raw LF (0x0A, Ctrl+J AddLine -> `>> `).
+func (a *AppState) DispatchShellCommandExecute(tab *TabSession, cmdText string, configuredEOL string, forceWindowsShell bool) {
+	if a == nil || tab == nil {
+		return
+	}
+	caps := tab.CapabilitiesPeek()
+	if caps.IsPureVFS {
+		return
+	}
+	syncCh := 0
+	if caps.AllowSyncInput {
+		syncCh = tab.SyncChannel.Peek()
+	}
+	targets := []*TabSession{tab}
+	if syncCh > 0 {
+		targets = nil
+		for _, candidate := range a.Tabs.Peek() {
+			if candidate.Kind == TabKindSession && candidate.CapabilitiesPeek().AllowSyncInput && candidate.SyncChannel.Peek() == syncCh {
+				targets = append(targets, candidate)
+			}
+		}
+	}
+
+	opts := protocol.SendOptions{}
+	if caps.AllowPeers {
+		opts.TargetPeerID = tab.SelectedPeer.Peek()
+	}
+	if caps.AllowBroadcast {
+		opts.Broadcast = tab.SendBroadcast.Peek()
+	}
+
+	cleanCmd := strings.TrimRight(cmdText, "\r\n")
+	isPSPayload := looksLikeNativePowerShellPayload(cleanCmd)
+
+	for _, tgt := range targets {
+		tgt := tgt
+		tgtCaps := tgt.CapabilitiesPeek()
+		scheme := ExtractURIScheme(tgt.RawURI)
+		if tgtCaps.AllowPacketTx || scheme == "serial" {
+			eol := configuredEOL
+			if eol == "" {
+				if scheme == "serial" {
+					eol = "\r\n"
+				} else {
+					eol = "\n"
+				}
+			}
+			go a.sendPayloadToTab(tgt, []byte(cleanCmd+eol), opts)
+			continue
+		}
+
+		w32Term := tgt.Term != nil && tgt.Term.IsWin32InputMode()
+		isWinTarget := forceWindowsShell || isPSPayload || w32Term || IsTabWindowsTarget(tgt)
+		if isWinTarget {
+			go func() {
+				if tgt.IsLocalTerm && tgt.Term != nil {
+					if cleanCmd != "" {
+						tgt.Term.Paste(cleanCmd)
+						time.Sleep(18 * time.Millisecond)
+					}
+					tgt.Term.SendEnterKey()
+					return
+				}
+				crBody := strings.ReplaceAll(strings.ReplaceAll(cleanCmd, "\r\n", "\r"), "\n", "\r")
+				if crBody != "" {
+					a.sendPayloadToTab(tgt, []byte(crBody), opts)
+					time.Sleep(18 * time.Millisecond)
+				}
+				a.sendPayloadToTab(tgt, []byte("\r"), opts)
+			}()
+			continue
+		}
+
+		go func() {
+			if tgt.IsLocalTerm && tgt.Term != nil {
+				if cleanCmd != "" {
+					tgt.Term.Send([]byte(cleanCmd))
+				}
+				tgt.Term.SendEnterKey()
+				return
+			}
+			eol := configuredEOL
+			if eol == "" || eol == "\r\n" {
+				eol = "\n"
+			}
+			a.sendPayloadToTab(tgt, []byte(cleanCmd+eol), opts)
+		}()
 	}
 }
 

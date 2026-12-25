@@ -78,9 +78,16 @@ func TestSelfBrandedUIHTTPFileShareBuiltInSnippetsAndMultiHopChainStudio(t *test
 		}
 	}()
 
-	// Verify all 34 built-in snippets + the 1 user custom snippet = 35 snippets!
-	if len(mergedQCs) < 35 {
-		t.Fatalf("expected >= 35 merged quick commands (34 built-ins + 1 custom), got %d", len(mergedQCs))
+	// Built-in commands are externalized to repository subscription (`snippets/quick-commands.json`) to avoid AV false positives:
+	// MergeBuiltInQuickCommands preserves existing user commands without injecting built-ins, and importing the repo bundle adds all 130!
+	if len(mergedQCs) != 2 {
+		t.Fatalf("expected 2 existing user quick commands preserved without embedded built-ins, got %d", len(mergedQCs))
+	}
+	if _, impErr := app.ImportQuickCommandsFromFile(filepath.Join("..", "..", "snippets", "quick-commands.json"), ""); impErr != nil {
+		t.Fatalf("import official quick-commands.json failed: %v", impErr)
+	}
+	if gotAll := len(app.QuickCommands.Peek()); gotAll < 130 {
+		t.Fatalf("expected >= 130 quick commands after importing official subscription bundle, got %d", gotAll)
 	}
 	foundCustom := false
 	for _, qc := range mergedQCs {

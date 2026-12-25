@@ -81,6 +81,9 @@ func TestPhase51QuickCommandsMoveToRootInterFolderReorderAndFolder11CollapseGUI(
 	winFolder11 := "11 \u00b7 Windows PowerShell \u8fd0\u7ef4"
 	cloudFolder14 := "14 \u00b7 \u4f01\u4e1a\u4e0e\u5f00\u53d1\u8005\u4e91 (Azure \u00b7 \u963f\u91cc\u4e91 \u00b7 \u817e\u8baf\u4e91 \u00b7 Cloudflare)"
 
+	if _, err := app.ImportQuickCommandsFromFile(filepath.Join("..", "..", "snippets", "quick-commands.json"), ""); err != nil {
+		t.Fatalf("import official quick-commands.json: %v", err)
+	}
 	cur := app.QuickCommands.Peek()
 	cur = append(cur, vault.QuickCommand{
 		ID:      "legacy-uart-1",

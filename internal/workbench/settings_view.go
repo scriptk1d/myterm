@@ -844,8 +844,9 @@ func (a *AppState) confirmPendingPaste() {
 
 	if appendNL {
 		a.RecordCommandHistory(strings.TrimSpace(payloadText))
-		a.dispatchBytesWithSync(targetTab, []byte(payloadText+"\n"))
+		a.DispatchShellCommandExecute(targetTab, payloadText, "\n", IsTabWindowsTarget(targetTab))
 		targetTab.LocalCmdDraft.Set("")
+		a.FocusTabTerminal(targetTab)
 		return
 	}
 	if targetTab.Term != nil {
@@ -853,6 +854,7 @@ func (a *AppState) confirmPendingPaste() {
 	} else {
 		a.dispatchBytesWithSync(targetTab, []byte(payloadText))
 	}
+	a.FocusTabTerminal(targetTab)
 }
 
 // RenderPasteGuardDialog mounts the interactive Multi-Line & Destructive Command Paste Firewall modal.

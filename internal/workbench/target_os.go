@@ -254,8 +254,14 @@ func (a *AppState) SetTabTargetOS(tab *TabSession, osName string) {
 				ops.PreferredRuntime.Set("auto")
 			}
 		}
+		if prev != norm {
+			ops.secondaryCountsWarmed.Store(false)
+		}
 		if (prev != "" || tab.Session() != nil) && prev != norm && a != nil {
 			a.RefreshActiveOpsSubTab(tab)
+			if a.OpsExecHook == nil && a.OpsDialUnixHook == nil && (tab.IsLocalTerm || tab.Session() != nil) {
+				a.EnsureOpsSecondaryCountsWarmed(tab)
+			}
 		}
 	}
 }

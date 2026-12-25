@@ -423,6 +423,9 @@ func TestPhase40QuickBarTargetOSSmartFilteringPinningAndCrossOSGuard(t *testing.
 	app.SetLanguage("zh-CN")
 	defer app.ShutdownAll()
 
+	if _, err := app.ImportQuickCommandsFromFile(filepath.Join("..", "..", "snippets", "quick-commands.json"), ""); err != nil {
+		t.Fatalf("import official quick-commands.json: %v", err)
+	}
 	winSess := &mockWinSSHVFSSession{proto: "ssh", uri: "ssh://admin@10.0.0.66:22", pwd: "/C:/Users/admin"}
 	winTab := app.newBlankTab("win-qb", "win-qb", winSess.uri, "#38bdf8", ViewModeVT)
 	winTab.sessMu.Lock()

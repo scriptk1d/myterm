@@ -76,7 +76,10 @@ func init() {
 		"fileshare.err_prefix":     "HTTP File Share error: ",
 
 		// Built-in Quick Commands Upgrade
-		"snippet.restore_builtins": "Restore Built-in Commands",
+		"snippet.restore_builtins": "Sync / Subscribe Official Commands",
+		"snippet.sub_official_btn": "Subscribe Official Repo",
+		"snippet.sub_official_preset": "Fill Official Repo URL",
+		"snippet.empty_sub_hint":   "No built-in commands are preloaded by default — subscribe from the repository or create your own:",
 		"snippet.restored_count":   "Added %d built-in quick commands",
 		"snippet.all_present":      "All built-in quick commands are already present",
 
@@ -180,7 +183,10 @@ func init() {
 		"fileshare.err_prefix":     "HTTP 文件共享启动失败: ",
 
 		// Built-in Quick Commands Upgrade
-		"snippet.restore_builtins": "补充内置常用指令",
+		"snippet.restore_builtins": "同步 / 订阅官方快捷指令库",
+		"snippet.sub_official_btn": "一键订阅官方指令库",
+		"snippet.sub_official_preset": "填入官方仓库源",
+		"snippet.empty_sub_hint":   "默认不内置快捷指令（避免杀软误报）— 可一键从仓库订阅获取或自行创建：",
 		"snippet.restored_count":   "已自动补充 %d 条内置常用快捷指令",
 		"snippet.all_present":      "全部 34 条内置快捷指令均已就绪",
 
@@ -282,7 +288,10 @@ func init() {
 		"fileshare.dir_switched":   "已切換 HTTP 分享根目錄",
 		"fileshare.err_prefix":     "HTTP 檔案分享錯誤: ",
 
-		"snippet.restore_builtins": "補充內建常用指令",
+		"snippet.restore_builtins": "同步 / 訂閱官方快捷指令庫",
+		"snippet.sub_official_btn": "一鍵訂閱官方指令庫",
+		"snippet.sub_official_preset": "填入官方倉庫源",
+		"snippet.empty_sub_hint":   "預設不內建快捷指令（避免防毒誤報）— 可一鍵從倉庫訂閱獲取或自行建立：",
 		"snippet.restored_count":   "已自動補充 %d 條內建快捷指令",
 		"snippet.all_present":      "全部內建快捷指令皆已就緒",
 
@@ -383,7 +392,10 @@ func init() {
 		"fileshare.dir_switched":   "共有フォルダを切り替えました",
 		"fileshare.err_prefix":     "HTTP ファイル共有エラー: ",
 
-		"snippet.restore_builtins": "内蔵マクロを補完",
+		"snippet.restore_builtins": "公式リポジトリから購読 / 同期",
+		"snippet.sub_official_btn": "公式コマンド集を購読",
+		"snippet.sub_official_preset": "公式リポジトリ URL を入力",
+		"snippet.empty_sub_hint":   "既定ではコマンドを内蔵していません — リポジトリから購読するか新規作成してください：",
 		"snippet.restored_count":   "%d 件の内蔵クイックマクロを追加しました",
 		"snippet.all_present":      "すべての内蔵マクロが登録済みです",
 

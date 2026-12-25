@@ -1252,6 +1252,12 @@ func renderVTPane(app *AppState, tab *TabSession) {
 								app.PopulateTerminalContextMenu(m, tab)
 							})
 						}
+						focusSig := tab.EnsureTermFocusSignal()
+						ui.Effect(func() {
+							if seq := focusSig.Get(); seq > 0 && app.ActiveTabID.Peek() == tab.ID {
+								tv.Focus()
+							}
+						})
 						if app.ActiveTabID.Peek() == tab.ID {
 							tv.Focus()
 						}

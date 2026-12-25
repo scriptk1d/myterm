@@ -920,7 +920,7 @@ func renderPanelHeaderActions(app *AppState, activePID PanelID) {
 		GhostIconButton(IconRefresh, app.TP("host.refresh"), false, func() { app.RefreshActiveHostTelemetry(app.ActiveTab()) })
 	case PanelQuickBar:
 		GhostIconButton(IconRefresh, app.TP("snippet.restore_builtins"), false, func() {
-			app.RestoreMissingBuiltInQuickCommands()
+			app.SyncOrOpenOfficialQuickCommandsSubscription()
 		})
 		GhostIconButton(IconUpload, app.TP("snippet.io_btn"), false, func() {
 			if app.SnippetIO != nil {
@@ -930,7 +930,7 @@ func renderPanelHeaderActions(app *AppState, activePID PanelID) {
 		GhostIconButton(IconNewFolder, app.TP("snippet.new_folder"), false, func() { app.OpenCreateSnippetFolderModal("", "") })
 		GhostIconButton(IconPlus, app.TP("snippet.new_item"), false, func() { app.OpenSnippetEditorModal(nil, "", "") })
 	case PanelContainers:
-		GhostIconButton(IconRefresh, app.TP("host.refresh"), false, func() { app.RefreshServerWorkloads(app.ResolveOpsTargetTab()) })
+		GhostIconButton(IconRefresh, app.TP("host.refresh"), false, func() { app.RefreshAllOpsWorkloadsAndCounts(app.ResolveOpsTargetTab()) })
 	case PanelTunnels:
 		GhostIconButton(IconRelay, app.TP("menu.tunnel_chain"), false, func() {
 			app.RelayDraft.StudioTab.Set("chain")

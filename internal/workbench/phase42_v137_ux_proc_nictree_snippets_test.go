@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -314,9 +315,11 @@ func TestPhase42BrandLogoInspectorNoJSONCollapsibleNICTreeBlinkAndSnippets(t *te
 	}
 
 	// 6. Quick Commands Sorting, Pinning, Move Up/Down, Flexible Target Selector & PEASS-ng Snippets
-	entries := workbench.BuiltInSnippetEntries()
-	if len(entries) != 130 {
-		t.Fatalf("expected 130 built-in snippets (including PowerShell & PEASS-ng additions), got %d", len(entries))
+	if entries := workbench.BuiltInSnippetEntries(); len(entries) != 0 {
+		t.Fatalf("expected 0 embedded built-in snippets in binary, got %d", len(entries))
+	}
+	if _, err := app.ImportQuickCommandsFromFile(filepath.Join("..", "..", "snippets", "quick-commands.json"), ""); err != nil {
+		t.Fatalf("import official quick-commands.json: %v", err)
 	}
 	app.SetSnippetTargetFilterMode("windows")
 	if app.SnippetTargetMode.Peek() != "windows" {

@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +126,9 @@ func TestPhase79RemoteToolbarUniformAlignmentAndHostAwareSnippetConversion(t *te
 
 	serTab := app.newBlankTab("ser-79", "ser-79", "serial:///dev/ttyUSB0?baud=115200", "#f59e0b", ViewModeVT)
 
+	if _, err := app.ImportQuickCommandsFromFile(filepath.Join("..", "..", "snippets", "quick-commands.json"), ""); err != nil {
+		t.Fatalf("import official quick-commands.json: %v", err)
+	}
 	app.Tabs.Set([]*TabSession{deskTab, lnxTab, winTab, macTab, serTab})
 
 	// 2A. Activate Linux Tab -> QuickBar badge == "LNX"
@@ -177,7 +181,7 @@ func TestPhase79RemoteToolbarUniformAlignmentAndHostAwareSnippetConversion(t *te
 	// 3A. K8s `qc-78` (`kubectl top nodes && echo '--- Top Pods ---' && kubectl top pods -A --sort-by=cpu | head -n 21`) -> Windows PowerShell
 	k8sTop := findBuiltIn("qc-78")
 	winK8s, convWinK8s := AdaptQuickCommandForTargetOS(k8sTop, "windows")
-	if !convWinK8s || strings.Contains(winK8s.Payload, "&&") || !strings.Contains(winK8s.Payload, "Select-Object -First 21") || winK8s.LineEnding != "crlf" {
+	if !convWinK8s || strings.Contains(winK8s.Payload, "&&") || !strings.Contains(winK8s.Payload, "Select-Object -First 21") || winK8s.LineEnding != "cr" {
 		t.Fatalf("expected qc-78 converted to PowerShell '; ' + 'Select-Object -First 21' + crlf, got conv=%v eol=%q payload=%q",
 			convWinK8s, winK8s.LineEnding, winK8s.Payload)
 	}
@@ -196,7 +200,7 @@ func TestPhase79RemoteToolbarUniformAlignmentAndHostAwareSnippetConversion(t *te
 		t.Fatalf("expected qc-1 /sysinfo converted to sw_vers + ifconfig on macOS, got %q", macSys.Payload)
 	}
 	winSys, convWinSys := AdaptQuickCommandForTargetOS(sysInfo, "windows")
-	if !convWinSys || !strings.Contains(winSys.Payload, "Get-CimInstance Win32_OperatingSystem") {
+	if !convWinSys || !strings.Contains(winSys.Payload, "Get-NetIPAddress") {
 		t.Fatalf("expected qc-1 /sysinfo converted to Get-CimInstance on Windows, got %q", winSys.Payload)
 	}
 

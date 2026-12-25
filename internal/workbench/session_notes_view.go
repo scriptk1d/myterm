@@ -1366,19 +1366,21 @@ func (a *AppState) SendNoteCodeBlockToTab(tab *TabSession, rawCode, langHint str
 			a.dispatchBytesWithSync(tab, []byte(payload))
 		}
 		a.StatusBanner.Set(a.TP("snippet.staged_no_enter_msg"))
+		a.FocusTabTerminal(tab)
 		return true
 	}
 
 	eol := "\n"
 	if isWin {
-		eol = "\r\n"
+		eol = "\r"
 	}
 	for _, histLn := range strings.Split(strings.ReplaceAll(payload, "\r\n", "\n"), "\n") {
 		if h := strings.TrimSpace(histLn); h != "" && !strings.HasPrefix(h, "#") {
 			a.RecordCommandHistory(h)
 		}
 	}
-	a.dispatchBytesWithSync(tab, []byte(payload+eol))
+	a.DispatchShellCommandExecute(tab, payload, eol, isWin)
+	a.FocusTabTerminal(tab)
 	a.StatusBanner.Set(fmt.Sprintf(a.TP("notes.sent_block_fmt"), a.CompactTabLabel(tab)))
 	return true
 }
@@ -1847,11 +1849,15 @@ func (a *AppState) SendCurrentNoteLineToActiveTerminal() bool {
 		return false
 	}
 	a.RecordCommandHistory(cmd)
+	isWin := PeekTabTargetOS(tab) == "windows"
 	eol := "\n"
-	if PeekTabTargetOS(tab) == "windows" || ExtractURIScheme(tab.RawURI) == "serial" {
+	if ExtractURIScheme(tab.RawURI) == "serial" {
 		eol = "\r\n"
+	} else if isWin {
+		eol = "\r"
 	}
-	a.dispatchBytesWithSync(tab, []byte(cmd+eol))
+	a.DispatchShellCommandExecute(tab, cmd, eol, isWin)
+	a.FocusTabTerminal(tab)
 	a.StatusBanner.Set("Sent note command -> " + tab.Title.Peek())
 	return true
 }

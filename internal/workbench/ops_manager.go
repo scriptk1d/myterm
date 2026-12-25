@@ -121,7 +121,10 @@ type OpsManagerState struct {
 	WinTasks        *ui.Signal[[]opsprobe.WindowsScheduledTask]
 	WSLDistros      *ui.Signal[[]opsprobe.WSLDistro]
 	LaunchdServices *ui.Signal[[]opsprobe.LaunchdService]
-	reprobeQueued   atomic.Bool
+	reprobeQueued          atomic.Bool
+	secondaryCountsWarmed  atomic.Bool
+	secondaryProbing       atomic.Bool
+	startupWarmupScheduled atomic.Bool
 }
 
 // NewOpsManagerState initializes clean per-tab reactive container & VM management signals.
@@ -417,6 +420,10 @@ func ParseOpsDiscoveryOutput(raw string) (ctrRuntime, vmRuntime string, items []
 // RefreshServerWorkloads queries Containers (via Unix socket REST API or multi-runtime CLI)
 // and VMs (`virsh` / `qm` / `VBoxManage`) on the active SSH or Local Shell server.
 func (a *AppState) RefreshServerWorkloads(tab *TabSession) {
+	a.refreshServerWorkloadsInternal(tab, false)
+}
+
+func (a *AppState) refreshServerWorkloadsInternal(tab *TabSession, quietBanner bool) {
 	if tab == nil || !tab.CapabilitiesPeek().AllowOpsManager {
 		return
 	}
@@ -583,7 +590,13 @@ func (a *AppState) RefreshServerWorkloads(tab *TabSession) {
 				ops.PermDenied.Set(nil)
 			}
 			if ctrErr != nil && len(merged) == 0 {
-				a.StatusBanner.Set("Container/VM probe: " + ctrErr.Error())
+				if !quietBanner {
+					a.StatusBanner.Set("Container/VM probe: " + ctrErr.Error())
+				}
+				ops.LastUpdated.Set(time.Now().Format("15:04:05"))
+				return
+			}
+			if quietBanner && len(ops.Items.Peek()) > 0 && len(merged) == 0 {
 				ops.LastUpdated.Set(time.Now().Format("15:04:05"))
 				return
 			}
@@ -593,6 +606,292 @@ func (a *AppState) RefreshServerWorkloads(tab *TabSession) {
 			ops.Items.Set(merged)
 			ops.LastUpdated.Set(time.Now().Format("15:04:05"))
 		})
+	}()
+}
+
+// RefreshAllOpsWorkloadsAndCounts refreshes Containers, VMs, and all 4 OS-specific secondary categories
+// (`systemd`/`win_services`/`launchd`, `k8s`, `tmux`/`wsl`, `cron`/`win_tasks`) concurrently so all 6 category badges show live counts.
+func (a *AppState) RefreshAllOpsWorkloadsAndCounts(tab *TabSession) {
+	if a == nil || tab == nil || !tab.CapabilitiesPeek().AllowOpsManager {
+		return
+	}
+	a.RefreshServerWorkloads(tab)
+	a.RefreshAllOpsSecondaryCategoriesQuiet(tab, true)
+}
+
+// EnsureOpsSecondaryCountsWarmed triggers a one-time non-blocking background count discovery across
+// the 4 secondary sub-tabs (`systemd`/`win_services`/`launchd`, `k8s`, `tmux`/`wsl`, `cron`/`win_tasks`).
+func (a *AppState) EnsureOpsSecondaryCountsWarmed(tab *TabSession) {
+	if a == nil || tab == nil || !tab.CapabilitiesPeek().AllowOpsManager {
+		return
+	}
+	// On remote tabs whose OS detection probe has not resolved yet, wait for SetTabTargetOS
+	// so we never send POSIX `command -v` to an undetected Windows OpenSSH target.
+	if !tab.IsLocalTerm {
+		if tab.osProbeInFlight.Load() || tab.TargetOS == nil || strings.TrimSpace(tab.TargetOS.Peek()) == "" {
+			return
+		}
+	}
+	if tab.OpsState == nil {
+		tab.OpsState = NewOpsManagerState()
+	}
+	if tab.OpsState.secondaryCountsWarmed.CompareAndSwap(false, true) {
+		a.RefreshAllOpsSecondaryCategoriesQuiet(tab, false)
+	}
+}
+
+// SchedulePostStartupOpsCountsWarmup schedules a deferred background count warmup for the active session tab
+// after application launch so all 6 categories in `Containers & VMs` have real counts without adding 1ms to startup time.
+func (a *AppState) SchedulePostStartupOpsCountsWarmup(delay time.Duration) {
+	if a == nil {
+		return
+	}
+	if delay < 0 {
+		delay = 0
+	}
+	time.AfterFunc(delay, func() {
+		a.PostUI(func() {
+			tab := a.ResolveOpsTargetTab()
+			if tab == nil {
+				tab = a.ActiveTab()
+			}
+			if tab != nil && !tab.userClosing.Load() && tab.CapabilitiesPeek().AllowOpsManager {
+				a.ScheduleTabOpsCountsWarmup(tab, 0)
+			}
+		})
+	})
+}
+
+// ScheduleTabOpsCountsWarmup runs a one-time deferred background count probe for all 6 sub-tabs of `Containers & VMs`
+// on `tab` without modifying `StatusBanner` or interfering with interactive startup rendering.
+func (a *AppState) ScheduleTabOpsCountsWarmup(tab *TabSession, delay time.Duration) {
+	if a == nil || tab == nil || !tab.CapabilitiesPeek().AllowOpsManager {
+		return
+	}
+	if tab.OpsState == nil {
+		tab.OpsState = NewOpsManagerState()
+	}
+	if !tab.OpsState.startupWarmupScheduled.CompareAndSwap(false, true) {
+		return
+	}
+	runWarmup := func() {
+		if tab.userClosing.Load() || tab.Disconnected.Peek() {
+			return
+		}
+		if !tab.IsLocalTerm && tab.Session() == nil && a.OpsExecHook == nil {
+			return
+		}
+		a.PostUI(func() {
+			if tab.userClosing.Load() || tab.Disconnected.Peek() {
+				return
+			}
+			a.EnsureTabTargetOSDetected(tab)
+			ops := tab.OpsState
+			if ops.LastUpdated.Peek() == "" && !ops.Probing.Peek() && len(ops.Items.Peek()) == 0 {
+				a.refreshServerWorkloadsInternal(tab, true)
+			}
+			a.EnsureOpsSecondaryCountsWarmed(tab)
+		})
+	}
+	if delay <= 0 {
+		runWarmup()
+		return
+	}
+	time.AfterFunc(delay, runWarmup)
+}
+
+func splitCombinedOpsSections(raw string) map[string]string {
+	out := make(map[string]string, 4)
+	cur := ""
+	var sb strings.Builder
+	flush := func() {
+		if cur != "" {
+			out[cur] = strings.TrimSpace(sb.String())
+		}
+		sb.Reset()
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "__MYTERM_OPS_SEC_") && strings.HasSuffix(trimmed, "__") {
+			flush()
+			cur = trimmed
+			continue
+		}
+		if cur != "" {
+			sb.WriteString(line)
+			sb.WriteByte('\n')
+		}
+	}
+	flush()
+	return out
+}
+
+// RefreshAllOpsSecondaryCategoriesQuiet probes the 4 secondary Ops categories for `tab`'s TargetOS in a single
+// combined background execution (avoiding multi-process PowerShell/SSH spawn overhead) and updates their reactive slices.
+// When `overwriteExisting` is false, any category already populated by the user or test mocks is preserved untouched.
+func (a *AppState) RefreshAllOpsSecondaryCategoriesQuiet(tab *TabSession, overwriteExisting bool) {
+	if a == nil || tab == nil || !tab.CapabilitiesPeek().AllowOpsManager {
+		return
+	}
+	if tab.OpsState == nil {
+		tab.OpsState = NewOpsManagerState()
+	}
+	ops := tab.OpsState
+	if !ops.secondaryProbing.CompareAndSwap(false, true) {
+		return
+	}
+
+	go func() {
+		defer ops.secondaryProbing.Store(false)
+		if tab.userClosing.Load() || tab.Disconnected.Peek() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+
+		targetOS := PeekTabTargetOS(tab)
+		ns := strings.TrimSpace(ops.K8sNamespace.Peek())
+
+		switch targetOS {
+		case "windows":
+			k8sCmd, kErr := opsprobe.BuildWindowsKubectlPodsDiscoveryCommand(ns)
+			if kErr != nil {
+				k8sCmd = "Write-Output '__MYTERM_NO_KUBECTL__'"
+			} else {
+				k8sCmd = strings.Replace(k8sCmd, "kubectl get pods ", "kubectl get pods --request-timeout=2s ", 1)
+			}
+			combinedPS := strings.Join([]string{
+				"$ErrorActionPreference='SilentlyContinue'",
+				"Write-Output '__MYTERM_OPS_SEC_WINSVC__'",
+				"& { " + opsprobe.BuildWindowsServicesDiscoveryCommand() + " }",
+				"Write-Output '__MYTERM_OPS_SEC_K8S__'",
+				"& { " + k8sCmd + " }",
+				"Write-Output '__MYTERM_OPS_SEC_WSL__'",
+				"& { " + opsprobe.BuildWSLDistrosDiscoveryCommand() + " }",
+				"Write-Output '__MYTERM_OPS_SEC_WINTASK__'",
+				"& { " + opsprobe.BuildWindowsTasksDiscoveryCommand() + " }",
+			}, "; ")
+			raw, err := a.execOpsCommandOnTab(ctx, tab, combinedPS)
+			if err != nil && strings.TrimSpace(raw) == "" {
+				return
+			}
+			secs := splitCombinedOpsSections(opsprobe.StripUTF16Nulls(raw))
+			svcs, svcErr := opsprobe.ParseWindowsServices(secs["__MYTERM_OPS_SEC_WINSVC__"])
+			pods, podErr := opsprobe.ParseKubectlPodsWide(secs["__MYTERM_OPS_SEC_K8S__"], ns)
+			wsls, wslErr := opsprobe.ParseWSLDistros(secs["__MYTERM_OPS_SEC_WSL__"])
+			tasks, taskErr := opsprobe.ParseWindowsScheduledTasks(secs["__MYTERM_OPS_SEC_WINTASK__"])
+			a.PostUI(func() {
+				if tab.userClosing.Load() {
+					return
+				}
+				if svcErr == nil && (overwriteExisting || len(ops.WinServices.Peek()) == 0) && len(svcs) > 0 {
+					ops.WinServices.Set(svcs)
+				}
+				if podErr == nil && (overwriteExisting || len(ops.K8sPods.Peek()) == 0) && len(pods) > 0 {
+					ops.K8sPods.Set(pods)
+				}
+				if wslErr == nil && (overwriteExisting || len(ops.WSLDistros.Peek()) == 0) && len(wsls) > 0 {
+					ops.WSLDistros.Set(wsls)
+				}
+				if taskErr == nil && (overwriteExisting || len(ops.WinTasks.Peek()) == 0) && len(tasks) > 0 {
+					ops.WinTasks.Set(tasks)
+				}
+			})
+
+		case "darwin":
+			k8sCmd, kErr := opsprobe.BuildKubectlPodsDiscoveryCommand(ns)
+			if kErr != nil {
+				k8sCmd = "echo __MYTERM_NO_KUBECTL__"
+			} else {
+				k8sCmd = strings.Replace(k8sCmd, " get pods ", " get pods --request-timeout=2s ", 1)
+			}
+			combinedSH := strings.Join([]string{
+				"echo '__MYTERM_OPS_SEC_LAUNCHD__'",
+				"( " + opsprobe.BuildLaunchdDiscoveryCommand() + " ) 2>/dev/null || true",
+				"echo '__MYTERM_OPS_SEC_K8S__'",
+				"( " + k8sCmd + " ) 2>/dev/null || true",
+				"echo '__MYTERM_OPS_SEC_TMUX__'",
+				"( " + opsprobe.BuildTmuxDiscoveryCommand() + " ) 2>/dev/null || true",
+				"echo '__MYTERM_OPS_SEC_CRON__'",
+				"( " + opsprobe.BuildCrontabDiscoveryCommand() + " ) 2>/dev/null || true",
+			}, "\n")
+			raw, err := a.execOpsCommandOnTab(ctx, tab, combinedSH)
+			if err != nil && strings.TrimSpace(raw) == "" {
+				return
+			}
+			secs := splitCombinedOpsSections(raw)
+			ldList, ldErr := opsprobe.ParseLaunchdServices(secs["__MYTERM_OPS_SEC_LAUNCHD__"])
+			pods, podErr := opsprobe.ParseKubectlPodsWide(secs["__MYTERM_OPS_SEC_K8S__"], ns)
+			tmuxList, tmuxErr := opsprobe.ParseTmuxSessions(secs["__MYTERM_OPS_SEC_TMUX__"])
+			userCron, cronList := opsprobe.ParseCrontabDiscovery(secs["__MYTERM_OPS_SEC_CRON__"])
+			a.PostUI(func() {
+				if tab.userClosing.Load() {
+					return
+				}
+				if ldErr == nil && (overwriteExisting || len(ops.LaunchdServices.Peek()) == 0) && len(ldList) > 0 {
+					ops.LaunchdServices.Set(ldList)
+				}
+				if podErr == nil && (overwriteExisting || len(ops.K8sPods.Peek()) == 0) && len(pods) > 0 {
+					ops.K8sPods.Set(pods)
+				}
+				if tmuxErr == nil && (overwriteExisting || len(ops.TmuxSessions.Peek()) == 0) && len(tmuxList) > 0 {
+					ops.TmuxSessions.Set(tmuxList)
+				}
+				if (overwriteExisting || len(ops.CronJobs.Peek()) == 0) && len(cronList) > 0 {
+					ops.CronJobs.Set(cronList)
+					if ops.UserCrontabRaw.Peek() == "" && userCron != "" {
+						ops.UserCrontabRaw.Set(userCron)
+					}
+				}
+			})
+
+		default:
+			k8sCmd, kErr := opsprobe.BuildKubectlPodsDiscoveryCommand(ns)
+			if kErr != nil {
+				k8sCmd = "echo __MYTERM_NO_KUBECTL__"
+			} else {
+				k8sCmd = strings.Replace(k8sCmd, " get pods ", " get pods --request-timeout=2s ", 1)
+			}
+			combinedSH := strings.Join([]string{
+				"echo '__MYTERM_OPS_SEC_SYSTEMD__'",
+				"( " + opsprobe.BuildSystemdDiscoveryCommand() + " ) 2>/dev/null || true",
+				"echo '__MYTERM_OPS_SEC_K8S__'",
+				"( " + k8sCmd + " ) 2>/dev/null || true",
+				"echo '__MYTERM_OPS_SEC_TMUX__'",
+				"( " + opsprobe.BuildTmuxDiscoveryCommand() + " ) 2>/dev/null || true",
+				"echo '__MYTERM_OPS_SEC_CRON__'",
+				"( " + opsprobe.BuildCrontabDiscoveryCommand() + " ) 2>/dev/null || true",
+			}, "\n")
+			raw, err := a.execOpsCommandOnTab(ctx, tab, combinedSH)
+			if err != nil && strings.TrimSpace(raw) == "" {
+				return
+			}
+			secs := splitCombinedOpsSections(raw)
+			units, sysErr := opsprobe.ParseSystemdUnits(secs["__MYTERM_OPS_SEC_SYSTEMD__"])
+			pods, podErr := opsprobe.ParseKubectlPodsWide(secs["__MYTERM_OPS_SEC_K8S__"], ns)
+			tmuxList, tmuxErr := opsprobe.ParseTmuxSessions(secs["__MYTERM_OPS_SEC_TMUX__"])
+			userCron, cronList := opsprobe.ParseCrontabDiscovery(secs["__MYTERM_OPS_SEC_CRON__"])
+			a.PostUI(func() {
+				if tab.userClosing.Load() {
+					return
+				}
+				if sysErr == nil && (overwriteExisting || len(ops.SystemdUnits.Peek()) == 0) && len(units) > 0 {
+					ops.SystemdUnits.Set(units)
+				}
+				if podErr == nil && (overwriteExisting || len(ops.K8sPods.Peek()) == 0) && len(pods) > 0 {
+					ops.K8sPods.Set(pods)
+				}
+				if tmuxErr == nil && (overwriteExisting || len(ops.TmuxSessions.Peek()) == 0) && len(tmuxList) > 0 {
+					ops.TmuxSessions.Set(tmuxList)
+				}
+				if (overwriteExisting || len(ops.CronJobs.Peek()) == 0) && len(cronList) > 0 {
+					ops.CronJobs.Set(cronList)
+					if ops.UserCrontabRaw.Peek() == "" && userCron != "" {
+						ops.UserCrontabRaw.Set(userCron)
+					}
+				}
+			})
+		}
 	}()
 }
 
@@ -1255,6 +1554,9 @@ func renderContainersAndVMsPanelBody(app *AppState) {
 		app.EnsureTabTargetOSDetected(tab)
 		if ops.LastUpdated.Peek() == "" && !ops.Probing.Peek() && (tab.IsLocalTerm || tab.Session() != nil || app.OpsExecHook != nil) {
 			app.RefreshServerWorkloads(tab)
+		}
+		if app.OpsExecHook == nil && app.OpsDialUnixHook == nil && (tab.IsLocalTerm || tab.Session() != nil) {
+			app.EnsureOpsSecondaryCountsWarmed(tab)
 		}
 
 		if ops.StateFilter == nil {
