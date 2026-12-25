@@ -8,17 +8,176 @@ on:
   pull_request:
     branches: [main, master, dev, develop, "feat/**"]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "Pipeline routing mode (auto, full, deps)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - full
+          - deps
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
 
 jobs:
+  classify:
+    name: Classify Change Scope
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.route.outputs.mode }}
+    steps:
+      - name: Checkout repository metadata
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Determine optimal CI mode (docs / deps / full)
+        id: route
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.mode }}" != "auto" ]; then
+            echo "mode=${{ inputs.mode }}" >> "$GITHUB_OUTPUT"
+            echo "Manual dispatch mode=${{ inputs.mode }}"
+            exit 0
+          fi
+
+          if [ "${{ github.event_name }}" = "pull_request" ] && { [ "${{ github.actor }}" = "dependabot[bot]" ] || [ "${{ github.actor }}" = "renovate[bot]" ]; }; then
+            echo "mode=deps" >> "$GITHUB_OUTPUT"
+            echo "Dependency bot PR detected -> mode=deps"
+            exit 0
+          fi
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin "${{ github.base_ref }}" || true
+            CHANGED="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" 2>/dev/null || git diff --name-only HEAD~1 HEAD 2>/dev/null || true)"
+          else
+            CHANGED="$(git diff --name-only HEAD~1 HEAD 2>/dev/null || true)"
+          fi
+
+          if [ -z "$CHANGED" ]; then
+            echo "mode=full" >> "$GITHUB_OUTPUT"
+            echo "No diff range detected -> mode=full"
+            exit 0
+          fi
+
+          ALL_DOCS=true
+          ALL_DEPS=true
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            if ! echo "$f" | grep -Eq '^(docs/.*|.*\.md|LICENSE.*)$'; then
+              ALL_DOCS=false
+            fi
+            if ! echo "$f" | grep -Eq '^(go\.mod|go\.sum|\.github/dependabot\.yml)$'; then
+              ALL_DEPS=false
+            fi
+          done <<< "$CHANGED"
+
+          if [ "$ALL_DOCS" = "true" ]; then
+            echo "mode=docs" >> "$GITHUB_OUTPUT"
+            echo "Docs-only change detected -> mode=docs"
+          elif [ "$ALL_DEPS" = "true" ]; then
+            echo "mode=deps" >> "$GITHUB_OUTPUT"
+            echo "Dependency-only change detected -> mode=deps"
+          else
+            echo "mode=full" >> "$GITHUB_OUTPUT"
+            echo "Code/CI change detected -> mode=full"
+          fi
+
+  docs-hygiene:
+    name: Docs & Version Hygiene (Fast Path)
+    needs: classify
+    if: needs.classify.outputs.mode == 'docs'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify version sync and zero CJK in docs/ and YAML
+        run: |
+          python3 - << 'PY'
+          import json, pathlib, re, sys
+
+          about = pathlib.Path("internal/workbench/about_view.go").read_text(encoding="utf-8")
+          m = re.search(r'var\s+AppVersion\s*=\s*"([^"]+)"', about)
+          if not m:
+              sys.exit("AppVersion not found in internal/workbench/about_view.go")
+          app_ver = m.group(1)
+          mygo_ver = json.loads(pathlib.Path("mygo.json").read_text(encoding="utf-8")).get("version")
+          if app_ver != mygo_ver:
+              sys.exit(f"Version mismatch: about_view.go={app_ver!r} mygo.json={mygo_ver!r}")
+
+          cjk_re = re.compile(r'[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]')
+          violations = []
+          for base in [pathlib.Path("docs"), pathlib.Path(".github")]:
+              if not base.exists():
+                  continue
+              for p in base.rglob("*"):
+                  if p.is_file() and p.suffix.lower() in {".md", ".yml", ".yaml"}:
+                      for idx, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                          if cjk_re.search(line):
+                              violations.append(f"{p}:{idx}")
+          if violations:
+              sys.exit("CJK characters found in docs/YAML:\n" + "\n".join(violations[:20]))
+          print(f"Docs hygiene OK (version={app_ver})")
+          PY
+
+  dependency-upgrade-gate:
+    name: Dependency Contract & Multi-OS Compile Gate
+    needs: classify
+    if: needs.classify.outputs.mode == 'deps'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Go toolchain
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: true
+
+      - name: Run 4-stage Dependency Upgrade Bot Gate
+        id: deps_qa
+        continue-on-error: true
+        run: go run ./scripts/qa_runner.go -mode=deps -out qa-artifacts
+
+      - name: Archive dependency contract report (always)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: myterm-dep-contract-report
+          path: qa-artifacts/
+          retention-days: 14
+
+      - name: Enforce dependency upgrade acceptance gate
+        if: always()
+        run: |
+          if [ ! -f qa-artifacts/qa-report.json ]; then
+            echo "CRITICAL: qa-artifacts/qa-report.json missing"
+            exit 1
+          fi
+          python3 - << 'PY'
+          import json, sys
+          rep = json.loads(open("qa-artifacts/qa-report.json", encoding="utf-8").read())
+          if not rep.get("ReleaseGatePass", False):
+              sys.exit("Dependency upgrade gate FAILED; inspect myterm-dep-contract-report.")
+          print("Dependency upgrade gate PASSED")
+          PY
+          if [ "${{ steps.deps_qa.outcome }}" != "success" ]; then
+            exit 1
+          fi
+
   full-pipeline-qa:
-    name: Non-Stopping Full-Report QA (Static, C11, Race, GUI, Fuzz, Bench, Coverage & Agents)
+    name: Full 9-Stage QA & 10-Target Cross-Build (Single Warm Runner)
+    needs: classify
+    if: needs.classify.outputs.mode == 'full'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -34,17 +193,14 @@ jobs:
           check-latest: true
           cache: true
 
-      - name: Verify all 17 zero-CGO fileless remote agent targets
-        id: build_agents_17
-        continue-on-error: true
-        env:
-          CGO_ENABLED: "0"
-        run: go run ./scripts/build_agents.go -tier all -out /tmp/myterm-agents-ci
-
-      - name: Execute non-stopping full-pipeline QA orchestrator
+      - name: Execute non-stopping 9-stage QA orchestrator (17 agents + 10 OS/arch builds)
         id: qa_orchestrator
         continue-on-error: true
-        run: go run ./scripts/qa_runner.go -out qa-artifacts -min-core-coverage 55.0
+        run: go run ./scripts/qa_runner.go -mode=full -cross-tier=all -min-core-coverage 80.0 -min-pkg-coverage 70.0 -out qa-artifacts
+
+      - name: Prune transient build artifacts before upload
+        if: always()
+        run: rm -rf qa-artifacts/prebuilt-bins qa-artifacts/*/bins qa-artifacts/*/c11-build
 
       - name: Archive full QA report, logs, benchmarks, and coverage (always)
         if: always()
@@ -61,84 +217,37 @@ jobs:
             echo "CRITICAL: qa-artifacts/qa-report.json missing (pipeline interrupted before report flush)"
             exit 1
           fi
-          if [ "${{ steps.build_agents_17.outcome }}" != "success" ]; then
-            echo "17-arch agent build failed"
-            exit 1
-          fi
+          python3 - << 'PY'
+          import json, sys
+          rep = json.loads(open("qa-artifacts/qa-report.json", encoding="utf-8").read())
+          if not rep.get("ReleaseGatePass", False):
+              sys.exit("QA acceptance gate FAILED; inspect qa-artifacts/qa-report.md.")
+          print("QA acceptance gate PASSED")
+          PY
           if [ "${{ steps.qa_orchestrator.outcome }}" != "success" ]; then
             echo "QA acceptance gate blocked merge/release; inspect qa-artifacts/qa-report.md for full breakdown."
             exit 1
           fi
 
-  cross-build:
-    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
+  ci-gate:
+    name: CI Gate
+    needs: [classify, docs-hygiene, dependency-upgrade-gate, full-pipeline-qa]
+    if: always()
     runs-on: ubuntu-latest
-    needs: full-pipeline-qa
-    if: always() && (needs.full-pipeline-qa.result == 'success' || needs.full-pipeline-qa.result == 'failure')
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - goos: linux
-            goarch: amd64
-            ext: ""
-          - goos: linux
-            goarch: arm64
-            ext: ""
-          - goos: linux
-            goarch: riscv64
-            ext: ""
-          - goos: linux
-            goarch: loong64
-            ext: ""
-          - goos: linux
-            goarch: "386"
-            ext: ""
-          - goos: windows
-            goarch: amd64
-            ext: ".exe"
-          - goos: windows
-            goarch: arm64
-            ext: ".exe"
-          - goos: windows
-            goarch: "386"
-            ext: ".exe"
-          - goos: darwin
-            goarch: amd64
-            ext: ""
-          - goos: darwin
-            goarch: arm64
-            ext: ""
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Set up Go toolchain
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          check-latest: true
-          cache: true
-
-      - name: Embed core multi-arch fileless agents & compile zero-CGO binary (${{ matrix.goos }}/${{ matrix.goarch }})
-        env:
-          CGO_ENABLED: "0"
+      - name: Evaluate routed pipeline result
         run: |
-          VER="$(sed -n 's/^var AppVersion = "\(.*\)"/\1/p' internal/workbench/about_view.go | head -n1)"
-          [ -n "$VER" ] || VER="2.3.4-beta.2"
-          go run ./scripts/build_agents.go -tier core -out pkg/remoteagent/prebuilt
-          mkdir -p artifacts
-          GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" go build \
-            -trimpath \
-            -tags mygo_noinspector \
-            -ldflags="-s -w -X myterm/internal/workbench.AppVersion=${VER}-ci.${GITHUB_SHA::7}" \
-            -o "artifacts/myterm-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}" \
-            .
-
-      - name: Upload CI binary artifact
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: myterm-ci-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: artifacts/
-          retention-days: 7
+          MODE="${{ needs.classify.outputs.mode }}"
+          echo "Routed CI mode: ${MODE}"
+          case "${MODE}" in
+            docs) RESULT="${{ needs.docs-hygiene.result }}" ;;
+            deps) RESULT="${{ needs.dependency-upgrade-gate.result }}" ;;
+            full) RESULT="${{ needs.full-pipeline-qa.result }}" ;;
+            *)    echo "Unknown or failed classify step"; exit 1 ;;
+          esac
+          echo "Routed job result: ${RESULT}"
+          if [ "${RESULT}" != "success" ]; then
+            echo "CI Gate FAILED (mode=${MODE}, result=${RESULT})"
+            exit 1
+          fi
+          echo "CI Gate PASSED (mode=${MODE})"

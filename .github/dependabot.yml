@@ -9,6 +9,17 @@ updates:
     labels:
       - "dependencies"
       - "go"
+    groups:
+      aws-sdk-go-v2:
+        patterns:
+          - "github.com/aws/*"
+      golang-x:
+        patterns:
+          - "golang.org/x/*"
+      wireguard-gvisor:
+        patterns:
+          - "golang.zx2c4.com/*"
+          - "gvisor.dev/*"
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -19,3 +30,7 @@ updates:
     labels:
       - "dependencies"
       - "ci"
+    groups:
+      actions:
+        patterns:
+          - "*"

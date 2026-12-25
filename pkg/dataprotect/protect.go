@@ -73,7 +73,10 @@ func RedactURI(rawURI string) string {
 	res := transformURISecrets(rawURI, false)
 	redactURICacheMu.Lock()
 	if redactURICacheCount >= 2048 {
-		redactURICache = sync.Map{}
+		redactURICache.Range(func(k, _ any) bool {
+			redactURICache.Delete(k)
+			return true
+		})
 		redactURICacheCount = 0
 	}
 	redactURICache.Store(rawURI, res)
@@ -342,7 +345,7 @@ type dangerousPattern struct {
 }
 
 var destructiveCommandPatterns = []dangerousPattern{
-	{Label: "rm -rf root/system path", Regex: regexp.MustCompile(`(?i)\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive)\s+(/|\*|~|\$HOME|/etc|/var|/usr|/boot)\b`)},
+	{Label: "rm -rf root/system path", Regex: regexp.MustCompile(`(?i)\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive)\s+(/|\*|~|\$HOME|/etc|/var|/usr|/boot)(?:\s|$|[;&|])`)},
 	{Label: "filesystem format (mkfs)", Regex: regexp.MustCompile(`(?i)\bmkfs(\.[a-z0-9]+)?\s+`)},
 	{Label: "raw block device write (dd)", Regex: regexp.MustCompile(`(?i)\bdd\s+.*\bof=/dev/(sd|nvme|vd|mmcblk|hd|disk)`)},
 	{Label: "fork bomb", Regex: regexp.MustCompile(`:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:`)},

@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   prepare:
-    name: Resolve Version, Vet & Build 17-Arch Fileless Agents
+    name: Resolve Version, Dep Contracts, Vet & Build 17-Arch Fileless Agents
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
@@ -52,22 +52,43 @@ jobs:
           check-latest: true
           cache: true
 
+      - name: Run external dependency contract suite (-race)
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -count=1 -timeout 180s ./pkg/depcontract/...
+
       - name: Run zero-CGO vet, core unit tests & workbench compile gate
         env:
           CGO_ENABLED: "0"
         run: |
           go vet ./...
-          go test -count=1 -timeout 300s . ./pkg/...
+          PKGS="$(go list . ./pkg/... | grep -v '^myterm/pkg/depcontract')"
+          go test -count=1 -timeout 300s $PKGS
           go test -c -o /dev/null ./internal/workbench
 
-      - name: Stamp AppVersion & cross-compile Core (5) + Full (17) zero-CGO fileless memfd agents
+      - name: Stamp AppVersion & cross-compile all 17 zero-CGO fileless agents once
         env:
           CGO_ENABLED: "0"
         run: |
           VER="${{ steps.meta.outputs.version }}"
           sed -i "s/^var AppVersion = \".*\"/var AppVersion = \"${VER}\"/" internal/workbench/about_view.go
-          go run ./scripts/build_agents.go -tier core -out core-prebuilt-agents
           go run ./scripts/build_agents.go -tier all -out release-agent-assets
+          mkdir -p core-prebuilt-agents
+          for f in \
+            myterm-agent-linux-amd64.gz \
+            myterm-agent-linux-arm64.gz \
+            myterm-agent-linux-arm.gz \
+            myterm-agent-darwin-arm64.gz \
+            myterm-agent-darwin-amd64.gz; do
+            if [ -f "release-agent-assets/${f}" ]; then
+              cp "release-agent-assets/${f}" core-prebuilt-agents/
+            fi
+          done
+          if [ "$(ls -1 core-prebuilt-agents/*.gz 2>/dev/null | wc -l)" -lt 5 ]; then
+            echo "Fallback: copying core tier directly"
+            go run ./scripts/build_agents.go -tier core -out core-prebuilt-agents
+          fi
+          ls -lh core-prebuilt-agents/
 
       - name: Upload Core embedded agent payloads for desktop packagers
         uses: actions/upload-artifact@v7
@@ -84,7 +105,7 @@ jobs:
           if-no-files-found: error
 
   build-linux:
-    name: Package Linux (${{ matrix.arch }} — deb / rpm / tar.gz)
+    name: Package Linux (${{ matrix.arch }} - deb / rpm / tar.gz)
     needs: prepare
     runs-on: ubuntu-latest
     strategy:
@@ -134,37 +155,9 @@ jobs:
           if-no-files-found: error
 
   build-standalone-multiarch:
-    name: Standalone Zero-CGO Binaries (${{ matrix.goos }}/${{ matrix.goarch }})
+    name: Standalone Zero-CGO Binaries (6 Targets on Single Warm Runner)
     needs: prepare
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - goos: linux
-            goarch: amd64
-            ext: ""
-            archive: "tar.gz"
-          - goos: linux
-            goarch: arm64
-            ext: ""
-            archive: "tar.gz"
-          - goos: linux
-            goarch: riscv64
-            ext: ""
-            archive: "tar.gz"
-          - goos: linux
-            goarch: loong64
-            ext: ""
-            archive: "tar.gz"
-          - goos: linux
-            goarch: "386"
-            ext: ""
-            archive: "tar.gz"
-          - goos: windows
-            goarch: "386"
-            ext: ".exe"
-            archive: "zip"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -182,43 +175,51 @@ jobs:
           name: internal-core-prebuilt-agents
           path: pkg/remoteagent/prebuilt
 
-      - name: Cross-compile standalone portable archive (${{ matrix.goos }}/${{ matrix.goarch }})
+      - name: Cross-compile all 6 standalone portable archives
         env:
           CGO_ENABLED: "0"
         run: |
           VER="${{ needs.prepare.outputs.version }}"
           TAG="${{ needs.prepare.outputs.tag }}"
-          STAGE="stage/myterm-${TAG}-${{ matrix.goos }}-${{ matrix.goarch }}"
-          mkdir -p "$STAGE" release-assets
-          GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" go build \
-            -trimpath \
-            -tags mygo_noinspector \
-            -ldflags="-s -w -X myterm/internal/workbench.AppVersion=${VER}" \
-            -o "${STAGE}/myterm${{ matrix.ext }}" \
-            .
-          cp LICENSE README.md "$STAGE/"
-          if [ "${{ matrix.archive }}" = "zip" ]; then
-            (cd stage && zip -r "../release-assets/myterm-${TAG}-${{ matrix.goos }}-${{ matrix.goarch }}-standalone.zip" "myterm-${TAG}-${{ matrix.goos }}-${{ matrix.goarch }}")
-          else
-            tar -C stage -czf "release-assets/myterm-${TAG}-${{ matrix.goos }}-${{ matrix.goarch }}-standalone.tar.gz" "myterm-${TAG}-${{ matrix.goos }}-${{ matrix.goarch }}"
-          fi
+          mkdir -p release-assets
+          for SPEC in \
+            "linux amd64 '' tar.gz" \
+            "linux arm64 '' tar.gz" \
+            "linux riscv64 '' tar.gz" \
+            "linux loong64 '' tar.gz" \
+            "linux 386 '' tar.gz" \
+            "windows 386 .exe zip"; do
+            read -r GOOS_T GOARCH_T EXT ARCHIVE <<< "$SPEC"
+            EXT="${EXT//\'/}"
+            STAGE="stage/myterm-${TAG}-${GOOS_T}-${GOARCH_T}"
+            mkdir -p "$STAGE"
+            echo "=== Building standalone ${GOOS_T}/${GOARCH_T} ==="
+            GOOS="${GOOS_T}" GOARCH="${GOARCH_T}" go build \
+              -trimpath \
+              -tags mygo_noinspector \
+              -ldflags="-s -w -X myterm/internal/workbench.AppVersion=${VER}" \
+              -o "${STAGE}/myterm${EXT}" \
+              .
+            cp LICENSE README.md "$STAGE/"
+            if [ "$ARCHIVE" = "zip" ]; then
+              (cd stage && zip -r "../release-assets/myterm-${TAG}-${GOOS_T}-${GOARCH_T}-standalone.zip" "myterm-${TAG}-${GOOS_T}-${GOARCH_T}")
+            else
+              tar -C stage -czf "release-assets/myterm-${TAG}-${GOOS_T}-${GOARCH_T}-standalone.tar.gz" "myterm-${TAG}-${GOOS_T}-${GOARCH_T}"
+            fi
+          done
           ls -lh release-assets/
 
-      - name: Upload standalone multi-arch archive
+      - name: Upload standalone multi-arch archives
         uses: actions/upload-artifact@v7
         with:
-          name: release-standalone-${{ matrix.goos }}-${{ matrix.goarch }}
+          name: release-standalone-multiarch
           path: release-assets/*
           if-no-files-found: error
 
   build-windows:
-    name: Package Windows (${{ matrix.arch }} — NSIS Setup & Portable ZIP)
+    name: Package Windows (amd64 + arm64 on Single Runner)
     needs: prepare
     runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [amd64, arm64]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -236,36 +237,38 @@ jobs:
           name: internal-core-prebuilt-agents
           path: pkg/remoteagent/prebuilt
 
-      - name: Build Windows installer & portable archive (windows/${{ matrix.arch }})
+      - name: Build Windows installers & portable archives (amd64 + arm64)
         shell: pwsh
         env:
           CGO_ENABLED: "0"
         run: |
           $ver = "${{ needs.prepare.outputs.version }}"
-          $arch = "${{ matrix.arch }}"
           (Get-Content internal/workbench/about_view.go) -replace '^var AppVersion = ".*"', "var AppVersion = `"$ver`"" | Set-Content internal/workbench/about_view.go
-          go tool mygo build -platform "windows/$arch" -version "$ver" -o dist
-
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
-          $outDir = "dist/windows-$arch"
 
-          Get-ChildItem -Path $outDir -Filter "*setup*.exe" | ForEach-Object {
-            Copy-Item $_.FullName -Destination "release-assets/$($_.Name)"
-          }
+          foreach ($arch in @("amd64", "arm64")) {
+            Write-Host "=== Building windows/$arch ==="
+            go tool mygo build -platform "windows/$arch" -version "$ver" -o dist
 
-          $stageDir = "portable-stage/myterm-$ver-windows-$arch"
-          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
-          Get-ChildItem -Path $outDir | Where-Object { $_.Name -notlike "*setup*.exe" } | ForEach-Object {
-            Copy-Item $_.FullName -Destination $stageDir -Recurse -Force
+            $outDir = "dist/windows-$arch"
+            Get-ChildItem -Path $outDir -Filter "*setup*.exe" | ForEach-Object {
+              Copy-Item $_.FullName -Destination "release-assets/$($_.Name)"
+            }
+
+            $stageDir = "portable-stage/myterm-$ver-windows-$arch"
+            New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+            Get-ChildItem -Path $outDir | Where-Object { $_.Name -notlike "*setup*.exe" } | ForEach-Object {
+              Copy-Item $_.FullName -Destination $stageDir -Recurse -Force
+            }
+            Copy-Item LICENSE, README.md -Destination $stageDir -Force
+            Compress-Archive -Path "$stageDir/*" -DestinationPath "release-assets/myterm-$ver-windows-$arch-portable.zip" -Force
           }
-          Copy-Item LICENSE, README.md -Destination $stageDir -Force
-          Compress-Archive -Path "$stageDir/*" -DestinationPath "release-assets/myterm-$ver-windows-$arch-portable.zip" -Force
           Get-ChildItem release-assets
 
       - name: Upload Windows release assets
         uses: actions/upload-artifact@v7
         with:
-          name: release-windows-${{ matrix.arch }}
+          name: release-windows-all
           path: release-assets/*
           if-no-files-found: error
 

@@ -343,18 +343,21 @@ func TestPhase85_3_ZeroBuiltInSnippetsRepoSubscriptionAndCompiledWindowsExeClean
 		}
 	}
 
-	// Cross-compile actual Windows PE executable and scan raw binary bytes for AV-flagged signatures!
-	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	exeOut := filepath.Join(t.TempDir(), "myterm-av-audit.exe")
-	buildCmd := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", exeOut, ".")
-	sysfallback.HideSubprocessWindow(buildCmd)
-	buildCmd.Dir = repoRoot
-	buildCmd.Env = append(os.Environ(), "GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0")
-	if out, bErr := buildCmd.CombinedOutput(); bErr != nil {
-		t.Fatalf("cross-build windows/amd64 failed: %v\n%s", bErr, string(out))
+	// Reuse prebuilt Windows PE executable when supplied by qa_runner.go to avoid redundant compilation.
+	exeOut := strings.TrimSpace(os.Getenv("MYTERM_PREBUILT_WIN_EXE"))
+	if exeOut == "" {
+		repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+		if err != nil {
+			t.Fatal(err)
+		}
+		exeOut = filepath.Join(t.TempDir(), "myterm-av-audit.exe")
+		buildCmd := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", exeOut, ".")
+		sysfallback.HideSubprocessWindow(buildCmd)
+		buildCmd.Dir = repoRoot
+		buildCmd.Env = append(os.Environ(), "GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0")
+		if out, bErr := buildCmd.CombinedOutput(); bErr != nil {
+			t.Fatalf("cross-build windows/amd64 failed: %v\n%s", bErr, string(out))
+		}
 	}
 	exeBytes, err := os.ReadFile(exeOut)
 	if err != nil {
