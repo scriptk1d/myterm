@@ -4,6 +4,17 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.3.4-beta.1 — Pure-Go Rsync v27 Engine, Repo-Subscribed Quick Commands, PowerShell ConPTY Fix & Non-Stopping QA
+
+- **Repo-Subscribed Quick Commands & Zero AV False-Positive Binary (`snippets/quick-commands.json`, `snippets_builtins.go`)**: Extracted all 130 bilingual operational commands across 14 categories out of the compiled binary into `snippets/quick-commands.json` (zero `//go:embed`) with 1-click Official Repository URL Subscription in QuickBar and `SnippetIO`, eliminating static heuristic AV false positives while keeping audited command execution seamless.
+- **Terminal Auto-Focus on `[Send]` & Windows PowerShell ConPTY Double-Click Execution (`pkg/vtterm`, `snippets_manager.go`, `state.go`)**: Clicking `[Send]` (`Send Without Enter`) now transfers keyboard focus directly to the active `vtterm` terminal so pressing `Enter` executes the staged command once instead of re-triggering `[Send]`. Enabled cross-platform ConPTY `DECSET 9001` (`win32-input-mode`) `VK_RETURN` encoding and clean `\r` Enter dispatch (`0` `0x0A` `Ctrl+J` continuation bytes) so double-clicking Quick Commands executes immediately in Windows PowerShell.
+- **Non-Blocking Post-Startup All-Category Workload Counts & KVM-over-SSH Fallback (`ops_manager.go`, `pkg/libvirt`)**: Warms all 6 `Containers & VMs` sub-category counts (`Containers`, `VMs`, `systemd` / `Services` / `launchd`, `K8s Pods`, `tmux` / `WSL`, `Cron` / `Scheduled Tasks`) asynchronously post-startup with zero startup latency impact. Fixed remote KVM-over-SSH Unix socket `open failed` errors via multi-tier `StreamExec` sentinel fallback (`nc -U` / `socat` / `python3`).
+- **Built-In 100% Pure-Go Rsync v27 Protocol Suite (`pkg/rsync`, `pkg/rsyncctl`)**: Native zero-CGO Rsync protocol v27 rolling Adler-32 + MD4 delta-transfer client, daemon server (`rsync://`), SSH transport (`rsync+ssh://`), and first-class VFS Filer integration with automatic host `rsync` binary fallback.
+- **Workbench Input, Remote Desktop Capture & Markdown Notes Studio Upgrades (`popup_text_editor.go`, `remote_desktop_view.go`, `session_notes_view.go`, `close_tray_guard.go`)**: Widened `640px` single-row 4-button Close Confirmation Dialog, single-line anti-crush `TextInput` proxy with `PopupTextEditorModal`, Remote Desktop Click-to-Capture pointer isolation, and persistent Markdown Notes Studio with All-Notes Explorer and GFM Pipe Table rendering.
+- **In-App Updater Hardening & Non-Stopping 8-Stage QA Pipeline (`pkg/updater`, `pkg/qatrace`, `scripts/qa_runner.go`)**: Preserves custom Windows installation directories across upgrades, coordinates `myterm-mydesk-svc` locks, prioritizes `/usr/bin/myterm` relaunch on Linux, and archives full non-stopping 8-stage CI/CD test, `-race`, security, benchmark, and coverage traceability reports.
+
+---
+
 ## v2.3.3 — Native Pure-Go KVM / Libvirt Virtualization Suite (`virt-manager` Integration) & English Manual Refresh
 
 - **Zero-CGO Pure-Go Libvirt XDR Binary RPC Client (`pkg/libvirt`)**: Direct RFC 4506 XDR binary RPC (`REMOTE_PROGRAM = 0x20008086`, `REMOTE_PROTOCOL_VERSION = 1`) to local `libvirtd`/`virtqemud` Unix domain sockets (`/var/run/libvirt/libvirt-sock`, `/run/libvirt/virtqemud-sock`, user session sockets) and remote hypervisors over multiplexed SSH `direct-streamlocal@openssh.com` (`SSHSession.DialUnix`), with automatic `sudo -S` stdio Unix-socket relay fallback and zero `virsh` CLI scraping.
