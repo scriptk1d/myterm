@@ -101,17 +101,20 @@ func TestWireGuardNetstackContract(t *testing.T) {
 		t.Fatalf("expected non-zero listen_port from UAPI: A=%q B=%q", portA, portB)
 	}
 
-	if err := devA.IpcSet(fmt.Sprintf(
-		"public_key=%s\npreshared_key=%s\nallowed_ip=10.201.0.2/32\nendpoint=127.0.0.1:%s\npersistent_keepalive_interval=1\n",
-		pubB, pskHex, portB,
-	)); err != nil {
-		t.Fatalf("devA IpcSet peer: %v", err)
-	}
+	// Register responder peer on devB first (without immediate keepalive) so devB recognizes pubA
+	// before devA triggers its initial Noise IK handshake initiation, avoiding unknown-peer drops
+	// and simultaneous dual-initiator handshake collisions.
 	if err := devB.IpcSet(fmt.Sprintf(
-		"public_key=%s\npreshared_key=%s\nallowed_ip=10.201.0.1/32\nendpoint=127.0.0.1:%s\npersistent_keepalive_interval=1\n",
+		"public_key=%s\npreshared_key=%s\nallowed_ip=10.201.0.1/32\nendpoint=127.0.0.1:%s\n",
 		pubA, pskHex, portA,
 	)); err != nil {
 		t.Fatalf("devB IpcSet peer: %v", err)
+	}
+	if err := devA.IpcSet(fmt.Sprintf(
+		"public_key=%s\npreshared_key=%s\nallowed_ip=10.201.0.2/32\nendpoint=127.0.0.1:%s\npersistent_keepalive_interval=25\n",
+		pubB, pskHex, portB,
+	)); err != nil {
+		t.Fatalf("devA IpcSet peer: %v", err)
 	}
 
 	// Verify gvisor netstack TCP bidirectional stream over WireGuard tunnel.

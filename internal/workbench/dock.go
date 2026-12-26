@@ -299,7 +299,7 @@ func (a *AppState) IsPanelSupportedForActiveTabPeek(pid PanelID) bool {
 	if pid == PanelExplorer {
 		return true
 	}
-	tab := a.ActiveTab()
+	tab := a.ActiveTabPeek()
 	if tab == nil {
 		return pid != PanelHost && pid != PanelContainers && pid != PanelPeers
 	}
@@ -602,8 +602,8 @@ func RenderCollapsedZoneRestoreBar(app *AppState, zone DockZone, atTop bool) {
 	}
 
 	ui.ButtonBase().
-		Label("Expand " + string(activePID)).
-		Tooltip(app.TP("dock.expand_cell") + ": " + app.PanelTitlePeek(activePID)).
+		Label("Expand "+string(activePID)).
+		Tooltip(app.TP("dock.expand_cell")+": "+app.PanelTitlePeek(activePID)).
 		OnClick(func() {
 			app.SetZoneCollapsed(zone, false)
 		}).
@@ -758,7 +758,7 @@ func RenderDockZone(app *AppState, zone DockZone) {
 							ContextMenu(func(m *ui.Menu) {
 								buildPanelMoveMenu(m, app, pid, zone)
 							}).
-							Tooltip(pTitle + app.TP("dock.drag_tip")).
+							Tooltip(pTitle+app.TP("dock.drag_tip")).
 							OnClick(func() {
 								app.SelectPanelInZone(zone, pid)
 							}).
@@ -793,7 +793,7 @@ func RenderDockZone(app *AppState, zone DockZone) {
 
 					// 1-Click Pop-Out into Floating Sub-Window button
 					ui.ButtonBase().
-						Label("Float panel " + string(activePID)).
+						Label("Float panel "+string(activePID)).
 						Tooltip(app.TP("float.popout_tip")).
 						OnClick(func() {
 							app.FloatPanel(activePID)
@@ -814,7 +814,7 @@ func RenderDockZone(app *AppState, zone DockZone) {
 
 					// 1-Click Collapse Cell button (matches drag-shrink auto-collapse behavior)
 					ui.ButtonBase().
-						Label("Collapse cell " + string(zone)).
+						Label("Collapse cell "+string(zone)).
 						Tooltip(app.TP("dock.collapse_cell")).
 						OnClick(func() {
 							app.SetZoneCollapsed(zone, true)
@@ -834,7 +834,7 @@ func RenderDockZone(app *AppState, zone DockZone) {
 						})
 
 					ui.ButtonBase().
-						Label("Dock options for " + string(activePID)).
+						Label("Dock options for "+string(activePID)).
 						Tooltip(app.TP("status.panels")).
 						PopoverMenuButton(func(m *ui.Menu) {
 							buildPanelMoveMenu(m, app, activePID, zone)

@@ -43,7 +43,7 @@ func (a *AppState) ActiveTabIsSerialSessionPeek() bool {
 	if a == nil {
 		return false
 	}
-	if tab := a.ActiveTab(); tab != nil {
+	if tab := a.ActiveTabPeek(); tab != nil {
 		return ExtractURIScheme(tab.RawURI) == "serial"
 	}
 	return false

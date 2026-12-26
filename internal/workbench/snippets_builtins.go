@@ -99,19 +99,19 @@ func ensureBuiltInSnippetIndex() {
 			builtInFolderEN2ZH[p[1]] = p[0]
 		}
 		legacyBuiltInFolders = map[string]string{
-			"系统与网络诊断":                        catSysZH,
-			"系统与性能排障":                        catSysZH,
-			"网络、端口与连通性":                      catNetZH,
-			"日志、服务与证书":                       catLogZH,
-			"文件检索与归档传输":                      catFileZH,
-			"容器与虚拟化":                         catContZH,
-			"容器与 K8s 运维":                     catContZH,
-			"Windows PowerShell 运维":          catWinZH,
-			"Git 与开发调试":                      catDevZH,
-			"串口与嵌入式调试":                       catEmbZH,
-			"串口、嵌入式与工业总线":                    catEmbZH,
-			"13 · 多云与边缘运维":                   catContZH,
-			"14 · 企业与开发者云":                   catDevZH,
+			"系统与网络诊断":                          catSysZH,
+			"系统与性能排障":                          catSysZH,
+			"网络、端口与连通性":                        catNetZH,
+			"日志、服务与证书":                         catLogZH,
+			"文件检索与归档传输":                        catFileZH,
+			"容器与虚拟化":                           catContZH,
+			"容器与 K8s 运维":                       catContZH,
+			"Windows PowerShell 运维":            catWinZH,
+			"Git 与开发调试":                        catDevZH,
+			"串口与嵌入式调试":                         catEmbZH,
+			"串口、嵌入式与工业总线":                      catEmbZH,
+			"13 · 多云与边缘运维":                     catContZH,
+			"14 · 企业与开发者云":                     catDevZH,
 			"14 · 企业与开发者云 (Azure · 阿里云 · 腾讯云)": catDevZH,
 		}
 	})
@@ -560,7 +560,7 @@ func (a *AppState) ActiveSnippetTargetOS() string {
 // ActiveSnippetTargetOSPeek resolves the active session tab's normalized TargetOS without signal subscriptions.
 func (a *AppState) ActiveSnippetTargetOSPeek() string {
 	if a != nil {
-		if tab := a.ActiveTab(); tab != nil {
+		if tab := a.ActiveTabPeek(); tab != nil {
 			if osName := PeekTabTargetOS(tab); osName != "" {
 				return osName
 			}

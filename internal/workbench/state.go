@@ -8,8 +8,8 @@ package workbench
 import (
 	"bytes"
 	"context"
-	"errors"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -24,44 +24,44 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	terminal "myterm/pkg/vtterm"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/command"
 	"github.com/egoist/mygo/ui/editor"
+	terminal "myterm/pkg/vtterm"
 
+	"myterm/pkg/asciicast"
+	"myterm/pkg/cftunnel"
+	"myterm/pkg/cmdblock"
 	"myterm/pkg/dataprotect"
 	"myterm/pkg/datasync"
 	"myterm/pkg/expectrule"
-	"myterm/pkg/knownhosts"
-	"myterm/pkg/oskeychain"
-	"myterm/pkg/asciicast"
-	"myterm/pkg/cmdblock"
-	"myterm/pkg/playbook"
-	"myterm/pkg/sshagent"
-	"myterm/pkg/sysfallback"
-	"myterm/pkg/xferqueue"
 	"myterm/pkg/framer"
+	"myterm/pkg/httpfileshare"
+	"myterm/pkg/knownhosts"
 	"myterm/pkg/memguard"
+	"myterm/pkg/mydesk"
+	"myterm/pkg/oskeychain"
+	"myterm/pkg/playbook"
 	"myterm/pkg/protocol"
 	"myterm/pkg/relay"
-	"myterm/pkg/rsync"
 	"myterm/pkg/remotedesk"
+	"myterm/pkg/rsync"
 	"myterm/pkg/serialvfs"
+	"myterm/pkg/sshagent"
+	"myterm/pkg/sysfallback"
 	"myterm/pkg/transfer"
-	"myterm/pkg/httpfileshare"
-	"myterm/pkg/cftunnel"
-	"myterm/pkg/mydesk"
 	"myterm/pkg/vault"
 	"myterm/pkg/webshare"
+	"myterm/pkg/xferqueue"
 )
 
 // TabKind distinguishes Terminal/Protocol tabs from built-in Code Editor tabs.
 type TabKind string
 
 const (
-	TabKindSession TabKind = "session"
-	TabKindEditor  TabKind = "editor"
+	TabKindSession   TabKind = "session"
+	TabKindEditor    TabKind = "editor"
 	TabKindPacket    TabKind = "packet"
 	TabKindInspector TabKind = "inspector"
 	TabKindCrypto    TabKind = "crypto"
@@ -135,13 +135,13 @@ const (
 
 // TabSession holds all reactive UI state and live backend handles for one opened tab.
 type TabSession struct {
-	App         *AppState
-	ID               string
-	Kind             TabKind
-	BoundServerTabID string
-	InspectorState   *InspectorViewState
-	CryptoState      *CryptoLabStudioState
-	RawURI      string
+	App               *AppState
+	ID                string
+	Kind              TabKind
+	BoundServerTabID  string
+	InspectorState    *InspectorViewState
+	CryptoState       *CryptoLabStudioState
+	RawURI            string
 	Title             *ui.Signal[string]
 	Subtitle          *ui.Signal[string]
 	BadgeHex          string
@@ -165,7 +165,7 @@ type TabSession struct {
 	BoundParentTabID string
 	connGen          atomic.Uint64
 
-	workDirMu        sync.RWMutex
+	workDirMu         sync.RWMutex
 	lastWorkDir       string
 	optimisticTyped   string
 	optimisticTypedAt time.Time
@@ -196,16 +196,16 @@ type TabSession struct {
 	ForwardsList *ui.Signal[[]*protocol.PortForwardRule]
 	SelectedPeer *ui.Signal[string]
 
-	Term             *terminal.Terminal
-	TermFocusSeq     *ui.Signal[uint64]
-	termFocusMu      sync.Mutex
-	FindBarOpen      *ui.Signal[bool]
-	FindQuery        *ui.Signal[string]
-	FindStatus       *ui.Signal[string]
-	LocalComposerOn  *ui.Signal[bool]
-	LocalCmdDraft    *ui.Signal[string]
-	ComposeScope     *ui.Signal[string] // "current", "sync", "all"
-	LastSelectedText *ui.Signal[string]
+	Term              *terminal.Terminal
+	TermFocusSeq      *ui.Signal[uint64]
+	termFocusMu       sync.Mutex
+	FindBarOpen       *ui.Signal[bool]
+	FindQuery         *ui.Signal[string]
+	FindStatus        *ui.Signal[string]
+	LocalComposerOn   *ui.Signal[bool]
+	LocalCmdDraft     *ui.Signal[string]
+	ComposeScope      *ui.Signal[string] // "current", "sync", "all"
+	LastSelectedText  *ui.Signal[string]
 	TermPromptPrefix  *ui.Signal[string]
 	TermSuggestions   *ui.Signal[[]string]
 	TermLSPItems      *ui.Signal[[]LSPCompletionItem]
@@ -244,7 +244,7 @@ type TabSession struct {
 	diskLogger    *transfer.SessionLogger
 	castRecorder  *asciicast.Recorder
 
-	sessMu    sync.RWMutex
+	sessMu           sync.RWMutex
 	ProtoSess        protocol.Session
 	SerialBridge     *serialvfs.Bridge
 	SerialVFSMounted *ui.Signal[bool]
@@ -274,8 +274,8 @@ type TabSession struct {
 	LastExitBadge   *ui.Signal[string]
 	BgCmdAlertBadge *ui.Signal[bool]
 	OutlineItems    *ui.Signal[[]OutlineItem]
-	outlineSeq   atomic.Uint64
-	copyEpoch    atomic.Uint64
+	outlineSeq      atomic.Uint64
+	copyEpoch       atomic.Uint64
 
 	batchMu      sync.Mutex
 	pendingRows  []FrameRow
@@ -402,20 +402,20 @@ type AppState struct {
 	Locale *ui.Signal[string]
 
 	// 5-Zone Flexible Docking & Split Geometry signals
-	LeftSidebarWidth  *ui.Signal[float32]
-	LeftFilerSplitPct *ui.Signal[float32]
-	RightSidebarWidth *ui.Signal[float32]
-	RightVertSplitPct *ui.Signal[float32]
-	BottomDockHeight  *ui.Signal[float32]
-	LeftDockOpen      *ui.Signal[bool]
-	RightDockOpen     *ui.Signal[bool]
-	BottomDockOpen    *ui.Signal[bool]
-	FocusMode         *ui.Signal[bool]
-	PanelZones        *ui.Signal[map[PanelID]DockZone]
-	ActiveZoneTab     *ui.Signal[map[DockZone]PanelID]
-	ZoneCollapsed     *ui.Signal[map[DockZone]bool]
-	FloatingWindows   *ui.Signal[[]*FloatingWindow]
-	DraggingPanel     *ui.Signal[string]
+	LeftSidebarWidth       *ui.Signal[float32]
+	LeftFilerSplitPct      *ui.Signal[float32]
+	RightSidebarWidth      *ui.Signal[float32]
+	RightVertSplitPct      *ui.Signal[float32]
+	BottomDockHeight       *ui.Signal[float32]
+	LeftDockOpen           *ui.Signal[bool]
+	RightDockOpen          *ui.Signal[bool]
+	BottomDockOpen         *ui.Signal[bool]
+	FocusMode              *ui.Signal[bool]
+	PanelZones             *ui.Signal[map[PanelID]DockZone]
+	ActiveZoneTab          *ui.Signal[map[DockZone]PanelID]
+	ZoneCollapsed          *ui.Signal[map[DockZone]bool]
+	FloatingWindows        *ui.Signal[[]*FloatingWindow]
+	DraggingPanel          *ui.Signal[string]
 	WindowMaximized        *ui.Signal[bool]
 	CompactHeaderMode      *ui.Signal[bool]
 	RemoteFullscreen       *ui.Signal[bool]
@@ -428,23 +428,23 @@ type AppState struct {
 	TermTheme         *ui.Signal[*terminal.Theme]
 
 	// Explorer, Command History & Persistent Vault signals
-	Bookmarks         *ui.Signal[[]Bookmark]
-	BookmarkFolders   *ui.Signal[[]string]
-	BMDialog          *BookmarkManagerDialogState
-	ExplorerFilter    *ui.Signal[string]
-	ExplorerCategory  *ui.Signal[string]
-	OpsExecHook       OpsCommandRunner
-	OpsDialUnixHook   OpsUnixDialRunner
-	OpsStreamExecHook OpsStreamExecRunner
-	SerialEnumHook    SerialEnumRunner
-	QuickCommands     *ui.Signal[[]vault.QuickCommand]
-	SnippetFolders    *ui.Signal[[]string]
-	SnippetFilter     *ui.Signal[string]
-	SnippetDialog     *SnippetDialogState
-	SavedRelays        *ui.Signal[[]vault.StoredRelayRule]
-	SavedChainServices *ui.Signal[[]vault.StoredChainServiceRule]
-	CommandHistory  *ui.Signal[[]string]
-	PacketHistory   *ui.Signal[[]string]
+	Bookmarks            *ui.Signal[[]Bookmark]
+	BookmarkFolders      *ui.Signal[[]string]
+	BMDialog             *BookmarkManagerDialogState
+	ExplorerFilter       *ui.Signal[string]
+	ExplorerCategory     *ui.Signal[string]
+	OpsExecHook          OpsCommandRunner
+	OpsDialUnixHook      OpsUnixDialRunner
+	OpsStreamExecHook    OpsStreamExecRunner
+	SerialEnumHook       SerialEnumRunner
+	QuickCommands        *ui.Signal[[]vault.QuickCommand]
+	SnippetFolders       *ui.Signal[[]string]
+	SnippetFilter        *ui.Signal[string]
+	SnippetDialog        *SnippetDialogState
+	SavedRelays          *ui.Signal[[]vault.StoredRelayRule]
+	SavedChainServices   *ui.Signal[[]vault.StoredChainServiceRule]
+	CommandHistory       *ui.Signal[[]string]
+	PacketHistory        *ui.Signal[[]string]
 	HostAutoRefresh      *ui.Signal[bool]
 	HostSectionCollapsed *ui.Signal[map[string]bool]
 	HostBlinkingNICs     *ui.Signal[map[string]time.Time]
@@ -464,11 +464,11 @@ type AppState struct {
 	TabBridgeSnaps  *ui.Signal[[]TabBridgeSnapshot]
 
 	// Unified Local + Remote VFS Filer signals
-	FilerModeLabel  *ui.Signal[string]
-	FilerDir        *ui.Signal[string]
-	FilerFilter     *ui.Signal[string]
-	FilerShowHidden *ui.Signal[bool]
-	FilerBookmarks  *ui.Signal[[]string]
+	FilerModeLabel    *ui.Signal[string]
+	FilerDir          *ui.Signal[string]
+	FilerFilter       *ui.Signal[string]
+	FilerShowHidden   *ui.Signal[bool]
+	FilerBookmarks    *ui.Signal[[]string]
 	FilerItems        *ui.Signal[[]FilerItem]
 	SelectedFile      *ui.Signal[string]
 	SelectedFiles     *ui.Set[string]
@@ -478,8 +478,8 @@ type AppState struct {
 	FilerSortDesc     *ui.Signal[bool]
 	FilerEditPathMode *ui.Signal[bool]
 	FilerModal        *FilerModalUIState
-	activeVFS       protocol.VFSSession
-	localFilerDir   string
+	activeVFS         protocol.VFSSession
+	localFilerDir     string
 
 	// Embedded TFTP Server state
 	TFTPServer     *transfer.EmbeddedTFTPServer
@@ -501,12 +501,12 @@ type AppState struct {
 	tabSeq                  atomic.Uint64
 
 	// Modals & Overlays
-	NewConnOpen     *ui.Signal[bool]
-	AboutDialogOpen *ui.Signal[bool]
-	ScreenLocked   *ui.Signal[bool]
-	VaultEncrypted *ui.Signal[bool]
-	MasterPassword string
-	Settings       *WorkbenchSettings
+	NewConnOpen       *ui.Signal[bool]
+	AboutDialogOpen   *ui.Signal[bool]
+	ScreenLocked      *ui.Signal[bool]
+	VaultEncrypted    *ui.Signal[bool]
+	MasterPassword    string
+	Settings          *WorkbenchSettings
 	LockPinInput      *ui.Signal[string]
 	LockError         *ui.Signal[string]
 	LockState         *SessionLockState
@@ -514,35 +514,35 @@ type AppState struct {
 	FilerRemoteHome   *ui.Signal[string]
 	FilerTransferText *ui.Signal[string]
 	FilerTransferPct  *ui.Signal[int]
-	StatusBanner   *ui.Signal[string]
-	CommandPalette *command.State
+	StatusBanner      *ui.Signal[string]
+	CommandPalette    *command.State
 
 	DraftState *NewConnDialogState
 
 	// Phase 15 & 16: Visual File Picker, Peer IP / OSS Data Sync, Anti-Dump Memory Enclave,
 	// Embedded VNC Service, Quick-Command Import/Export/URL Subscriptions, and Single-Packet Edit & Replay
-	FilePicker           *VisualFilePickerState
-	NativeFilePickerHook NativeFileDialogHook
-	DataSync             *DataSyncUIState
-	PeerSyncSrv          *datasync.PeerSyncServer
-	MemEnclave           *memguard.AsymmetricVaultEnclave
-	VNCServer            *remotedesk.EmbeddedVNCServer
-	VNCServiceUI         *VNCServiceUIState
-	WebStreamer          *webshare.Streamer
-	WebShareUI           *WebShareUIState
-	HTTPFileServer       *httpfileshare.Server
-	HTTPFileShareUI      *HTTPFileShareUIState
-	MyDeskHost           *mydesk.HostServer
-	MyDeskRelay          *mydesk.RelayServer
-	MyDeskUI             *MyDeskUIState
-	PortTunnelMgr        *mydesk.PortTunnelManager
-	PortTunnelUI         *PortTunnelUIState
-	CFTunnelMgr          *cftunnel.Manager
-	CFTunnelUI           *CFTunnelUIState
-	TunnelsPanelFilter   *ui.Signal[string]
-	SnippetIO            *SnippetIOModalState
-	SnippetSubscriptions *ui.Signal[[]vault.SnippetSubscription]
-	HexReplayModal       *HexReplayModalState
+	FilePicker             *VisualFilePickerState
+	NativeFilePickerHook   NativeFileDialogHook
+	DataSync               *DataSyncUIState
+	PeerSyncSrv            *datasync.PeerSyncServer
+	MemEnclave             *memguard.AsymmetricVaultEnclave
+	VNCServer              *remotedesk.EmbeddedVNCServer
+	VNCServiceUI           *VNCServiceUIState
+	WebStreamer            *webshare.Streamer
+	WebShareUI             *WebShareUIState
+	HTTPFileServer         *httpfileshare.Server
+	HTTPFileShareUI        *HTTPFileShareUIState
+	MyDeskHost             *mydesk.HostServer
+	MyDeskRelay            *mydesk.RelayServer
+	MyDeskUI               *MyDeskUIState
+	PortTunnelMgr          *mydesk.PortTunnelManager
+	PortTunnelUI           *PortTunnelUIState
+	CFTunnelMgr            *cftunnel.Manager
+	CFTunnelUI             *CFTunnelUIState
+	TunnelsPanelFilter     *ui.Signal[string]
+	SnippetIO              *SnippetIOModalState
+	SnippetSubscriptions   *ui.Signal[[]vault.SnippetSubscription]
+	HexReplayModal         *HexReplayModalState
 	SSHKeyMgr              *SSHKeyManagerState
 	NetDiag                *NetDiagUIState
 	XferQueue              *xferqueue.Manager
@@ -590,8 +590,8 @@ type AppState struct {
 	agentSockMu            sync.Mutex
 	localAgentSrv          *sshagent.LocalSocketServer
 	AutoReconnectBaseDelay time.Duration
-	AutostartBaseDir       string                      // Isolated override for unit tests (empty in production = real OS user autostart)
-	WinServiceOps          MyDeskWinServiceController  // Optional test controller for Windows LocalSystem MyDesk Service
+	AutostartBaseDir       string                     // Isolated override for unit tests (empty in production = real OS user autostart)
+	WinServiceOps          MyDeskWinServiceController // Optional test controller for Windows LocalSystem MyDesk Service
 	clipGuard              osClipboardGuard
 
 	// Active Remote Connection Close Guard & System Tray background lifecycle
@@ -624,23 +624,23 @@ func NewAppState() *AppState {
 	initUITheme, initTermTheme := DeriveWorkbenchTheme(defaultThemeName)
 
 	st := &AppState{
-		Registry:          reg,
-		VaultPath:         vault.DefaultPath(),
-		Locale:            ui.NewSignal(initLang),
-		LeftSidebarWidth:  ui.NewSignal[float32](284),
-		LeftFilerSplitPct: ui.NewSignal[float32](50),
-		RightSidebarWidth: ui.NewSignal[float32](296),
-		RightVertSplitPct: ui.NewSignal[float32](54),
-		BottomDockHeight:  ui.NewSignal[float32](205),
-		LeftDockOpen:      ui.NewSignal(true),
-		RightDockOpen:     ui.NewSignal(true),
-		BottomDockOpen:    ui.NewSignal(true),
-		FocusMode:         ui.NewSignal(false),
-		PanelZones:        ui.NewSignalFunc(DefaultPanelZones(), nil),
-		ActiveZoneTab:     ui.NewSignalFunc(DefaultActiveZoneTabs(), nil),
-		ZoneCollapsed:     ui.NewSignalFunc(map[DockZone]bool{}, nil),
-		FloatingWindows:   ui.NewSignalFunc([]*FloatingWindow{}, nil),
-		DraggingPanel:     ui.NewSignal(""),
+		Registry:               reg,
+		VaultPath:              vault.DefaultPath(),
+		Locale:                 ui.NewSignal(initLang),
+		LeftSidebarWidth:       ui.NewSignal[float32](284),
+		LeftFilerSplitPct:      ui.NewSignal[float32](50),
+		RightSidebarWidth:      ui.NewSignal[float32](296),
+		RightVertSplitPct:      ui.NewSignal[float32](54),
+		BottomDockHeight:       ui.NewSignal[float32](205),
+		LeftDockOpen:           ui.NewSignal(true),
+		RightDockOpen:          ui.NewSignal(true),
+		BottomDockOpen:         ui.NewSignal(true),
+		FocusMode:              ui.NewSignal(false),
+		PanelZones:             ui.NewSignalFunc(DefaultPanelZones(), nil),
+		ActiveZoneTab:          ui.NewSignalFunc(DefaultActiveZoneTabs(), nil),
+		ZoneCollapsed:          ui.NewSignalFunc(map[DockZone]bool{}, nil),
+		FloatingWindows:        ui.NewSignalFunc([]*FloatingWindow{}, nil),
+		DraggingPanel:          ui.NewSignal(""),
 		WindowMaximized:        ui.NewSignal(false),
 		CompactHeaderMode:      ui.NewSignal(false),
 		RemoteFullscreen:       ui.NewSignal(false),
@@ -651,19 +651,19 @@ func NewAppState() *AppState {
 		UITheme:           ui.NewSignalFunc(initUITheme, nil),
 		TermTheme:         ui.NewSignalFunc(initTermTheme, nil),
 
-		Bookmarks:        ui.NewSignalFunc(defaultBookmarks(), nil),
-		BookmarkFolders:  ui.NewSignalFunc([]string{}, nil),
-		BMDialog:         NewBookmarkManagerDialogState(),
-		ExplorerFilter:   ui.NewSignal(""),
-		ExplorerCategory: ui.NewSignal(string(FamilyAll)),
-		QuickCommands:   ui.NewSignalFunc(RichDefaultQuickCommands(), nil),
-		SnippetFolders:  ui.NewSignalFunc([]string{}, nil),
-		SnippetFilter:   ui.NewSignal(""),
-		SnippetDialog:   NewSnippetDialogState(),
-		SavedRelays:        ui.NewSignalFunc([]vault.StoredRelayRule{}, nil),
-		SavedChainServices: ui.NewSignalFunc([]vault.StoredChainServiceRule{}, nil),
-		CommandHistory:  ui.NewSignalFunc(defaultCommandHistory(), nil),
-		PacketHistory:   ui.NewSignalFunc(defaultPacketHistory(), nil),
+		Bookmarks:            ui.NewSignalFunc(defaultBookmarks(), nil),
+		BookmarkFolders:      ui.NewSignalFunc([]string{}, nil),
+		BMDialog:             NewBookmarkManagerDialogState(),
+		ExplorerFilter:       ui.NewSignal(""),
+		ExplorerCategory:     ui.NewSignal(string(FamilyAll)),
+		QuickCommands:        ui.NewSignalFunc(RichDefaultQuickCommands(), nil),
+		SnippetFolders:       ui.NewSignalFunc([]string{}, nil),
+		SnippetFilter:        ui.NewSignal(""),
+		SnippetDialog:        NewSnippetDialogState(),
+		SavedRelays:          ui.NewSignalFunc([]vault.StoredRelayRule{}, nil),
+		SavedChainServices:   ui.NewSignalFunc([]vault.StoredChainServiceRule{}, nil),
+		CommandHistory:       ui.NewSignalFunc(defaultCommandHistory(), nil),
+		PacketHistory:        ui.NewSignalFunc(defaultPacketHistory(), nil),
 		HostAutoRefresh:      ui.NewSignal(true),
 		HostSectionCollapsed: ui.NewSignalFunc(map[string]bool{}, nil),
 		HostBlinkingNICs:     ui.NewSignalFunc(map[string]time.Time{}, nil),
@@ -677,12 +677,12 @@ func NewAppState() *AppState {
 		RelayDraft:      NewRelayDraftState(),
 		TabBridgeSnaps:  ui.NewSignalFunc([]TabBridgeSnapshot{}, nil),
 
-		FilerModeLabel:  ui.NewSignal("LOCAL"),
-		FilerDir:        ui.NewSignal(cwd),
-		FilerFilter:     ui.NewSignal(""),
-		FilerShowHidden: ui.NewSignal(false),
-		FilerBookmarks:  ui.NewSignalFunc([]string{}, nil),
-		FilerItems:      ui.NewSignalFunc([]FilerItem{}, nil),
+		FilerModeLabel:    ui.NewSignal("LOCAL"),
+		FilerDir:          ui.NewSignal(cwd),
+		FilerFilter:       ui.NewSignal(""),
+		FilerShowHidden:   ui.NewSignal(false),
+		FilerBookmarks:    ui.NewSignalFunc([]string{}, nil),
+		FilerItems:        ui.NewSignalFunc([]FilerItem{}, nil),
 		SelectedFile:      ui.NewSignal(""),
 		SelectedFiles:     ui.NewSet[string](),
 		FilerPro:          NewFilerProState(),
@@ -691,7 +691,7 @@ func NewAppState() *AppState {
 		FilerSortDesc:     ui.NewSignal(false),
 		FilerEditPathMode: ui.NewSignal(false),
 		FilerModal:        NewFilerModalUIState(),
-		localFilerDir:   cwd,
+		localFilerDir:     cwd,
 
 		TFTPBindAddr:   ui.NewSignal("127.0.0.1:6969"),
 		TFTPAllowWrite: ui.NewSignal(false),
@@ -708,33 +708,33 @@ func NewAppState() *AppState {
 		FocusedPane:             ui.NewSignal(0),
 		LastSpawnedWindowTarget: ui.NewSignal(""),
 
-		NewConnOpen:     ui.NewSignal(false),
-		AboutDialogOpen: ui.NewSignal(false),
-		ScreenLocked:   ui.NewSignal(false),
-		VaultEncrypted: ui.NewSignal(false),
-		MasterPassword: "",
-		Settings:       NewWorkbenchSettings(),
-		LockPinInput:      ui.NewSignal(""),
-		LockError:         ui.NewSignal(""),
-		LockState:         NewSessionLockState(),
-		FilerError:        ui.NewSignal(""),
-		FilerRemoteHome:   ui.NewSignal(""),
-		FilerTransferText: ui.NewSignal(""),
-		FilerTransferPct:  ui.NewSignal(0),
-		StatusBanner:         ui.NewSignal(LookupTranslation(initLang, "app.ready")),
-		CommandPalette:       pal,
-		FilePicker:           NewVisualFilePickerState(),
-		DataSync:             NewDataSyncUIState(),
-		MemEnclave:           memguard.NewAsymmetricVaultEnclave(),
-		VNCServer:            remotedesk.NewEmbeddedVNCServer(),
-		VNCServiceUI:         NewVNCServiceUIState(),
-		WebStreamer:          webshare.NewStreamer(),
-		WebShareUI:           NewWebShareUIState(),
-		HTTPFileServer:       httpfileshare.NewServer(),
-		HTTPFileShareUI:      NewHTTPFileShareUIState(cwd),
-		SnippetIO:            NewSnippetIOModalState(),
-		SnippetSubscriptions: ui.NewSignalFunc([]vault.SnippetSubscription{}, nil),
-		HexReplayModal:       NewHexReplayModalState(),
+		NewConnOpen:            ui.NewSignal(false),
+		AboutDialogOpen:        ui.NewSignal(false),
+		ScreenLocked:           ui.NewSignal(false),
+		VaultEncrypted:         ui.NewSignal(false),
+		MasterPassword:         "",
+		Settings:               NewWorkbenchSettings(),
+		LockPinInput:           ui.NewSignal(""),
+		LockError:              ui.NewSignal(""),
+		LockState:              NewSessionLockState(),
+		FilerError:             ui.NewSignal(""),
+		FilerRemoteHome:        ui.NewSignal(""),
+		FilerTransferText:      ui.NewSignal(""),
+		FilerTransferPct:       ui.NewSignal(0),
+		StatusBanner:           ui.NewSignal(LookupTranslation(initLang, "app.ready")),
+		CommandPalette:         pal,
+		FilePicker:             NewVisualFilePickerState(),
+		DataSync:               NewDataSyncUIState(),
+		MemEnclave:             memguard.NewAsymmetricVaultEnclave(),
+		VNCServer:              remotedesk.NewEmbeddedVNCServer(),
+		VNCServiceUI:           NewVNCServiceUIState(),
+		WebStreamer:            webshare.NewStreamer(),
+		WebShareUI:             NewWebShareUIState(),
+		HTTPFileServer:         httpfileshare.NewServer(),
+		HTTPFileShareUI:        NewHTTPFileShareUIState(cwd),
+		SnippetIO:              NewSnippetIOModalState(),
+		SnippetSubscriptions:   ui.NewSignalFunc([]vault.SnippetSubscription{}, nil),
+		HexReplayModal:         NewHexReplayModalState(),
 		SSHKeyMgr:              NewSSHKeyManagerState(),
 		NetDiag:                NewNetDiagUIState(),
 		XferUI:                 NewTransferQueueUIState(),
@@ -1023,7 +1023,6 @@ func defaultBookmarks() []Bookmark {
 			BadgeHex:    "#06b6d4",
 			DefaultMode: ViewModeVT,
 		},
-
 	}
 }
 
@@ -1401,6 +1400,20 @@ func (a *AppState) PostUI(fn func()) {
 func (a *AppState) ActiveTab() *TabSession {
 	activeID := a.ActiveTabID.Get()
 	for _, t := range a.Tabs.Get() {
+		if t.ID == activeID {
+			return t
+		}
+	}
+	return nil
+}
+
+// ActiveTabPeek returns the currently active TabSession without subscribing to reactive UI signals.
+func (a *AppState) ActiveTabPeek() *TabSession {
+	if a == nil || a.ActiveTabID == nil || a.Tabs == nil {
+		return nil
+	}
+	activeID := a.ActiveTabID.Peek()
+	for _, t := range a.Tabs.Peek() {
 		if t.ID == activeID {
 			return t
 		}
@@ -2061,70 +2074,70 @@ func (a *AppState) newBlankTab(title, subtitle, rawURI, badgeHex string, mode Vi
 		badgeHex = "#3b82f6"
 	}
 	return &TabSession{
-		App:              a,
-		ID:               id,
-		Kind:             TabKindSession,
-		RawURI:           rawURI,
-		Title:             ui.NewSignal(title),
-		Subtitle:          ui.NewSignal(subtitle),
-		BadgeHex:          badgeHex,
-		BadgeColor:        ui.NewSignal(badgeHex),
-		Pinned:            ui.NewSignal(false),
-		CustomTitleLocked: ui.NewSignal(false),
-		SessionRev:       ui.NewSignal[uint64](0),
-		SerialVFSMounted: ui.NewSignal(false),
-		Disconnected:     ui.NewSignal(false),
-		Connecting:       ui.NewSignal(false),
-		DisconnectReason: ui.NewSignal(""),
-		DisconnectedAt:   ui.NewSignal(""),
-		Mode:             ui.NewSignal(string(mode)),
-		SplitPercent:     ui.NewSignal[float32](50),
-		SyncChannel:      ui.NewSignal(0),
-		StateText:        ui.NewSignal("connecting"),
-		StatsText:        ui.NewSignal("RX 0 B · TX 0 B"),
-		PeersList:        ui.NewSignalFunc([]protocol.PeerInfo{}, nil),
-		ForwardsList:     ui.NewSignalFunc([]*protocol.PortForwardRule{}, nil),
-		SelectedPeer:     ui.NewSignal(""),
-		FindBarOpen:      ui.NewSignal(false),
-		FindQuery:        ui.NewSignal(""),
-		FindStatus:       ui.NewSignal(""),
-		LocalComposerOn:  ui.NewSignal(false),
-		LocalCmdDraft:    ui.NewSignal(""),
-		ComposeScope:     ui.NewSignal("current"),
-		LastSelectedText: ui.NewSignal(""),
-		TermPromptPrefix:  ui.NewSignal(""),
-		TermSuggestions:   ui.NewSignalFunc([]string{}, nil),
-		TermLSPItems:      ui.NewSignalFunc([]LSPCompletionItem{}, nil),
-		TermSuggestionIdx: ui.NewSignal(0),
-		TermCursorAnchor:  ui.NewSignalFunc(CursorPopupAnchor{}, nil),
-		OpsState:         NewOpsManagerState(),
-		DesktopView:      NewRemoteDesktopViewState(),
-		TargetOS:         ui.NewSignal(""),
-		HostInfo:         ui.NewSignalFunc(HostTelemetrySnapshot{}, nil),
-		HostProbing:      ui.NewSignal(false),
-		hostDelta:        NewHostDeltaState(),
-		PinDTR:           ui.NewSignal(true),
-		PinRTS:           ui.NewSignal(true),
-		ModemStatus:      ui.NewSignal("CTS:- DSR:- DCD:-"),
-		XYVariant:        ui.NewSignal(string(transfer.VariantYModem)),
-		TransferMsg:      ui.NewSignal(""),
-		ZModemActive:     ui.NewSignal(false),
-		LoggingActive:    ui.NewSignal(false),
-		CastRecording:    ui.NewSignal(false),
-		Frames:           ui.NewSignalFunc([]FrameRow{}, nil),
-		FrameFilter:      ui.NewSignal(""),
-		SelectedSeq:      ui.NewSignal[uint64](0),
-		AutoScrollHex:    ui.NewSignal(true),
-		HexReverseOrder:  ui.NewSignal(false),
-		PauseCapture:     ui.NewSignal(false),
-		SendInput:        ui.NewSignal("01 03 00 00 00 0A"),
-		SendFormat:       ui.NewSignal("Hex"),
-		SendLineEnding:   ui.NewSignal("None"),
-		SendBroadcast:    ui.NewSignal(false),
-		TimerInterval:    ui.NewSignal("1000"),
-		TimerRunning:     ui.NewSignal(false),
-		TriggerEnabled:   ui.NewSignal(false),
-		TriggerMatch:     ui.NewSignal("PING"),
+		App:                 a,
+		ID:                  id,
+		Kind:                TabKindSession,
+		RawURI:              rawURI,
+		Title:               ui.NewSignal(title),
+		Subtitle:            ui.NewSignal(subtitle),
+		BadgeHex:            badgeHex,
+		BadgeColor:          ui.NewSignal(badgeHex),
+		Pinned:              ui.NewSignal(false),
+		CustomTitleLocked:   ui.NewSignal(false),
+		SessionRev:          ui.NewSignal[uint64](0),
+		SerialVFSMounted:    ui.NewSignal(false),
+		Disconnected:        ui.NewSignal(false),
+		Connecting:          ui.NewSignal(false),
+		DisconnectReason:    ui.NewSignal(""),
+		DisconnectedAt:      ui.NewSignal(""),
+		Mode:                ui.NewSignal(string(mode)),
+		SplitPercent:        ui.NewSignal[float32](50),
+		SyncChannel:         ui.NewSignal(0),
+		StateText:           ui.NewSignal("connecting"),
+		StatsText:           ui.NewSignal("RX 0 B · TX 0 B"),
+		PeersList:           ui.NewSignalFunc([]protocol.PeerInfo{}, nil),
+		ForwardsList:        ui.NewSignalFunc([]*protocol.PortForwardRule{}, nil),
+		SelectedPeer:        ui.NewSignal(""),
+		FindBarOpen:         ui.NewSignal(false),
+		FindQuery:           ui.NewSignal(""),
+		FindStatus:          ui.NewSignal(""),
+		LocalComposerOn:     ui.NewSignal(false),
+		LocalCmdDraft:       ui.NewSignal(""),
+		ComposeScope:        ui.NewSignal("current"),
+		LastSelectedText:    ui.NewSignal(""),
+		TermPromptPrefix:    ui.NewSignal(""),
+		TermSuggestions:     ui.NewSignalFunc([]string{}, nil),
+		TermLSPItems:        ui.NewSignalFunc([]LSPCompletionItem{}, nil),
+		TermSuggestionIdx:   ui.NewSignal(0),
+		TermCursorAnchor:    ui.NewSignalFunc(CursorPopupAnchor{}, nil),
+		OpsState:            NewOpsManagerState(),
+		DesktopView:         NewRemoteDesktopViewState(),
+		TargetOS:            ui.NewSignal(""),
+		HostInfo:            ui.NewSignalFunc(HostTelemetrySnapshot{}, nil),
+		HostProbing:         ui.NewSignal(false),
+		hostDelta:           NewHostDeltaState(),
+		PinDTR:              ui.NewSignal(true),
+		PinRTS:              ui.NewSignal(true),
+		ModemStatus:         ui.NewSignal("CTS:- DSR:- DCD:-"),
+		XYVariant:           ui.NewSignal(string(transfer.VariantYModem)),
+		TransferMsg:         ui.NewSignal(""),
+		ZModemActive:        ui.NewSignal(false),
+		LoggingActive:       ui.NewSignal(false),
+		CastRecording:       ui.NewSignal(false),
+		Frames:              ui.NewSignalFunc([]FrameRow{}, nil),
+		FrameFilter:         ui.NewSignal(""),
+		SelectedSeq:         ui.NewSignal[uint64](0),
+		AutoScrollHex:       ui.NewSignal(true),
+		HexReverseOrder:     ui.NewSignal(false),
+		PauseCapture:        ui.NewSignal(false),
+		SendInput:           ui.NewSignal("01 03 00 00 00 0A"),
+		SendFormat:          ui.NewSignal("Hex"),
+		SendLineEnding:      ui.NewSignal("None"),
+		SendBroadcast:       ui.NewSignal(false),
+		TimerInterval:       ui.NewSignal("1000"),
+		TimerRunning:        ui.NewSignal(false),
+		TriggerEnabled:      ui.NewSignal(false),
+		TriggerMatch:        ui.NewSignal("PING"),
 		TriggerReply:        ui.NewSignal("PONG\\r\\n"),
 		OutlineItems:        ui.NewSignalFunc([]OutlineItem{}, nil),
 		ExpectMatcher:       expectrule.NewSessionMatcher(rawURI),
@@ -3437,10 +3450,10 @@ func formatByteCount(b uint64) string {
 	}
 }
 
-func formatDelta(d time.Duration) string { return FormatDeltaFast(d) }
-func formatHexInline(data []byte, limit int) string { return FormatHexInlineFast(data, limit) }
+func formatDelta(d time.Duration) string               { return FormatDeltaFast(d) }
+func formatHexInline(data []byte, limit int) string    { return FormatHexInlineFast(data, limit) }
 func formatASCIIPreview(data []byte, limit int) string { return FormatASCIIPreviewFast(data, limit) }
-func FormatHexDumpBlock(data []byte) string { return FormatHexDumpBlockFast(data) }
+func FormatHexDumpBlock(data []byte) string            { return FormatHexDumpBlockFast(data) }
 
 func (a *AppState) newSerialBridgeForTab(tab *TabSession, streamSess protocol.StreamSession) *serialvfs.Bridge {
 	return serialvfs.NewBridge(streamSess, serialvfs.Options{
@@ -3602,7 +3615,6 @@ func (a *AppState) BindActiveTabVFS() bool {
 	a.BindFilerToVFS(vfs, "")
 	return true
 }
-
 
 // EffectivePanelSidebarWidth returns the current live dock width (in logical pixels) for `panel`,
 // allowing sidebar toolbars to adapt gracefully when the user narrows Left or Right sidebars.
