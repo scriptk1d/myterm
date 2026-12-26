@@ -20,10 +20,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"myterm/pkg/protocol"
 	"myterm/pkg/s3vendor"
@@ -651,8 +651,8 @@ func (a *AppState) DownloadS3WorkbenchFolderToDir(tab *TabSession, remoteDir, lo
 }
 
 const (
-	maxVFSDownloadEntries   = 50000
-	maxVFSDownloadFileBytes = 2 << 30 // 2 GiB per file in recursive directory download
+	maxVFSDownloadEntries         = 50000
+	maxVFSDownloadFileBytes int64 = 2 << 30 // 2 GiB per file in recursive directory download
 )
 
 func downloadVFSDirRecursive(ctx context.Context, app *AppState, vfs protocol.VFSSession, remoteDir, localDir string, count *int, batch *BatchConflictSession) error {
@@ -1095,61 +1095,61 @@ func renderS3WorkbenchBucketsSidebar(app *AppState, st *S3WorkbenchTabState, vfs
 			})
 		})
 
-			// Direct Bucket Jump / Pin Input (enables Cloudflare R2 / OSS RAM / COS CAM bucket-scoped API keys!)
-			if scopedBkt == "" {
-				pinAction := func() {
-					bName := strings.Trim(strings.TrimSpace(st.PinBucketInput.Peek()), "/")
-					if bName == "" {
-						return
-					}
-					st.Loading.Set(true)
-					st.ErrorText.Set("")
-					go func() {
-						ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-						defer cancel()
-						err := s3Sess.PinBucket(ctx, bName)
-						var list []s3vendor.BucketItem
-						if err == nil {
-							list, _ = s3Sess.ListAccessibleBuckets(ctx)
-						}
-						app.PostUI(func() {
-							st.Loading.Set(false)
-							if err != nil {
-								st.ErrorText.Set(err.Error())
-								return
-							}
-							st.PinBucketInput.Set("")
-							if list != nil {
-								st.Buckets.Set(list)
-							}
-							refreshS3WorkbenchTab(app, st, vfs, "/"+bName, false)
-						})
-					}()
+		// Direct Bucket Jump / Pin Input (enables Cloudflare R2 / OSS RAM / COS CAM bucket-scoped API keys!)
+		if scopedBkt == "" {
+			pinAction := func() {
+				bName := strings.Trim(strings.TrimSpace(st.PinBucketInput.Peek()), "/")
+				if bName == "" {
+					return
 				}
-				ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-					ui.TextInput(st.PinBucketInput).
-						Placeholder(app.TF("s3wb.pin_bkt_ph")).
-						OnSubmit(pinAction).
-						Style(s.Grow(1), s.MinWidth(0))
-					ui.Button(func() string { return app.T("s3wb.pin_bkt_btn") }).OnClick(pinAction)
-				})
+				st.Loading.Set(true)
+				st.ErrorText.Set("")
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer cancel()
+					err := s3Sess.PinBucket(ctx, bName)
+					var list []s3vendor.BucketItem
+					if err == nil {
+						list, _ = s3Sess.ListAccessibleBuckets(ctx)
+					}
+					app.PostUI(func() {
+						st.Loading.Set(false)
+						if err != nil {
+							st.ErrorText.Set(err.Error())
+							return
+						}
+						st.PinBucketInput.Set("")
+						if list != nil {
+							st.Buckets.Set(list)
+						}
+						refreshS3WorkbenchTab(app, st, vfs, "/"+bName, false)
+					})
+				}()
 			}
+			ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+				ui.TextInput(st.PinBucketInput).
+					Placeholder(app.TF("s3wb.pin_bkt_ph")).
+					OnSubmit(pinAction).
+					Style(s.Grow(1), s.MinWidth(0))
+				ui.Button(func() string { return app.T("s3wb.pin_bkt_btn") }).OnClick(pinAction)
+			})
+		}
 
+		ui.Dynamic(func() {
+			_ = app.Locale.Get()
+			if s3Sess.IsListBucketsRestricted() && len(st.Buckets.Get()) == 0 {
+				ui.Text(app.T("s3wb.restricted_hint")).
+					Style(s.FontSize(10.5), s.TextColor(s.Palette.Warning))
+			}
+		})
+
+		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.PaddingRight(10)).Children(func() {
 			ui.Dynamic(func() {
 				_ = app.Locale.Get()
-				if s3Sess.IsListBucketsRestricted() && len(st.Buckets.Get()) == 0 {
-					ui.Text(app.T("s3wb.restricted_hint")).
-						Style(s.FontSize(10.5), s.TextColor(s.Palette.Warning))
-				}
-			})
-
-			ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.PaddingRight(10)).Children(func() {
-				ui.Dynamic(func() {
-					_ = app.Locale.Get()
-					curDir := st.CurrentDir.Get()
-					activeBkt := activeBucketFromS3Tab(s3Sess, curDir)
-					bkts := st.Buckets.Get()
-					ui.Column().Style(s.Gap(3), s.Width(s.Fill)).Children(func() {
+				curDir := st.CurrentDir.Get()
+				activeBkt := activeBucketFromS3Tab(s3Sess, curDir)
+				bkts := st.Buckets.Get()
+				ui.Column().Style(s.Gap(3), s.Width(s.Fill)).Children(func() {
 					if len(bkts) == 0 && !s3Sess.IsListBucketsRestricted() {
 						ui.Text(app.T("s3wb.no_buckets")).
 							Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
@@ -1205,51 +1205,51 @@ func renderS3WorkbenchBucketsSidebar(app *AppState, st *S3WorkbenchTabState, vfs
 							ui.Text(b.Name).Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(weight), s.TextColor(fg), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 						})
 					}
-					})
 				})
 			})
+		})
 
-			// Bottom Create Bucket Bar (in Account-Root mode)
-			if scopedBkt == "" {
-				createAction := func() {
-					bName := strings.Trim(strings.TrimSpace(st.NewBucketInput.Peek()), "/")
-					if bName == "" {
-						return
-					}
-					st.Loading.Set(true)
-					st.ErrorText.Set("")
-					go func() {
-						ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-						defer cancel()
-						err := s3Sess.CreateBucket(ctx, bName)
-						var list []s3vendor.BucketItem
-						if err == nil {
-							list, _ = s3Sess.ListAccessibleBuckets(ctx)
-						}
-						app.PostUI(func() {
-							st.Loading.Set(false)
-							if err != nil {
-								st.ErrorText.Set(err.Error())
-								return
-							}
-							st.NewBucketInput.Set("")
-							if list != nil {
-								st.Buckets.Set(list)
-							}
-							st.StatusText.Set("Created bucket " + bName)
-							refreshS3WorkbenchTab(app, st, vfs, "/"+bName, false)
-						})
-					}()
+		// Bottom Create Bucket Bar (in Account-Root mode)
+		if scopedBkt == "" {
+			createAction := func() {
+				bName := strings.Trim(strings.TrimSpace(st.NewBucketInput.Peek()), "/")
+				if bName == "" {
+					return
 				}
-				ui.Divider()
-				ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-					ui.TextInput(st.NewBucketInput).
-						Placeholder(app.TF("s3wb.new_bkt_ph")).
-						OnSubmit(createAction).
-						Style(s.Width(s.Fill))
-					ui.Button(func() string { return app.T("s3mgr.create_btn") }).OnClick(createAction).Style(s.Width(s.Fill))
-				})
+				st.Loading.Set(true)
+				st.ErrorText.Set("")
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					defer cancel()
+					err := s3Sess.CreateBucket(ctx, bName)
+					var list []s3vendor.BucketItem
+					if err == nil {
+						list, _ = s3Sess.ListAccessibleBuckets(ctx)
+					}
+					app.PostUI(func() {
+						st.Loading.Set(false)
+						if err != nil {
+							st.ErrorText.Set(err.Error())
+							return
+						}
+						st.NewBucketInput.Set("")
+						if list != nil {
+							st.Buckets.Set(list)
+						}
+						st.StatusText.Set("Created bucket " + bName)
+						refreshS3WorkbenchTab(app, st, vfs, "/"+bName, false)
+					})
+				}()
 			}
+			ui.Divider()
+			ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+				ui.TextInput(st.NewBucketInput).
+					Placeholder(app.TF("s3wb.new_bkt_ph")).
+					OnSubmit(createAction).
+					Style(s.Width(s.Fill))
+				ui.Button(func() string { return app.T("s3mgr.create_btn") }).OnClick(createAction).Style(s.Width(s.Fill))
+			})
+		}
 	})
 }
 
@@ -1474,7 +1474,7 @@ func renderVFSWorkbenchObjectsMain(
 				}()
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Padding(6, 10), s.Gap(6), s.Align(s.Center), s.Background(s.Palette.Surface), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
-				ui.Text(app.T("s3wb.mkdir_btn") + ":").Style(s.FontSize(11.5), s.FontWeight(s.Semibold))
+				ui.Text(app.T("s3wb.mkdir_btn")+":").Style(s.FontSize(11.5), s.FontWeight(s.Semibold))
 				ui.TextInput(st.MkdirDraft).Placeholder(app.T("s3wb.mkdir_ph")).OnSubmit(submitMkdir).Style(s.Width(240))
 				ui.PrimaryButton("OK").OnClick(submitMkdir)
 				ui.Button(app.T("conn.cancel")).OnClick(func() { st.MkdirOpen.Set(false) })
@@ -1509,7 +1509,7 @@ func renderVFSWorkbenchObjectsMain(
 				}()
 			}
 			ui.Row().Style(s.Width(s.Fill), s.Padding(6, 10), s.Gap(6), s.Align(s.Center), s.Background(s.Palette.Surface), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
-				ui.Text(app.T("s3wb.rename_btn") + ":").Style(s.FontSize(11.5), s.FontWeight(s.Semibold))
+				ui.Text(app.T("s3wb.rename_btn")+":").Style(s.FontSize(11.5), s.FontWeight(s.Semibold))
 				ui.TextInput(st.RenameDraft).OnSubmit(submitRename).Style(s.Width(260))
 				ui.PrimaryButton("OK").OnClick(submitRename)
 				ui.Button(app.T("conn.cancel")).OnClick(func() { st.RenameOpen.Set(false) })
@@ -1639,131 +1639,131 @@ func renderVFSWorkbenchObjectsMain(
 							curDir := st.CurrentDir.Peek()
 							atS3AccountRoot := isS3 && s3Sess != nil && s3Sess.ScopedBucket() == "" && curDir == "/"
 							isSel := isSelMemo.Get()
-						rowBg := s.Transparent
-						if isSel {
-							rowBg = s.Palette.SurfaceHover
-						}
-						szStr := formatByteCount(uint64(max(int64(0), ent.Size)))
-						if ent.IsDir {
-							if atS3AccountRoot {
-								szStr = "<BUCKET>"
-							} else {
-								szStr = "<DIR>"
+							rowBg := s.Transparent
+							if isSel {
+								rowBg = s.Palette.SurfaceHover
 							}
-						}
-						modStr := "-"
-						if !ent.ModTime.IsZero() {
-							modStr = ent.ModTime.Format("2006-01-02 15:04")
-						}
-
-						ui.Row().
-							OnClick(func() {
-								if ent.IsDir {
-									refreshS3WorkbenchTab(app, st, vfs, ent.Path, false)
-									return
-								}
-								st.SelectedPath.Set(ent.Path)
-							}).
-							ContextMenu(func(m *ui.Menu) {
-								if ent.IsDir {
-									m.Item(app.TP("s3mgr.open_filer")).OnClick(func() {
-										refreshS3WorkbenchTab(app, st, vfs, ent.Path, false)
-									})
-									if !atS3AccountRoot {
-										m.Item(app.TP("s3wb.download_btn")).OnClick(func() {
-											downloadVFSWorkbenchFolder(app, st, vfs, ent)
-										})
-									}
-								} else {
-									m.Item(app.TP("s3wb.download_btn")).OnClick(func() {
-										downloadVFSWorkbenchObject(app, st, vfs, ent)
-									})
-									m.Item(app.TP("s3wb.edit_btn")).OnClick(func() {
-										app.OpenVFSFileInBuiltInEditorExplicit(vfs, ent.Path, ent.Name, ent.Size)
-									})
-									if isS3 && s3Sess != nil {
-										m.Item(app.TP("s3wb.share_btn")).OnClick(func() {
-											generateS3WorkbenchPresignedLink(app, st, s3Sess, ent.Path, false)
-										})
-										m.Item(app.TP("s3mgr.presign_put_btn")).OnClick(func() {
-											generateS3WorkbenchPresignedLink(app, st, s3Sess, ent.Path, true)
-										})
-									}
-								}
-								if isS3 && s3Sess != nil {
-									m.Item(app.TP("s3wb.copy_uri_btn")).OnClick(func() {
-										u := formatCanonicalS3ObjectURI(s3Sess, ent.Path, ent.IsDir)
-										app.CopyTextToClipboard(u)
-										st.StatusText.Set("Copied " + u)
-									})
-								}
-								if !atS3AccountRoot {
-									m.Item(app.TP("s3wb.rename_btn")).OnClick(func() {
-										st.SelectedPath.Set(ent.Path)
-										st.RenameFrom.Set(ent.Path)
-										st.RenameDraft.Set(ent.Name)
-										st.RenameOpen.Set(true)
-									})
-								}
-								m.Separator()
-								m.Item(app.TP("s3wb.delete_btn")).Danger().OnClick(func() {
-									deleteVFSWorkbenchEntry(app, st, vfs, s3Sess, ent)
-								})
-							}).
-							Style(
-								s.Width(s.Fill),
-								s.Padding(5, 8),
-								s.Gap(8),
-								s.Align(s.Center),
-								s.Radius(4),
-								s.Background(rowBg),
-								s.Hover(s.Background(s.Palette.SurfaceHover)),
-								s.Cursor(s.CursorPointer),
-							).Children(func() {
-							ic := IconFile
-							icCol := s.Palette.TextMuted
+							szStr := formatByteCount(uint64(max(int64(0), ent.Size)))
 							if ent.IsDir {
-								ic = IconFolder
-								icCol = s.Hex("#f59e0b")
-							}
-							ui.Icon(ic).Style(s.Width(13.5), s.Height(13.5), s.TextColor(icCol), s.Shrink(0))
-							ui.Text(ent.Name).Style(s.Font("monospace"), s.FontSize(12), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-							ui.Text(szStr).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Width(92), s.Shrink(0))
-							ui.Text(modStr).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Width(132), s.Shrink(0))
-
-							// Inline Row Quick Actions
-							ui.Row().Style(s.Width(210), s.Gap(4), s.Align(s.Center), s.Shrink(0)).Children(func() {
-								if ent.IsDir {
-									GhostPillButton(app.T("s3mgr.open_filer"), ent.Path, false, func() {
-										refreshS3WorkbenchTab(app, st, vfs, ent.Path, false)
-									})
-									if !atS3AccountRoot {
-										GhostPillButton(app.T("s3wb.download_btn"), ent.Path, false, func() {
-											downloadVFSWorkbenchFolder(app, st, vfs, ent)
-										})
-									}
-									GhostPillButton(app.T("s3wb.delete_btn"), ent.Path, false, func() {
-										deleteVFSWorkbenchEntry(app, st, vfs, s3Sess, ent)
-									})
+								if atS3AccountRoot {
+									szStr = "<BUCKET>"
 								} else {
-									GhostPillButton(app.T("s3wb.download_btn"), ent.Name, false, func() {
-										downloadVFSWorkbenchObject(app, st, vfs, ent)
-									})
+									szStr = "<DIR>"
+								}
+							}
+							modStr := "-"
+							if !ent.ModTime.IsZero() {
+								modStr = ent.ModTime.Format("2006-01-02 15:04")
+							}
+
+							ui.Row().
+								OnClick(func() {
+									if ent.IsDir {
+										refreshS3WorkbenchTab(app, st, vfs, ent.Path, false)
+										return
+									}
+									st.SelectedPath.Set(ent.Path)
+								}).
+								ContextMenu(func(m *ui.Menu) {
+									if ent.IsDir {
+										m.Item(app.TP("s3mgr.open_filer")).OnClick(func() {
+											refreshS3WorkbenchTab(app, st, vfs, ent.Path, false)
+										})
+										if !atS3AccountRoot {
+											m.Item(app.TP("s3wb.download_btn")).OnClick(func() {
+												downloadVFSWorkbenchFolder(app, st, vfs, ent)
+											})
+										}
+									} else {
+										m.Item(app.TP("s3wb.download_btn")).OnClick(func() {
+											downloadVFSWorkbenchObject(app, st, vfs, ent)
+										})
+										m.Item(app.TP("s3wb.edit_btn")).OnClick(func() {
+											app.OpenVFSFileInBuiltInEditorExplicit(vfs, ent.Path, ent.Name, ent.Size)
+										})
+										if isS3 && s3Sess != nil {
+											m.Item(app.TP("s3wb.share_btn")).OnClick(func() {
+												generateS3WorkbenchPresignedLink(app, st, s3Sess, ent.Path, false)
+											})
+											m.Item(app.TP("s3mgr.presign_put_btn")).OnClick(func() {
+												generateS3WorkbenchPresignedLink(app, st, s3Sess, ent.Path, true)
+											})
+										}
+									}
 									if isS3 && s3Sess != nil {
-										GhostPillButton(app.T("s3wb.share_btn"), ent.Name, false, func() {
-											st.SelectedPath.Set(ent.Path)
-											generateS3WorkbenchPresignedLink(app, st, s3Sess, ent.Path, false)
+										m.Item(app.TP("s3wb.copy_uri_btn")).OnClick(func() {
+											u := formatCanonicalS3ObjectURI(s3Sess, ent.Path, ent.IsDir)
+											app.CopyTextToClipboard(u)
+											st.StatusText.Set("Copied " + u)
 										})
 									}
-									GhostPillButton(app.T("s3wb.edit_btn"), ent.Name, false, func() {
-										app.OpenVFSFileInBuiltInEditorExplicit(vfs, ent.Path, ent.Name, ent.Size)
-									})
-									GhostPillButton("×", app.TP("s3wb.delete_btn"), false, func() {
+									if !atS3AccountRoot {
+										m.Item(app.TP("s3wb.rename_btn")).OnClick(func() {
+											st.SelectedPath.Set(ent.Path)
+											st.RenameFrom.Set(ent.Path)
+											st.RenameDraft.Set(ent.Name)
+											st.RenameOpen.Set(true)
+										})
+									}
+									m.Separator()
+									m.Item(app.TP("s3wb.delete_btn")).Danger().OnClick(func() {
 										deleteVFSWorkbenchEntry(app, st, vfs, s3Sess, ent)
 									})
+								}).
+								Style(
+									s.Width(s.Fill),
+									s.Padding(5, 8),
+									s.Gap(8),
+									s.Align(s.Center),
+									s.Radius(4),
+									s.Background(rowBg),
+									s.Hover(s.Background(s.Palette.SurfaceHover)),
+									s.Cursor(s.CursorPointer),
+								).Children(func() {
+								ic := IconFile
+								icCol := s.Palette.TextMuted
+								if ent.IsDir {
+									ic = IconFolder
+									icCol = s.Hex("#f59e0b")
 								}
+								ui.Icon(ic).Style(s.Width(13.5), s.Height(13.5), s.TextColor(icCol), s.Shrink(0))
+								ui.Text(ent.Name).Style(s.Font("monospace"), s.FontSize(12), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+								ui.Text(szStr).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Width(92), s.Shrink(0))
+								ui.Text(modStr).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Width(132), s.Shrink(0))
+
+								// Inline Row Quick Actions
+								ui.Row().Style(s.Width(210), s.Gap(4), s.Align(s.Center), s.Shrink(0)).Children(func() {
+									if ent.IsDir {
+										GhostPillButton(app.T("s3mgr.open_filer"), ent.Path, false, func() {
+											refreshS3WorkbenchTab(app, st, vfs, ent.Path, false)
+										})
+										if !atS3AccountRoot {
+											GhostPillButton(app.T("s3wb.download_btn"), ent.Path, false, func() {
+												downloadVFSWorkbenchFolder(app, st, vfs, ent)
+											})
+										}
+										GhostPillButton(app.T("s3wb.delete_btn"), ent.Path, false, func() {
+											deleteVFSWorkbenchEntry(app, st, vfs, s3Sess, ent)
+										})
+									} else {
+										GhostPillButton(app.T("s3wb.download_btn"), ent.Name, false, func() {
+											downloadVFSWorkbenchObject(app, st, vfs, ent)
+										})
+										if isS3 && s3Sess != nil {
+											GhostPillButton(app.T("s3wb.share_btn"), ent.Name, false, func() {
+												st.SelectedPath.Set(ent.Path)
+												generateS3WorkbenchPresignedLink(app, st, s3Sess, ent.Path, false)
+											})
+										}
+										GhostPillButton(app.T("s3wb.edit_btn"), ent.Name, false, func() {
+											app.OpenVFSFileInBuiltInEditorExplicit(vfs, ent.Path, ent.Name, ent.Size)
+										})
+										GhostPillButton("×", app.TP("s3wb.delete_btn"), false, func() {
+											deleteVFSWorkbenchEntry(app, st, vfs, s3Sess, ent)
+										})
+									}
+								})
 							})
-						})
 						})
 					},
 				).
