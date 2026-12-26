@@ -346,13 +346,13 @@ func RenderHexEditReplayModal(app *AppState) {
 				ui.Dynamic(func() {
 					curM := m.EditMode.Get()
 					ui.Row().Style(s.Gap(6)).Children(func() {
-						GhostPillButton("Hex Bytes", "01 03 00 00...", curM == "Hex", func() {
+						ChipButton("Hex Bytes", "01 03 00 00...", curM == "Hex", func() {
 							if m.EditMode.Peek() == "UTF-8" {
 								m.PayloadInput.Set(formatBytesSpacedUpperHex([]byte(m.PayloadInput.Peek())))
 								m.EditMode.Set("Hex")
 							}
 						})
-						GhostPillButton("UTF-8 / ASCII", "Text payload", curM == "UTF-8", func() {
+						ChipButton("UTF-8 / ASCII", "Text payload", curM == "UTF-8", func() {
 							if m.EditMode.Peek() == "Hex" {
 								if b, err := decodeReplayModalPayload("Hex", m.PayloadInput.Peek()); err == nil {
 									m.PayloadInput.Set(string(b))

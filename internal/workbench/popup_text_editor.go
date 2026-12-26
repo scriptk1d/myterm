@@ -187,7 +187,7 @@ func RenderPopupEditPillButton(app *AppState, title string, targetSig *ui.Signal
 		if lines > 1 {
 			lbl = fmt.Sprintf(app.T("popupedit.btn_lines_fmt"), lines)
 		}
-		GhostPillButton(lbl, app.TP("popupedit.tip"), isLong, func() {
+		ChipButton(lbl, app.TP("popupedit.tip"), isLong, func() {
 			app.OpenPopupTextEditorModal(title, targetSig, readOnly, onApply)
 		})
 	})

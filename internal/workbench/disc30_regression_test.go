@@ -7,7 +7,6 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -96,12 +95,30 @@ func TestDisc30HexFrameMetaNoDoubleSeparator(t *testing.T) {
 	}
 }
 
+// extractBalancedCallBody returns the full call slice `prefix(...)` starting at `pos` with balanced parentheses.
+func extractBalancedCallBody(src string, pos int, prefixLen int) (string, int) {
+	depth := 0
+	for k := pos + prefixLen - 1; k < len(src); k++ {
+		switch src[k] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return src[pos : k+1], k + 1
+			}
+		}
+	}
+	return src[pos:], len(src)
+}
+
 func TestDisc30StaticDesignSystemHygiene(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("readdir: %v", err)
 	}
-	reBackdrop := regexp.MustCompile(`backdrop\.Style\([^)]*s\.RGBA\(0,\s*0,\s*0,`)
+	const prefix = "backdrop.Style("
+	totalBackdrops := 0
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
@@ -113,8 +130,22 @@ func TestDisc30StaticDesignSystemHygiene(t *testing.T) {
 		}
 		src := string(raw)
 
-		if name != "components_buttons.go" && reBackdrop.MatchString(src) {
-			t.Errorf("%s still uses an ad-hoc backdrop s.RGBA(0, 0, 0, ...) instead of StudioModalBackdropColor()", name)
+		if name != "components_buttons.go" {
+			idx := 0
+			for {
+				pos := strings.Index(src[idx:], prefix)
+				if pos < 0 {
+					break
+				}
+				abs := idx + pos
+				callBody, nextIdx := extractBalancedCallBody(src, abs, len(prefix))
+				totalBackdrops++
+				if strings.Contains(callBody, "s.RGBA(") || !strings.Contains(callBody, "StudioModalBackdropColor()") {
+					lineNo := strings.Count(src[:abs], "\n") + 1
+					t.Errorf("%s:%d uses non-standard modal backdrop instead of StudioModalBackdropColor(): %s", name, lineNo, callBody)
+				}
+				idx = nextIdx
+			}
 		}
 
 		if name != "i18n.go" && !strings.HasPrefix(name, "i18n_") && name != "host_monitor.go" && name != "dock.go" {
@@ -122,6 +153,9 @@ func TestDisc30StaticDesignSystemHygiene(t *testing.T) {
 				t.Errorf("%s misborrows host.refresh instead of ui.refresh", name)
 			}
 		}
+	}
+	if totalBackdrops < 55 {
+		t.Errorf("expected >= 55 verified backdrop.Style(...) calls, scanned only %d", totalBackdrops)
 	}
 }
 
@@ -157,14 +191,24 @@ func TestDisc30GUIWalkthroughScreenshots(t *testing.T) {
 	tt.Advance(60 * time.Millisecond)
 	saveDisc30Shot(t, tt, shotDir, "01_welcome_en.png")
 
-	// Settings Center
+	// Settings Center -> Data Protection tab
+	app.Settings.ActiveTab.Set("security")
 	app.Settings.DialogOpen.Set(true)
 	tt.Advance(60 * time.Millisecond)
-	saveDisc30Shot(t, tt, shotDir, "02_settings_en.png")
+	saveDisc30Shot(t, tt, shotDir, "02_settings_dataprotect_en.png")
 	app.Settings.DialogOpen.Set(false)
 	tt.Advance(30 * time.Millisecond)
 
-	// WireGuard Studio
+	// New Connection Dialog (zh-CN)
+	app.SetLanguage("zh-CN")
+	app.OpenNewConnectionDialog()
+	tt.Advance(60 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "02c_newconn_zh.png")
+	app.NewConnOpen.Set(false)
+	app.SetLanguage("en")
+	tt.Advance(30 * time.Millisecond)
+
+	// WireGuard Studio (bordered Userspace Inbound Policy chips)
 	wg := WireGuardState(app)
 	wg.StudioOpen.Set(true)
 	tt.Advance(60 * time.Millisecond)
@@ -211,15 +255,40 @@ func TestDisc30GUIWalkthroughScreenshots(t *testing.T) {
 	app.CloseGuardUI.Open.Set(false)
 	tt.Advance(30 * time.Millisecond)
 
-	// Lockscreen Setup
+	// Lockscreen Setup -> cleanly tear down ALL lockscreen state afterward
 	app.LockWorkspaceNow()
 	tt.Advance(60 * time.Millisecond)
 	saveDisc30Shot(t, tt, shotDir, "08_lockscreen_en.png")
 	app.LockState.WorkspaceLockEngaged.Set(false)
+	app.LockState.Stage.Set("locked")
+	app.LockState.QuitBlockedPrompt.Set(false)
+	app.ScreenLocked.Set(false)
 	tt.Advance(30 * time.Millisecond)
 
 	// CryptoLab Tab
-	app.OpenCryptoLabTab("")
+	app.OpenCryptoLabTab("hello world")
 	tt.Advance(60 * time.Millisecond)
 	saveDisc30Shot(t, tt, shotDir, "09_cryptolab_en.png")
+
+	// Quick Encode & Crypto Modal
+	app.QuickCryptoState().InputText.Set("hello world")
+	app.QuickCryptoState().Open.Set(true)
+	tt.Advance(60 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "10_quick_crypto_en.png")
+	app.QuickCryptoState().Open.Set(false)
+	tt.Advance(30 * time.Millisecond)
+
+	// Modify & Replay Packet Modal
+	app.HexReplayModal.SourceMeta.Set(formatHexFrameMeta(1, "", "", 6))
+	app.HexReplayModal.PayloadInput.Set("01 03 00 00 00 02")
+	app.HexReplayModal.Open.Set(true)
+	tt.Advance(60 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "11_hex_replay_en.png")
+	app.HexReplayModal.Open.Set(false)
+	tt.Advance(30 * time.Millisecond)
+
+	// KVM Studio Tab
+	app.OpenKVMWorkbenchTab("qemu:///system", nil, "")
+	tt.Advance(60 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "12_kvm_studio_en.png")
 }

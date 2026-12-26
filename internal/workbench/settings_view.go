@@ -1043,7 +1043,7 @@ func RenderSettingsDialog(app *AppState) {
 			})
 
 			// Scrollable Active Tab Content
-			ui.ScrollView().Style(s.Height(510), s.Width(s.Fill)).Children(func() {
+			ui.ScrollView().Style(s.Height(620), s.MaxHeight(s.Percent(72)), s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Gap(12), s.Padding(2, 12, 24, 2), s.Width(s.Fill)).Children(func() {
 					ui.Dynamic(func() {
 						_ = app.Locale.Get()

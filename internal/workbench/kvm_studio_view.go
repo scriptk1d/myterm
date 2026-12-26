@@ -1048,7 +1048,7 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 					if loading {
 						refLbl += " …"
 					}
-					GhostPillButton(refLbl, "Libvirt XDR RPC Refresh", !loading, func() {
+					SecondaryButtonSM(refLbl, func() {
 						app.RefreshKVMStudio(tab, st)
 					})
 					ui.PrimaryButton(app.T("kvm.btn_new_vm")).OnClick(func() {

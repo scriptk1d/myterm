@@ -42,7 +42,7 @@ func init() {
 		"kvm.tab_disks_short":      {"磁盘", "磁碟", "Disks", "ディスク"},
 		"kvm.tab_nics_short":       {"网卡", "網卡", "NICs", "NIC"},
 		"kvm.tab_display_short":    {"显示", "顯示", "Display", "表示"},
-		"kvm.tab_snaps_short":      {"快照", "快照", "Snapshots", "スナップ"},
+		"kvm.tab_snaps_short":      {"快照", "快照", "Snaps", "スナップ"},
 		"kvm.tab_xml_short":        {"XML", "XML", "XML", "XML"},
 
 		// Empty states

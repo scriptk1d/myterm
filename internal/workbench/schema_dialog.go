@@ -478,11 +478,13 @@ func RenderNewConnectionDialog(app *AppState) {
 		)
 		connFrame := ApplyResizableStudioPanelStyle(app, panel, "conn.title", 820, 0)
 		panel.Style(
+			s.Padding(12, 16),
+			s.MaxHeight(s.Percent(95)),
 			s.Overflow(s.Clip),
 			s.Shadow(s.BoxShadow{Y: 16, Blur: 42, Color: s.RGBA(0, 0, 0, 0.38)}),
 		)
 
-		ui.Column().Style(s.Gap(8), s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
+		ui.Column().Style(s.Gap(6), s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
 			// Header row with title + ISO 9241-115 progressive-disclosure info popover + close button
 			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
 				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
@@ -710,8 +712,8 @@ func RenderNewConnectionDialog(app *AppState) {
 			RenderPinnedActiveRouteBanner(app, d)
 
 			// Active Tab Form Content (viewport-adaptive flex scroll so header & footer never clip on small windows or zoomed UI)
-			ui.ScrollView().Style(s.Grow(1), s.Shrink(1), s.MinHeight(120), s.MaxHeight(460), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Gap(10), s.Padding(2, 10, 14, 2), s.Width(s.Fill)).Children(func() {
+			ui.ScrollView().Style(s.Grow(1), s.Shrink(1), s.MinHeight(120), s.MaxHeight(520), s.Width(s.Fill)).Children(func() {
+				ui.Column().Style(s.Gap(8), s.Padding(2, 10, 14, 2), s.Width(s.Fill)).Children(func() {
 					ui.Dynamic(func() {
 						lang := app.Locale.Get()
 						caps := d.activeCapabilities()
@@ -960,9 +962,9 @@ func renderSchemaSectionResponsive(
 		}
 	}
 
-	ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+	ui.Column().Style(s.Gap(5), s.Width(s.Fill)).Children(func() {
 		ui.Text(TranslateSchemaLabel(lang, schema.Title)).
-			Style(s.FontSize(13), s.FontWeight(s.Semibold))
+			Style(s.FontSize(12.5), s.FontWeight(s.Semibold))
 
 		lastGroup := ""
 		i := 0
@@ -974,7 +976,7 @@ func renderSchemaSectionResponsive(
 					s.FontSize(10.5),
 					s.FontWeight(s.Bold),
 					s.TextColor(s.Palette.Accent),
-					s.Padding(4, 0, 0, 0),
+					s.Padding(2, 0, 0, 0),
 				)
 			}
 			if f1.Type == protocol.FieldBool {

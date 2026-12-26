@@ -923,7 +923,7 @@ func RenderQuickSelectionCryptoDialog(app *AppState) {
 			renderCryptoWorkbenchCoreBody(app, qst, func() {
 				// Extra Terminal Output Actions inside Output Pane Header
 				ui.PrimaryButton(func() string { return app.T("clab.quick_send_to_term") }).
-					Style(s.FontSize(10.5), s.Shrink(0)).
+					Style(s.Height(22), s.Padding(0, 8), s.FontSize(10.5), s.Shrink(0)).
 					OnClick(func() {
 						outTxt := qst.OutputText.Peek()
 						if outTxt == "" {
@@ -1175,7 +1175,7 @@ func renderCryptoLabTopToolbar(app *AppState, st *CryptoLabStudioState) {
 						}
 					}
 				}
-			}).Style(s.Width(250), s.Shrink(0))
+			}).Style(s.Width(310), s.Shrink(0))
 		})
 
 		GhostPillButton(app.T("clab.btn_invert"), app.TP("clab.btn_invert_tip"), false, func() {
@@ -1707,8 +1707,8 @@ func renderCryptoLabIOColumn(app *AppState, st *CryptoLabStudioState, extraOutpu
 			s.Width(s.Fill),
 		).Children(func() {
 			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Wrap(true), s.Gap(4), s.Width(s.Fill)).Children(func() {
-				ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
-					ui.Text(func() string { return app.T("clab.output_header") }).Style(s.FontSize(11.5), s.FontWeight(s.Bold), s.SingleLine(true))
+				ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+					ui.Text(func() string { return app.T("clab.output_header") }).Style(s.FontSize(11.5), s.FontWeight(s.Bold), s.SingleLine(true), s.Shrink(0))
 					ui.Dynamic(func() {
 						_ = app.Locale.Get()
 						ui.SelectNamed(st.OutputFormat, []string{"utf8", "hex", "base64", "hexdump"}, func(v string) string {
@@ -1720,7 +1720,7 @@ func renderCryptoLabIOColumn(app *AppState, st *CryptoLabStudioState, extraOutpu
 					ui.Dynamic(func() {
 						_ = app.Locale.Get()
 						isTrace := st.OutputViewTab.Get() == "trace"
-						GhostPillButton(app.T("clab.view_trace"), app.TP("clab.view_trace"), isTrace, func() {
+						ChipButton(app.T("clab.view_trace"), app.TP("clab.view_trace"), isTrace, func() {
 							if isTrace {
 								st.OutputViewTab.Set("utf8")
 							} else {
@@ -1728,11 +1728,11 @@ func renderCryptoLabIOColumn(app *AppState, st *CryptoLabStudioState, extraOutpu
 							}
 						})
 					})
+					ui.Text(func() string { return st.OutputStats.Get() }).
+						Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(s.Palette.Accent), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 				})
 
 				ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Wrap(true)).Children(func() {
-					ui.Text(func() string { return st.OutputStats.Get() }).
-						Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(s.Palette.Accent))
 					GhostPillButton(app.T("kr.btn_copy_output"), app.TP("kr.btn_copy_output"), false, func() {
 						copyVal := st.OutputText.Peek()
 						switch st.OutputViewTab.Peek() {

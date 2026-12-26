@@ -204,7 +204,7 @@ func RenderWireGuardIngressPolicyCard(
 			}
 			for _, it := range items {
 				item := it
-				GhostPillButton(item.label, item.label, mode == item.id, func() {
+				ChipButton(item.label, item.label, mode == item.id, func() {
 					modeSig.Set(item.id)
 					if autoApplyOnModeClick && onApply != nil {
 						onApply(item.id, strings.TrimSpace(rulesSig.Peek()))
