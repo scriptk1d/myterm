@@ -731,3 +731,31 @@ func isWritePermissionError(err error) bool {
 		strings.Contains(low, "read-only file system") ||
 		strings.Contains(low, "operation not permitted")
 }
+
+const expectedWintunSignerCN = "WireGuard LLC"
+
+// validateWintunSignerSubject enforces that the Authenticode leaf signer certificate
+// belongs strictly to WireGuard LLC, rejecting arbitrary validly-signed Windows/third-party DLLs.
+func validateWintunSignerSubject(x509CN, displayCN string, org []string) error {
+	cn := strings.TrimSpace(x509CN)
+	disp := strings.TrimSpace(displayCN)
+	if !strings.EqualFold(cn, expectedWintunSignerCN) {
+		return fmt.Errorf("wintun: untrusted Authenticode signer CN %q (expected %q)", cn, expectedWintunSignerCN)
+	}
+	if disp != "" && !strings.EqualFold(disp, expectedWintunSignerCN) {
+		return fmt.Errorf("wintun: Authenticode signer display name mismatch %q (expected %q)", disp, expectedWintunSignerCN)
+	}
+	if len(org) > 0 {
+		matched := false
+		for _, o := range org {
+			if strings.EqualFold(strings.TrimSpace(o), expectedWintunSignerCN) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return fmt.Errorf("wintun: untrusted Authenticode signer Organization %v (expected %q)", org, expectedWintunSignerCN)
+		}
+	}
+	return nil
+}

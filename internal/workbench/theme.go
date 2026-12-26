@@ -117,7 +117,7 @@ func DeriveWorkbenchThemeFromTerminalTheme(termTheme *terminal.Theme) *ui.Theme 
 		out.Selection = accent.Alpha(0.28)
 	}
 	out.Focus = accent.Alpha(0.60)
-	out.Scrollbar = fg.Alpha(0.18)
+	out.Scrollbar = fg.Alpha(0.34)
 	out.Inverse = fg
 	out.InverseText = bg
 
@@ -125,14 +125,15 @@ func DeriveWorkbenchThemeFromTerminalTheme(termTheme *terminal.Theme) *ui.Theme 
 	out.FontSize = 12.0
 	out.Spacing = 3.5
 	out.Radius = 4.0
-	out.ScrollbarWidth = 4.0
+	out.ScrollbarWidth = 6.0
 	out.ScrollbarStyle = ui.ScrollbarStyle{
-		ThumbWidth: 4.0,
-		TrackWidth: 8.0,
-		MinLength:  24.0,
-		Thumb:      fg.Alpha(0.18),
-		Hover:      fg.Alpha(0.32),
-		Active:     accent.Alpha(0.65),
+		ThumbWidth: 6.0,
+		TrackWidth: 10.0,
+		MinLength:  28.0,
+		Track:      fg.Alpha(0.07),
+		Thumb:      fg.Alpha(0.36),
+		Hover:      fg.Alpha(0.55),
+		Active:     accent.Alpha(0.75),
 	}
 	out.FocusRingWidth = 1.0
 	out.FocusRingOffset = 0.0

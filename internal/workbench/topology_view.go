@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 
@@ -1164,38 +1165,181 @@ func RenderNetworkTopologyModalOrPane(app *AppState) {
 								p.Fill(ui.Rect{X: gx, Y: gy, W: 1.5, H: 1.5}, gridDot, 1)
 							}
 						}
-						for _, e := range graph.Edges {
+						// Pre-compute port distribution for cross-column fan-out and fan-in edges
+						// so multiple edges leaving or entering the same node separate cleanly instead of overlapping.
+						outSlots := make(map[string][]int)
+						inSlots := make(map[string][]int)
+						for idx, e := range graph.Edges {
+							fn, ok1 := nodeByID[e.FromID]
+							tn, ok2 := nodeByID[e.ToID]
+							if !ok1 || !ok2 {
+								continue
+							}
+							if absF32(fn.X-tn.X) >= 10 {
+								outSlots[e.FromID] = append(outSlots[e.FromID], idx)
+								inSlots[e.ToID] = append(inSlots[e.ToID], idx)
+							}
+						}
+						for k := range outSlots {
+							slice := outSlots[k]
+							sort.Slice(slice, func(i, j int) bool {
+								return nodeByID[graph.Edges[slice[i]].ToID].Y < nodeByID[graph.Edges[slice[j]].ToID].Y
+							})
+						}
+						for k := range inSlots {
+							slice := inSlots[k]
+							sort.Slice(slice, func(i, j int) bool {
+								return nodeByID[graph.Edges[slice[i]].FromID].Y < nodeByID[graph.Edges[slice[j]].FromID].Y
+							})
+						}
+						portYFrac := func(slots []int, edgeIdx int) float32 {
+							n := len(slots)
+							if n <= 1 {
+								return 0.5
+							}
+							for pos, id := range slots {
+								if id == edgeIdx {
+									return 0.28 + 0.44*float32(pos)/float32(n-1)
+								}
+							}
+							return 0.5
+						}
+						drawArrow := func(tipX, tipY, dirX, dirY float32, col s.Color) {
+							ah := float32(4.6) * scale
+							aw := float32(7.0) * scale
+							// Perpendicular vector (-dirY, dirX)
+							px, py := -dirY, dirX
+							baseX := tipX - dirX*aw
+							baseY := tipY - dirY*aw
+							var arrow ui.Path
+							arrow.MoveTo(tipX, tipY)
+							arrow.LineTo(baseX+px*ah, baseY+py*ah)
+							arrow.LineTo(baseX-px*ah, baseY-py*ah)
+							arrow.Close()
+							p.FillPath(&arrow, col)
+						}
+						drawPortDot := func(px, py float32, col s.Color) {
+							d := float32(5.0) * scale
+							p.Fill(ui.Rect{X: px - d*0.5, Y: py - d*0.5, W: d, H: d}, col, d*0.5)
+						}
+
+						for idx, e := range graph.Edges {
 							fromN, ok1 := nodeByID[e.FromID]
 							toN, ok2 := nodeByID[e.ToID]
 							if !ok1 || !ok2 {
 								continue
 							}
-							x1 := r.X + (fromN.X+fromN.W)*scale
-							y1 := r.Y + (fromN.Y+fromN.H*0.5)*scale
-							x2 := r.X + toN.X*scale
-							y2 := r.Y + (toN.Y+toN.H*0.5)*scale
-							cx := (x1 + x2) * 0.5
-							edgeColor := s.RGBA(136, 142, 168, 0.65)
-							width := float32(1.4)
+							incident := selectedID != "" && (e.FromID == selectedID || e.ToID == selectedID)
+							edgeColor := s.RGBA(148, 156, 184, 0.72)
+							width := float32(1.5)
 							if e.Active {
 								edgeColor = s.Hex("#a6e3a1")
 								width = 2.1
 							}
-							var path ui.Path
-							path.MoveTo(x1, y1)
-							path.CubeTo(cx, y1, cx, y2, x2, y2)
-							if !e.Active {
-								path.Dash(0, 6*scale, 4*scale)
+							if selectedID != "" {
+								if incident {
+									width = 2.4
+									if !e.Active {
+										edgeColor = s.Palette.Accent
+									}
+								} else {
+									edgeColor = edgeColor.Alpha(0.28)
+								}
 							}
-							p.StrokePath(&path, width, edgeColor)
 
-							var arrow ui.Path
-							ah := float32(5) * scale
-							arrow.MoveTo(x2, y2)
-							arrow.LineTo(x2-ah*1.5, y2-ah)
-							arrow.LineTo(x2-ah*1.5, y2+ah)
-							arrow.Close()
-							p.FillPath(&arrow, edgeColor)
+							var path ui.Path
+							if absF32(fromN.X-toN.X) < 10 {
+								// Same-column vertical edge: route BottomCenter -> TopCenter (never cut through card bodies!)
+								downward := toN.Y >= fromN.Y
+								xMid := r.X + (fromN.X+fromN.W*0.5)*scale
+								var y1, y2 float32
+								if downward {
+									y1 = r.Y + (fromN.Y+fromN.H)*scale
+									y2 = r.Y + toN.Y*scale
+								} else {
+									y1 = r.Y + fromN.Y*scale
+									y2 = r.Y + (toN.Y+toN.H)*scale
+								}
+								// Check if any intermediate card sits vertically between fromN and toN in the same column.
+								blocked := false
+								minY, maxY := fromN.Y, toN.Y
+								if minY > maxY {
+									minY, maxY = maxY, minY
+								}
+								for _, other := range graph.Nodes {
+									if other.ID == fromN.ID || other.ID == toN.ID {
+										continue
+									}
+									if absF32(other.X-fromN.X) < 10 && other.Y > minY && other.Y < maxY {
+										blocked = true
+										break
+									}
+								}
+								if !blocked {
+									path.MoveTo(xMid, y1)
+									path.LineTo(xMid, y2)
+									if !e.Active {
+										path.Dash(0, 5*scale, 3.5*scale)
+									}
+									p.StrokePath(&path, width, edgeColor)
+									drawPortDot(xMid, y1, edgeColor)
+									if downward {
+										drawArrow(xMid, y2, 0, 1, edgeColor)
+									} else {
+										drawArrow(xMid, y2, 0, -1, edgeColor)
+									}
+								} else {
+									// Bypass intermediate cards cleanly along the right gutter of the column
+									xEdge := r.X + (fromN.X+fromN.W)*scale
+									xArc := xEdge + 26*scale
+									srcY := r.Y + (fromN.Y+fromN.H*0.5)*scale
+									dstY := r.Y + (toN.Y+toN.H*0.5)*scale
+									path.MoveTo(xEdge, srcY)
+									path.CubeTo(xArc, srcY, xArc, dstY, xEdge, dstY)
+									if !e.Active {
+										path.Dash(0, 6*scale, 4*scale)
+									}
+									p.StrokePath(&path, width, edgeColor)
+									drawPortDot(xEdge, srcY, edgeColor)
+									drawArrow(xEdge, dstY, -1, 0, edgeColor)
+								}
+							} else if toN.X >= fromN.X {
+								// Forward cross-column cubic Bezier with distributed fan-out/fan-in ports
+								x1 := r.X + (fromN.X+fromN.W)*scale
+								y1 := r.Y + (fromN.Y+fromN.H*portYFrac(outSlots[e.FromID], idx))*scale
+								x2 := r.X + toN.X*scale
+								y2 := r.Y + (toN.Y+toN.H*portYFrac(inSlots[e.ToID], idx))*scale
+								dx := (x2 - x1) * 0.45
+								if dx < 32*scale {
+									dx = 32 * scale
+								}
+								if dx > 140*scale {
+									dx = 140 * scale
+								}
+								path.MoveTo(x1, y1)
+								path.CubeTo(x1+dx, y1, x2-dx, y2, x2, y2)
+								if !e.Active {
+									path.Dash(0, 6*scale, 4*scale)
+								}
+								p.StrokePath(&path, width, edgeColor)
+								drawPortDot(x1, y1, edgeColor)
+								drawArrow(x2, y2, 1, 0, edgeColor)
+							} else {
+								// Backward cross-column edge (right-to-left)
+								x1 := r.X + fromN.X*scale
+								y1 := r.Y + (fromN.Y+fromN.H*0.5)*scale
+								x2 := r.X + (toN.X+toN.W)*scale
+								y2 := r.Y + (toN.Y+toN.H*0.5)*scale
+								dx := (x1 - x2) * 0.45
+								path.MoveTo(x1, y1)
+								path.CubeTo(x1-dx, y1, x2+dx, y2, x2, y2)
+								if !e.Active {
+									path.Dash(0, 6*scale, 4*scale)
+								}
+								p.StrokePath(&path, width, edgeColor)
+								drawPortDot(x1, y1, edgeColor)
+								drawArrow(x2, y2, -1, 0, edgeColor)
+							}
 						}
 					}).Children(func() {
 						colTitles := [4]string{
@@ -1458,4 +1602,11 @@ func renderTopologyInspector(app *AppState, st *TopologyUIState, graph TopologyG
 			})
 		})
 	})
+}
+
+func absF32(v float32) float32 {
+	if v < 0 {
+		return -v
+	}
+	return v
 }

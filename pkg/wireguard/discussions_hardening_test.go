@@ -382,3 +382,21 @@ func TestServerUpdateIngressPolicyAndHostValidation(t *testing.T) {
 		t.Fatalf("expected localhost target to succeed, err=%v", err)
 	}
 }
+
+func TestValidateWintunSignerSubjectPinning(t *testing.T) {
+	if err := validateWintunSignerSubject("WireGuard LLC", "WireGuard LLC", []string{"WireGuard LLC"}); err != nil {
+		t.Fatalf("expected official WireGuard LLC signer to pass, got %v", err)
+	}
+	if err := validateWintunSignerSubject("Microsoft Corporation", "Microsoft Corporation", []string{"Microsoft Corporation"}); err == nil {
+		t.Fatal("expected arbitrary Microsoft-signed DLL to be rejected")
+	}
+	if err := validateWintunSignerSubject("WireGuard LLC", "Other Corp", []string{"WireGuard LLC"}); err == nil {
+		t.Fatal("expected mismatched display name to be rejected")
+	}
+	if err := validateWintunSignerSubject("WireGuard LLC", "WireGuard LLC", []string{"Untrusted Org"}); err == nil {
+		t.Fatal("expected mismatched Organization to be rejected")
+	}
+	if err := validateWintunSignerSubject("", "", nil); err == nil {
+		t.Fatal("expected empty signer CN to be rejected")
+	}
+}

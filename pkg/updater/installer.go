@@ -42,9 +42,18 @@ import (
 const maxPortableExtractBytes = int64(512 << 20) // 512 MiB cap against decompression bombs
 
 var (
-	releaseSigMu        sync.RWMutex
-	releaseEd25519PubHex string
+	releaseSigMu sync.RWMutex
+	// Optional Ed25519 release signing public key (uncomment or inject via -ldflags -X when ready).
+	// releaseEd25519PubHex = "070480df5b33d3679b5d4334ccc2c4cdf57d0f0f1ccbcc1251375ec9394bccdf"
+	releaseEd25519PubHex = ""
 )
+
+// ReleaseSigningPublicKeyHex returns the active hex-encoded Ed25519 release signing public key.
+func ReleaseSigningPublicKeyHex() string {
+	releaseSigMu.RLock()
+	defer releaseSigMu.RUnlock()
+	return strings.TrimSpace(releaseEd25519PubHex)
+}
 
 // SetReleaseSigningPublicKeyHex configures an optional hex-encoded 32-byte Ed25519 public key used to enforce
 // detached cryptographic signature verification (`SHA256SUMS.txt.sig`) on downloaded update manifests.
@@ -194,11 +203,21 @@ func ResolveEffectiveInstallDir(dl DownloadedUpdate, opts ApplyOptions) string {
 }
 
 // ParseSHA256Sums parses a standard `sha256sum` manifest (`<64-hex>  <filename>`) and looks up assetName.
+// normalizeGitHubAssetFilename folds GitHub Releases asset filename sanitization
+// (notably replacing RPM/DEB pre-release tilde '~' separators with '.') so local
+// sha256sum manifests generated before upload still match uploaded GitHub asset names.
+func normalizeGitHubAssetFilename(name string) string {
+	return strings.ReplaceAll(filepath.Base(strings.TrimSpace(name)), "~", ".")
+}
+
 func ParseSHA256Sums(manifest string, assetName string) (string, bool) {
 	wantName := filepath.Base(strings.TrimSpace(assetName))
 	if wantName == "" {
 		return "", false
 	}
+	wantNorm := normalizeGitHubAssetFilename(wantName)
+	var normMatchHash string
+	normMatchCount := 0
 	for _, rawLine := range strings.Split(strings.ReplaceAll(manifest, "\r\n", "\n"), "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -216,6 +235,18 @@ func ParseSHA256Sums(manifest string, assetName string) (string, bool) {
 		if candFile == wantName {
 			return hashHex, true
 		}
+		if normalizeGitHubAssetFilename(candFile) == wantNorm {
+			if normMatchCount == 0 {
+				normMatchHash = hashHex
+				normMatchCount = 1
+			} else if normMatchHash != hashHex {
+				// Fail closed on conflicting digests under normalized filename matching.
+				normMatchCount++
+			}
+		}
+	}
+	if normMatchCount == 1 {
+		return normMatchHash, true
 	}
 	return "", false
 }

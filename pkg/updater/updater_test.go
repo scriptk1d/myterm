@@ -378,6 +378,9 @@ func buildTestZipWithBinary(t *testing.T, innerPath string, payload []byte) []by
 }
 
 func TestDownloadVerifySHA256AndApplyPortableAndRPMDEB(t *testing.T) {
+	origPub := ReleaseSigningPublicKeyHex()
+	_ = SetReleaseSigningPublicKeyHex("")
+	defer func() { _ = SetReleaseSigningPublicKeyHex(origPub) }()
 	newBinPayload := bytes.Repeat([]byte("MYTERM_V240_NEW_BIN_"), 120) // > 1024 bytes
 	tarGzBytes := buildTestTarGzWithBinary(t, "myterm-v2.4.0-linux-amd64/myterm", newBinPayload)
 	zipBytes := buildTestZipWithBinary(t, "myterm-2.4.0-windows-amd64/myterm.exe", newBinPayload)

@@ -31,7 +31,8 @@ import (
 )
 
 func TestReleaseSigningEd25519AndFailClosedDownload(t *testing.T) {
-	defer func() { _ = SetReleaseSigningPublicKeyHex("") }()
+	origPub := ReleaseSigningPublicKeyHex()
+	defer func() { _ = SetReleaseSigningPublicKeyHex(origPub) }()
 
 	if err := SetReleaseSigningPublicKeyHex("not-hex"); err == nil {
 		t.Fatal("expected invalid hex key to fail")
@@ -394,4 +395,67 @@ func TestMacBundleDMGSimulationAndHelpers(t *testing.T) {
 	cctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_ = CheckLatest(cctx, "2.3.5-beta.1")
+}
+
+func TestParseSHA256SumsGitHubTildeSanitizationRPMAndDEB(t *testing.T) {
+	const rpmHash = "7c977cbef80229e35d4f91c6016bd9c79eb5363786a63036136a8d483932820e"
+	const debHash = "a8ef3aee5a08f413be25369aee908ae9afca405c57ab6db01744c72a81e2bb4f"
+	manifest := rpmHash + "  myterm-2.3.5~beta.3-1.x86_64.rpm\n" +
+		debHash + "  myterm_2.3.5~beta.3_amd64.deb\n"
+
+	// GitHub Releases sanitizes '~' -> '.' on uploaded RPM/DEB filenames
+	if got, ok := ParseSHA256Sums(manifest, "myterm-2.3.5.beta.3-1.x86_64.rpm"); !ok || got != rpmHash {
+		t.Fatalf("expected RPM tilde-sanitized match %q, got (%q, %v)", rpmHash, got, ok)
+	}
+	if got, ok := ParseSHA256Sums(manifest, "myterm_2.3.5.beta.3_amd64.deb"); !ok || got != debHash {
+		t.Fatalf("expected DEB tilde-sanitized match %q, got (%q, %v)", debHash, got, ok)
+	}
+
+	// Conflicting digests under normalized filename matching MUST fail closed
+	conflict := rpmHash + "  myterm-2.3.5~beta.3-1.x86_64.rpm\n" +
+		debHash + "  myterm-2.3.5~beta~3-1.x86_64.rpm\n"
+	if got, ok := ParseSHA256Sums(conflict, "myterm-2.3.5.beta.3-1.x86_64.rpm"); ok {
+		t.Fatalf("expected fail-closed on conflicting normalized digests, got %q", got)
+	}
+}
+
+func TestProductionDefaultEd25519KeyEnforcedFailClosed(t *testing.T) {
+	pubHex := ReleaseSigningPublicKeyHex()
+	if pubHex == "" {
+		t.Skip("default production Ed25519 release signing key is commented out / disabled")
+	}
+	raw, err := hex.DecodeString(pubHex)
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		t.Fatalf("invalid default production Ed25519 public key %q: %v", pubHex, err)
+	}
+
+	payload := []byte("myterm-test-binary")
+	sum := sha256.Sum256(payload)
+	manifest := fmt.Sprintf("%x  myterm-test.tar.gz\n", sum)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/myterm-test.tar.gz":
+			_, _ = w.Write(payload)
+		case "/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(manifest))
+		case "/SHA256SUMS.txt.sig":
+			_, _ = w.Write([]byte(strings.Repeat("00", ed25519.SignatureSize)))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cand := CandidateAsset{
+		Asset: ReleaseAsset{
+			Name:        "myterm-test.tar.gz",
+			DownloadURL: srv.URL + "/myterm-test.tar.gz",
+			Size:        int64(len(payload)),
+		},
+		Format: FormatAppImage,
+	}
+	if _, err := DownloadAndVerifyAsset(context.Background(), srv.Client(), "2.3.5-beta.4", cand, srv.URL+"/SHA256SUMS.txt", RuntimeEnv{}, nil); err == nil {
+		t.Fatal("expected DownloadAndVerifyAsset to fail closed with invalid SHA256SUMS.txt.sig using default production key")
+	}
 }

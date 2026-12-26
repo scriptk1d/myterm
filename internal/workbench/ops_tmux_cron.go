@@ -460,32 +460,32 @@ func RenderCrontabEditorModal(app *AppState) {
 					})
 				})
 
-				ui.Row().Style(s.Gap(6), s.Align(s.End), s.Width(s.Fill)).Children(func() {
-					ui.Column().Style(s.Gap(2), s.Width(82)).Children(func() {
-						ui.Text(func() string { return app.T("cron.col_min") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
-						ui.Select(aux.cronMin, []string{"*", "*/5", "*/10", "*/15", "*/30", "0", "15", "30", "45"}).Style(s.Width(s.Fill))
+				ui.Row().Style(s.Gap(8), s.Align(s.End), s.Width(s.Fill)).Children(func() {
+					ui.Column().Style(s.Gap(2), s.Width(78), s.Shrink(0)).Children(func() {
+						ui.Text(func() string { return app.T("cron.col_min") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						ui.Select(aux.cronMin, []string{"*", "*/5", "*/10", "*/15", "*/30", "0", "15", "30", "45"}).Style(s.Width(s.Fill), s.MinWidth(0))
 					})
-					ui.Column().Style(s.Gap(2), s.Width(82)).Children(func() {
-						ui.Text(func() string { return app.T("cron.col_hour") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
-						ui.Select(aux.cronHour, []string{"*", "*/2", "*/6", "*/12", "0", "1", "2", "3", "4", "6", "8", "12", "18"}).Style(s.Width(s.Fill))
+					ui.Column().Style(s.Gap(2), s.Width(78), s.Shrink(0)).Children(func() {
+						ui.Text(func() string { return app.T("cron.col_hour") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						ui.Select(aux.cronHour, []string{"*", "*/2", "*/6", "*/12", "0", "1", "2", "3", "4", "6", "8", "12", "18"}).Style(s.Width(s.Fill), s.MinWidth(0))
 					})
-					ui.Column().Style(s.Gap(2), s.Width(70)).Children(func() {
-						ui.Text(func() string { return app.T("cron.col_dom") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
-						ui.Select(aux.cronDom, []string{"*", "1", "15"}).Style(s.Width(s.Fill))
+					ui.Column().Style(s.Gap(2), s.Width(74), s.Shrink(0)).Children(func() {
+						ui.Text(func() string { return app.T("cron.col_dom") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						ui.Select(aux.cronDom, []string{"*", "1", "15"}).Style(s.Width(s.Fill), s.MinWidth(0))
 					})
-					ui.Column().Style(s.Gap(2), s.Width(72)).Children(func() {
-						ui.Text(func() string { return app.T("cron.month_lbl") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
-						ui.Select(aux.cronMon, []string{"*", "*/3", "*/6", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"}).Style(s.Width(s.Fill))
+					ui.Column().Style(s.Gap(2), s.Width(80), s.Shrink(0)).Children(func() {
+						ui.Text(func() string { return app.T("cron.month_lbl") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						ui.Select(aux.cronMon, []string{"*", "*/3", "*/6", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"}).Style(s.Width(s.Fill), s.MinWidth(0))
 					})
-					ui.Column().Style(s.Gap(2), s.Width(82)).Children(func() {
-						ui.Text(func() string { return app.T("cron.col_dow") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
-						ui.Select(aux.cronDow, []string{"*", "0", "1", "1-5", "6"}).Style(s.Width(s.Fill))
+					ui.Column().Style(s.Gap(2), s.Width(74), s.Shrink(0)).Children(func() {
+						ui.Text(func() string { return app.T("cron.col_dow") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						ui.Select(aux.cronDow, []string{"*", "0", "1", "1-5", "6"}).Style(s.Width(s.Fill), s.MinWidth(0))
 					})
-					ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(140)).Children(func() {
-						ui.Text(func() string { return app.T("cron.col_cmd") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+					ui.Column().Style(s.Gap(2), s.Grow(1), s.Basis(0), s.MinWidth(160)).Children(func() {
+						ui.Text(func() string { return app.T("cron.col_cmd") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 						ui.TextInput(aux.cronCmd).
 							Placeholder("/usr/local/bin/backup.sh >> /var/log/backup.log 2>&1").
-							Style(s.Font("monospace"), s.Width(s.Fill))
+							Style(s.Font("monospace"), s.Width(s.Fill), s.MinWidth(0))
 					})
 					ui.Button(func() string { return app.T("cron.add_rule_btn") }).OnClick(func() {
 						cmd := strings.TrimSpace(aux.cronCmd.Peek())

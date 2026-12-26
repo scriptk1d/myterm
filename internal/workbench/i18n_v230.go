@@ -212,7 +212,7 @@ func init() {
 		"clab.subtitle":                {"主视图自适应可分屏工作台 · 82 种纯本地算子 · 对称/非对称加解密 · 哈希/HMAC/KDF · JWT/X.509 透视 · 智能识别", "主視圖自適應可分割工作台 · 82 種純本機算子 · 對稱/非對稱加解密 · 雜湊/HMAC/KDF · JWT/X.509 透視", "Resizable Main-View & Split-Pane Workbench · 82 Local Operations · Ciphers · Hashes/KDF · JWT/X.509 · Auto-Detect", "メインビュー・分割対応ワークベンチ · 82種のローカル演算 · 暗号復号 · ハッシュ/KDF · JWT/X.509"},
 		"clab.toggle_palette":          {"算子库面板", "算子庫面板", "Catalog", "演算一覧"},
 		"clab.new_tab_btn":             {"新建工作台标签", "新建工作台分頁", "New Workbench Tab", "新規タブ"},
-		"clab.open_keyring_btn":        {"密钥环与 KeePass...", "金鑰環與 KeePass...", "Keyring & KeePass...", "キーリング & KeePass..."},
+		"clab.open_keyring_btn":        {"密钥环与 KeePass", "金鑰環與 KeePass", "Keyring & KeePass", "キーリング & KeePass"},
 		"clab.term_quick_btn":          {"片段加解密", "片段加解密", "Selection Crypto", "選択テキスト変換"},
 		"clab.term_quick_tip":          {"提取当前终端选中的文本片段至快速编码/加解密弹窗 (Ctrl+Alt+C)", "擷取目前終端選取的文字片段至快速編碼/加解密彈窗 (Ctrl+Alt+C)", "Transform selected terminal text in Quick Crypto/Encoding Popup (Ctrl+Alt+C)", "選択中の端末テキストをクイック変換ポップアップで処理 (Ctrl+Alt+C)"},
 		"clab.term_ctx_menu":           {"密码学/编码处理选中文本", "密碼學/編碼處理選取文字", "Crypto / Encode Selection", "選択テキストを暗号/エンコード処理"},

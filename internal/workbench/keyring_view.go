@@ -2612,9 +2612,7 @@ func renderKeyringEntryEditorColumn(app *AppState, st *KeyringStudioState) {
 				if id == "" {
 					return
 				}
-				ui.Button(app.T("kr.btn_delete_entry")).
-					Style(s.Shrink(0), s.TextColor(s.Palette.Danger)).
-					OnClick(func() {
+				DangerButtonSM(app.T("kr.btn_delete_entry"), func() {
 						if e, ok := st.Mgr.Lookup(id); ok {
 							_ = st.DeleteSingleEntry(app, e)
 						}

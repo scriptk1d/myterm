@@ -92,6 +92,9 @@ func TestUpdaterHelpersPathsAndScripts(t *testing.T) {
 }
 
 func TestDownloadVerifyChecksumTamperAndInterrupts(t *testing.T) {
+	origPub := ReleaseSigningPublicKeyHex()
+	_ = SetReleaseSigningPublicKeyHex("")
+	defer func() { _ = SetReleaseSigningPublicKeyHex(origPub) }()
 	payload := bytes.Repeat([]byte("MYTERM-BIN-"), 200)
 	sum := sha256.Sum256(payload)
 	goodHex := hex.EncodeToString(sum[:])

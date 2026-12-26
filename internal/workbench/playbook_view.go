@@ -672,7 +672,7 @@ func RenderPlaybookStudioDialog(app *AppState) {
 							ui.Row().Style(s.Gap(5), s.Align(s.Center)).Children(func() {
 								ui.Button(app.T("pb.save_btn")).OnClick(func() { _, _ = app.SavePlaybookFromStudio() })
 								if !strings.HasPrefix(selID, "builtin-") {
-									ui.Button(app.T("pb.delete_btn")).OnClick(func() { app.DeleteSelectedUserPlaybook(selID) })
+									DangerButtonSM(app.T("pb.delete_btn"), func() { app.DeleteSelectedUserPlaybook(selID) })
 								}
 							})
 							ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {

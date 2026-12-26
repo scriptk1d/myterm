@@ -1124,7 +1124,7 @@ func RenderCustomThemesAndShortcutsDialog(app *AppState) {
 					})
 
 					ui.Row().Style(s.Justify(s.End), s.Width(s.Fill)).Children(func() {
-						ui.Button(func() string { return app.T("themekey.reset_keys") }).OnClick(func() {
+						DangerButton(func() string { return app.T("themekey.reset_keys") }, func() {
 							aux.keyRecordingID.Set("")
 							app.ResetCustomKeybindings()
 						})

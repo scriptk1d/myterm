@@ -1536,7 +1536,7 @@ func renderSettingsSecurityTab(app *AppState, ws *WorkbenchSettings) {
 
 				ui.Row().Style(s.Gap(8)).Children(func() {
 					if app.MasterPassword != "" {
-						ui.Button(app.T("settings.btn_remove_pw")).OnClick(func() {
+						DangerButton(app.T("settings.btn_remove_pw"), func() {
 							if err := app.RemoveMasterPasswordEncryption(ws.CurrentMasterPw.Peek()); err != nil {
 								ws.FeedbackOK.Set(false)
 								ws.Feedback.Set(err.Error())
@@ -1610,7 +1610,7 @@ func renderSettingsSecurityTab(app *AppState, ws *WorkbenchSettings) {
 					_ = app.SaveVault()
 				}).Style(s.Width(s.Fill))
 			})
-			ui.Button(app.T("settings.btn_wipe_clip")).OnClick(func() {
+			DangerButton(app.T("settings.btn_wipe_clip"), func() {
 				app.WipeSystemClipboard()
 				ws.FeedbackOK.Set(true)
 				ws.Feedback.Set("System clipboard cleared.")

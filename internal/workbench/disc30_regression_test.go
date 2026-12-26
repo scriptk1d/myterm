@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"myterm/pkg/vault"
+	"myterm/pkg/wireguard"
 	"time"
 	"unicode"
 
@@ -291,4 +294,64 @@ func TestDisc30GUIWalkthroughScreenshots(t *testing.T) {
 	app.OpenKVMWorkbenchTab("qemu:///system", nil, "")
 	tt.Advance(60 * time.Millisecond)
 	saveDisc30Shot(t, tt, shotDir, "12_kvm_studio_en.png")
+}
+
+func TestDisc30TopologyAndCrontabScreenshots(t *testing.T) {
+	shotDir := strings.TrimSpace(os.Getenv("MYTERM_DISC30_SHOTS_DIR"))
+	if shotDir == "" {
+		t.Skip("set MYTERM_DISC30_SHOTS_DIR to render Topology and Crontab screenshots")
+	}
+
+	app, tt := newIsolatedTestApp(t)
+	tt.Resize(1440, 900)
+	app.SetLanguage("zh-CN")
+
+	// 1. Crontab Visual Builder (zh-CN) - verify 5 cron selects + command input do not overlap
+	app.CronEditUI.Draft.Set("# min hour dom mon dow command\n*/15 * * * * /usr/local/bin/healthcheck.sh\n")
+	app.CronEditUI.Open.Set(true)
+	tt.Advance(80 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "13_crontab_zh.png")
+	app.CronEditUI.Open.Set(false)
+	tt.Advance(40 * time.Millisecond)
+
+	// 2. Unified Network Topology (zh-CN) - exact 6-node / 5-edge layout
+	app.Bookmarks.Set([]Bookmark{
+		{ID: "bm-mydesk", Name: "10.66.66.4", URI: "mydesk://:1234567890@10.66.66.4?proxy=wg://wg-tunnel-1"},
+	})
+	if wireguard.DefaultManager != nil {
+		wireguard.DefaultManager.UpsertProfile(wireguard.ClientProfileConfig{
+			ID:      "wg-tunnel-1",
+			Name:    "wg-tunnel-1",
+			InterfaceAddress: "10.66.66.2/32",
+			Scope:   wireguard.ScopeApp,
+		})
+		t.Cleanup(func() {
+			wireguard.DefaultManager.RemoveProfile("wg-tunnel-1")
+		})
+	}
+	if app.MyDeskUI != nil {
+		if app.MyDeskUI.HubListenAddr != nil {
+			app.MyDeskUI.HubListenAddr.Set("0.0.0.0:21118")
+		}
+		if app.MyDeskUI.DeviceID != nil {
+			app.MyDeskUI.DeviceID.Set("108-243-131")
+		}
+		if app.MyDeskUI.RelayMgr != nil && app.MyDeskUI.RelayMgr.Servers != nil {
+			app.MyDeskUI.RelayMgr.Servers.Set([]vault.StoredMyDeskRelayServer{
+				{
+					ID:   "local-hub",
+					Name: "Local Hub",
+					Addr: "127.0.0.1:21118",
+				},
+			})
+		}
+	}
+	app.OpenNetworkTopology(TopoScopeAll)
+	tt.Advance(80 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "14_topology_edges_zh.png")
+
+	// Select WireGuard node to verify incident edge highlight & unrelated edge dimming
+	TopologyState(app).SelectedNodeID.Set("wg:client:wg-tunnel-1")
+	tt.Advance(80 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "15_topology_edges_sel_wg.png")
 }

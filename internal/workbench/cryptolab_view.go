@@ -850,16 +850,12 @@ func RenderCryptoLabTab(app *AppState, tab *TabSession) {
 				})
 			})
 			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Shrink(0)).Children(func() {
-				ui.Button(func() string { return "+ " + app.T("clab.new_tab_btn") }).
-					Style(s.FontSize(11), s.Shrink(0)).
-					OnClick(func() {
-						_ = app.OpenNewCryptoLabTab("")
-					})
-				ui.Button(func() string { return app.T("clab.open_keyring_btn") }).
-					Style(s.FontSize(11), s.Shrink(0)).
-					OnClick(func() {
-						app.OpenKeyringStudio("vaults")
-					})
+				SecondaryButton(func() string { return "+ " + app.T("clab.new_tab_btn") }, func() {
+					_ = app.OpenNewCryptoLabTab("")
+				})
+				SecondaryButton(func() string { return app.T("clab.open_keyring_btn") }, func() {
+					app.OpenKeyringStudio("vaults")
+				})
 			})
 		})
 
@@ -1175,7 +1171,7 @@ func renderCryptoLabTopToolbar(app *AppState, st *CryptoLabStudioState) {
 						}
 					}
 				}
-			}).Style(s.Width(310), s.Shrink(0))
+			}).Style(s.MinWidth(160), s.MaxWidth(240), s.Grow(1), s.Basis(175))
 		})
 
 		GhostPillButton(app.T("clab.btn_invert"), app.TP("clab.btn_invert_tip"), false, func() {
@@ -1302,7 +1298,7 @@ func renderCryptoLabRecipeColumn(app *AppState, st *CryptoLabStudioState) {
 			st.mu.Lock()
 			n := len(st.steps)
 			st.mu.Unlock()
-			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+			ui.Column().Style(s.Gap(2), s.Width(s.Fill)).Children(func() {
 				ui.Text(fmt.Sprintf("%s (%d)", app.T("clab.recipe_header"), n)).
 					Style(s.FontSize(11.5), s.FontWeight(s.Bold), s.SingleLine(true))
 				ui.Text(app.T("clab.recipe_hint")).
@@ -1707,15 +1703,18 @@ func renderCryptoLabIOColumn(app *AppState, st *CryptoLabStudioState, extraOutpu
 			s.Width(s.Fill),
 		).Children(func() {
 			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Wrap(true), s.Gap(4), s.Width(s.Fill)).Children(func() {
-				ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+				ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
 					ui.Text(func() string { return app.T("clab.output_header") }).Style(s.FontSize(11.5), s.FontWeight(s.Bold), s.SingleLine(true), s.Shrink(0))
+					ui.Text(func() string { return st.OutputStats.Get() }).
+						Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.Accent), s.SingleLine(true), s.Shrink(0))
+					ui.Spacer()
 					ui.Dynamic(func() {
 						_ = app.Locale.Get()
 						ui.SelectNamed(st.OutputFormat, []string{"utf8", "hex", "base64", "hexdump"}, func(v string) string {
 							return app.T("clab.fmt_" + v)
 						}).OnChange(func() {
 							st.setOutputFormat(st.OutputFormat.Peek())
-						}).Style(s.Width(118), s.Shrink(0))
+						}).Style(s.Width(104), s.Shrink(0))
 					})
 					ui.Dynamic(func() {
 						_ = app.Locale.Get()
@@ -1728,8 +1727,6 @@ func renderCryptoLabIOColumn(app *AppState, st *CryptoLabStudioState, extraOutpu
 							}
 						})
 					})
-					ui.Text(func() string { return st.OutputStats.Get() }).
-						Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(s.Palette.Accent), s.SingleLine(true), s.MinWidth(0), s.Grow(1))
 				})
 
 				ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Wrap(true)).Children(func() {

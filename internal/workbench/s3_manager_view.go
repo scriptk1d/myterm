@@ -1062,7 +1062,7 @@ func RenderS3ManagerDialog(app *AppState) {
 										ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
 											ui.Button(app.T("s3mgr.open_filer")).OnClick(func() { app.MountS3BucketFromManager(b.Name) })
 											ui.Button(app.T("s3mgr.save_bm_btn")).OnClick(func() { app.SaveS3BookmarkFromManager(b.Name) })
-											ui.Button(app.T("s3mgr.delete_bkt")).OnClick(func() { app.DeleteS3BucketFromManager(b.Name) })
+											DangerButtonSM(app.T("s3mgr.delete_bkt"), func() { app.DeleteS3BucketFromManager(b.Name) })
 										})
 									})
 									}

@@ -1722,29 +1722,51 @@ func renderTunnelsPanelBody(app *AppState) {
 					)
 				})
 
-				// 9A. Unified Network Topology Studio Launcher (single non-collapsible entry -> opens directly into Main View where scope tabs live)
-				ui.Row().
-					OnClick(func() { app.OpenNetworkTopology(TopoScopeAll) }).
-					Style(
+				// 9A. Unified Network Topology Studio Launcher (single non-collapsible entry -> matches sibling Toolkit rows cleanly)
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.MinWidth(0),
+					s.Radius(4),
+					s.Background(s.Transparent),
+					s.BorderWidth(1),
+					s.BorderColor(s.Transparent),
+				).Children(func() {
+					ui.Row().Style(
 						s.Width(s.Fill),
-						s.Padding(7, 9),
-						s.Gap(8),
+						s.MinWidth(0),
+						s.Height(26),
+						s.Padding(0, 6, 0, 5),
+						s.Gap(5),
 						s.Align(s.Center),
 						s.Justify(s.SpaceBetween),
-						s.Radius(5),
-						s.Background(s.Palette.Surface),
-						s.BorderWidth(1),
-						s.BorderColor(s.Palette.Border),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.BorderColor(s.Palette.Accent)),
+						s.Hover(s.Background(s.Palette.SurfaceHover)),
+						s.Radius(3),
 					).Children(func() {
-					ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-						ui.Icon(IconRelay).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.Accent), s.Shrink(0))
-						ui.Text(func() string { return app.T("topo.title") }).
-							Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true))
-					})
-					GhostPillButton(app.T("topo.open_main_btn"), app.TP("topo.subtitle"), false, func() {
-						app.OpenNetworkTopology(TopoScopeAll)
+						ui.ButtonBase().
+							Label(func() string { return app.T("topo.title") }).
+							OnClick(func() { app.OpenNetworkTopology(TopoScopeAll) }).
+							Style(
+								s.Grow(1),
+								s.Basis(0),
+								s.MinWidth(0),
+								s.Height(24),
+								s.Gap(5),
+								s.Align(s.Center),
+								s.Justify(s.Start),
+								s.Radius(3),
+								s.Padding(0, 1),
+								s.Background(s.Transparent),
+								s.Cursor(s.CursorPointer),
+							).
+							Children(func() {
+								ui.Box().Style(s.Width(9.5), s.Height(9.5), s.Shrink(0))
+								ui.Icon(IconRelay).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.Accent), s.Shrink(0))
+								ui.Text(func() string { return app.T("topo.title") }).
+									Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+							})
+						GhostPillButton(app.T("topo.open_main_btn"), app.TP("topo.subtitle"), false, func() {
+							app.OpenNetworkTopology(TopoScopeAll)
+						})
 					})
 				})
 
