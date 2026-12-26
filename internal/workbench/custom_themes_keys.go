@@ -736,7 +736,7 @@ func RenderCustomThemesAndShortcutsDialog(app *AppState) {
 	aux := getV220Aux(app)
 
 	ui.DialogBase(st.Open, func(backdrop, panel ui.Element) {
-		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(s.RGBA(0, 0, 0, 0.62)))
+		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		panel.Role(ui.RoleDialog).
 			OnKey(func(ev ui.KeyEvent) bool {
 				recID := aux.keyRecordingID.Peek()

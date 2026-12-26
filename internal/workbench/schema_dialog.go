@@ -474,7 +474,7 @@ func RenderNewConnectionDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(16),
-			s.Background(s.RGBA(0, 0, 0, 0.56)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		connFrame := ApplyResizableStudioPanelStyle(app, panel, "conn.title", 820, 0)
 		panel.Style(
@@ -710,8 +710,8 @@ func RenderNewConnectionDialog(app *AppState) {
 			RenderPinnedActiveRouteBanner(app, d)
 
 			// Active Tab Form Content (viewport-adaptive flex scroll so header & footer never clip on small windows or zoomed UI)
-			ui.ScrollView().Style(s.Grow(1), s.Shrink(1), s.MinHeight(120), s.MaxHeight(380), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Gap(10), s.Padding(2, 10, 6, 2), s.Width(s.Fill)).Children(func() {
+			ui.ScrollView().Style(s.Grow(1), s.Shrink(1), s.MinHeight(120), s.MaxHeight(460), s.Width(s.Fill)).Children(func() {
+				ui.Column().Style(s.Gap(10), s.Padding(2, 10, 14, 2), s.Width(s.Fill)).Children(func() {
 					ui.Dynamic(func() {
 						lang := app.Locale.Get()
 						caps := d.activeCapabilities()

@@ -443,20 +443,21 @@ func RenderFilerRenameAndChmodModals(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.5)),
+			s.Background(StudioModalBackdropColor()),
 		)
-		ApplyResizableStudioPanelStyle(app, panel, "filer.rename_modal", 400, 0)
+		ApplyCompactDialogPanelStyle(panel, 420)
 		panel.Children(func() {
 			ui.Dynamic(func() {
 				_ = app.Locale.Get()
 				ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
 					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 						ui.Text(app.T("filer.rename_modal")).Style(s.FontSize(13.5), s.FontWeight(s.Bold))
-						RenderStudioHeaderRightControls(app, "filer.rename_modal", 400, 0, "Close", func() { st.RenameOpen.Set(false) })
+						GhostIconButton(IconClose, app.TP("conn.close"), false, func() { st.RenameOpen.Set(false) })
 					})
 					ui.Text(st.TargetPath).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.TextInput(st.NameDraft).OnSubmit(applyRename).Style(s.Width(s.Fill))
 					ui.Row().Style(s.Justify(s.End), s.Gap(8), s.Width(s.Fill)).Children(func() {
+						SecondaryButton(app.T("conn.cancel"), func() { st.RenameOpen.Set(false) })
 						ui.PrimaryButton(app.T("filer.apply_btn")).OnClick(applyRename)
 					})
 				})
@@ -495,9 +496,9 @@ func RenderFilerRenameAndChmodModals(app *AppState) {
 		).Children(func() {
 			ui.Text(roleLabel).Style(s.FontSize(11.5), s.FontWeight(s.Medium))
 			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-				GhostPillButton("r (4)", "Read", rSig.Get(), func() { toggleBit(rSig) })
-				GhostPillButton("w (2)", "Write", wSig.Get(), func() { toggleBit(wSig) })
-				GhostPillButton("x (1)", "Execute", xSig.Get(), func() { toggleBit(xSig) })
+				ChipButton("r (4)", "Read", rSig.Get(), func() { toggleBit(rSig) })
+				ChipButton("w (2)", "Write", wSig.Get(), func() { toggleBit(wSig) })
+				ChipButton("x (1)", "Execute", xSig.Get(), func() { toggleBit(xSig) })
 			})
 		})
 	}
@@ -507,16 +508,16 @@ func RenderFilerRenameAndChmodModals(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.5)),
+			s.Background(StudioModalBackdropColor()),
 		)
-		ApplyResizableStudioPanelStyle(app, panel, "filer.chmod_modal", 430, 0)
+		ApplyCompactDialogPanelStyle(panel, 460)
 		panel.Children(func() {
 			ui.Dynamic(func() {
 				_ = app.Locale.Get()
 				ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
 					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 						ui.Text(app.T("filer.chmod_modal")).Style(s.FontSize(13.5), s.FontWeight(s.Bold))
-						RenderStudioHeaderRightControls(app, "filer.chmod_modal", 430, 0, "Close", func() { st.ChmodOpen.Set(false) })
+						GhostIconButton(IconClose, app.TP("conn.close"), false, func() { st.ChmodOpen.Set(false) })
 					})
 					ui.Text(st.ChmodPath).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 
@@ -529,10 +530,12 @@ func RenderFilerRenameAndChmodModals(app *AppState) {
 						ui.TextInput(st.OctalDraft).
 							OnSubmit(applyChmod).
 							Style(s.Font("monospace"), s.Width(82))
-						GhostPillButton("755", "rwxr-xr-x", false, func() { syncChmodBitsFromMode(st, 0755) })
-						GhostPillButton("644", "rw-r--r--", false, func() { syncChmodBitsFromMode(st, 0644) })
-						GhostPillButton("600", "rw-------", false, func() { syncChmodBitsFromMode(st, 0600) })
-						ui.Spacer()
+						ChipButton("755", "rwxr-xr-x", false, func() { syncChmodBitsFromMode(st, 0755) })
+						ChipButton("644", "rw-r--r--", false, func() { syncChmodBitsFromMode(st, 0644) })
+						ChipButton("600", "rw-------", false, func() { syncChmodBitsFromMode(st, 0600) })
+					})
+					ui.Row().Style(s.Justify(s.End), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
+						SecondaryButton(app.T("conn.cancel"), func() { st.ChmodOpen.Set(false) })
 						ui.PrimaryButton(app.T("filer.apply_btn")).OnClick(applyChmod)
 					})
 				})

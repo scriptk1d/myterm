@@ -53,7 +53,7 @@ func init() {
 		"bm.edit_dlg_subtitle":       "自定义友好显示名称（不影响底层连接地址与凭据），并可随时归入指定文件夹。",
 		"bm.edit_name_label":         "自定义显示名称",
 		"bm.edit_name_ph":            "例如：生产跳板机-205 / 边缘网关",
-		"bm.edit_folder_label":       "所属文件夹（留空为根目录）",
+		"bm.edit_folder_label":       "所属文件夹",
 		"bm.edit_save":               "保存修改",
 
 		// Docker / Podman Unix Domain Socket, Sudo Escalation & Local .tar Import/Export
@@ -129,7 +129,7 @@ func init() {
 		"bm.edit_dlg_subtitle":       "Set a friendly custom display name and assign this connection to a folder.",
 		"bm.edit_name_label":         "Custom Display Name",
 		"bm.edit_name_ph":            "e.g. Prod Bastion 205 / Edge Gateway",
-		"bm.edit_folder_label":       "Folder Path (Leave blank for Root)",
+		"bm.edit_folder_label":       "Folder",
 		"bm.edit_save":               "Save Changes",
 
 		// Docker / Podman Unix Domain Socket, Sudo Escalation & Local .tar Import/Export

@@ -28,7 +28,7 @@ import (
 )
 
 // Build-time overridable version (`-ldflags "-X myterm/internal/workbench.AppVersion=2.3.2"`).
-var AppVersion = "2.3.5-beta.2"
+var AppVersion = "2.3.5-beta.3"
 
 const (
 	AppName           = "myterm"
@@ -1137,7 +1137,7 @@ func renderAboutKVRow(label, displayValue, openLabelTip string, onOpen func(), o
 		)
 		if onOpen != nil {
 			ui.Row().Style(s.Gap(4), s.Shrink(0)).Children(func() {
-				GhostPillButton("->", openLabelTip, true, onOpen)
+				GhostIconButton(IconArrowRight, openLabelTip, true, onOpen)
 				if onCopy != nil {
 					GhostIconButton(IconClone, "Copy "+openLabelTip, false, onCopy)
 				}
@@ -1156,7 +1156,7 @@ func RenderAboutDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.58)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "about.dialog_title", 580, 0)
 		panel.Style(s.Shadow(s.BoxShadow{Y: 16, Blur: 42, Color: s.RGBA(0, 0, 0, 0.40)}))
@@ -1176,12 +1176,12 @@ func RenderAboutDialog(app *AppState) {
 			ui.Divider()
 
 			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-				GhostPillButton(app.T("about.copy_info"), app.TP("about.copy_info"), false, func() {
+				SecondaryButton(func() string { return app.T("about.copy_info") }, func() {
 					rep := FormatVersionAndCopyrightReport()
 					app.CopyTextToClipboard(rep)
 					app.StatusBanner.Set(app.TP("about.copied_info"))
 				})
-				ui.PrimaryButton(app.T("conn.close")).OnClick(func() {
+				SecondaryButton(func() string { return app.T("conn.close") }, func() {
 					app.AboutDialogOpen.Set(false)
 				})
 			})
@@ -1205,7 +1205,7 @@ func RenderUpdaterModals(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(16),
-			s.Background(s.RGBA(0, 0, 0, 0.58)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "upd.picker_title", 510, 0)
 		panel.Style(
@@ -1231,11 +1231,18 @@ func RenderUpdaterModals(app *AppState) {
 					})
 				})
 
-				ui.Text(fmt.Sprintf(app.T("upd.picker_sub_fmt"), res.Env.GOOS, res.Env.GOARCH)).
+				subText := app.T("upd.picker_arch_unknown")
+				if strings.TrimSpace(res.Env.GOOS) != "" && strings.TrimSpace(res.Env.GOARCH) != "" {
+					subText = fmt.Sprintf(app.T("upd.picker_sub_fmt"), res.Env.GOOS, res.Env.GOARCH)
+				}
+				ui.Text(subText).
 					Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
 
 				ui.ScrollView().Style(s.Width(s.Fill), s.MaxHeight(320), s.PaddingRight(6)).Children(func() {
 					ui.Column().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
+						if len(res.Candidates) == 0 {
+							RenderEmptyState(IconDownload, app.T("upd.picker_empty_title"), app.T("upd.picker_empty_hint"), nil)
+						}
 						for _, cand := range res.Candidates {
 							candSnap := cand
 							fmtTitle, fmtDesc := localizedPackageFormatMeta(app, candSnap.Format)
@@ -1297,7 +1304,7 @@ func RenderUpdaterModals(app *AppState) {
 				})
 
 				ui.Row().Style(s.Justify(s.End), s.Width(s.Fill), s.Padding(4, 0, 0, 0)).Children(func() {
-					ui.Button(app.T("conn.cancel")).OnClick(func() {
+					SecondaryButton(app.T("conn.cancel"), func() {
 						upd.PackagePickerOpen.Set(false)
 					})
 				})
@@ -1311,7 +1318,7 @@ func RenderUpdaterModals(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(16),
-			s.Background(s.RGBA(0, 0, 0, 0.60)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "upd.restart_modal_title", 530, 0)
 		panel.Style(

@@ -430,7 +430,7 @@ func RenderAsciicastPlayerDialog(app *AppState) {
 	st := app.CastUI
 
 	ui.DialogBase(st.PlayerOpen, func(backdrop, panel ui.Element) {
-		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(s.RGBA(0, 0, 0, 0.62)))
+		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		ApplyResizableStudioPanelStyle(app, panel, "cast.player_title", 1060, 660)
 		panel.Style(s.Overflow(s.Clip)).Children(func() {
 			ui.Column().Style(s.Gap(10), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
@@ -476,7 +476,7 @@ func RenderAsciicastPlayerDialog(app *AppState) {
 									_ = app.LoadAsciicastIntoPlayer(chosen)
 								})
 							})
-							ui.PrimaryButton(app.T("cast.load_btn")).OnClick(func() {
+							SecondaryButtonSM(app.T("cast.load_btn"), func() {
 								_ = app.LoadAsciicastIntoPlayer(st.CastFilePath.Peek())
 							})
 						})

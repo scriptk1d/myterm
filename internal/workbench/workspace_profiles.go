@@ -347,7 +347,7 @@ func RenderWorkspaceProfilesDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.56)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "wprof.title", 840, 0)
 

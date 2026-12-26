@@ -173,7 +173,7 @@ func RenderPathDiagDialog(app *AppState) {
 	st := app.PathDiagUI
 
 	ui.DialogBase(st.Open, func(backdrop, panel ui.Element) {
-		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(s.RGBA(0, 0, 0, 0.62)))
+		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		ApplyResizableStudioPanelStyle(app, panel, "pdiag.title", 1020, 0)
 
 		ui.Dynamic(func() {
@@ -228,7 +228,10 @@ func RenderPathDiagDialog(app *AppState) {
 
 					switch sub {
 					case "tcping":
-						ui.Select(st.PingCount, []string{"4", "5", "10", "20"}).Style(s.Width(74), s.MinWidth(0))
+						ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Shrink(0)).Children(func() {
+							ui.Text(app.T("pathdiag.probes_lbl") + ":").Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+							ui.Select(st.PingCount, []string{"4", "5", "10", "20"}).Style(s.Width(64), s.MinWidth(0))
+						})
 					case "ports":
 						ui.TextInput(st.PortsCSV).Placeholder("22,80,443,8000-8005").Style(s.Font("monospace"), s.Width(180))
 					case "tls":

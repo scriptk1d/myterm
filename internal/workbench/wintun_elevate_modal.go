@@ -550,9 +550,9 @@ func RenderWintunProvisionDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.64)),
+			s.Background(StudioModalBackdropColor()),
 		)
-		ApplyResizableStudioPanelStyle(app, panel, "wintun.title", 520, 0)
+		ApplyCompactDialogPanelStyle(panel, 540)
 		panel.Style(s.Overflow(s.Clip)).Children(func() {
 			ui.Dynamic(func() {
 				_ = app.Locale.Get()
@@ -567,8 +567,11 @@ func RenderWintunProvisionDialog(app *AppState) {
 
 				ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
 					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-						ui.Text(app.T("wintun.title")).Style(s.FontSize(14), s.FontWeight(s.Bold))
-						RenderStudioHeaderRightControls(app, "wintun.title", 520, 0, app.TP("about.close"), closeFn)
+						ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
+							ui.Icon(IconShield).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.Accent), s.Shrink(0))
+							ui.Text(app.T("wintun.title")).Style(s.FontSize(14), s.FontWeight(s.Bold))
+						})
+						GhostIconButton(IconClose, app.TP("about.close"), false, closeFn)
 					})
 					ui.Text(app.T("wintun.subtitle")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 
@@ -599,14 +602,19 @@ func RenderWintunProvisionDialog(app *AppState) {
 					}
 
 					ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-						ui.TextInput(st.WintunLocalPath).Placeholder(app.T("wintun.local_path_ph")).Style(s.Grow(1))
-						ui.Button(app.T("wintun.btn_apply_local")).OnClick(func() {
+						ui.TextInput(st.WintunLocalPath).Placeholder(app.T("wintun.local_path_ph")).Style(s.Grow(1), s.MinWidth(0))
+						SecondaryButtonSM(app.T("ui.browse_btn"), func() {
+							app.OpenVisualFilePicker(PickerOpenFile, app.TP("wintun.title"), st.WintunLocalPath.Peek(), []string{".dll", ".zip"}, func(chosen string) {
+								st.WintunLocalPath.Set(chosen)
+							})
+						})
+						SecondaryButtonSM(app.T("wintun.btn_apply_local"), func() {
 							InstallWintunFromLocalPath(app, st.WintunLocalPath.Peek())
 						})
 					})
 
 					ui.Row().Style(s.Justify(s.End), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
-						ui.Button(app.T("wintun.btn_cancel")).OnClick(closeFn)
+						SecondaryButton(app.T("wintun.btn_cancel"), closeFn)
 						btnLabel := app.T("wintun.btn_download")
 						if busy {
 							btnLabel = app.T("wintun.btn_downloading")
@@ -645,9 +653,9 @@ func RenderLinuxTunAuthDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.64)),
+			s.Background(StudioModalBackdropColor()),
 		)
-		ApplyResizableStudioPanelStyle(app, panel, "lintun.title", 520, 0)
+		ApplyCompactDialogPanelStyle(panel, 540)
 		panel.Style(s.Overflow(s.Clip)).Children(func() {
 			ui.Dynamic(func() {
 				_ = app.Locale.Get()
@@ -659,8 +667,11 @@ func RenderLinuxTunAuthDialog(app *AppState) {
 
 				ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
 					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-						ui.Text(app.T("lintun.title")).Style(s.FontSize(14), s.FontWeight(s.Bold))
-						RenderStudioHeaderRightControls(app, "lintun.title", 520, 0, app.TP("about.close"), closeFn)
+						ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
+							ui.Icon(IconShield).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.Accent), s.Shrink(0))
+							ui.Text(app.T("lintun.title")).Style(s.FontSize(14), s.FontWeight(s.Bold))
+						})
+						GhostIconButton(IconClose, app.TP("about.close"), false, closeFn)
 					})
 					ui.Text(app.T("lintun.subtitle")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 
@@ -699,13 +710,13 @@ func RenderLinuxTunAuthDialog(app *AppState) {
 					}
 
 					ui.Row().Style(s.Justify(s.End), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
-						ui.Button(app.T("lintun.btn_cancel")).OnClick(closeFn)
+						SecondaryButton(app.T("lintun.btn_cancel"), closeFn)
 						if granted {
 							ui.PrimaryButton(app.T("lintun.btn_relaunch")).OnClick(func() {
 								RelaunchForLinuxCapNetAdmin(app)
 							})
 						} else {
-							ui.Button(app.T("lintun.btn_pkexec")).OnClick(func() {
+							SecondaryButton(app.T("lintun.btn_pkexec"), func() {
 								SubmitLinuxTunAuthorization(app, true)
 							})
 							ui.PrimaryButton(app.T("lintun.btn_sudo")).OnClick(func() {

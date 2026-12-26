@@ -207,6 +207,10 @@ var (
 		`<svg viewBox="0 0 16 16"><path d="M10.5 1.5a4 4 0 0 0-3.87 5.02L1.5 11.65V14.5h2.85l1.15-1.15v-1.5h1.5v-1.5h1.35l1.13-1.13A4 4 0 1 0 10.5 1.5zm1 1.75a1.25 1.25 0 1 1 0 2.5 1.25 1.25 0 0 1 0-2.5z"/></svg>`))
 	IconCrypto = ui.MustParseSVG([]byte(
 		`<svg viewBox="0 0 16 16"><path d="M5.4 3.2 1.2 8l4.2 4.8 1.1-1-3.3-3.8 3.3-3.8zm5.2 0-1.1 1 3.3 3.8-3.3 3.8 1.1 1L14.8 8zm-1.7-.95-3.2 11.5 1.4.39 3.2-11.5z"/></svg>`))
+	IconWarning = ui.MustParseSVG([]byte(
+		`<svg viewBox="0 0 16 16"><path d="M8 1.5a1.1 1.1 0 0 1 .96.56l5.9 10.5A1.1 1.1 0 0 1 13.9 14.2H2.1a1.1 1.1 0 0 1-.96-1.64l5.9-10.5A1.1 1.1 0 0 1 8 1.5zm0 3.75a.75.75 0 0 0-.75.75v3.25a.75.75 0 0 0 1.5 0V6a.75.75 0 0 0-.75-.75zm0 6.85a.85.85 0 1 0 0-1.7.85.85 0 0 0 0 1.7z"/></svg>`))
+	IconSwap = ui.MustParseSVG([]byte(
+		`<svg viewBox="0 0 16 16"><path d="M10.72 2.22a.75.75 0 0 1 1.06 0l2.5 2.5a.75.75 0 0 1 0 1.06l-2.5 2.5a.75.75 0 1 1-1.06-1.06l1.22-1.22H2.5a.75.75 0 0 1 0-1.5h9.44l-1.22-1.22a.75.75 0 0 1 0-1.06zM5.28 7.72a.75.75 0 0 1 0 1.06L4.06 10h9.44a.75.75 0 0 1 0 1.5H4.06l1.22 1.22a.75.75 0 1 1-1.06 1.06l-2.5-2.5a.75.75 0 0 1 0-1.06l2.5-2.5a.75.75 0 0 1 1.06 0z"/></svg>`))
 )
 
 // AllIcons returns every registered icon for automated SVG integrity testing.
@@ -224,7 +228,7 @@ func AllIcons() []*ui.SVG {
 		IconDatabase, IconContainer, IconDisplay,
 		IconUpload, IconDownload, IconNewFolder, IconTrash, IconRefresh, IconArrowUp, IconHome, IconSave,
 		IconLock, IconTerminal, IconShare, IconStar, IconGlobe, IconRelay, IconEye, IconEyeOff, IconHistory,
-		IconSettings, IconShield, IconEdit, IconPin, IconSort, IconNote, IconCpu, IconLink, IconKey, IconCrypto, IconLedBlink, IconInfo,
+		IconSettings, IconShield, IconEdit, IconPin, IconSort, IconNote, IconCpu, IconLink, IconKey, IconCrypto, IconWarning, IconSwap, IconLedBlink, IconInfo,
 	}
 }
 

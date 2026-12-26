@@ -2475,7 +2475,7 @@ func RenderSnippetManagerDialogs(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.56)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "snippet.folder_create_ttl", 460, 0)
 		panel.Style(s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.38)}))
@@ -2545,7 +2545,7 @@ func RenderSnippetManagerDialogs(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.56)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "snippet.dlg_create_title", 580, 0)
 		panel.Style(s.Shadow(s.BoxShadow{Y: 16, Blur: 40, Color: s.RGBA(0, 0, 0, 0.4)}))
@@ -2694,7 +2694,7 @@ func RenderSnippetManagerDialogs(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.56)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "snippet.var_dlg_title", 480, 0)
 		panel.Style(s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.38)}))
@@ -2785,7 +2785,7 @@ func RenderSnippetManagerDialogs(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.56)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "snippet.edit_send_title", 540, 0)
 		panel.Style(s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.40)}))

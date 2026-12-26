@@ -309,29 +309,32 @@ func RenderTabRenameDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.5)),
+			s.Background(StudioModalBackdropColor()),
 		)
-		ApplyResizableStudioPanelStyle(app, panel, "tab.rename_title", 380, 0)
+		ApplyCompactDialogPanelStyle(panel, 440)
 		panel.Children(func() {
 			ui.Dynamic(func() {
 				_ = app.Locale.Get()
 				ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
 					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 						ui.Text(app.T("tab.rename_title")).Style(s.FontSize(13.5), s.FontWeight(s.Bold))
-						RenderStudioHeaderRightControls(app, "tab.rename_title", 380, 0, "Close", func() { st.Open.Set(false) })
+						GhostIconButton(IconClose, app.TP("conn.close"), false, func() { st.Open.Set(false) })
 					})
 					ui.TextInput(st.TitleDraft).
 						Placeholder(app.T("tab.rename_ph")).
 						OnSubmit(applyFn).
 						Style(s.Width(s.Fill))
-					ui.Row().Style(s.Justify(s.End), s.Gap(8), s.Width(s.Fill)).Children(func() {
-						GhostPillButton(app.T("tab.reset_title"), app.TP("tab.reset_title"), false, func() {
+					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
+						SecondaryButton(app.T("tab.reset_title"), func() {
 							if target := app.findTabByIDPeek(st.TabID); target != nil {
 								app.ResetTabCustomTitle(target)
 							}
 							st.Open.Set(false)
 						})
-						ui.PrimaryButton(app.T("filer.apply_btn")).OnClick(applyFn)
+						ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+							SecondaryButton(app.T("conn.cancel"), func() { st.Open.Set(false) })
+							ui.PrimaryButton(app.T("filer.apply_btn")).OnClick(applyFn)
+						})
 					})
 				})
 			})

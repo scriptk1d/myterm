@@ -233,7 +233,7 @@ func renderOpsTmuxList(app *AppState, tab *TabSession, ops *OpsManagerState) {
 			}
 			app.AttachOrCreateTabTmuxSession(tab, name)
 		})
-		GhostPillButton(app.T("host.refresh"), "tmux list-sessions", false, func() {
+		GhostPillButton(app.T("ui.refresh"), "tmux list-sessions", false, func() {
 			app.RefreshTabTmuxSessions(tab)
 		})
 		GhostPillButton(app.T("cron.open_tmux_topo"), app.TP("tmux.title"), false, func() {
@@ -300,7 +300,7 @@ func renderOpsCrontabList(app *AppState, tab *TabSession, ops *OpsManagerState) 
 		GhostPillButton(app.T("cron.edit_btn"), "Edit user crontab atomically", true, func() {
 			app.OpenUserCrontabEditorModal(tab)
 		})
-		GhostPillButton(app.T("host.refresh"), "Refresh crontabs", false, func() {
+		GhostPillButton(app.T("ui.refresh"), "Refresh crontabs", false, func() {
 			app.RefreshTabCrontabs(tab)
 		})
 	})
@@ -414,7 +414,7 @@ func RenderCrontabEditorModal(app *AppState) {
 	aux := getV220Aux(app)
 
 	ui.DialogBase(st.Open, func(backdrop, panel ui.Element) {
-		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(s.RGBA(0, 0, 0, 0.62)))
+		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		ApplyResizableStudioPanelStyle(app, panel, "cron.modal_title", 960, 0)
 
 		ui.Column().Style(s.Gap(9), s.Width(s.Fill)).Children(func() {
@@ -449,10 +449,11 @@ func RenderCrontabEditorModal(app *AppState) {
 						}
 						for _, item := range presets {
 							pr := item
-							GhostPillButton(app.T(pr.key), pr.min+" "+pr.hour+" "+pr.dom+" * "+pr.dow, false, func() {
+							ChipButton(app.T(pr.key), pr.min+" "+pr.hour+" "+pr.dom+" * "+pr.dow, false, func() {
 								aux.cronMin.Set(pr.min)
 								aux.cronHour.Set(pr.hour)
 								aux.cronDom.Set(pr.dom)
+								aux.cronMon.Set("*")
 								aux.cronDow.Set(pr.dow)
 							})
 						}
@@ -468,9 +469,13 @@ func RenderCrontabEditorModal(app *AppState) {
 						ui.Text(func() string { return app.T("cron.col_hour") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
 						ui.Select(aux.cronHour, []string{"*", "*/2", "*/6", "*/12", "0", "1", "2", "3", "4", "6", "8", "12", "18"}).Style(s.Width(s.Fill))
 					})
-					ui.Column().Style(s.Gap(2), s.Width(76)).Children(func() {
+					ui.Column().Style(s.Gap(2), s.Width(70)).Children(func() {
 						ui.Text(func() string { return app.T("cron.col_dom") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
 						ui.Select(aux.cronDom, []string{"*", "1", "15"}).Style(s.Width(s.Fill))
+					})
+					ui.Column().Style(s.Gap(2), s.Width(72)).Children(func() {
+						ui.Text(func() string { return app.T("cron.month_lbl") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+						ui.Select(aux.cronMon, []string{"*", "*/3", "*/6", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"}).Style(s.Width(s.Fill))
 					})
 					ui.Column().Style(s.Gap(2), s.Width(82)).Children(func() {
 						ui.Text(func() string { return app.T("cron.col_dow") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
@@ -487,8 +492,12 @@ func RenderCrontabEditorModal(app *AppState) {
 						if cmd == "" {
 							return
 						}
-						newLine := fmt.Sprintf("%s %s %s * %s %s",
-							aux.cronMin.Peek(), aux.cronHour.Peek(), aux.cronDom.Peek(), aux.cronDow.Peek(), cmd)
+						monVal := strings.TrimSpace(aux.cronMon.Peek())
+						if monVal == "" {
+							monVal = "*"
+						}
+						newLine := fmt.Sprintf("%s %s %s %s %s %s",
+							aux.cronMin.Peek(), aux.cronHour.Peek(), aux.cronDom.Peek(), monVal, aux.cronDow.Peek(), cmd)
 						cur := strings.TrimRight(st.Draft.Peek(), "\n")
 						if cur == "" {
 							st.Draft.Set(newLine)
@@ -555,7 +564,7 @@ func RenderCrontabEditorModal(app *AppState) {
 			})
 
 			ui.Row().Style(s.Justify(s.End), s.Gap(8), s.Width(s.Fill)).Children(func() {
-				ui.Button(func() string { return app.T("conn.cancel") }).OnClick(func() { st.Open.Set(false) })
+				SecondaryButton(func() string { return app.T("conn.cancel") }, func() { st.Open.Set(false) })
 				ui.PrimaryButton(func() string { return app.T("cron.save_btn") }).OnClick(func() { _ = app.SaveUserCrontabAtomic() })
 			})
 		})

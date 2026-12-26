@@ -384,7 +384,7 @@ func renderOpsSystemdUnitsVirtualized(app *AppState, tab *TabSession, ops *OpsMa
 	ui.Show(func() bool { return len(filteredMemo.Get()) == 0 }, func() {
 		ui.Column().Style(s.Padding(18, 12), s.Align(s.Center), s.Gap(6), s.Width(s.Fill)).Children(func() {
 			ui.Text(app.T("ops.no_systemd")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-			GhostPillButton(app.T("host.refresh"), app.TP("host.refresh"), true, func() {
+			GhostPillButton(app.T("ui.refresh"), app.TP("ui.refresh"), true, func() {
 				app.RefreshTabSystemdUnits(tab)
 			})
 		})
@@ -484,7 +484,7 @@ func renderOpsK8sPodsVirtualized(app *AppState, tab *TabSession, ops *OpsManager
 	ui.Show(func() bool { return len(filteredMemo.Get()) == 0 }, func() {
 		ui.Column().Style(s.Padding(18, 12), s.Align(s.Center), s.Gap(6), s.Width(s.Fill)).Children(func() {
 			ui.Text(app.T("ops.no_k8s")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-			GhostPillButton(app.T("host.refresh"), app.TP("host.refresh"), true, func() {
+			GhostPillButton(app.T("ui.refresh"), app.TP("ui.refresh"), true, func() {
 				app.RefreshTabK8sPods(tab)
 			})
 		})

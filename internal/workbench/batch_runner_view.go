@@ -324,7 +324,7 @@ func RenderClusterBatchRunnerDialog(app *AppState) {
 	st := app.BatchUI
 
 	ui.DialogBase(st.Open, func(backdrop, panel ui.Element) {
-		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(s.RGBA(0, 0, 0, 0.62)))
+		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		ApplyResizableStudioPanelStyle(app, panel, "pb.center_title", 1100, 0)
 
 		ui.Dynamic(func() {
@@ -374,11 +374,17 @@ func RenderClusterBatchRunnerDialog(app *AppState) {
 							ui.Text(app.T("batch.pick_snippet")).Style(s.FontSize(11))
 						})
 
-					GhostPillButton(app.T("auto.to_playbook_btn"), app.TP("auto.to_playbook_btn"), false, func() {
+					ChipButton(app.T("auto.to_playbook_btn"), app.TP("auto.to_playbook_btn"), false, func() {
 						app.AppendCommandToCurrentPlaybook(st.Command.Peek())
 					})
-					ui.Select(st.Concurrency, []string{"1", "4", "8", "16", "32"}).Style(s.Width(72), s.MinWidth(0))
-					ui.Select(st.TimeoutSec, []string{"15", "30", "60", "180", "300"}).Style(s.Width(76), s.MinWidth(0))
+					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Shrink(0)).Children(func() {
+						ui.Text(app.T("batch.workers_lbl") + ":").Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						ui.Select(st.Concurrency, []string{"1", "4", "8", "16", "32"}).Style(s.Width(64), s.MinWidth(0))
+					})
+					ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Shrink(0)).Children(func() {
+						ui.Text(app.T("batch.timeout_lbl") + ":").Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						ui.Select(st.TimeoutSec, []string{"15", "30", "60", "180", "300"}).Style(s.Width(68), s.MinWidth(0))
+					})
 
 					ui.Dynamic(func() {
 						if st.Running.Get() {

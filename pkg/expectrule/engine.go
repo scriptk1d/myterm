@@ -34,7 +34,7 @@ func DefaultSeedRules() []Rule {
 	return []Rule{
 		{
 			ID:             "exp-uboot-stop",
-			Name:           "U-Boot 倒计时中断引导",
+			Name:           "U-Boot Autoboot Countdown Interrupt",
 			ScopePattern:   "serial*",
 			MatchPattern:   "Hit any key to stop autoboot",
 			SendResponse:   "\\r",
@@ -43,7 +43,7 @@ func DefaultSeedRules() []Rule {
 		},
 		{
 			ID:             "exp-switch-more",
-			Name:           "网络交换机/路由器 --More-- 自动翻页",
+			Name:           "Switch / Router --More-- Auto-Page",
 			ScopePattern:   "*",
 			MatchPattern:   "--More--",
 			SendResponse:   " ",
@@ -52,7 +52,7 @@ func DefaultSeedRules() []Rule {
 		},
 		{
 			ID:             "exp-continue-yes",
-			Name:           "交互式 Continue (yes/no) 自动确认",
+			Name:           "Interactive Continue (yes/no) Auto-Confirm",
 			ScopePattern:   "ssh://*",
 			MatchPattern:   "Are you sure you want to continue connecting (yes/no",
 			SendResponse:   "yes\\n",

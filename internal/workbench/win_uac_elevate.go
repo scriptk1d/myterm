@@ -294,10 +294,10 @@ func RenderWindowsUACElevationDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(18),
-			s.Background(s.RGBA(0, 0, 0, 0.58)),
+			s.Background(StudioModalBackdropColor()),
 		)
-		ApplyResizableStudioPanelStyle(app, panel, "uac.modal_title", 500, 0)
-		panel.Style(s.BorderColor(s.Palette.Warning)).Children(func() {
+		ApplyCompactDialogPanelStyle(panel, 500)
+		panel.Children(func() {
 			ui.Dynamic(func() {
 				_ = app.Locale.Get()
 				busy := st.Busy.Get()
@@ -311,7 +311,7 @@ func RenderWindowsUACElevationDialog(app *AppState) {
 							ui.Icon(IconShield).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.Warning), s.Shrink(0))
 							ui.Text(app.T("uac.modal_title")).Style(s.FontSize(13.5), s.FontWeight(s.Bold), s.SingleLine(true))
 						})
-						RenderStudioHeaderRightControls(app, "uac.modal_title", 500, 0, app.TP("uac.btn_cancel"), func() {
+						GhostIconButton(IconClose, app.TP("uac.btn_cancel"), false, func() {
 							if !st.Busy.Peek() {
 								st.Open.Set(false)
 							}
@@ -343,7 +343,7 @@ func RenderWindowsUACElevationDialog(app *AppState) {
 					})
 
 					ui.Row().Style(s.Justify(s.End), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
-						GhostPillButton(app.T("uac.btn_cancel"), app.TP("uac.btn_cancel"), false, func() {
+						SecondaryButton(app.T("uac.btn_cancel"), func() {
 							if !st.Busy.Peek() {
 								st.Open.Set(false)
 							}
@@ -352,8 +352,10 @@ func RenderWindowsUACElevationDialog(app *AppState) {
 						if busy {
 							btnLbl = app.T("uac.btn_running")
 						}
-						GhostPillButton(btnLbl, app.TP("uac.btn_elevate_run"), !busy, func() {
-							app.ConfirmWindowsUACElevation()
+						ui.PrimaryButton(btnLbl).OnClick(func() {
+							if !st.Busy.Peek() {
+								app.ConfirmWindowsUACElevation()
+							}
 						})
 					})
 				})

@@ -450,11 +450,10 @@ func RenderWorkspaceLockScreen(app *AppState) {
 					ui.Dynamic(func() {
 						_ = app.Locale.Get()
 						stage := ls.Stage.Get()
-						reveal := ls.RevealPassword.Get()
 
 						ui.Column().
 							Style(
-								s.Width(480),
+								s.Width(540),
 								s.MinWidth(260),
 								s.MaxWidth(s.Percent(94)),
 								s.Padding(22, 26),
@@ -467,8 +466,8 @@ func RenderWorkspaceLockScreen(app *AppState) {
 							).
 							Children(func() {
 								// Shield Header + Redacted Background Activity Pill
-								ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-									ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+								ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Wrap(true), s.Gap(8), s.Width(s.Fill)).Children(func() {
+									ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Shrink(0)).Children(func() {
 										ui.Icon(IconShield).Style(s.Width(18), s.Height(18), s.TextColor(s.Palette.Accent))
 										titleKey := "lock.title"
 										if stage == "setup" {
@@ -540,27 +539,20 @@ func RenderWorkspaceLockScreen(app *AppState) {
 										app.RefreshSystemTrayMenu()
 									}
 
-									ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-										inp := ui.TextInput(app.LockPinInput).
-											Password(!reveal).
-											Placeholder(app.TP("lock.setup_pw_ph")).
-											OnSubmit(confirmAndLock).
-											Style(s.Grow(1))
-										inp.Focus()
-										ic := IconEyeOff
-										if reveal {
-											ic = IconEye
-										}
-										GhostIconButton(ic, app.TP("lock.toggle_eye"), reveal, func() {
-											ls.RevealPassword.Update(func(v bool) bool { return !v })
-										})
+									PasswordInputWithEye(app, app.LockPinInput, PasswordInputOptions{
+										Placeholder: app.TP("lock.setup_pw_ph"),
+										AutoFocus:   true,
+										RevealSig:   ls.RevealPassword,
+										OnSubmit:    confirmAndLock,
+										OuterStyle:  []s.Attr{s.Width(s.Fill)},
 									})
 
-									ui.TextInput(ls.ConfirmInput).
-										Password(!reveal).
-										Placeholder(app.TP("lock.setup_confirm_ph")).
-										OnSubmit(confirmAndLock).
-										Style(s.Width(s.Fill))
+									PasswordInputWithEye(app, ls.ConfirmInput, PasswordInputOptions{
+										Placeholder: app.TP("lock.setup_confirm_ph"),
+										RevealSig:   ls.RevealPassword,
+										OnSubmit:    confirmAndLock,
+										OuterStyle:  []s.Attr{s.Width(s.Fill)},
+									})
 
 									if !app.VaultEncrypted.Get() {
 										ui.Checkbox(ls.AlsoEncryptVault, app.T("lock.also_encrypt_vault"))
@@ -571,7 +563,7 @@ func RenderWorkspaceLockScreen(app *AppState) {
 									})
 
 									ui.Row().Style(s.Justify(s.End), s.Gap(8), s.Width(s.Fill)).Children(func() {
-										ui.Button(app.T("conn.cancel")).OnClick(func() {
+										SecondaryButton(app.T("conn.cancel"), func() {
 											app.LockPinInput.Set("")
 											ls.ConfirmInput.Set("")
 											app.LockError.Set("")
@@ -605,20 +597,12 @@ func RenderWorkspaceLockScreen(app *AppState) {
 									app.AttemptUnlockWorkspace(app.LockPinInput.Peek())
 								}
 
-								ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-									inp := ui.TextInput(app.LockPinInput).
-										Password(!reveal).
-										Placeholder(app.TP("lock.placeholder")).
-										OnSubmit(doUnlock).
-										Style(s.Grow(1))
-									inp.Focus()
-									ic := IconEyeOff
-									if reveal {
-										ic = IconEye
-									}
-									GhostIconButton(ic, app.TP("lock.toggle_eye"), reveal, func() {
-										ls.RevealPassword.Update(func(v bool) bool { return !v })
-									})
+								PasswordInputWithEye(app, app.LockPinInput, PasswordInputOptions{
+									Placeholder: app.TP("lock.placeholder"),
+									AutoFocus:   true,
+									RevealSig:   ls.RevealPassword,
+									OnSubmit:    doUnlock,
+									OuterStyle:  []s.Attr{s.Width(s.Fill)},
 								})
 
 								ui.Show(func() bool { return app.LockError.Get() != "" }, func() {
@@ -632,7 +616,7 @@ func RenderWorkspaceLockScreen(app *AppState) {
 									}
 									ui.Text(authHint).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
 									ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-										ui.Button(app.T("lock.btn_to_tray")).OnClick(func() {
+										SecondaryButton(app.T("lock.btn_to_tray"), func() {
 											ls.QuitBlockedPrompt.Set(false)
 											app.LockError.Set("")
 											app.MinimizeToSystemTray()

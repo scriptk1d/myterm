@@ -866,7 +866,7 @@ func RenderS3ManagerDialog(app *AppState) {
 	})
 
 	ui.DialogBase(st.Open, func(backdrop, panel ui.Element) {
-		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(s.RGBA(0, 0, 0, 0.62)))
+		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		ApplyResizableStudioPanelStyle(app, panel, "s3mgr.title", 1120, 0)
 
 		ui.Dynamic(func() {

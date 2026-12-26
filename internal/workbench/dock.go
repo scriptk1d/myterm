@@ -930,7 +930,7 @@ func renderPanelHeaderActions(app *AppState, activePID PanelID) {
 		GhostIconButton(IconNewFolder, app.TP("snippet.new_folder"), false, func() { app.OpenCreateSnippetFolderModal("", "") })
 		GhostIconButton(IconPlus, app.TP("snippet.new_item"), false, func() { app.OpenSnippetEditorModal(nil, "", "") })
 	case PanelContainers:
-		GhostIconButton(IconRefresh, app.TP("host.refresh"), false, func() { app.RefreshAllOpsWorkloadsAndCounts(app.ResolveOpsTargetTab()) })
+		GhostIconButton(IconRefresh, app.TP("ui.refresh"), false, func() { app.RefreshAllOpsWorkloadsAndCounts(app.ResolveOpsTargetTab()) })
 	case PanelTunnels:
 		GhostIconButton(IconRelay, app.TP("menu.tunnel_chain"), false, func() {
 			app.RelayDraft.StudioTab.Set("chain")

@@ -511,7 +511,7 @@ func RenderTunnelChainDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(16),
-			s.Background(s.RGBA(0, 0, 0, 0.62)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "relay.dialog_title", 980, 0)
 

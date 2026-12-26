@@ -924,7 +924,8 @@ func (a *AppState) SetLanguage(tag string) {
 		mygo.App.SetLocale(norm)
 		w.SetTitle(a.TP("app.window_title"))
 	}
-	a.StatusBanner.Set(LanguageShortBadge(norm))
+	// Do not duplicate the active language badge in StatusBanner (already shown in the right-side Language Picker).
+	a.StatusBanner.Set("")
 	_ = a.SaveVault()
 }
 

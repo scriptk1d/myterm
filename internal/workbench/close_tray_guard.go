@@ -676,9 +676,9 @@ func RenderCloseGuardDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.60)),
+			s.Background(StudioModalBackdropColor()),
 		)
-		ApplyResizableStudioPanelStyle(app, panel, "close.guard_title", 640, 0)
+		ApplyCompactDialogPanelStyle(panel, 680)
 		panel.OnKey(func(ke ui.KeyEvent) bool {
 			if ke.Key == ui.KeyEscape {
 				cg.Open.Set(false)
@@ -719,7 +719,7 @@ func RenderCloseGuardDialog(app *AppState) {
 						}
 					})
 				})
-				RenderStudioHeaderRightControls(app, "close.guard_title", 640, 0, app.TP("close.btn_cancel"), func() {
+				GhostIconButton(IconClose, app.TP("close.btn_cancel"), false, func() {
 					cg.Open.Set(false)
 				})
 			})
@@ -785,129 +785,37 @@ func RenderCloseGuardDialog(app *AppState) {
 
 			ui.Divider()
 
-			// 4. Action Buttons: Single-Row Layout (Cancel on Left | Primary Exit/Tray Actions on Right)
+			// 4. Action Buttons: Standardized Right-Aligned Footer ([Cancel] [Disconnect & Quit] [Run in System Tray])
 			ui.Row().Style(
 				s.Width(s.Fill),
-				s.Justify(s.SpaceBetween),
+				s.Justify(s.End),
 				s.Align(s.Center),
 				s.Wrap(false),
-				s.Gap(10),
+				s.Gap(8),
 			).Children(func() {
-				ui.ButtonBase().
-					Label("Cancel Close").
-					OnClick(func() {
-						cg.Open.Set(false)
-					}).
-					Style(
-						s.Height(28),
-						s.Padding(0, 12),
-						s.Radius(5),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Background(s.Palette.Background),
-						s.BorderWidth(1),
-						s.BorderColor(s.Palette.Border),
-						s.TextColor(s.Palette.Text),
-						s.Hover(s.Background(s.Palette.SurfaceHover)),
-						s.Cursor(s.CursorPointer),
-					).
-					Children(func() {
-						ui.Text(func() string { return app.T("close.btn_cancel") }).Style(s.FontSize(11.5), s.SingleLine(true))
-					})
-
-				ui.Row().Style(s.Align(s.Center), s.Justify(s.End), s.Wrap(false), s.Gap(8), s.Shrink(0)).Children(func() {
-					ui.ButtonBase().
-						Label("Disconnect All and Quit").
-						OnClick(func() {
-							app.ConfirmDisconnectAndQuit()
-						}).
-						Style(
-							s.Height(28),
-							s.Padding(0, 12),
-							s.Radius(5),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Background(s.Hex("#dc2626")),
-							s.TextColor(s.RGB(255, 255, 255)),
-							s.Hover(s.Background(s.Hex("#b91c1c"))),
-							s.Cursor(s.CursorPointer),
-						).
-						Children(func() {
-							ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
-								ui.Icon(IconClose).Style(s.Width(11.5), s.Height(11.5))
-								ui.Text(func() string {
-									if cg.HasMyDeskWinSvc.Get() || cg.HasMyDeskHost.Get() {
-										return app.T("close.btn_stop_svc_quit")
-									}
-									return app.T("close.btn_disconnect_quit")
-								}).Style(
-									s.FontSize(11.5),
-									s.FontWeight(s.Semibold),
-									s.SingleLine(true),
-								)
-							})
-						})
-
-					ui.Show(func() bool { return cg.HasMyDeskWinSvc.Get() }, func() {
-						ui.ButtonBase().
-							Label("Keep Service Running and Quit").
-							OnClick(func() {
-								app.ConfirmKeepServiceRunningAndQuit()
-							}).
-							Style(
-								s.Height(28),
-								s.Padding(0, 14),
-								s.Radius(5),
-								s.Align(s.Center),
-								s.Justify(s.Center),
-								s.Background(s.Palette.Success),
-								s.TextColor(s.RGB(255, 255, 255)),
-								s.Hover(s.Opacity(0.92)),
-								s.Cursor(s.CursorPointer),
-							).
-							Children(func() {
-								ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
-									ui.Icon(IconShield).Style(s.Width(11.5), s.Height(11.5))
-									ui.Text(func() string { return app.T("close.btn_keep_svc_quit") }).Style(
-										s.FontSize(11.5),
-										s.FontWeight(s.Semibold),
-										s.SingleLine(true),
-									)
-								})
-							})
-					})
-
-					ui.ButtonBase().
-						Label("Run in System Tray").
-						OnClick(func() {
-							app.MinimizeToSystemTray()
-						}).
-						Style(
-							s.Height(28),
-							s.Padding(0, 14),
-							s.Radius(5),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Background(s.Palette.Accent),
-							s.TextColor(s.RGB(255, 255, 255)),
-							s.Hover(s.Opacity(0.92)),
-							s.Cursor(s.CursorPointer),
-						).
-						Children(func() {
-							ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
-								ui.Icon(IconWinMinimize).Style(s.Width(11.5), s.Height(11.5))
-								ui.Text(func() string {
-									if cg.HasMyDeskHost.Get() && !cg.HasMyDeskWinSvc.Get() {
-										return app.T("close.btn_keep_in_tray")
-									}
-									return app.T("close.btn_tray")
-								}).Style(
-									s.FontSize(11.5),
-									s.FontWeight(s.Semibold),
-									s.SingleLine(true),
-								)
-							})
-						})
+				SecondaryButton(func() string { return app.T("close.btn_cancel") }, func() {
+					cg.Open.Set(false)
+				}).Label("Cancel Close")
+				DangerButton(func() string {
+					if cg.HasMyDeskWinSvc.Get() || cg.HasMyDeskHost.Get() {
+						return app.T("close.btn_stop_svc_quit")
+					}
+					return app.T("close.btn_disconnect_quit")
+				}, func() {
+					app.ConfirmDisconnectAndQuit()
+				}).Label("Disconnect All and Quit")
+				ui.Show(func() bool { return cg.HasMyDeskWinSvc.Get() }, func() {
+					SecondaryButton(func() string { return app.T("close.btn_keep_svc_quit") }, func() {
+						app.ConfirmKeepServiceRunningAndQuit()
+					}).Label("Keep Service Running and Quit")
+				})
+				ui.PrimaryButton(func() string {
+					if cg.HasMyDeskHost.Get() && !cg.HasMyDeskWinSvc.Get() {
+						return app.T("close.btn_keep_in_tray")
+					}
+					return app.T("close.btn_tray")
+				}).Label("Run in System Tray").OnClick(func() {
+					app.MinimizeToSystemTray()
 				})
 			})
 		})

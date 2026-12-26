@@ -1506,10 +1506,9 @@ func RenderFilerPropertiesModal(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.58)),
+			s.Background(StudioModalBackdropColor()),
 		)
-		ApplyResizableStudioPanelStyle(app, panel, "filer.props_title", 520, 0)
-		panel.Style(s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.45)}))
+		ApplyCompactDialogPanelStyle(panel, 520)
 
 		closeFn := func() {
 			fp.propsMu.Lock()
@@ -1542,7 +1541,7 @@ func RenderFilerPropertiesModal(app *AppState) {
 						ui.Icon(IconInfo).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.Accent))
 						ui.Text(app.T("filer.props_title")).Style(s.FontSize(14), s.FontWeight(s.Bold))
 					})
-					RenderStudioHeaderRightControls(app, "filer.props_title", 520, 0, "Esc", closeFn)
+					GhostIconButton(IconClose, "Esc", false, closeFn)
 				})
 
 				ui.Column().Style(
@@ -1590,14 +1589,14 @@ func RenderFilerPropertiesModal(app *AppState) {
 
 				ui.Row().Style(s.Justify(s.End), s.Gap(8), s.Width(s.Fill)).Children(func() {
 					if snap.SHA256Hex != "" {
-						GhostIconTextPillButton(IconCopy, app.T("filer.props_copy_sha256"), snap.SHA256Hex, true, func() {
+						SecondaryButton(app.T("filer.props_copy_sha256"), func() {
 							if c := ui.Current(); c != nil {
 								c.Clipboard().SetText(snap.SHA256Hex)
 							}
 							app.StatusBanner.Set("Copied SHA-256: " + snap.SHA256Hex)
 						})
 					}
-					GhostIconTextPillButton(IconCopy, app.T("filer.copy_path"), snap.FullPath, false, func() {
+					SecondaryButton(app.T("filer.copy_path"), func() {
 						if c := ui.Current(); c != nil {
 							c.Clipboard().SetText(snap.FullPath)
 						}

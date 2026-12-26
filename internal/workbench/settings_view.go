@@ -911,10 +911,10 @@ func RenderPasteGuardDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.62)),
+			s.Background(StudioModalBackdropColor()),
 		)
-		ApplyResizableStudioPanelStyle(app, panel, "paste.title", 600, 0)
-		panel.Style(s.BorderWidth(1.5), s.BorderColor(s.Palette.Warning), s.Shadow(s.BoxShadow{Y: 16, Blur: 42, Color: s.RGBA(0, 0, 0, 0.42)}))
+		ApplyCompactDialogPanelStyle(panel, 580)
+		panel.Style(s.BorderWidth(1.5), s.BorderColor(s.Palette.Warning))
 
 		ui.Column().Style(s.Gap(11), s.Width(s.Fill)).Children(func() {
 			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
@@ -923,7 +923,7 @@ func RenderPasteGuardDialog(app *AppState) {
 					ui.Text(func() string { return app.T("paste.title") }).
 						Style(s.FontSize(15.5), s.FontWeight(s.Bold))
 				})
-				RenderStudioHeaderRightControls(app, "paste.title", 600, 0, app.TP("conn.cancel"), func() {
+				GhostIconButton(IconClose, app.TP("conn.cancel"), false, func() {
 					ws.PasteGuardOpen.Set(false)
 				})
 			})
@@ -946,12 +946,18 @@ func RenderPasteGuardDialog(app *AppState) {
 					s.Width(s.Fill),
 				).Children(func() {
 					if isMulti {
-						ui.Text(fmt.Sprintf("[!] %s (%d lines)", app.T("paste.multiline_warn"), lines)).
-							Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Warning))
+						ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+							ui.Icon(IconWarning).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Warning), s.Shrink(0))
+							ui.Text(fmt.Sprintf("%s (%d lines)", app.T("paste.multiline_warn"), lines)).
+								Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Warning))
+						})
 					}
 					for _, hz := range hazards {
-						ui.Text("[BLOCKED] " + app.T("paste.danger_warn") + ": " + hz).
-							Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger))
+						ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+							ui.Icon(IconShield).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Danger), s.Shrink(0))
+							ui.Text(app.T("paste.danger_warn") + ": " + hz).
+								Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger))
+						})
 					}
 				})
 			})
@@ -967,18 +973,18 @@ func RenderPasteGuardDialog(app *AppState) {
 				)
 
 			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(10), s.Width(s.Fill)).Children(func() {
-				ui.Button(app.T("paste.strip_nl")).OnClick(func() {
+				SecondaryButton(app.T("paste.strip_nl"), func() {
 					cur := ws.PasteGuardText.Peek()
 					ws.PasteGuardText.Set(strings.TrimRight(cur, "\r\n"))
 					ws.PasteGuardMulti.Set(strings.Contains(ws.PasteGuardText.Peek(), "\n"))
 				})
 
 				ui.Row().Style(s.Gap(8)).Children(func() {
-					ui.Button(app.T("conn.cancel")).OnClick(func() {
-						ws.PasteGuardOpen.Set(false)
-					})
-					ui.PrimaryButton(app.T("paste.confirm")).OnClick(func() {
+					DangerButton(app.T("paste.confirm"), func() {
 						app.confirmPendingPaste()
+					})
+					ui.PrimaryButton(app.T("conn.cancel")).OnClick(func() {
+						ws.PasteGuardOpen.Set(false)
 					})
 				})
 			})
@@ -1015,9 +1021,9 @@ func RenderSettingsDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.58)),
+			s.Background(StudioModalBackdropColor()),
 		)
-		ApplyResizableStudioPanelStyle(app, panel, "settings.title", 960, 0)
+		ApplyResizableStudioPanelStyle(app, panel, "settings.title", 1060, 0)
 
 		ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
 			RenderUnifiedStudioHeader(app, IconSettings, "settings.title", "settings.subtitle", nil, func() {
@@ -1038,7 +1044,7 @@ func RenderSettingsDialog(app *AppState) {
 
 			// Scrollable Active Tab Content
 			ui.ScrollView().Style(s.Height(510), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Gap(12), s.Padding(2, 10, 8, 2), s.Width(s.Fill)).Children(func() {
+				ui.Column().Style(s.Gap(12), s.Padding(2, 12, 24, 2), s.Width(s.Fill)).Children(func() {
 					ui.Dynamic(func() {
 						_ = app.Locale.Get()
 						switch ws.ActiveTab.Get() {
@@ -1079,7 +1085,7 @@ func RenderSettingsDialog(app *AppState) {
 				ui.Text(func() string { return app.T("settings.apply_live") }).
 					Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 
-				ui.PrimaryButton(app.T("conn.close")).OnClick(func() {
+				SecondaryButton(func() string { return app.T("conn.close") }, func() {
 					app.ApplyTerminalSettingsLive()
 					_ = app.SaveVault()
 					ws.DialogOpen.Set(false)
@@ -1160,7 +1166,7 @@ func renderSettingsGeneralTab(app *AppState, ws *WorkbenchSettings) {
 					ui.Select(thSig, themes).OnChange(func() {
 						app.ApplyBuiltinTheme(thSig.Peek())
 					}).Style(s.Grow(1), s.MinWidth(0))
-					GhostPillButton(app.T("themekey.open_btn_short"), app.TP("themekey.menu"), false, func() {
+					ChipButton(app.T("themekey.open_btn_short"), app.TP("themekey.menu"), false, func() {
 						ws.DialogOpen.Set(false)
 						app.OpenCustomThemeAndKeymapModal("themes")
 					})
@@ -1226,7 +1232,7 @@ func renderSettingsGeneralTab(app *AppState, ws *WorkbenchSettings) {
 		})
 
 		ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
-			ui.Column().Style(s.Gap(4), s.Width(170), s.Shrink(0)).Children(func() {
+			ui.Column().Style(s.Gap(4), s.Width(240), s.Shrink(0)).Children(func() {
 				ui.Text(app.T("settings.host_refresh_sec")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 				ui.Select(ws.HostRefreshStr, []string{"2", "3", "5", "10", "15"}).OnChange(func() {
 					_ = app.SaveVault()
@@ -1243,13 +1249,14 @@ func renderSettingsGeneralTab(app *AppState, ws *WorkbenchSettings) {
 
 	renderSettingsSectionCard(app.T("settings.sec_experimental"), func() {
 		ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
-			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-				renderSettingToggleRow(ws.ExperimentalFeatures, app.T("settings.exp_toggle"), func() {
-					app.ApplyExperimentalGateSideEffects(ws.ExperimentalFeatures.Peek())
-					_ = app.SaveVault()
-				})
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+				ui.Text(app.T("settings.exp_toggle")).Style(s.FontSize(12))
+				InfoHelpPopover(app, func() string { return app.T("settings.exp_desc") })
 			})
-			InfoHelpPopover(app, func() string { return app.T("settings.exp_desc") })
+			ui.Switch(ws.ExperimentalFeatures, "").Label(app.T("settings.exp_toggle")).OnChange(func() {
+				app.ApplyExperimentalGateSideEffects(ws.ExperimentalFeatures.Peek())
+				_ = app.SaveVault()
+			})
 		})
 	})
 }

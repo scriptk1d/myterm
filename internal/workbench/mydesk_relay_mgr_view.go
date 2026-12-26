@@ -782,7 +782,7 @@ func RenderMyDeskRelayManagerModal(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(16),
-			s.Background(s.RGBA(0, 0, 0, 0.58)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "mydesk.relay.mgr_title", 820, 0)
 

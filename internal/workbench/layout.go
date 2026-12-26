@@ -777,8 +777,6 @@ func renderStatusBar(app *AppState) {
 		ui.Text(time.Now().Format("15:04")).
 			Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
 
-		ui.Text("v" + AppVersion).
-			Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 
 		ui.Dynamic(func() {
 			enc := app.VaultEncrypted.Get()

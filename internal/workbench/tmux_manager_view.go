@@ -490,7 +490,7 @@ func RenderTmuxManagerDialog(app *AppState) {
 	st := app.TmuxUI
 
 	ui.DialogBase(st.Open, func(backdrop, panel ui.Element) {
-		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(s.RGBA(0, 0, 0, 0.62)))
+		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		ApplyResizableStudioPanelStyle(app, panel, "tmux.title", 1060, 640)
 		panel.Style(s.Overflow(s.Clip)).Children(func() {
 			ui.Dynamic(func() {
@@ -609,7 +609,7 @@ func RenderTmuxManagerDialog(app *AppState) {
 						}
 						ui.Dynamic(func() {
 							loading := st.Loading.Get()
-							refLbl := app.T("host.refresh")
+							refLbl := app.T("ui.refresh")
 							if loading {
 								refLbl += " ..."
 							}

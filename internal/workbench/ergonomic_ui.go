@@ -18,22 +18,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// ResponsiveDialogPanelAttrs returns standardized viewport-safe style attributes for modal dialog panels
-// so dialogs never exceed narrow windows or high-DPI zoom levels (`MinWidth(260)`, `MaxWidth(95%)`, `MaxHeight(92%)`).
-func ResponsiveDialogPanelAttrs(preferredWidth float32, preferredHeight float32) s.Attr {
-	base := []s.Attr{
-		s.Width(preferredWidth),
-		s.MinWidth(260),
-		s.MaxWidth(s.Percent(95)),
-		s.MaxHeight(s.Percent(92)),
-		s.Overflow(s.Clip),
-	}
-	if preferredHeight > 0 {
-		base = append(base, s.Height(preferredHeight))
-	}
-	return s.Of(base...)
-}
-
 // InfoHelpPopover renders an unobtrusive 18x18 `?`/`i` vector icon button implementing ISO 9241-115:2024
 // progressive disclosure: contextual background explanations remain out of the operator's primary visual field
 // until hovered (tooltip) or clicked (bounded popover card).

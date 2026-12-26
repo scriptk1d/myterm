@@ -454,7 +454,7 @@ func RenderSSHConfigCenterTabDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(16),
-			s.Background(s.RGBA(0, 0, 0, 0.62)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "sshcenter.title", 1140, 0)
 
@@ -469,7 +469,7 @@ func RenderSSHConfigCenterTabDialog(app *AppState) {
 						app.RefreshInPlaceSSHConfigPreview()
 					})
 				})
-				ui.Button(func() string { return app.T("host.refresh") }).OnClick(func() {
+				ui.Button(func() string { return app.T("ui.refresh") }).OnClick(func() {
 					app.RefreshInPlaceSSHConfigPreview()
 				})
 				ui.PrimaryButton(func() string { return app.T("sshcfg_tab.import_all_btn") }).OnClick(func() {
@@ -698,6 +698,7 @@ type v220AuxUIState struct {
 	cronMin        *ui.Signal[string]
 	cronHour       *ui.Signal[string]
 	cronDom        *ui.Signal[string]
+	cronMon        *ui.Signal[string]
 	cronDow        *ui.Signal[string]
 	cronCmd        *ui.Signal[string]
 	relayHopProto  *ui.Signal[string]
@@ -721,6 +722,7 @@ func newV220AuxState() *v220AuxUIState {
 		cronMin:        ui.NewSignal("*/15"),
 		cronHour:       ui.NewSignal("*"),
 		cronDom:        ui.NewSignal("*"),
+	cronMon:        ui.NewSignal("*"),
 		cronDow:        ui.NewSignal("*"),
 		cronCmd:        ui.NewSignal(""),
 		relayHopProto:  ui.NewSignal("socks5"),

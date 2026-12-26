@@ -905,34 +905,27 @@ func RenderWireGuardStudioModal(app *AppState) {
 	st := WireGuardState(app)
 
 	ui.DialogBase(st.StudioOpen, func(backdrop, panel ui.Element) {
-		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(s.RGBA(0, 0, 0, 0.62)))
+		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		ApplyResizableStudioPanelStyle(app, panel, "wg.title", 900, 620)
 		panel.Style(s.Overflow(s.Clip)).Children(func() {
 			ui.Dynamic(func() {
 				_ = app.Locale.Get()
 				ui.Column().Style(s.Gap(10), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
-					// Studio Header
-					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
-						ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-							ui.Icon(IconShield).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.Accent))
-							ui.Text(app.T("wg.title")).Style(s.FontSize(14), s.FontWeight(s.Semibold))
+					// Studio Header (unified with Maximize + InfoHelpPopover + Close)
+					RenderUnifiedStudioHeader(app, IconShield, "wg.title", "wg.subtitle", func() {
+						SecondaryButtonSM(app.T("wg.refresh_status"), func() {
+							st.AvailableNICs.Set(mydesk.ListBindableNetworkInterfaces())
+							st.bump()
 						})
-						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							GhostPillButton(app.T("wg.refresh_status"), app.TP("wg.refresh_status"), false, func() {
-								st.AvailableNICs.Set(mydesk.ListBindableNetworkInterfaces())
-								st.bump()
-							})
-							GhostIconButton(IconClose, app.T("wg.close"), false, func() {
-								st.StudioOpen.Set(false)
-							})
-						})
+					}, func() {
+						st.StudioOpen.Set(false)
 					})
 
-					// 3-Tab Switcher
-					ui.Row().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
-						renderDialogTabChip(st.ActiveTab, "server", func() string { return app.T("wg.tab_server") })
-						renderDialogTabChip(st.ActiveTab, "status", func() string { return app.T("wg.tab_status") })
-						renderDialogTabChip(st.ActiveTab, "client", func() string { return app.T("wg.tab_client") })
+					// 3-Tab Switcher (unified primary tab bar)
+					RenderSignalSegmentedTabBar(app, st.ActiveTab, []UnifiedStudioTabItem{
+						{ID: "server", Key: "wg.tab_server"},
+						{ID: "status", Key: "wg.tab_status"},
+						{ID: "client", Key: "wg.tab_client"},
 					})
 
 					ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
@@ -949,9 +942,12 @@ func RenderWireGuardStudioModal(app *AppState) {
 						})
 					})
 
-					if note := strings.TrimSpace(st.Notice.Get()); note != "" {
-						ui.Text(note).Style(s.FontSize(10.5), s.TextColor(s.Palette.Warning))
-					}
+					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Gap(8)).Children(func() {
+						ui.Text(strings.TrimSpace(st.Notice.Get())).Style(s.FontSize(10.5), s.TextColor(s.Palette.Warning), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+						SecondaryButton(app.T("wg.close"), func() {
+							st.StudioOpen.Set(false)
+						})
+					})
 				})
 			})
 		})
@@ -959,32 +955,31 @@ func RenderWireGuardStudioModal(app *AppState) {
 
 	// Secondary Modal for Viewing & Copying `.conf` Text
 	ui.DialogBase(st.ConfigModalOpen, func(backdrop, panel ui.Element) {
-		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Background(s.RGBA(0, 0, 0, 0.55)))
-		panel.Style(
-			s.Width(620),
-			s.Height(440),
-			s.Padding(14, 16),
-			s.Radius(8),
-			s.BorderWidth(1),
-			s.BorderColor(s.Palette.Border),
-			s.Background(s.Palette.Surface),
-		).Children(func() {
-			ui.Column().Style(s.Gap(8), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Background(StudioModalBackdropColor()))
+		ApplyCompactDialogPanelStyle(panel, 640)
+		panel.Style(s.Height(460)).Children(func() {
+			ui.Column().Style(s.Gap(10), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
-					ui.Text(func() string { return st.ConfigModalTitle.Get() }).Style(s.FontSize(13), s.FontWeight(s.Semibold))
 					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-						ui.PrimaryButton(func() string { return app.T("wg.copy_conf") }).OnClick(func() {
-							app.CopyTextToClipboard(st.ConfigModalText.Peek())
-							st.Notice.Set(app.TP("wg.copied_toast"))
-							st.bump()
-						})
-						ui.Button(func() string { return app.T("wg.close") }).OnClick(func() {
-							st.ConfigModalOpen.Set(false)
-						})
+						ui.Icon(IconFile).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.Accent))
+						ui.Text(func() string { return st.ConfigModalTitle.Get() }).Style(s.FontSize(13.5), s.FontWeight(s.Semibold))
+					})
+					GhostIconButton(IconClose, app.TP("wg.close"), false, func() {
+						st.ConfigModalOpen.Set(false)
 					})
 				})
 				ui.TextArea(st.ConfigModalText).
 					Style(s.Font("monospace"), s.FontSize(11), s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
+				ui.Row().Style(s.Justify(s.End), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
+					SecondaryButton(func() string { return app.T("wg.close") }, func() {
+						st.ConfigModalOpen.Set(false)
+					})
+					ui.PrimaryButton(func() string { return app.T("wg.copy_conf") }).OnClick(func() {
+						app.CopyTextToClipboard(st.ConfigModalText.Peek())
+						st.Notice.Set(app.TP("wg.copied_toast"))
+						st.bump()
+					})
+				})
 			})
 		})
 	})
@@ -1072,10 +1067,10 @@ func renderWireGuardServerTab(app *AppState, st *WireGuardUIState) {
 			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
 				ui.Text(app.T("wg.srv_pubkey")+": "+cfg.PublicKey).
 					Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Grow(1), s.SingleLine(true))
-				GhostPillButton(app.T("wg.srv_regen_keys"), app.TP("wg.srv_regen_keys"), false, func() {
+				ChipButton(app.T("wg.srv_regen_keys"), app.TP("wg.srv_regen_keys"), false, func() {
 					st.regenerateServerKeys()
 				})
-				GhostPillButton(app.T("wg.view_conf")+" (wg0.conf)", "wg0.conf", false, func() {
+				ChipButton(app.T("wg.view_conf")+" (wg0.conf)", "wg0.conf", false, func() {
 					st.ConfigModalTitle.Set("wg0-server.conf")
 					st.ConfigModalText.Set(wireguard.RenderServerConf(cfg))
 					st.ConfigModalOpen.Set(true)
@@ -1117,12 +1112,15 @@ func renderWireGuardServerTab(app *AppState, st *WireGuardUIState) {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 			ui.TextInput(st.NewTenantName).Placeholder(app.T("wg.tenant_name_ph")).Style(s.Grow(1))
 			ui.Checkbox(st.NewTenantFullTunnel, app.T("wg.tenant_full"))
-			ui.PrimaryButton(app.T("wg.quick_add_tenant")).OnClick(func() {
+			SecondaryButton(app.T("wg.quick_add_tenant"), func() {
 				st.addTenant(st.NewTenantName.Peek(), st.NewTenantFullTunnel.Peek())
 			})
 		})
 
 		// Multi-Tenant List
+		if len(cfg.Tenants) == 0 {
+			RenderEmptyState(IconPeers, app.T("wg.empty_peers_title"), app.T("wg.empty_peers_hint"), nil)
+		}
 		for _, t := range cfg.Tenants {
 			tenant := t
 			ui.Row().Style(

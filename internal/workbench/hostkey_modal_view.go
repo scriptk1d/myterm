@@ -265,9 +265,9 @@ func RenderHostKeyAlertDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.64)),
+			s.Background(StudioModalBackdropColor()),
 		)
-		ApplyResizableStudioPanelStyle(app, panel, "hostkey.alert_mitm_title", 640, 0)
+		ApplyCompactDialogPanelStyle(panel, 600)
 		panel.Style(s.BorderWidth(2), s.BorderColor(s.Palette.Danger), s.Shadow(s.BoxShadow{Y: 16, Blur: 44, Color: s.RGBA(0, 0, 0, 0.5)}))
 
 		ui.Dynamic(func() {
@@ -287,7 +287,7 @@ func RenderHostKeyAlertDialog(app *AppState) {
 						ui.Text(app.T(titleKey)).
 							Style(s.FontSize(15.5), s.FontWeight(s.Bold), s.TextColor(s.Palette.Danger), s.SingleLine(true))
 					})
-					RenderStudioHeaderRightControls(app, "hostkey.alert_mitm_title", 640, 0, app.TP("hostkey.abort_btn"), func() {
+					GhostIconButton(IconClose, app.TP("hostkey.abort_btn"), false, func() {
 						st.dismissOrAdvanceAlert()
 					})
 				})
@@ -331,11 +331,11 @@ func RenderHostKeyAlertDialog(app *AppState) {
 				})
 
 				ui.Row().Style(s.Justify(s.End), s.Align(s.Center), s.Gap(10), s.Width(s.Fill)).Children(func() {
-					ui.Button(app.T("hostkey.abort_btn")).OnClick(func() {
-						st.dismissOrAdvanceAlert()
-					})
-					ui.PrimaryButton(app.T("hostkey.trust_reconnect_btn")).OnClick(func() {
+					DangerButton(app.T("hostkey.trust_reconnect_btn"), func() {
 						_ = app.TrustPendingHostKeyAndReconnect()
+					})
+					ui.PrimaryButton(app.T("hostkey.abort_btn")).OnClick(func() {
+						st.dismissOrAdvanceAlert()
 					})
 				})
 			})
@@ -372,7 +372,7 @@ func RenderKnownHostsManagerDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(16),
-			s.Background(s.RGBA(0, 0, 0, 0.62)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "sshcenter.title", 1140, 0)
 
@@ -411,14 +411,16 @@ func RenderKnownHostsManagerDialog(app *AppState) {
 					app.RefreshKnownHostsEntries()
 				})
 
-				ui.Button(app.T("hostkey.remove_btn")).OnClick(func() {
-					sel := st.SelectedID.Peek()
-					if sel == "" || app.KnownHosts == nil {
-						return
-					}
-					_ = app.KnownHosts.RemoveEntry(sel)
-					st.SelectedID.Set("")
-					app.RefreshKnownHostsEntries()
+				ui.Show(func() bool { return st.SelectedID.Get() != "" }, func() {
+					DangerButtonSM(app.T("hostkey.remove_btn"), func() {
+						sel := st.SelectedID.Peek()
+						if sel == "" || app.KnownHosts == nil {
+							return
+						}
+						_ = app.KnownHosts.RemoveEntry(sel)
+						st.SelectedID.Set("")
+						app.RefreshKnownHostsEntries()
+					})
 				})
 			})
 
@@ -453,12 +455,17 @@ func RenderKnownHostsManagerDialog(app *AppState) {
 				})
 			})
 
-			ui.Text(func() string {
-				if app.KnownHosts == nil {
-					return ""
-				}
-				return app.T("hostkey.file_prefix") + app.KnownHosts.Path()
-			}).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Gap(8)).Children(func() {
+				ui.Text(func() string {
+					if app.KnownHosts == nil {
+						return ""
+					}
+					return app.T("hostkey.file_prefix") + app.KnownHosts.Path()
+				}).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+				SecondaryButton(func() string { return app.T("conn.close") }, func() {
+					st.ManagerOpen.Set(false)
+				})
+			})
 			RenderStudioResizeCornerGrip(app, "sshcenter.title", 1140, 0)
 		})
 	})

@@ -600,7 +600,7 @@ func RenderProcessManagerDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(18),
-			s.Background(s.RGBA(0, 0, 0, 0.56)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "proc.title", 1100, 660)
 		panel.Style(s.Overflow(s.Clip)).Children(func() {

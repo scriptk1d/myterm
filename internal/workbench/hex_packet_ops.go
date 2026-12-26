@@ -123,6 +123,19 @@ func (a *AppState) transmitRawPacketOrStream(tab *TabSession, payload []byte, op
 	}
 }
 
+// formatHexFrameMeta joins only non-empty frame metadata segments with a middle-dot separator.
+func formatHexFrameMeta(seq uint64, direction, timeText string, nBytes int) string {
+	parts := []string{fmt.Sprintf("Frame #%d", seq)}
+	if d := strings.TrimSpace(direction); d != "" {
+		parts = append(parts, d)
+	}
+	if t := strings.TrimSpace(timeText); t != "" {
+		parts = append(parts, t)
+	}
+	parts = append(parts, fmt.Sprintf("%d bytes", nBytes))
+	return strings.Join(parts, " · ")
+}
+
 // OpenHexEditAndReplayModal opens the Modify & Replay modal pre-loaded with fr's exact bytes.
 func (a *AppState) OpenHexEditAndReplayModal(tab *TabSession, fr FrameRow) {
 	if a == nil || tab == nil {
@@ -134,7 +147,7 @@ func (a *AppState) OpenHexEditAndReplayModal(tab *TabSession, fr FrameRow) {
 	m := a.HexReplayModal
 	m.TabID = tab.ID
 	m.SourceSeq.Set(fr.Seq)
-	m.SourceMeta.Set(fmt.Sprintf("Frame #%d · %s · %s · %d bytes", fr.Seq, fr.Direction, fr.TimeText, len(fr.Raw)))
+	m.SourceMeta.Set(formatHexFrameMeta(fr.Seq, string(fr.Direction), fr.TimeText, len(fr.Raw)))
 	m.EditMode.Set("Hex")
 	m.PayloadInput.Set(formatBytesSpacedUpperHex(fr.Raw))
 	m.BypassAutoCRC.Set(true)
@@ -278,7 +291,7 @@ func RenderHexEditReplayModal(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(16),
-			s.Background(s.RGBA(0, 0, 0, 0.62)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "hexreplay.title", 800, 0)
 
@@ -368,22 +381,22 @@ func RenderHexEditReplayModal(app *AppState) {
 					m.EditMode.Set("Hex")
 					m.PayloadInput.Set(formatBytesSpacedUpperHex(b))
 				}
-				GhostPillButton("+ CRC16-Modbus", "Append little-endian CRC16-Modbus", false, func() {
+				ChipButton("+ CRC16-Modbus", "Append little-endian CRC16-Modbus", false, func() {
 					if b, err := decodeReplayModalPayload(m.EditMode.Peek(), m.PayloadInput.Peek()); err == nil {
 						c := framer.ComputeCRC16ModbusFast(b)
 						appendBytesToModal([]byte{byte(c & 0xFF), byte(c >> 8)})
 					}
 				})
-				GhostPillButton("+ CRC32", "Append little-endian IEEE CRC32", false, func() {
+				ChipButton("+ CRC32", "Append little-endian IEEE CRC32", false, func() {
 					if b, err := decodeReplayModalPayload(m.EditMode.Peek(), m.PayloadInput.Peek()); err == nil {
 						c := crc32.ChecksumIEEE(b)
 						appendBytesToModal([]byte{byte(c), byte(c >> 8), byte(c >> 16), byte(c >> 24)})
 					}
 				})
-				GhostPillButton("+ CRLF", "Append 0D 0A", false, func() {
+				ChipButton("+ CRLF", "Append 0D 0A", false, func() {
 					appendBytesToModal([]byte{0x0D, 0x0A})
 				})
-				GhostPillButton("Modbus 03", "01 03 00 00 00 0A C5 CD", false, func() {
+				ChipButton("Modbus 03", "01 03 00 00 00 0A C5 CD", false, func() {
 					m.EditMode.Set("Hex")
 					m.PayloadInput.Set("01 03 00 00 00 0A C5 CD")
 				})
@@ -419,7 +432,7 @@ func RenderHexEditReplayModal(app *AppState) {
 			})
 
 			ui.Row().Style(s.Justify(s.End), s.Gap(8), s.Width(s.Fill)).Children(func() {
-				ui.Button(app.T("conn.cancel")).OnClick(func() {
+				SecondaryButton(app.T("conn.cancel"), func() {
 					m.Open.Set(false)
 				})
 				ui.PrimaryButton(app.T("hex.modal_send_btn")).OnClick(sendEdited)

@@ -2539,7 +2539,7 @@ func RenderSessionNotesDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.54)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "notes.title", 1080, 620)
 		panel.Style(s.Overflow(s.Clip)).Children(func() {
@@ -2608,7 +2608,7 @@ func RenderSessionNotesDialog(app *AppState) {
 							ui.TextInput(st.StandaloneFolder).
 								Placeholder(app.TP("notes.folder_ph")).
 								Style(s.Grow(1), s.MinWidth(0), s.Height(26), s.MaxHeight(28), s.Overflow(s.Clip))
-							GhostPillButton(app.T("notes.delete_btn"), app.TP("notes.delete_btn"), false, func() {
+							DangerButtonSM(app.T("notes.delete_btn"), func() {
 								delID := st.StandaloneID.Peek()
 								app.DeleteStandaloneNote(delID)
 								if app.StandaloneNotes != nil && len(app.StandaloneNotes.Peek()) > 0 {

@@ -438,7 +438,7 @@ func renderOpsWindowsServicesVirtualized(app *AppState, tab *TabSession, ops *Op
 	ui.Show(func() bool { return len(filtered.Get()) == 0 }, func() {
 		ui.Column().Style(s.Padding(18, 12), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
 			ui.Text(app.T("ops.empty_win_services")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
-			GhostPillButton(app.T("host.refresh"), "Get-Service", false, func() {
+			GhostPillButton(app.T("ui.refresh"), "Get-Service", false, func() {
 				app.RefreshTabWindowsServices(tab)
 			})
 		})
@@ -561,7 +561,7 @@ func renderOpsWindowsTasksVirtualized(app *AppState, tab *TabSession, ops *OpsMa
 	ui.Show(func() bool { return len(filtered.Get()) == 0 }, func() {
 		ui.Column().Style(s.Padding(18, 12), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
 			ui.Text(app.T("ops.empty_win_tasks")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
-			GhostPillButton(app.T("host.refresh"), "Get-ScheduledTask", false, func() {
+			GhostPillButton(app.T("ui.refresh"), "Get-ScheduledTask", false, func() {
 				app.RefreshTabWindowsTasks(tab)
 			})
 		})
@@ -662,7 +662,7 @@ func renderOpsWSLDistrosVirtualized(app *AppState, tab *TabSession, ops *OpsMana
 			GhostPillButton(app.T("ops.wsl_shutdown_all"), "wsl.exe --shutdown", false, func() {
 				app.RunTabWSLAction(tab, "", "shutdown_all")
 			})
-			GhostPillButton(app.T("host.refresh"), "wsl.exe -l -v", false, func() {
+			GhostPillButton(app.T("ui.refresh"), "wsl.exe -l -v", false, func() {
 				app.RefreshTabWSLDistros(tab)
 			})
 		})
@@ -753,7 +753,7 @@ func renderOpsLaunchdVirtualized(app *AppState, tab *TabSession, ops *OpsManager
 	ui.Show(func() bool { return len(filtered.Get()) == 0 }, func() {
 		ui.Column().Style(s.Padding(18, 12), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
 			ui.Text(app.T("ops.empty_launchd")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
-			GhostPillButton(app.T("host.refresh"), "launchctl list", false, func() {
+			GhostPillButton(app.T("ui.refresh"), "launchctl list", false, func() {
 				app.RefreshTabLaunchdServices(tab)
 			})
 		})

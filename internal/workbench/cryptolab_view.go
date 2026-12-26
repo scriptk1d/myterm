@@ -883,14 +883,14 @@ func RenderQuickSelectionCryptoDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(16),
-			s.Background(s.RGBA(0, 0, 0, 0.62)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "clab.quick_title", 1140, 660)
 
 		ui.Column().Style(s.Gap(8), s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
 			RenderUnifiedStudioHeader(app, IconCrypto, "clab.quick_title", "clab.quick_subtitle", func() {
 				// 1-Click Recapture Selection from Bound Terminal
-				GhostPillButton(app.T("clab.quick_recapture"), app.TP("clab.quick_recapture"), false, func() {
+				SecondaryButtonSM(app.T("clab.quick_recapture"), func() {
 					var target *TabSession
 					if bid := qst.BoundTabID.Peek(); bid != "" {
 						target = app.findTabByID(bid)
@@ -1291,7 +1291,7 @@ func renderCryptoLabPaletteColumn(app *AppState, st *CryptoLabStudioState) {
 
 func renderCryptoLabRecipeColumn(app *AppState, st *CryptoLabStudioState) {
 	ui.Column().Style(
-		s.Grow(4), s.Basis(320), s.MinWidth(260), s.Height(s.Fill), s.MinHeight(0),
+		s.Grow(4), s.Basis(0), s.MinWidth(190), s.Height(s.Fill), s.MinHeight(0),
 		s.Gap(6), s.Padding(8),
 		s.Radius(5), s.Background(s.Palette.Background),
 		s.BorderWidth(1), s.BorderColor(s.Palette.Border),
@@ -1359,7 +1359,7 @@ func renderSingleCryptoStepCard(app *AppState, st *CryptoLabStudioState, idx, to
 
 			ui.Row().Style(s.Gap(2), s.Align(s.Center), s.Shrink(0)).Children(func() {
 				if spec.ReversiblePairID != "" {
-					GhostPillButton("<->", app.TP("clab.swap_pair_tip"), false, func() {
+					GhostIconButton(IconSwap, app.TP("clab.swap_pair_tip"), false, func() {
 						snap := st.SnapshotRecipeSteps()
 						if idx < len(snap) {
 							snap[idx].OpID = spec.ReversiblePairID
@@ -1616,7 +1616,7 @@ func renderSingleCryptoStepCard(app *AppState, st *CryptoLabStudioState, idx, to
 
 func renderCryptoLabIOColumn(app *AppState, st *CryptoLabStudioState, extraOutputActions func()) {
 	ui.Column().Style(
-		s.Grow(5), s.Basis(360), s.MinWidth(280), s.Gap(8), s.Height(s.Fill), s.MinHeight(0),
+		s.Grow(5), s.Basis(0), s.MinWidth(210), s.Gap(8), s.Height(s.Fill), s.MinHeight(0),
 	).Children(func() {
 		// Top Pane: Input Source
 		ui.Column().Style(

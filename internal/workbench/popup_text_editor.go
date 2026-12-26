@@ -221,7 +221,7 @@ func RenderPopupTextEditorModal(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.58)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "popupedit.title", 780, 520)
 		panel.OnKey(func(ke ui.KeyEvent) bool {
@@ -256,23 +256,24 @@ func RenderPopupTextEditorModal(app *AppState) {
 						})
 
 						ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Shrink(0)).Children(func() {
-							GhostPillButton(app.T("popupedit.wrap"), app.TP("popupedit.wrap"), wrap, func() {
+							ChipButton(app.T("popupedit.wrap"), app.TP("popupedit.wrap"), wrap, func() {
 								pe.WordWrap.Update(func(v bool) bool { return !v })
 							})
-							GhostPillButton(app.T("popupedit.copy"), app.TP("popupedit.copy"), false, func() {
+							ChipButton(app.T("popupedit.copy"), app.TP("popupedit.copy"), false, func() {
 								app.CopyTextToClipboard(pe.EditorState.Buffer.String())
 								app.StatusBanner.Set(app.TP("popupedit.copy") + " OK")
 							})
 							if !ro {
-								GhostPillButton(app.T("popupedit.paste"), app.TP("popupedit.paste"), false, func() {
+								ChipButton(app.T("popupedit.paste"), app.TP("popupedit.paste"), false, func() {
 									if clip := app.ReadTextFromHostOSClipboard(); clip != "" {
 										pe.EditorState.Buffer.Reset(clip)
 									}
 								})
-								GhostPillButton(app.T("popupedit.clear"), app.TP("popupedit.clear"), false, func() {
+								ChipButton(app.T("popupedit.clear"), app.TP("popupedit.clear"), false, func() {
 									pe.EditorState.Buffer.Reset("")
 								})
 							}
+							ui.Box().Style(s.Width(1), s.Height(16), s.Background(s.Palette.BorderStrong), s.Shrink(0))
 						})
 
 						RenderStudioHeaderRightControls(app, "popupedit.title", 780, 520, app.TP("about.close"), func() {

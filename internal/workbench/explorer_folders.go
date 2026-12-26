@@ -397,7 +397,7 @@ func RenderExplorerFolderAndRenameDialogs(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.56)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "folder.dlg_create_title", 488, 0)
 		panel.Style(s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.38)}))
@@ -490,7 +490,7 @@ func RenderExplorerFolderAndRenameDialogs(app *AppState) {
 						_ = app.Locale.Get()
 						isGrouped := d.FolderProtoEnabled.Get()
 						ui.Row().Style(s.Gap(6), s.Wrap(true), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-							GhostPillButton(app.T("folder.proto_mode_grouped"), app.TP("folder.proto_mode_grouped"), isGrouped, func() {
+							ChipButton(app.T("folder.proto_mode_grouped"), app.TP("folder.proto_mode_grouped"), isGrouped, func() {
 								d.FolderProtoEnabled.Set(true)
 								cur := d.FolderProtoFamilies.Peek()
 								anyOn := false
@@ -504,7 +504,7 @@ func RenderExplorerFolderAndRenameDialogs(app *AppState) {
 									d.FolderProtoFamilies.Set(defaultFolderProtoFamiliesMap())
 								}
 							})
-							GhostPillButton(app.T("folder.proto_mode_flat"), app.TP("folder.proto_mode_flat"), !isGrouped, func() {
+							ChipButton(app.T("folder.proto_mode_flat"), app.TP("folder.proto_mode_flat"), !isGrouped, func() {
 								d.FolderProtoEnabled.Set(false)
 							})
 						})
@@ -614,9 +614,9 @@ func RenderExplorerFolderAndRenameDialogs(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.56)),
+			s.Background(StudioModalBackdropColor()),
 		)
-		ApplyResizableStudioPanelStyle(app, panel, "bm.edit_dlg_title", 480, 0)
+		ApplyCompactDialogPanelStyle(panel, 480)
 		panel.Style(s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.38)}))
 
 		submitEdit := func() {
@@ -634,7 +634,7 @@ func RenderExplorerFolderAndRenameDialogs(app *AppState) {
 			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 				ui.Text(func() string { return app.T("bm.edit_dlg_title") }).
 					Style(s.FontSize(15), s.FontWeight(s.Semibold))
-				RenderStudioHeaderRightControls(app, "bm.edit_dlg_title", 480, 0, app.TP("conn.close"), func() {
+				GhostIconButton(IconClose, app.TP("conn.close"), false, func() {
 					d.EditBMOpen.Set(false)
 				})
 			})

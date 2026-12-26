@@ -522,7 +522,7 @@ func RenderFilerAdvancedModals(app *AppState) {
 
 	// 1. Remote & Local File + Content Search Modal (Unified Transfer & Sync Center Tab 5)
 	ui.DialogBase(st.SearchOpen, func(backdrop, panel ui.Element) {
-		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(s.RGBA(0, 0, 0, 0.62)))
+		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		ApplyResizableStudioPanelStyle(app, panel, "xfercenter.title", 1060, 0)
 
 		ui.Dynamic(func() {
@@ -555,7 +555,7 @@ func RenderFilerAdvancedModals(app *AppState) {
 				ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
 					for _, gl := range []string{"*", "*.conf", "*.log", "*.yaml", "*.json", "*.go"} {
 						gItem := gl
-						GhostPillButton(gItem, gItem, false, func() { st.SearchName.Set(gItem) })
+						ChipButton(gItem, gItem, false, func() { st.SearchName.Set(gItem) })
 					}
 				})
 
@@ -588,6 +588,9 @@ func RenderFilerAdvancedModals(app *AppState) {
 					s.BorderColor(s.Palette.Border),
 					s.Overflow(s.Clip),
 				).Children(func() {
+					ui.Show(func() bool { return len(st.SearchHits.Get()) == 0 }, func() {
+						RenderEmptyState(IconSearch, "", app.T("search.empty_hint"), nil)
+					})
 					hitKey := func(hit vfsops.SearchHit) string {
 						return fmt.Sprintf("%s:%d:%s", hit.FullPath, hit.Line, hit.Snippet)
 					}
@@ -637,7 +640,7 @@ func RenderFilerAdvancedModals(app *AppState) {
 
 	// 2. Local <-> Remote Directory Diff & Incremental Sync Modal (Unified Transfer & Sync Center Tab 3)
 	ui.DialogBase(st.SyncOpen, func(backdrop, panel ui.Element) {
-		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(s.RGBA(0, 0, 0, 0.62)))
+		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		ApplyResizableStudioPanelStyle(app, panel, "xfercenter.title", 1060, 0)
 
 		ui.Dynamic(func() {
@@ -670,11 +673,20 @@ func RenderFilerAdvancedModals(app *AppState) {
 				})
 
 				ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
-					ui.Select(st.SyncDirection, []string{
+					ui.SelectNamed(st.SyncDirection, []string{
 						string(vfsops.SyncBidirectional),
 						string(vfsops.SyncPushLocalToRemote),
 						string(vfsops.SyncPullRemoteToLocal),
-					}).Style(s.Width(240))
+					}, func(v string) string {
+						switch v {
+						case string(vfsops.SyncPushLocalToRemote):
+							return app.T("sync.mode_local_to_rem")
+						case string(vfsops.SyncPullRemoteToLocal):
+							return app.T("sync.mode_rem_to_local")
+						default:
+							return app.T("sync.mode_bidir_newer")
+						}
+					}).Style(s.Width(260))
 
 					ui.Dynamic(func() {
 						busy := st.SyncBusy.Get()
@@ -712,6 +724,9 @@ func RenderFilerAdvancedModals(app *AppState) {
 					s.BorderColor(s.Palette.Border),
 				).Children(func() {
 					ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+						if len(diffs) == 0 {
+							RenderEmptyState(IconRefresh, "", app.T("sync.empty_hint"), nil)
+						}
 						for _, dItem := range diffs {
 							d := dItem
 							ui.Row().Style(
@@ -743,18 +758,28 @@ func RenderFilerAdvancedModals(app *AppState) {
 
 	// 3. Create Symbolic Link Modal
 	ui.DialogBase(st.SymlinkOpen, func(backdrop, panel ui.Element) {
-		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Background(s.RGBA(0, 0, 0, 0.58)))
-		ApplyResizableStudioPanelStyle(app, panel, "fileradv.symlink_title", 460, 0)
+		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(20), s.Background(StudioModalBackdropColor()))
+		ApplyCompactDialogPanelStyle(panel, 500)
 
 		ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
 			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-				ui.Text(func() string { return app.T("fileradv.symlink_title") }).Style(s.FontSize(14), s.FontWeight(s.Semibold))
-				RenderStudioHeaderRightControls(app, "fileradv.symlink_title", 460, 0, app.TP("conn.close"), func() { st.SymlinkOpen.Set(false) })
+				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Icon(IconLink).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.Accent))
+					ui.Text(func() string { return app.T("fileradv.symlink_title") }).Style(s.FontSize(14), s.FontWeight(s.Semibold))
+				})
+				GhostIconButton(IconClose, app.TP("conn.close"), false, func() { st.SymlinkOpen.Set(false) })
 			})
 
 			ui.Column().Style(s.Gap(3), s.Width(s.Fill)).Children(func() {
 				ui.Text(func() string { return app.T("fileradv.symlink_target") }).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-				ui.TextInput(st.SymlinkTarget).Placeholder("/etc/nginx/sites-available/app.conf").Style(s.Font("monospace"), s.Width(s.Fill))
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+					ui.TextInput(st.SymlinkTarget).Placeholder("/etc/nginx/sites-available/app.conf").Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0))
+					SecondaryButtonSM(func() string { return app.T("ui.browse_btn") }, func() {
+						app.OpenVisualFilePicker(PickerOpenFile, app.TP("fileradv.symlink_target"), st.SymlinkTarget.Peek(), nil, func(chosen string) {
+							st.SymlinkTarget.Set(chosen)
+						})
+					})
+				})
 			})
 			ui.Column().Style(s.Gap(3), s.Width(s.Fill)).Children(func() {
 				ui.Text(func() string { return app.T("fileradv.symlink_path") }).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
@@ -762,8 +787,8 @@ func RenderFilerAdvancedModals(app *AppState) {
 			})
 
 			ui.Row().Style(s.Justify(s.End), s.Gap(8), s.Width(s.Fill)).Children(func() {
-				ui.Button(app.T("conn.cancel")).OnClick(func() { st.SymlinkOpen.Set(false) })
-				ui.PrimaryButton(app.T("fileradv.create_symlink")).OnClick(func() { _ = app.ApplyCreateSymlink() })
+				SecondaryButton(func() string { return app.T("conn.cancel") }, func() { st.SymlinkOpen.Set(false) })
+				ui.PrimaryButton(func() string { return app.T("fileradv.create_symlink") }).OnClick(func() { _ = app.ApplyCreateSymlink() })
 			})
 		})
 	})

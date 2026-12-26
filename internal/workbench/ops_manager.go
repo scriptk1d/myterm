@@ -2107,7 +2107,7 @@ func renderContainersAndVMsPanelBody(app *AppState) {
 			ui.Show(func() bool { return ops.SubTab.Get() == "k8s" }, func() {
 				ui.Row().Style(s.Padding(0, 6, 4, 6), s.Gap(4), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 					ui.TextInput(ops.K8sNamespace).Placeholder(app.TP("ops.k8s_ns_ph")).OnSubmit(func() { app.RefreshTabK8sPods(tab) }).Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0))
-					GhostPillButton(app.T("host.refresh"), "kubectl get pods", false, func() { app.RefreshTabK8sPods(tab) })
+					GhostPillButton(app.T("ui.refresh"), "kubectl get pods", false, func() { app.RefreshTabK8sPods(tab) })
 				})
 			})
 
@@ -2393,7 +2393,7 @@ func renderContainersAndVMsPanelBody(app *AppState) {
 								emptyKey = "ops.no_vms"
 							}
 							ui.Text(app.T(emptyKey)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-							GhostPillButton(app.T("host.refresh"), app.TP("host.refresh"), true, func() {
+							GhostPillButton(app.T("ui.refresh"), app.TP("ui.refresh"), true, func() {
 								app.RefreshServerWorkloads(tab)
 							})
 						})
@@ -2679,7 +2679,7 @@ func RenderContainerTarAndActionModal(app *AppState) {
 				s.Align(s.Center),
 				s.Justify(s.Center),
 				s.Padding(20),
-				s.Background(s.RGBA(0, 0, 0, 0.56)),
+				s.Background(StudioModalBackdropColor()),
 			)
 			ApplyResizableStudioPanelStyle(app, panel, "ops.tar_export_title", 520, 0)
 			panel.Style(s.Shadow(s.BoxShadow{Y: 16, Blur: 38, Color: s.RGBA(0, 0, 0, 0.4)}))

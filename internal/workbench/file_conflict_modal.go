@@ -622,7 +622,7 @@ func RenderFileConflictModal(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(16),
-			s.Background(s.RGBA(0, 0, 0, 0.60)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		panel.OnKey(func(ke ui.KeyEvent) bool {
 			if ke.Key == ui.KeyEscape {
@@ -636,8 +636,8 @@ func RenderFileConflictModal(app *AppState) {
 			s.Padding(16, 18),
 			s.Radius(8),
 			s.Background(s.Palette.Surface),
-			s.BorderWidth(1.5),
-			s.BorderColor(s.Palette.Warning),
+			s.BorderWidth(1),
+			s.BorderColor(s.Palette.BorderStrong),
 			s.Shadow(s.BoxShadow{Y: 16, Blur: 42, Color: s.RGBA(0, 0, 0, 0.45)}),
 		)
 
@@ -757,14 +757,11 @@ func RenderFileConflictModal(app *AppState) {
 					ui.Checkbox(st.ApplyAll, app.T("conflict.apply_all_chk"))
 				}
 
-				// 4. Footer Actions: Cancel | Skip | Overwrite | Confirm Rename & Transfer
+				// 4. Footer Actions: [Skip] ... [Cancel] [Overwrite (Danger)] [Confirm Rename & Transfer (Primary)]
 				ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Wrap(true), s.Width(s.Fill), s.Padding(4, 0, 0, 0)).Children(func() {
 					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-						ui.Button(app.T("conn.cancel")).OnClick(func() {
-							st.deliverDecision(FileConflictDecision{Action: ConflictActionCancel})
-						})
 						if showAll {
-							ui.Button(app.T("conflict.btn_skip")).OnClick(func() {
+							SecondaryButton(app.T("conflict.btn_skip"), func() {
 								st.deliverDecision(FileConflictDecision{
 									Action:   ConflictActionSkip,
 									ApplyAll: st.ApplyAll.Peek(),
@@ -774,14 +771,15 @@ func RenderFileConflictModal(app *AppState) {
 					})
 
 					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-						ui.Button(app.T("conflict.btn_overwrite")).
-							Style(s.TextColor(s.Palette.Warning)).
-							OnClick(func() {
-								st.deliverDecision(FileConflictDecision{
-									Action:   ConflictActionOverwrite,
-									ApplyAll: st.ApplyAll.Peek(),
-								})
+						SecondaryButton(app.T("conn.cancel"), func() {
+							st.deliverDecision(FileConflictDecision{Action: ConflictActionCancel})
+						})
+						DangerButton(app.T("conflict.btn_overwrite"), func() {
+							st.deliverDecision(FileConflictDecision{
+								Action:   ConflictActionOverwrite,
+								ApplyAll: st.ApplyAll.Peek(),
 							})
+						})
 
 						confirmLbl := app.T("conflict.btn_confirm_rename_new")
 						if rMode == ConflictRenameModeExisting {

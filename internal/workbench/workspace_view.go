@@ -728,8 +728,8 @@ func renderWelcomeActionCard(icon *ui.SVG, accentHex, title, desc, shortcut stri
 		Label("Welcome Tile: " + shortcut).
 		OnClick(onClick).
 		Style(
-			s.Width(218),
-			s.MinHeight(106),
+			s.Width(332),
+			s.Height(106),
 			s.Padding(12, 14),
 			s.Gap(6),
 			s.Radius(6),
@@ -798,7 +798,7 @@ func renderEmptyWelcome(app *AppState) {
 				if exp {
 					connCardDesc = app.T("welcome.card_conn_desc")
 				}
-				ui.Row().Style(s.Gap(12), s.Wrap(true), s.Justify(s.Center), s.Align(s.Stretch)).Children(func() {
+				ui.Row().Style(s.Width(678), s.MaxWidth(s.Percent(96)), s.Gap(12), s.Wrap(true), s.Justify(s.Center), s.Align(s.Stretch)).Children(func() {
 					renderWelcomeActionCard(
 						IconPlus,
 						"#06b6d4",
@@ -857,7 +857,7 @@ func renderEmptyWelcome(app *AppState) {
 									OnClick(func() { app.OpenBookmark(bm) }).
 									Style(
 										s.Width(334),
-										s.Grow(1),
+										s.MaxWidth(334),
 										s.Padding(7, 10),
 										s.Gap(8),
 										s.Align(s.Center),

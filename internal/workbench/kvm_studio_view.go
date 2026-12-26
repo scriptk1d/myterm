@@ -1044,7 +1044,7 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 				})
 
 				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Shrink(0)).Children(func() {
-					refLbl := app.T("host.refresh")
+					refLbl := app.T("ui.refresh")
 					if loading {
 						refLbl += " …"
 					}
@@ -1248,13 +1248,13 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 			// Right Detail Column: 7-Tab VM Hardware, ISO, Network, Display, Snapshot & XML Inspector
 			ui.Column().Style(s.Grow(1), s.Width(0), s.MinWidth(0), s.Height(s.Fill), s.Padding(10, 14), s.Gap(10)).Children(func() {
 				RenderSignalSegmentedTabBar(app, st.InspectorTab, []UnifiedStudioTabItem{
-					{ID: "overview", Key: "kvm.tab_overview"},
-					{ID: "compute", Key: "kvm.tab_compute"},
-					{ID: "storage", Key: "kvm.tab_storage"},
-					{ID: "network", Key: "kvm.tab_network"},
-					{ID: "display", Key: "kvm.tab_display"},
-					{ID: "snapshots", Key: "kvm.tab_snapshots"},
-					{ID: "xml", Key: "kvm.tab_xml"},
+					{ID: "overview", Key: "kvm.tab_overview_short"},
+					{ID: "compute", Key: "kvm.tab_cpu_short"},
+					{ID: "storage", Key: "kvm.tab_disks_short"},
+					{ID: "network", Key: "kvm.tab_nics_short"},
+					{ID: "display", Key: "kvm.tab_display_short"},
+					{ID: "snapshots", Key: "kvm.tab_snaps_short"},
+					{ID: "xml", Key: "kvm.tab_xml_short"},
 				})
 
 				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Height(0), s.MinHeight(0), s.PaddingRight(10)).Children(func() {
@@ -2227,7 +2227,7 @@ func RenderKVMModals(app *AppState) {
 
 	// 1. Quick-Create KVM Virtual Machine Wizard Modal
 	ui.DialogBase(aux.CreateOpen, func(backdrop, panel ui.Element) {
-		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(s.RGBA(0, 0, 0, 0.62)))
+		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		ApplyResizableStudioPanelStyle(app, panel, "kvm.wiz_title", 760, 0)
 
 		ui.Dynamic(func() {
@@ -2356,7 +2356,7 @@ func RenderKVMModals(app *AppState) {
 
 	// 2. Dual-Mode SPICE Compatibility Dialog (1-Click Enable Embedded VNC OR SSH-Tunnel External virt-viewer)
 	ui.DialogBase(aux.SPICEOpen, func(backdrop, panel ui.Element) {
-		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(s.RGBA(0, 0, 0, 0.62)))
+		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		ApplyResizableStudioPanelStyle(app, panel, "kvm.spice_compat_title", 580, 0)
 
 		ui.Dynamic(func() {
@@ -2467,7 +2467,7 @@ func RenderKVMModals(app *AppState) {
 
 	// 3. Remote Hypervisor File / ISO Browser Modal
 	ui.DialogBase(aux.RPickOpen, func(backdrop, panel ui.Element) {
-		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(s.RGBA(0, 0, 0, 0.62)))
+		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		ApplyResizableStudioPanelStyle(app, panel, "kvm.rpick_title", 680, 500)
 
 		ui.Dynamic(func() {
@@ -2500,7 +2500,7 @@ func RenderKVMModals(app *AppState) {
 					ui.TextInput(aux.RPickDir).OnSubmit(func() {
 						app.refreshRemoteHypervisorDir(aux, aux.RPickDir.Peek())
 					}).Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0))
-					ui.Button(app.T("host.refresh")).OnClick(func() {
+					ui.Button(app.T("ui.refresh")).OnClick(func() {
 						app.refreshRemoteHypervisorDir(aux, aux.RPickDir.Peek())
 					})
 				})

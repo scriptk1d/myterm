@@ -664,7 +664,7 @@ func RenderRsyncDialog(app *AppState) {
 	st := app.RsyncUI
 
 	ui.DialogBase(st.Open, func(backdrop, panel ui.Element) {
-		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(s.RGBA(0, 0, 0, 0.62)))
+		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		ApplyResizableStudioPanelStyle(app, panel, "xfercenter.title", 1060, 680)
 		panel.Style(s.Overflow(s.Clip)).Children(func() {
 			ui.Dynamic(func() {

@@ -1995,8 +1995,7 @@ func renderPacketAnalyzerFooter(app *AppState, nd *NetDiagUIState, _ *ui.Memo[[]
 		ui.Dynamic(func() {
 			st := nd.StatusText.Get()
 			if st == "" {
-				ui.Text(app.T("netdiag.drop_hint")).
-					Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				ui.Spacer()
 				return
 			}
 			col := s.Palette.TextMuted

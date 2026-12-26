@@ -37,7 +37,7 @@ func init() {
 	mergeBackfill("zh-TW", map[string]string{
 		"bm.edit_dlg_subtitle": "自定義友好顯示名称（不影響底層連線地址與憑證），並可随时歸入指定資料夾。",
 		"bm.edit_dlg_title": "自定義連線顯示名称與資料夾",
-		"bm.edit_folder_label": "所屬資料夾（留空為根目錄）",
+		"bm.edit_folder_label": "所屬資料夾",
 		"bm.edit_name_label": "自定義顯示名称",
 		"bm.edit_name_ph": "例如：生產跳板机-205 / 边缘网关",
 		"bm.edit_save": "儲存修改",
@@ -364,7 +364,7 @@ func init() {
 	mergeBackfill("ja", map[string]string{
 		"bm.edit_dlg_subtitle": "Set a friendly custom display name and assign this connection to a folder.",
 		"bm.edit_dlg_title": "Edit Connection Display Name & Folder",
-		"bm.edit_folder_label": "フォルダ Path (Leave blank for Root)",
+		"bm.edit_folder_label": "フォルダ",
 		"bm.edit_name_label": "カスタム表示名",
 		"bm.edit_name_ph": "e.g. Prod Bastion 205 / Edge Gateway",
 		"bm.edit_save": "変更を保存",

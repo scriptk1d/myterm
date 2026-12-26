@@ -300,9 +300,9 @@ func RenderSudoPromptDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.64)),
+			s.Background(StudioModalBackdropColor()),
 		)
-		ApplyResizableStudioPanelStyle(app, panel, "sudo.title", 480, 0)
+		ApplyCompactDialogPanelStyle(panel, 480)
 		panel.Style(s.Overflow(s.Clip)).Children(func() {
 			ui.Dynamic(func() {
 				_ = app.Locale.Get()
@@ -317,29 +317,31 @@ func RenderSudoPromptDialog(app *AppState) {
 							ui.Text(app.T("sudo.title")).Style(s.FontSize(14), s.FontWeight(s.Bold), s.SingleLine(true))
 							InfoHelpPopover(app, func() string { return app.T("sudo.subtitle") })
 						})
-						RenderStudioHeaderRightControls(app, "sudo.title", 480, 0, app.TP("about.close"), cancelFn)
+						GhostIconButton(IconClose, app.TP("about.close"), false, cancelFn)
 					})
 
-					// Compact Target & Command Card
-					ui.Column().Style(
-						s.Width(s.Fill),
-						s.Padding(8, 10),
-						s.Gap(4),
-						s.Radius(5),
-						s.Background(s.Palette.Background),
-						s.BorderWidth(1),
-						s.BorderColor(s.Palette.Border),
-					).Children(func() {
-						if target != "" {
-							ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-								ui.Text(app.T("sudo.target_lbl")+":").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
-								ui.Text(target).Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), s.SingleLine(true))
-							})
-						}
-						if cmdStr != "" {
-							ui.Text("$ "+cmdStr).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Text), s.SingleLine(true))
-						}
-					})
+					// Compact Target & Command Card (hidden when both target and command are empty)
+					if target != "" || cmdStr != "" {
+						ui.Column().Style(
+							s.Width(s.Fill),
+							s.Padding(8, 10),
+							s.Gap(4),
+							s.Radius(5),
+							s.Background(s.Palette.Background),
+							s.BorderWidth(1),
+							s.BorderColor(s.Palette.Border),
+						).Children(func() {
+							if target != "" {
+								ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+									ui.Text(app.T("sudo.target_lbl")+":").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
+									ui.Text(target).Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), s.SingleLine(true))
+								})
+							}
+							if cmdStr != "" {
+								ui.Text("$ "+cmdStr).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Text), s.SingleLine(true))
+							}
+						})
+					}
 
 					ui.Show(func() bool { return st.ErrorBanner.Get() != "" }, func() {
 						ui.Text(st.ErrorBanner).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Danger), s.SingleLine(true))
@@ -358,7 +360,7 @@ func RenderSudoPromptDialog(app *AppState) {
 					ui.Checkbox(st.RememberSession, app.T("sudo.remember_sess"))
 
 					ui.Row().Style(s.Justify(s.End), s.Align(s.Center), s.Gap(8), s.Width(s.Fill), s.Padding(4, 0, 0, 0)).Children(func() {
-						ui.Button(app.T("sudo.cancel")).OnClick(cancelFn)
+						SecondaryButton(app.T("sudo.cancel"), cancelFn)
 						ui.PrimaryButton(app.T("sudo.authorize")).OnClick(func() {
 							app.SubmitSudoPasswordModal()
 						})

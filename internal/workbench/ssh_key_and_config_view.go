@@ -387,7 +387,7 @@ func RenderSSHKeyManagerDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(16),
-			s.Background(s.RGBA(0, 0, 0, 0.62)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "sshcenter.title", 1140, 0)
 
@@ -402,7 +402,7 @@ func RenderSSHKeyManagerDialog(app *AppState) {
 						app.RefreshSSHKeyList()
 					})
 				})
-				ui.Button(app.T("host.refresh")).OnClick(func() {
+				ui.Button(app.T("ui.refresh")).OnClick(func() {
 					app.RefreshSSHKeyList()
 				})
 				ui.Button(app.T("sshcfg.import_btn")).OnClick(func() {

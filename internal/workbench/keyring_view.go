@@ -1244,7 +1244,7 @@ func RenderKeyringStudioDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(16),
-			s.Background(s.RGBA(0, 0, 0, 0.62)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "sshcenter.title", 1140, 0)
 
@@ -1256,16 +1256,16 @@ func RenderKeyringStudioDialog(app *AppState) {
 				st.Open.Set(false)
 			})
 
-			// Secondary 2-Tab Bar: Credentials & KeePass Vaults | Password, Passphrase & Keypair Generator
-			RenderSignalSegmentedTabBar(app, st.ActiveTab, []UnifiedStudioTabItem{
-				{
-					ID: "vaults",
-					LabelFn: func() string {
-						_ = st.Rev.Get()
-						return fmt.Sprintf("%s (%d)", app.T("kr.tab_vaults"), len(st.Mgr.ListAll("", "")))
-					},
-				},
-				{ID: "generator", Key: "kr.tab_generator"},
+			// Level-2 Sub-Tab Pills (visually distinct from the Level-1 SSH Security Center bar above)
+			ui.Dynamic(func() {
+				_ = app.Locale.Get()
+				_ = st.Rev.Get()
+				curSub := st.ActiveTab.Get()
+				vaultLbl := fmt.Sprintf("%s (%d)", app.T("kr.tab_vaults"), len(st.Mgr.ListAll("", "")))
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+					ChipButton(vaultLbl, vaultLbl, curSub == "vaults", func() { st.ActiveTab.Set("vaults") })
+					ChipButton(app.T("kr.tab_generator"), app.TP("kr.tab_generator"), curSub == "generator", func() { st.ActiveTab.Set("generator") })
+				})
 			})
 
 			// Built-in Keyring Master-Password Encryption Transparency & 1-Click Inline Setup Banner
@@ -1305,6 +1305,11 @@ func RenderKeyringStudioDialog(app *AppState) {
 				renderKeyringGeneratorBody(app, st)
 			})
 
+			ui.Row().Style(s.Justify(s.End), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+				SecondaryButton(func() string { return app.T("conn.close") }, func() {
+					st.Open.Set(false)
+				})
+			})
 			RenderStudioResizeCornerGrip(app, "sshcenter.title", 1140, 0)
 		})
 	})
@@ -1745,9 +1750,9 @@ func renderKeyringVaultsThreeColumnBody(app *AppState, st *KeyringStudioState) {
 							}
 						})
 					})
-					ui.PrimaryButton(func() string { return "+ " + app.T("kr.btn_new_entry") }).
-						Style(s.Shrink(0), s.FontSize(11)).
-						OnClick(func() { st.resetEditorForNew() })
+					SecondaryButtonSM(func() string { return "+ " + app.T("kr.btn_new_entry") }, func() {
+						st.resetEditorForNew()
+					})
 				})
 
 				// Kind Filter Pills (All | Password | OTP | SSH Key | API/S3)

@@ -74,6 +74,29 @@ func (a *AppState) OpenExpectRulesDialog() {
 	a.ExpectUI.Open.Set(true)
 }
 
+// localizedExpectRuleName returns the locale-appropriate display name for built-in seed rules
+// while preserving any custom user-edited rule name verbatim.
+func localizedExpectRuleName(app *AppState, r expectrule.Rule) string {
+	if app == nil {
+		return r.Name
+	}
+	switch r.ID {
+	case "exp-uboot-stop":
+		if r.Name == "" || r.Name == "U-Boot Autoboot Countdown Interrupt" || strings.HasPrefix(r.Name, "U-Boot ") {
+			return app.T("expect.seed.uboot")
+		}
+	case "exp-switch-more":
+		if r.Name == "" || r.Name == "Switch / Router --More-- Auto-Page" || strings.Contains(r.Name, "--More--") {
+			return app.T("expect.seed.switch_more")
+		}
+	case "exp-continue-yes":
+		if r.Name == "" || r.Name == "Interactive Continue (yes/no) Auto-Confirm" || strings.Contains(r.Name, "Continue (yes/no)") {
+			return app.T("expect.seed.continue_yes")
+		}
+	}
+	return r.Name
+}
+
 // LoadExpectRuleIntoDraft populates the inline editor form from an existing Rule.
 func (a *AppState) LoadExpectRuleIntoDraft(r expectrule.Rule) {
 	if a == nil || a.ExpectUI == nil {
@@ -82,7 +105,7 @@ func (a *AppState) LoadExpectRuleIntoDraft(r expectrule.Rule) {
 	st := a.ExpectUI
 	st.SelectedID.Set(r.ID)
 	st.DraftID.Set(r.ID)
-	st.DraftName.Set(r.Name)
+	st.DraftName.Set(localizedExpectRuleName(a, r))
 	st.DraftScope.Set(r.ScopePattern)
 	st.DraftMatch.Set(r.MatchPattern)
 	st.DraftRegex.Set(r.IsRegex)
@@ -285,7 +308,7 @@ func RenderExpectRulesDialog(app *AppState) {
 			s.Align(s.Center),
 			s.Justify(s.Center),
 			s.Padding(20),
-			s.Background(s.RGBA(0, 0, 0, 0.56)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "pb.center_title", 1100, 0)
 
@@ -337,7 +360,7 @@ func RenderExpectRulesDialog(app *AppState) {
 							app.ToggleExpectRuleEnabled(r.ID)
 						})
 					case 1:
-						ui.Text(r.Name).Style(s.FontSize(11.5), s.SingleLine(true))
+						ui.Text(localizedExpectRuleName(app, r)).Style(s.FontSize(11.5), s.SingleLine(true))
 					case 2:
 						ui.Text(r.ScopePattern).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					case 3:
@@ -389,7 +412,7 @@ func RenderExpectRulesDialog(app *AppState) {
 					flexField(app.TP("expect.col_name"), func() {
 						ui.TextInput(st.DraftName).Placeholder("U-Boot Stop / Bastion OTP / Switch More").Style(s.Width(s.Fill))
 					})
-					ui.Column().Style(s.Gap(4), s.Width(175), s.Shrink(0)).Children(func() {
+					ui.Column().Style(s.Gap(4), s.Width(235), s.Shrink(0)).Children(func() {
 						ui.Text(app.TP("expect.col_scope")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 						ui.SelectNamed(st.DraftScope, []string{"*", "ssh://*", "serial*"}, func(v string) string {
 							switch v {
@@ -432,11 +455,11 @@ func RenderExpectRulesDialog(app *AppState) {
 					})
 
 					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-						ui.Button(app.TP("expect.new_btn")).OnClick(func() {
+						SecondaryButton(app.TP("expect.new_btn"), func() {
 							app.ClearExpectRuleDraft()
 						})
 						ui.Show(func() bool { return st.DraftID.Get() != "" }, func() {
-							ui.Button(app.TP("expect.delete_btn")).OnClick(func() {
+							DangerButton(app.TP("expect.delete_btn"), func() {
 								app.DeleteExpectRule(st.DraftID.Peek())
 							})
 						})
