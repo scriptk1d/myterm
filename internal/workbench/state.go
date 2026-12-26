@@ -225,6 +225,12 @@ type TabSession struct {
 	HostProbing     *ui.Signal[bool]
 	hostDelta       *HostDeltaState
 
+	// Per-tab lifecycle cancellation and closed guard
+	lifecycleMu     sync.Mutex
+	lifecycleCtx    context.Context
+	lifecycleCancel context.CancelFunc
+	tabClosed       atomic.Bool
+
 	PinDTR        *ui.Signal[bool]
 	PinRTS        *ui.Signal[bool]
 	ModemStatus   *ui.Signal[string]
@@ -378,6 +384,18 @@ type AppState struct {
 	uiGoroutineID  atomic.Uint64
 	win            *mygo.Window
 	pendingUIPosts []func()
+
+	// App-level lifecycle cancellation and shutdown guard
+	lifecycleMu     sync.Mutex
+	lifecycleCtx    context.Context
+	lifecycleCancel context.CancelFunc
+	shuttingDown    atomic.Bool
+
+	// Coalesced single-flight async Vault save queue (prevents PBKDF2 UI stalls)
+	vaultSaveMu      sync.Mutex
+	vaultSavePending *vault.Payload
+	vaultSaveActive  bool
+	vaultSaveDone    chan struct{}
 
 	// Live Reactive UI Language ("zh-CN", "en", "zh-TW", "ja")
 	Locale *ui.Signal[string]
@@ -1307,19 +1325,19 @@ func isLegacyBuiltInDemoID(id string) bool {
 
 // SaveVault persists bookmarks, quick commands, command history, hidden-file setting, tunnel & chain rules,
 // UI language, theme, and 5-zone panel layout to disk.
+// When a live GUI window is bound (a.Window() != nil), PBKDF2-SHA256 encryption and disk I/O are coalesced
+// onto a single background worker so the Main UI Thread never stalls. Headless callers write synchronously.
 func (a *AppState) SaveVault() error {
 	// Never overwrite an on-disk vault while locked or while in-memory secrets are sealed in MemEnclave!
 	if a.ScreenLocked.Peek() || (a.MemEnclave != nil && a.MemEnclave.IsSealed()) {
 		return nil
 	}
 	snap := a.BuildVaultPayloadSnapshot()
-	err := vault.Save(a.VaultPath, a.MasterPassword, snap)
-	if err != nil {
-		a.StatusBanner.Set("Vault save error: " + err.Error())
-		return err
+	if a.Window() != nil && !a.IsShuttingDown() {
+		a.enqueueVaultSaveAsync(&snap)
+		return nil
 	}
-	a.RefreshVaultMetadata()
-	return nil
+	return a.saveVaultSnapshotToDisk(&snap)
 }
 
 func (a *AppState) CurrentBackgroundHex() string {
@@ -1351,28 +1369,30 @@ func (a *AppState) BindUIContext(c *ui.Context) {
 	queued := a.pendingUIPosts
 	a.pendingUIPosts = nil
 	a.postMu.Unlock()
-	if c != nil {
+	if c != nil && !a.IsShuttingDown() {
 		for _, fn := range queued {
 			if fn != nil {
-				c.Post(fn)
+				c.Post(a.wrapUIPost("PostUI", fn))
 			}
 		}
 	}
 }
 
 func (a *AppState) PostUI(fn func()) {
-	if fn == nil {
+	if a == nil || fn == nil || a.IsShuttingDown() {
 		return
 	}
 	a.postMu.Lock()
 	c := a.uiCtx
 	if c == nil {
-		a.pendingUIPosts = append(a.pendingUIPosts, fn)
+		if !a.IsShuttingDown() {
+			a.pendingUIPosts = append(a.pendingUIPosts, fn)
+		}
 		a.postMu.Unlock()
 		return
 	}
 	a.postMu.Unlock()
-	c.Post(fn)
+	c.Post(a.wrapUIPost("PostUI", fn))
 }
 
 func (a *AppState) ActiveTab() *TabSession {
@@ -1511,6 +1531,7 @@ func (a *AppState) ShutdownAll() {
 	if a == nil {
 		return
 	}
+	_ = a.FlushPendingVaultSave()
 	for _, t := range a.Tabs.Peek() {
 		if t != nil {
 			t.Shutdown()
@@ -1569,6 +1590,7 @@ func (a *AppState) ShutdownAll() {
 			a.PortTunnelUI.Snapshots.Set(nil)
 		}
 	})
+	a.cancelLifecycle()
 
 	relayMgr := a.RelayMgr
 	tftpSrv := a.TFTPServer
@@ -2614,6 +2636,7 @@ func (t *TabSession) Shutdown() {
 		}
 	}
 	t.userClosing.Store(true)
+	t.cancelLifecycle()
 	t.autoReconnTimerGen.Add(1)
 	t.connGen.Add(1)
 	t.closeOnce.Do(func() {

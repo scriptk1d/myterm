@@ -1222,35 +1222,18 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 	}
 	uri := protocol.FormatURI(scheme, normCfg, true, &schema)
 	title := strings.TrimSpace(d.SessionTitle.Peek())
-	if title == "" {
-		if scheme == "serial-ssh" {
-			title = fmt.Sprintf("%s @ %s", normCfg.String("path"), normCfg.String("host"))
-		} else if scheme == "libvirt" || scheme == "libvirt+ssh" {
-			vmTarget := strings.TrimSpace(normCfg.String("vm"))
-			hostDisp := strings.TrimSpace(normCfg.String("host"))
-			if hostDisp == "" || hostDisp == "local" {
-				hostDisp = "Local"
+	editIDPreview := strings.TrimSpace(d.EditingBookmarkID.Peek())
+	if editIDPreview == "" && title != "" {
+		if krID := strings.TrimSpace(app.KeyringState().ConnBoundKeyringID.Peek()); krID != "" {
+			if e, ok := app.KeyringState().Mgr.Lookup(krID); ok && strings.TrimSpace(e.Title) == title {
+				if derived := DeriveDefaultConnectionTitle(scheme, normCfg, uri); derived != "" {
+					title = derived
+				}
 			}
-			if vmTarget != "" {
-				title = fmt.Sprintf("KVM · %s (%s)", vmTarget, hostDisp)
-			} else {
-				title = fmt.Sprintf("KVM Studio · %s", hostDisp)
-			}
-		} else if scheme == "mydesk" {
-			if devID := strings.TrimSpace(normCfg.String("device_id")); devID != "" && (normCfg.String("host") == "" || normCfg.String("host") == "lan") {
-				title = "MyDesk · " + devID
-			} else if h := strings.TrimSpace(normCfg.String("host")); h != "" {
-				title = "MyDesk · " + h
-			} else {
-				title = "MyDesk"
-			}
-		} else if ep := CompactEndpoint(uri); ep != "" {
-			title = ep
-		} else if h := normCfg.String("host"); h != "" {
-			title = h
-		} else {
-			title = normCfg.String("path")
 		}
+	}
+	if title == "" {
+		title = DeriveDefaultConnectionTitle(scheme, normCfg, uri)
 	}
 	mode := caps.SanitizeView(ViewMode(d.InitialView.Peek()))
 	_ = FamilyForDriver(drvName)
@@ -1416,3 +1399,75 @@ func normalizeMyDeskDialogSnapshot(app *AppState, cfg protocol.ConfigMap) {
 		cfg["relay"] = mydesk.NormalizeRelayAddr(rawRelay)
 	}
 }
+
+// DeriveDefaultConnectionTitle returns a clean, protocol-appropriate default display name
+// when the user leaves the session title blank (or when a keyring title leaked into a new draft).
+func DeriveDefaultConnectionTitle(scheme string, cfg map[string]any, rawURI string) string {
+	sch := strings.ToLower(strings.TrimSpace(scheme))
+	cfgStr := func(key string) string {
+		if cfg == nil {
+			return ""
+		}
+		v, ok := cfg[key]
+		if !ok || v == nil {
+			return ""
+		}
+		return strings.TrimSpace(fmt.Sprint(v))
+	}
+
+	host := cfgStr("host")
+	path := cfgStr("path")
+
+	switch sch {
+	case "ssh", "telnet", "rdp", "vnc", "sftp", "ftp", "ftps", "webdav", "webdavs", "http", "https", "tcp", "udp", "rsync", "rsync+ssh":
+		if host != "" {
+			return host
+		}
+	case "serial", "serial-ssh":
+		if path != "" {
+			if idx := strings.LastIndexAny(path, "/\\"); idx >= 0 && idx+1 < len(path) {
+				return path[idx+1:]
+			}
+			return path
+		}
+		if host != "" {
+			return host
+		}
+	case "mydesk":
+		if host != "" && !strings.EqualFold(host, "lan") {
+			return host
+		}
+		if devID := cfgStr("device_id"); devID != "" {
+			digits := mydeskNormalizeDigitsOnly(devID)
+			if len(digits) == 9 {
+				return digits[0:3] + "-" + digits[3:6] + "-" + digits[6:9]
+			}
+			return devID
+		}
+		return "MyDesk"
+	case "libvirt", "libvirt+ssh":
+		if vm := cfgStr("vm"); vm != "" {
+			return vm
+		}
+		if host != "" && !strings.EqualFold(host, "local") {
+			return host
+		}
+		return "localhost"
+	case "s3", "s3s":
+		if bucket := cfgStr("bucket"); bucket != "" {
+			return bucket
+		}
+		if ep := cfgStr("endpoint"); ep != "" {
+			return ep
+		}
+	}
+
+	if ep := CompactEndpoint(rawURI); ep != "" {
+		return ep
+	}
+	if host != "" {
+		return host
+	}
+	return path
+}
+

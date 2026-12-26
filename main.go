@@ -46,6 +46,7 @@ headerbar {
 `
 
 func main() {
+	defer workbench.RecoverFatalMainPanic()
 	updater.CleanupStaleUpdateArtifacts()
 	connectURI := flag.String("connect", "", "Connect immediately to target URI on window launch (e.g. ssh://user@host:22)")
 	connectMode := flag.String("mode", "", "Initial view mode for --connect (vt, split, hex, vfs, desktop)")

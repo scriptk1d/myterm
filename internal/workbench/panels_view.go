@@ -1499,6 +1499,15 @@ func renderTunnelsPanelBody(app *AppState) {
 	fwdTarget := ui.NewSignal("127.0.0.1:80")
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).Children(func() {
+		ui.Row().Style(s.Width(s.Fill), s.Padding(5, 8, 3, 8), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+			ui.Row().Style(s.Gap(5), s.Align(s.Center), s.MinWidth(0), s.Grow(1)).Children(func() {
+				ui.Icon(IconRelay).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.Accent), s.Shrink(0))
+				ui.Text(func() string { return app.T("topo.subtitle") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+			})
+			GhostPillButton(app.T("topo.entry_btn"), app.TP("topo.title"), false, func() {
+				app.OpenNetworkTopology("all")
+			})
+		})
 		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).Children(func() {
 			ui.Column().Style(s.Padding(4, 8, 8, 6), s.Gap(2), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 				// 1. Computer Screen Web Share (`IconDisplay` + Switch)
@@ -1524,6 +1533,9 @@ func renderTunnelsPanelBody(app *AppState) {
 						if running {
 							lbl = app.T("mydesk.hub_stop")
 						}
+						GhostPillButton(app.T("topo.entry_btn"), app.TP("topo.scope_relay"), false, func() {
+							app.OpenNetworkTopology("relay")
+						})
 						RenderToolkitServiceSwitch(lbl, running, false, func(next bool) {
 							if next {
 								_, _ = app.StartMyDeskRelayHub()

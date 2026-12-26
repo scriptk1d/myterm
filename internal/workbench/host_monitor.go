@@ -428,17 +428,20 @@ func (a *AppState) RefreshActiveHostTelemetry(tab *TabSession) {
 	prevUpdated := tab.HostInfo.Peek().UpdatedAt
 	tab.HostProbing.Set(true)
 
-	go func() {
+	tab.SafeGo(a, "host-telemetry", func(parentCtx context.Context) {
 		defer func() {
 			tab.hostDelta.mu.Lock()
 			tab.hostDelta.probing = false
 			tab.hostDelta.mu.Unlock()
 			a.PostUI(func() {
+				if tab.IsClosed() || a.IsShuttingDown() {
+					return
+				}
 				tab.HostProbing.Set(false)
 			})
 		}()
 
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(parentCtx, 15*time.Second)
 		defer cancel()
 
 		t0 := time.Now()
@@ -569,7 +572,7 @@ func (a *AppState) RefreshActiveHostTelemetry(tab *TabSession) {
 		}
 
 		a.PostUI(func() {
-			if tab.userClosing.Load() {
+			if tab.IsClosed() || a.IsShuttingDown() {
 				return
 			}
 			if tab.HostInfo.Peek().UpdatedAt != prevUpdated && !a.HostAutoRefresh.Peek() {
@@ -577,7 +580,7 @@ func (a *AppState) RefreshActiveHostTelemetry(tab *TabSession) {
 			}
 			tab.HostInfo.Set(snap)
 		})
-	}()
+	})
 }
 
 func collectLocalHostTelemetry(ctx context.Context, delta *HostDeltaState) HostTelemetrySnapshot {

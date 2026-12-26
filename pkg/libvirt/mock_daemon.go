@@ -276,10 +276,12 @@ func (m *MockDaemon) serveConn(c net.Conn) {
 			sendReplyOK(hdr, enc.Bytes())
 
 		case ProcNodeGetInfo:
-			enc := NewEncoder(80)
+			enc := NewEncoder(160)
 			var model [32]byte
 			copy(model[:], "x86_64")
-			enc.WriteFixedBytes(model[:])
+			for _, b := range model {
+				enc.WriteUint32(uint32(b))
+			}
 			enc.WriteUint64(64 * 1024 * 1024)
 			enc.WriteInt32(16)
 			enc.WriteInt32(3600)

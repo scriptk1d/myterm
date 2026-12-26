@@ -645,9 +645,11 @@ func (a *AppState) openLibvirtVMSessionBlocking(ctx context.Context, req protoco
 		return nil, err
 	}
 
-	// Auto-start VM if shut off and autostart-on-connect is enabled!
+	// Auto-start VM if shut off and autostart-on-connect is enabled (and not recently shut down intentionally).
 	if !info.State.IsActive() {
-		if handle.Parsed.AutoStartVM {
+		suppressed := a.IsKVMVMAutoStartSuppressed(handle.HostName, domRef.Name) ||
+			a.IsKVMVMAutoStartSuppressed(handle.Parsed.SSHHost, domRef.Name)
+		if handle.Parsed.AutoStartVM && !suppressed {
 			if sErr := handle.Client.StartDomain(ctx, domRef); sErr != nil {
 				_ = handle.Close()
 				return nil, fmt.Errorf("auto-start VM %q failed: %w", domRef.Name, sErr)
@@ -1195,3 +1197,164 @@ func (a *AppState) LaunchSPICEExternalViewerViaTunnel(rawHypervisorURI, vmName s
 		})
 	}()
 }
+
+const kvmAutoStartSuppressionTTL = 120 * time.Second
+
+type kvmSuppressionKey struct {
+	app  *AppState
+	host string
+	vm   string
+}
+
+var (
+	kvmAutoStartSuppressMu    sync.Mutex
+	kvmAutoStartSuppressUntil = map[kvmSuppressionKey]time.Time{}
+)
+
+func normalizeKVMSuppressionHost(hostHint string) string {
+	h := strings.TrimSpace(hostHint)
+	if h == "" {
+		return "local"
+	}
+	if strings.Contains(h, "://") {
+		if parsed, err := ParseLibvirtConnectionURI(h); err == nil {
+			h = strings.TrimSpace(parsed.SSHHost)
+		} else if u, uErr := url.Parse(h); uErr == nil {
+			h = strings.TrimSpace(u.Hostname())
+		}
+	}
+	low := strings.ToLower(h)
+	if low == "" || low == "local" || low == "localhost" || low == "127.0.0.1" {
+		return "local"
+	}
+	return low
+}
+
+func normalizeKVMSuppressionVM(vmName string) string {
+	return strings.ToLower(strings.TrimSpace(vmName))
+}
+
+func forceLibvirtURIAutoStartFalse(rawURI string) string {
+	sch := ExtractURIScheme(rawURI)
+	if sch != "libvirt" && sch != "libvirt+ssh" {
+		return rawURI
+	}
+	parsed, err := ParseLibvirtConnectionURI(rawURI)
+	if err != nil {
+		return rawURI
+	}
+	parsed.AutoStartVM = false
+	return BuildCanonicalLibvirtURI(parsed)
+}
+
+// NotifyKVMVMIntentionalPowerDown records a 120-second auto-start suppression lease for vmName,
+// disables AutoStartVM on handle when non-nil, and pauses auto-reconnect / strips autostart on
+// any open tab targeting that VM so shutting down a VM never silently boots it back on.
+func (a *AppState) NotifyKVMVMIntentionalPowerDown(handle *KVMHypervisorHandle, hostHint, vmName string) {
+	vmKey := normalizeKVMSuppressionVM(vmName)
+	if vmKey == "" {
+		return
+	}
+	if handle != nil {
+		handle.Parsed.AutoStartVM = false
+		if strings.TrimSpace(hostHint) == "" {
+			hostHint = handle.Parsed.SSHHost
+			if hostHint == "" {
+				hostHint = handle.HostName
+			}
+		}
+	}
+	hostKey := normalizeKVMSuppressionHost(hostHint)
+	exp := time.Now().Add(kvmAutoStartSuppressionTTL)
+
+	kvmAutoStartSuppressMu.Lock()
+	kvmAutoStartSuppressUntil[kvmSuppressionKey{app: a, host: hostKey, vm: vmKey}] = exp
+	if handle != nil && handle.HostName != "" {
+		altHost := normalizeKVMSuppressionHost(handle.HostName)
+		if altHost != hostKey {
+			kvmAutoStartSuppressUntil[kvmSuppressionKey{app: a, host: altHost, vm: vmKey}] = exp
+		}
+	}
+	kvmAutoStartSuppressMu.Unlock()
+
+	if a == nil || a.Tabs == nil {
+		return
+	}
+	var matchedTabs []*TabSession
+	for _, tab := range a.Tabs.Peek() {
+		if tab == nil || tab.Kind != TabKindSession {
+			continue
+		}
+		sch := ExtractURIScheme(tab.RawURI)
+		if sch != "libvirt" && sch != "libvirt+ssh" {
+			continue
+		}
+		parsed, err := ParseLibvirtConnectionURI(tab.RawURI)
+		if err != nil || normalizeKVMSuppressionVM(parsed.VMName) != vmKey {
+			continue
+		}
+		tabHost := normalizeKVMSuppressionHost(parsed.SSHHost)
+		if hostKey != "local" && tabHost != hostKey {
+			continue
+		}
+		tab.RawURI = forceLibvirtURIAutoStartFalse(tab.RawURI)
+		tab.autoReconnTimerGen.Add(1)
+		matchedTabs = append(matchedTabs, tab)
+	}
+	if len(matchedTabs) > 0 {
+		a.RunOnUI(func() {
+			for _, tab := range matchedTabs {
+				if tab.AutoReconnectPaused != nil {
+					tab.AutoReconnectPaused.Set(true)
+				}
+				if tab.AutoReconnectStatus != nil {
+					tab.AutoReconnectStatus.Set("")
+				}
+			}
+		})
+	}
+}
+
+// ClearKVMVMIntentionalPowerDown clears any active auto-start suppression lease for vmName
+// when the user explicitly starts, reboots, resets, or resumes the virtual machine.
+func (a *AppState) ClearKVMVMIntentionalPowerDown(hostHint, vmName string) {
+	vmKey := normalizeKVMSuppressionVM(vmName)
+	if vmKey == "" {
+		return
+	}
+	hostKey := normalizeKVMSuppressionHost(hostHint)
+	kvmAutoStartSuppressMu.Lock()
+	delete(kvmAutoStartSuppressUntil, kvmSuppressionKey{app: a, host: hostKey, vm: vmKey})
+	// Also clear matching entries for the same (app, vm) when hostHint is empty.
+	if strings.TrimSpace(hostHint) == "" {
+		for k := range kvmAutoStartSuppressUntil {
+			if k.app == a && k.vm == vmKey {
+				delete(kvmAutoStartSuppressUntil, k)
+			}
+		}
+	}
+	kvmAutoStartSuppressMu.Unlock()
+}
+
+// IsKVMVMAutoStartSuppressed reports whether an unexpired intentional power-down lease exists for vmName.
+func (a *AppState) IsKVMVMAutoStartSuppressed(hostHint, vmName string) bool {
+	vmKey := normalizeKVMSuppressionVM(vmName)
+	if vmKey == "" {
+		return false
+	}
+	hostKey := normalizeKVMSuppressionHost(hostHint)
+	now := time.Now()
+	kvmAutoStartSuppressMu.Lock()
+	defer kvmAutoStartSuppressMu.Unlock()
+	key := kvmSuppressionKey{app: a, host: hostKey, vm: vmKey}
+	exp, ok := kvmAutoStartSuppressUntil[key]
+	if !ok {
+		return false
+	}
+	if now.After(exp) {
+		delete(kvmAutoStartSuppressUntil, key)
+		return false
+	}
+	return true
+}
+

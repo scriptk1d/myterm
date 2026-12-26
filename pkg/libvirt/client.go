@@ -940,17 +940,41 @@ func (c *Client) GetLibVersion(ctx context.Context) (uint64, error) {
 }
 
 // GetNodeInfo calls REMOTE_PROC_NODE_GET_INFO (6).
+// In upstream Libvirt remote_protocol.x, remote_node_get_info_ret declares
+// `char model[32];` which SunRPC rpcgen encodes via xdr_vector of 32 4-byte
+// xdr_char ints (128 bytes total), followed by uint64 memory (8B) and 6 int32s
+// (24B) = 160 bytes total. Compact 64-byte payloads (opaque model[32]) are also
+// accepted as a fallback.
 func (c *Client) GetNodeInfo(ctx context.Context) (NodeInfo, error) {
 	dec, _, err := c.Call(ctx, ProcNodeGetInfo, nil)
 	if err != nil {
 		return NodeInfo{}, err
 	}
-	modelBytes, err := dec.ReadFixedBytes(32)
-	if err != nil {
-		return NodeInfo{}, err
-	}
-	if nul := bytes.IndexByte(modelBytes, 0); nul >= 0 {
-		modelBytes = modelBytes[:nul]
+	var modelBytes []byte
+	if dec.Remaining() >= 128+8+24 {
+		modelBytes = make([]byte, 0, 32)
+		ended := false
+		for i := 0; i < 32; i++ {
+			ch, rErr := dec.ReadUint32()
+			if rErr != nil {
+				return NodeInfo{}, rErr
+			}
+			b := byte(ch & 0xff)
+			if b == 0 {
+				ended = true
+			} else if !ended {
+				modelBytes = append(modelBytes, b)
+			}
+		}
+	} else {
+		raw, rErr := dec.ReadFixedBytes(32)
+		if rErr != nil {
+			return NodeInfo{}, rErr
+		}
+		if nul := bytes.IndexByte(raw, 0); nul >= 0 {
+			raw = raw[:nul]
+		}
+		modelBytes = raw
 	}
 	mem, err := dec.ReadUint64()
 	if err != nil {
@@ -964,6 +988,9 @@ func (c *Client) GetNodeInfo(ctx context.Context) (NodeInfo, error) {
 	threads, err := dec.ReadInt32()
 	if err != nil {
 		return NodeInfo{}, err
+	}
+	if cpus <= 0 && nodes > 0 && sockets > 0 && cores > 0 && threads > 0 {
+		cpus = nodes * sockets * cores * threads
 	}
 	return NodeInfo{
 		Model:     strings.TrimSpace(string(modelBytes)),

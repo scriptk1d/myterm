@@ -81,6 +81,7 @@ type OpsManagerState struct {
 	SubTab           *ui.Signal[string] // "containers", "vms", "systemd", "k8s", "tmux", "cron"
 	Filter           *ui.Signal[string]
 	StateFilter      *ui.Signal[string]
+	ToolbarExpanded  *ui.Signal[bool]
 	SortAlpha        *ui.Signal[bool]
 	ShowSystemTasks  *ui.Signal[bool] // "all", "active", "attention" 
 	Items            *ui.Signal[[]ServerWorkloadItem]
@@ -133,6 +134,7 @@ func NewOpsManagerState() *OpsManagerState {
 		SubTab:           ui.NewSignal("containers"),
 		Filter:           ui.NewSignal(""),
 		StateFilter:      ui.NewSignal("all"),
+		ToolbarExpanded:  ui.NewSignal(false),
 		SortAlpha:        ui.NewSignal(false),
 		ShowSystemTasks:  ui.NewSignal(false),
 		Items:            ui.NewSignalFunc([]ServerWorkloadItem{}, nil),
@@ -985,6 +987,13 @@ func (a *AppState) RunWorkloadLifecycleAction(tab *TabSession, item ServerWorklo
 		} else if lvAct == "restart" {
 			lvAct = "reboot"
 		}
+		hostHint := DeriveHypervisorLibvirtURIFromTab(tab)
+		switch lvAct {
+		case "shutdown", "destroy", "pause", "suspend", "managed_save", "undefine":
+			a.NotifyKVMVMIntentionalPowerDown(nil, hostHint, item.Name)
+		case "start", "reboot", "reset", "resume", "unpause":
+			a.ClearKVMVMIntentionalPowerDown(hostHint, item.Name)
+		}
 		a.ExecuteKVMLifecycleAction(nil, nil, "", tab, item.Name, lvAct)
 		return
 	}
@@ -1559,8 +1568,8 @@ func renderContainersAndVMsPanelBody(app *AppState) {
 			app.EnsureOpsSecondaryCountsWarmed(tab)
 		}
 
-		if ops.StateFilter == nil {
-			ops.StateFilter = ui.NewSignal("all")
+		if ops.ToolbarExpanded == nil {
+			ops.ToolbarExpanded = ui.NewSignal(false)
 		}
 		type workloadCounts struct {
 			ctrTotal, ctrRunning int
@@ -1602,7 +1611,7 @@ func renderContainersAndVMsPanelBody(app *AppState) {
 				rawSub := ops.SubTab.Get()
 				sub := SanitizeOpsSubTabForOS(rawSub, targetOS)
 				if sub != rawSub {
-					ops.SubTab.Set(sub)
+					app.PostUI(func() { ops.SubTab.Set(sub) })
 				}
 				ep := ops.Endpoint.Get()
 				rtBadge := ops.ContainerRuntime.Get()
@@ -1881,7 +1890,7 @@ func renderContainersAndVMsPanelBody(app *AppState) {
 				})
 			})
 
-			opsToolbarExpanded := ui.NewSignal(false)
+			opsToolbarExpanded := ops.ToolbarExpanded
 
 			// Collapsible Runtime & Unix Socket Drawer (collapsed by default; toggled via '...' or runtime pill)
 			ui.Show(func() bool { return ops.SubTab.Get() == "containers" && opsToolbarExpanded.Get() }, func() {
@@ -2500,34 +2509,34 @@ func renderWorkloadCard(app *AppState, tab *TabSession, item ServerWorkloadItem)
 			if item.Kind == WorkloadVM {
 				isLibvirtVM := item.Runtime == "virsh" || item.Runtime == "libvirt"
 				if item.Running {
-					renderOpsActionChip(app.T("ops.btn_console"), app.TP("ops.btn_console")+" ("+item.Name+")", "primary", func() {
+					RenderUniformVMControlBtn(app.T("ops.btn_console"), app.TP("ops.btn_console")+" ("+item.Name+")", false, true, func() {
 						app.OpenWorkloadInteractiveTerminal(tab, item)
 					}).Label(app.TP("ops.btn_console") + " " + item.Name)
 					if isLibvirtVM {
-						renderOpsActionChip(app.T("kvm.btn_vnc_short"), app.TP("kvm.btn_vnc")+" ("+item.Name+")", "primary", func() {
+						RenderUniformVMControlBtn(app.T("kvm.btn_vnc_short"), app.TP("kvm.btn_vnc")+" ("+item.Name+")", false, true, func() {
 							app.OpenKVMDirectVMView("", tab, item.Name, "vnc")
 						}).Label("VNC " + item.Name)
 					}
 				}
 				if item.Paused {
-					renderOpsActionChip(app.T("ops.act_unpause"), "unpause "+item.Name, "primary", func() {
+					RenderUniformVMControlBtn(app.T("ops.act_unpause"), "unpause "+item.Name, false, true, func() {
 						app.RunWorkloadLifecycleAction(tab, item, "unpause")
 					}).Label("Unpause " + item.Name)
 				} else if !item.Running {
-					renderOpsActionChip(app.T("ops.btn_start"), "start "+item.Name, "primary", func() {
+					RenderUniformVMControlBtn(app.T("ops.btn_start"), "start "+item.Name, false, true, func() {
 						app.RunWorkloadLifecycleAction(tab, item, "start")
 					}).Label(app.TP("ops.btn_start") + " " + item.Name)
 				}
 				if isLibvirtVM {
-					renderOpsActionChip(app.T("kvm.btn_config_short"), app.TP("kvm.btn_config_snap")+" ("+item.Name+")", "neutral", func() {
+					RenderUniformVMControlBtn(app.T("kvm.btn_config_short"), app.TP("kvm.btn_config_snap")+" ("+item.Name+")", false, true, func() {
 						app.OpenKVMWorkbenchTab("", tab, item.Name)
 					}).Label("Config " + item.Name)
 				}
 				if item.Running && !item.Paused {
-					renderOpsActionChip(app.T("ops.btn_shutdown"), "shutdown "+item.Name, "warn", func() {
+					RenderUniformVMControlBtn(app.T("ops.btn_shutdown"), "shutdown "+item.Name, false, true, func() {
 						app.RunWorkloadLifecycleAction(tab, item, "shutdown")
 					}).Label(app.TP("ops.btn_shutdown") + " " + item.Name)
-					renderOpsActionChip(app.T("ops.btn_restart"), "reboot "+item.Name, "neutral", func() {
+					RenderUniformVMControlBtn(app.T("ops.btn_restart"), "reboot "+item.Name, false, true, func() {
 						app.RunWorkloadLifecycleAction(tab, item, "reboot")
 					}).Label(app.TP("ops.btn_restart") + " " + item.Name)
 				}
@@ -2816,53 +2825,58 @@ func inferContainerForwardPort(item ServerWorkloadItem) (remoteTarget string, lo
 	return "", 0
 }
 
-// renderOpsActionChip renders a uniform compact bordered action button with identical height, padding, and alignment.
-// Supported tones: "primary", "neutral", "warn", "danger".
-func renderOpsActionChip(label, tooltip, tone string, onClick func()) ui.Element {
+// RenderUniformVMControlBtn renders a strictly uniform bordered VM control button so adjacent
+// actions share identical height, padding, corner radius, border, background, and typography.
+// When compact is true (Right-Dock VM card), height is 22 with min width 40 and 10.5px font;
+// when compact is false (KVM Studio), height is 26 with 0/10 padding and 11px font.
+// Only isDanger subtly tints the label text to Danger without changing geometry or border.
+func RenderUniformVMControlBtn(label, tooltip string, isDanger bool, compact bool, onClick func()) ui.Element {
 	fg := s.Palette.Text
-	bg := s.Palette.Surface
-	bdr := s.Palette.Border
-	hoverBg := s.Palette.SurfaceHover
-	switch tone {
-	case "primary":
-		fg = s.Palette.Accent
-		bg = s.Palette.Accent.Alpha(0.10)
-		bdr = s.Palette.Accent.Alpha(0.42)
-		hoverBg = s.Palette.Accent.Alpha(0.20)
-	case "warn":
-		fg = s.Palette.Warning
-		bg = s.Palette.Warning.Alpha(0.08)
-		bdr = s.Palette.Warning.Alpha(0.40)
-		hoverBg = s.Palette.Warning.Alpha(0.18)
-	case "danger":
+	if isDanger {
 		fg = s.Palette.Danger
-		bg = s.Palette.Danger.Alpha(0.08)
-		bdr = s.Palette.Danger.Alpha(0.40)
-		hoverBg = s.Palette.Danger.Alpha(0.18)
+	}
+	h := float32(26)
+	padH := float32(10)
+	fs := float32(11)
+	minW := float32(0)
+	if compact {
+		h = 22
+		padH = 7
+		fs = 10.5
+		minW = 40
+	}
+	attrs := []s.Attr{
+		s.Height(h),
+		s.Padding(0, padH),
+		s.Radius(4),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+		s.Background(s.Palette.Surface),
+		s.TextColor(fg),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Shrink(0),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Palette.SurfaceHover)),
+	}
+	if minW > 0 {
+		attrs = append(attrs, s.MinWidth(minW))
 	}
 	return ui.ButtonBase().
 		Tooltip(tooltip).
 		OnClick(onClick).
-		Style(
-			s.Height(21),
-			s.Padding(0, 6),
-			s.Radius(3),
-			s.BorderWidth(1),
-			s.BorderColor(bdr),
-			s.Background(bg),
-			s.TextColor(fg),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Shrink(0),
-			s.Cursor(s.CursorPointer),
-			s.Hover(s.Background(hoverBg)),
-		).
+		Style(attrs...).
 		Children(func() {
 			ui.Text(label).Style(
-				s.FontSize(10.5),
+				s.FontSize(fs),
 				s.FontWeight(s.Medium),
 				s.SingleLine(true),
 				s.TextColor(fg),
 			)
 		})
+}
+
+// renderOpsActionChip renders a uniform compact bordered action button delegating to RenderUniformVMControlBtn.
+func renderOpsActionChip(label, tooltip, tone string, onClick func()) ui.Element {
+	return RenderUniformVMControlBtn(label, tooltip, tone == "danger", true, onClick)
 }

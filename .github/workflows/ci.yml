@@ -196,7 +196,7 @@ jobs:
       - name: Execute non-stopping 9-stage QA orchestrator (17 agents + 10 OS/arch builds)
         id: qa_orchestrator
         continue-on-error: true
-        run: go run ./scripts/qa_runner.go -mode=full -cross-tier=all -min-core-coverage 80.0 -min-pkg-coverage 70.0 -out qa-artifacts
+        run: go run ./scripts/qa_runner.go -mode=full -cross-tier=all -min-core-coverage 82.0 -min-pkg-coverage 70.0 -out qa-artifacts
 
       - name: Prune transient build artifacts before upload
         if: always()

@@ -778,6 +778,10 @@ func RenderMyDeskRelayManagerModal(app *AppState) {
 						Style(s.FontSize(15.5), s.FontWeight(s.Semibold), s.SingleLine(true))
 				})
 				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Shrink(0)).Children(func() {
+					GhostPillButton(app.T("topo.entry_btn"), app.TP("topo.scope_relay"), false, func() {
+						app.CloseMyDeskRelayManagerModal()
+						app.OpenNetworkTopology("relay")
+					})
 					GhostPillButton(app.T("mydesk.relay.probe_all_btn"), app.TP("mydesk.relay.probe_all_btn"), false, func() {
 						app.ProbeAllMyDeskRelayServersAsync()
 					})

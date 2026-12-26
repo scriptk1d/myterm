@@ -852,7 +852,7 @@ func (a *AppState) LaunchConnectionWithKeyringEntry(e keyring.Entry) {
 	d.SelectedDriver.Set(drvName)
 	d.SelectedScheme.Set(scheme)
 	d.EditingBookmarkID.Set("")
-	d.SessionTitle.Set(e.Title)
+	d.SessionTitle.Set("")
 	st.ConnBoundKeyringID.Set(e.ID)
 	a.ApplyKeyringEntryToNewConnDraft(d, drvName, e, true)
 	if host != "" {

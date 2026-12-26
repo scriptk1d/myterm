@@ -110,7 +110,6 @@ func TestPhase86_UpdaterChannelSwitchAndInstallPrerelease(t *testing.T) {
 	defer tt.Close()
 
 	newKeys := []string{
-		"upd.menu_check_beta",
 		"upd.channel_label",
 		"upd.channel_setting_label",
 		"upd.channel_stable",

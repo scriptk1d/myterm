@@ -51,15 +51,21 @@ func (a *AppState) RunOnUI(fn func()) {
 		return
 	}
 	if a == nil {
+		defer RecoverUIPanic(nil, "RunOnUI")
 		fn()
+		return
+	}
+	if a.IsShuttingDown() {
 		return
 	}
 	a.postMu.RLock()
 	c := a.uiCtx
 	a.postMu.RUnlock()
 	if c == nil || a.IsUIThread() {
+		defer RecoverUIPanic(a, "RunOnUI")
 		fn()
 		return
 	}
-	c.Post(fn)
+	c.Post(a.wrapUIPost("RunOnUI", fn))
 }
+

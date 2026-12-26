@@ -34,6 +34,7 @@ import (
 type RsyncDaemonUIState struct {
 	BindAddr        *ui.Signal[string]
 	BindHost        *ui.Signal[string] // "0.0.0.0", "127.0.0.1", detected LAN IP, or "custom"
+	BindHostLabel   *ui.Signal[string] // Persistent label signal bound to the NIC Select dropdown
 	CustomBindIP    *ui.Signal[string]
 	BindPort        *ui.Signal[string]
 	AvailableNICs   *ui.Signal[[]mydesk.NetworkInterfaceOption]
@@ -65,6 +66,7 @@ func NewRsyncDaemonUIState(defaultDir string) *RsyncDaemonUIState {
 	return &RsyncDaemonUIState{
 		BindAddr:        ui.NewSignal("0.0.0.0:8873"),
 		BindHost:        ui.NewSignal("0.0.0.0"),
+		BindHostLabel:   ui.NewSignal(""),
 		CustomBindIP:    ui.NewSignal(""),
 		BindPort:        ui.NewSignal("8873"),
 		AvailableNICs:   ui.NewSignalFunc(mydesk.ListBindableNetworkInterfaces(), nil),
@@ -304,7 +306,9 @@ func (a *AppState) refreshRsyncDaemonStatsBadge() {
 		formatByteCount(u.txBytes.Load()),
 		formatByteCount(u.rxBytes.Load()),
 	)
-	u.StatsBadge.Set(badge)
+	a.RunOnUI(func() {
+		u.StatsBadge.Set(badge)
+	})
 }
 
 // StartRsyncDaemonServer launches the built-in Rsync daemon (pure-Go by default, or native `rsync --daemon` when requested and installed).
@@ -527,9 +531,14 @@ func renderRsyncDaemonControlsBody(app *AppState, compact bool) {
 		hostByLabel[customLbl] = "custom"
 		labelByHost["custom"] = customLbl
 		if !seenHost && selectedHost != "custom" {
-			u.CustomBindIP.Set(selectedHost)
+			staleHost := selectedHost
 			selectedHost = "custom"
-			u.BindHost.Set("custom")
+			app.PostUI(func() {
+				if u.BindHost.Peek() == staleHost {
+					u.CustomBindIP.Set(staleHost)
+					u.BindHost.Set("custom")
+				}
+			})
 		}
 		_ = nicValues
 
@@ -537,7 +546,14 @@ func renderRsyncDaemonControlsBody(app *AppState, compact bool) {
 		if selectedLabel == "" {
 			selectedLabel = customLbl
 		}
-		labelSig := ui.NewSignal(selectedLabel)
+		if u.BindHostLabel == nil {
+			u.BindHostLabel = ui.NewSignal(selectedLabel)
+		} else if u.BindHostLabel.Peek() != selectedLabel {
+			targetLabel := selectedLabel
+			app.PostUI(func() {
+				u.BindHostLabel.Set(targetLabel)
+			})
+		}
 
 		ui.Column().Style(s.Gap(3), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 			ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
@@ -546,9 +562,9 @@ func renderRsyncDaemonControlsBody(app *AppState, compact bool) {
 					app.RefreshRsyncDaemonNICs()
 				})
 			})
-			ui.Select(labelSig, nicDisplayLabels).
+			ui.Select(u.BindHostLabel, nicDisplayLabels).
 				OnChange(func() {
-					next := hostByLabel[labelSig.Peek()]
+					next := hostByLabel[u.BindHostLabel.Peek()]
 					if next == "" {
 						return
 					}

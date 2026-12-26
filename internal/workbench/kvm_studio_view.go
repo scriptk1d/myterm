@@ -565,7 +565,7 @@ func (a *AppState) OpenKVMDirectVMView(baseHypervisorURI string, hostTab *TabSes
 	}
 	parsed.VMName = strings.TrimSpace(vmName)
 	parsed.View = view
-	parsed.AutoStartVM = true
+	parsed.AutoStartVM = !a.IsKVMVMAutoStartSuppressed(parsed.SSHHost, vmName)
 	fullURI := BuildCanonicalLibvirtURI(parsed)
 
 	mode := ViewModeDesktop
@@ -692,26 +692,48 @@ func (a *AppState) RunKVMDomainActionAsync(
 
 // ExecuteKVMLifecycleAction dispatches start, shutdown, destroy, reboot, reset, pause, resume, managed_save, or undefine.
 func (a *AppState) ExecuteKVMLifecycleAction(studioTab *TabSession, st *KVMStudioState, hostURI string, hostTab *TabSession, vmName, action string) {
+	hint := hostURI
+	if hint == "" && st != nil {
+		hint = st.TargetURI.Peek()
+	}
+	if hint == "" {
+		hint = DeriveHypervisorLibvirtURIFromTab(hostTab)
+	}
+	switch action {
+	case "shutdown", "destroy", "pause", "suspend", "managed_save", "undefine":
+		a.NotifyKVMVMIntentionalPowerDown(nil, hint, vmName)
+	case "start", "reboot", "reset", "resume", "unpause":
+		a.ClearKVMVMIntentionalPowerDown(hint, vmName)
+	}
 	a.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, vmName, func(ctx context.Context, h *KVMHypervisorHandle, dom libvirt.DomainRef) (string, error) {
 		var err error
 		switch action {
 		case "start":
+			a.ClearKVMVMIntentionalPowerDown(h.HostName, vmName)
 			err = h.Client.StartDomain(ctx, dom)
 		case "shutdown":
+			a.NotifyKVMVMIntentionalPowerDown(h, hint, vmName)
 			err = h.Client.ShutdownDomain(ctx, dom)
 		case "destroy":
+			a.NotifyKVMVMIntentionalPowerDown(h, hint, vmName)
 			err = h.Client.DestroyDomain(ctx, dom)
 		case "reboot":
+			a.ClearKVMVMIntentionalPowerDown(h.HostName, vmName)
 			err = h.Client.RebootDomain(ctx, dom)
 		case "reset":
+			a.ClearKVMVMIntentionalPowerDown(h.HostName, vmName)
 			err = h.Client.ResetDomain(ctx, dom)
 		case "pause", "suspend":
+			a.NotifyKVMVMIntentionalPowerDown(h, hint, vmName)
 			err = h.Client.SuspendDomain(ctx, dom)
 		case "resume", "unpause":
+			a.ClearKVMVMIntentionalPowerDown(h.HostName, vmName)
 			err = h.Client.ResumeDomain(ctx, dom)
 		case "managed_save":
+			a.NotifyKVMVMIntentionalPowerDown(h, hint, vmName)
 			err = h.Client.ManagedSaveDomain(ctx, dom)
 		case "undefine":
+			a.NotifyKVMVMIntentionalPowerDown(h, hint, vmName)
 			_ = h.Client.DestroyDomain(ctx, dom)
 			err = h.Client.UndefineDomain(ctx, dom)
 		default:
@@ -1323,7 +1345,7 @@ func renderKVMOverviewInspector(app *AppState, studioTab *TabSession, st *KVMStu
 				})
 
 				ui.Row().Style(s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
-					ui.PrimaryButton(app.T("kvm.btn_vnc")).OnClick(func() {
+					RenderUniformVMControlBtn(app.T("kvm.btn_vnc"), app.TP("kvm.btn_vnc"), false, false, func() {
 						_, hasVNC := d.Config.PreferredVNC()
 						spGfx, hasSPICE := d.Config.PreferredSPICE()
 						if !hasVNC && hasSPICE {
@@ -1332,10 +1354,10 @@ func renderKVMOverviewInspector(app *AppState, studioTab *TabSession, st *KVMStu
 						}
 						app.OpenKVMDirectVMView(hostURI, hostTab, d.Ref.Name, "vnc")
 					})
-					ui.Button(app.T("kvm.btn_console")).OnClick(func() {
+					RenderUniformVMControlBtn(app.T("kvm.btn_console"), app.TP("kvm.btn_console"), false, false, func() {
 						app.OpenKVMDirectVMView(hostURI, hostTab, d.Ref.Name, "console")
 					})
-					ui.Button(app.T("kvm.btn_guest_ssh")).OnClick(func() {
+					RenderUniformVMControlBtn(app.T("kvm.btn_guest_ssh"), app.TP("kvm.btn_guest_ssh"), false, false, func() {
 						app.OpenKVMDirectVMView(hostURI, hostTab, d.Ref.Name, "ssh")
 					})
 				})
@@ -1344,32 +1366,32 @@ func renderKVMOverviewInspector(app *AppState, studioTab *TabSession, st *KVMStu
 			// Power Lifecycle Row
 			ui.Row().Style(s.Gap(6), s.Wrap(true), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 				if !d.Info.State.IsActive() {
-					GhostPillButton(app.T("kvm.act_start"), "start", true, func() {
+					RenderUniformVMControlBtn(app.T("kvm.act_start"), "start", false, false, func() {
 						app.ExecuteKVMLifecycleAction(studioTab, st, hostURI, hostTab, d.Ref.Name, "start")
 					})
 				} else {
 					if d.Info.State == libvirt.DomainPaused {
-						GhostPillButton(app.T("kvm.act_resume"), "resume", true, func() {
+						RenderUniformVMControlBtn(app.T("kvm.act_resume"), "resume", false, false, func() {
 							app.ExecuteKVMLifecycleAction(studioTab, st, hostURI, hostTab, d.Ref.Name, "resume")
 						})
 					} else {
-						GhostPillButton(app.T("kvm.act_pause"), "pause", false, func() {
+						RenderUniformVMControlBtn(app.T("kvm.act_pause"), "pause", false, false, func() {
 							app.ExecuteKVMLifecycleAction(studioTab, st, hostURI, hostTab, d.Ref.Name, "pause")
 						})
 					}
-					GhostPillButton(app.T("kvm.act_shutdown"), "ACPI shutdown", false, func() {
+					RenderUniformVMControlBtn(app.T("kvm.act_shutdown"), "ACPI shutdown", false, false, func() {
 						app.ExecuteKVMLifecycleAction(studioTab, st, hostURI, hostTab, d.Ref.Name, "shutdown")
 					})
-					GhostPillButton(app.T("kvm.act_reboot"), "ACPI reboot", false, func() {
+					RenderUniformVMControlBtn(app.T("kvm.act_reboot"), "ACPI reboot", false, false, func() {
 						app.ExecuteKVMLifecycleAction(studioTab, st, hostURI, hostTab, d.Ref.Name, "reboot")
 					})
-					GhostPillButton(app.T("kvm.act_reset"), "hard reset", false, func() {
+					RenderUniformVMControlBtn(app.T("kvm.act_reset"), "hard reset", false, false, func() {
 						app.ExecuteKVMLifecycleAction(studioTab, st, hostURI, hostTab, d.Ref.Name, "reset")
 					})
-					GhostPillButton(app.T("kvm.act_managed_save"), "managed save", false, func() {
+					RenderUniformVMControlBtn(app.T("kvm.act_managed_save"), "managed save", false, false, func() {
 						app.ExecuteKVMLifecycleAction(studioTab, st, hostURI, hostTab, d.Ref.Name, "managed_save")
 					})
-					GhostPillButton(app.T("kvm.act_destroy"), "force power off", false, func() {
+					RenderUniformVMControlBtn(app.T("kvm.act_destroy"), "force power off", true, false, func() {
 						app.ExecuteKVMLifecycleAction(studioTab, st, hostURI, hostTab, d.Ref.Name, "destroy")
 					})
 				}
@@ -1378,13 +1400,13 @@ func renderKVMOverviewInspector(app *AppState, studioTab *TabSession, st *KVMStu
 				if d.Autostart {
 					autoLbl = "[OK] " + app.T("kvm.lbl_autostart")
 				}
-				GhostPillButton(autoLbl, app.TP("kvm.lbl_autostart"), d.Autostart, func() {
+				RenderUniformVMControlBtn(autoLbl, app.TP("kvm.lbl_autostart"), false, false, func() {
 					nextAuto := !d.Autostart
 					app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, dom libvirt.DomainRef) (string, error) {
 						return "", h.Client.SetDomainAutostart(ctx, dom, nextAuto)
 					})
 				})
-				GhostPillButton(app.T("kvm.act_undefine"), app.TP("kvm.act_undefine"), false, func() {
+				RenderUniformVMControlBtn(app.T("kvm.act_undefine"), app.TP("kvm.act_undefine"), true, false, func() {
 					app.ExecuteKVMLifecycleAction(studioTab, st, hostURI, hostTab, d.Ref.Name, "undefine")
 				})
 			})
@@ -1634,7 +1656,7 @@ func renderKVMStorageAndISOInspector(app *AppState, studioTab *TabSession, st *K
 					ui.Text(fmt.Sprintf("[%s] %s (%s · %s) -> %s", strings.ToUpper(dk.Device), dk.TargetDev, dk.Bus, dk.DriverType, srcDisp)).
 						Style(s.Font("monospace"), s.FontSize(11), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
 					if dk.Device == "disk" {
-						GhostPillButton(app.T("kvm.btn_detach_disk"), dk.TargetDev, false, func() {
+						RenderUniformVMControlBtn(app.T("kvm.btn_detach_disk"), dk.TargetDev, true, false, func() {
 							baseXML := d.InactiveXML
 							if baseXML == "" {
 								baseXML = d.RawXML
@@ -1748,7 +1770,7 @@ func renderKVMNetworkInspector(app *AppState, studioTab *TabSession, st *KVMStud
 					if isDown {
 						toggleLbl = app.T("kvm.btn_link_up")
 					}
-					GhostPillButton(toggleLbl, nic.MAC, isDown, func() {
+					RenderUniformVMControlBtn(toggleLbl, nic.MAC, false, false, func() {
 						nextUp := isDown
 						app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, dom libvirt.DomainRef) (string, error) {
 							ifaceXML, fullXML, err := libvirt.SetNICLinkStateXML(d.RawXML, nic.MAC, nextUp)
@@ -1764,7 +1786,7 @@ func renderKVMNetworkInspector(app *AppState, studioTab *TabSession, st *KVMStud
 							return "[OK] NIC link updated", err
 						})
 					})
-					GhostPillButton(app.T("kvm.btn_remove_nic"), nic.MAC, false, func() {
+					RenderUniformVMControlBtn(app.T("kvm.btn_remove_nic"), nic.MAC, true, false, func() {
 						baseXML := d.InactiveXML
 						if baseXML == "" {
 							baseXML = d.RawXML
@@ -2006,13 +2028,13 @@ func renderKVMSnapshotsInspector(app *AppState, studioTab *TabSession, st *KVMSt
 					}
 				})
 				ui.Row().Style(s.Gap(5), s.Shrink(0)).Children(func() {
-					GhostPillButton(app.T("kvm.btn_revert_snap"), sn.Name, true, func() {
+					RenderUniformVMControlBtn(app.T("kvm.btn_revert_snap"), sn.Name, false, false, func() {
 						app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, dom libvirt.DomainRef) (string, error) {
 							err := h.Client.RevertToSnapshot(ctx, dom, sn.Name, true)
 							return "[OK] Reverted to snapshot " + sn.Name, err
 						})
 					})
-					GhostPillButton(app.T("kvm.btn_delete_snap"), sn.Name, false, func() {
+					RenderUniformVMControlBtn(app.T("kvm.btn_delete_snap"), sn.Name, true, false, func() {
 						app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, dom libvirt.DomainRef) (string, error) {
 							err := h.Client.DeleteSnapshot(ctx, dom, sn.Name, 0)
 							return "[OK] Deleted snapshot " + sn.Name, err

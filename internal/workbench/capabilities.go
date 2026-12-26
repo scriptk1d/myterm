@@ -320,6 +320,9 @@ func (t *TabSession) Capabilities() SessionCapabilities {
 	if t.Kind == TabKindCrypto {
 		return SessionCapabilities{Scheme: "crypto", AllowVFSFiler: true, AllowFind: false}
 	}
+	if t.Kind == TabKindTopology {
+		return SessionCapabilities{Scheme: "topology", AllowVFSFiler: true, AllowFind: false}
+	}
 	if t.SessionRev != nil {
 		_ = t.SessionRev.Get()
 	}
@@ -351,6 +354,9 @@ func (t *TabSession) CapabilitiesPeek() SessionCapabilities {
 	}
 	if t.Kind == TabKindCrypto {
 		return SessionCapabilities{Scheme: "crypto", AllowVFSFiler: true, AllowFind: false}
+	}
+	if t.Kind == TabKindTopology {
+		return SessionCapabilities{Scheme: "topology", AllowVFSFiler: true, AllowFind: false}
 	}
 	exp := t.App != nil && t.App.ExperimentalEnabledPeek()
 	if t.IsLocalTerm {

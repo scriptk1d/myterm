@@ -45,7 +45,8 @@ func TestPhase87_W1_Item1_KVMHostMonitor(t *testing.T) {
 	// Verify TabKindKVM with no VM selected reports UpdatedAt + ErrorText instead of hanging on loading.
 	app, tt := newIsolatedTestApp(t)
 	app.SetLanguage("zh-CN")
-	tab := app.OpenLocalShellTab("KVM Studio", "#8b5cf6")
+	app.HostAutoRefresh.Set(false)
+	tab := app.OpenKVMWorkbenchTab("", nil, "")
 	tab.Kind = TabKindKVM
 	tab.RawURI = "libvirt://local/system"
 	tab.IsLocalTerm = false

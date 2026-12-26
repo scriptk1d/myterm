@@ -1169,6 +1169,12 @@ func mountCommandPalette(app *AppState) {
 				Keywords: "import migrate openssh putty mobaxterm securecrt ansible csv 导入 迁移 会话 主机清单",
 			},
 			command.Item{
+				ID:       "tools.topology",
+				Title:    app.T("topo.tab_title"),
+				Detail:   app.T("topo.subtitle"),
+				Keywords: "topology wireguard mesh relay bastion jump chain 拓扑 中继 组网 跳板 转发链",
+			},
+			command.Item{
 				ID:       "netdiag.path_tls_ssh_audit",
 				Title:    app.T("pdiag.menu"),
 				Detail:   app.T("pdiag.title"),
@@ -1268,6 +1274,8 @@ func mountCommandPalette(app *AppState) {
 		case "ops.containers":
 			app.RevealPanel(PanelContainers)
 			app.RefreshServerWorkloads(app.ActiveTab())
+		case "tools.topology":
+			app.OpenNetworkTopology("all")
 		case "tools.cryptolab":
 			app.OpenCryptoLabStudio("")
 		case "terminal.selection_crypto":

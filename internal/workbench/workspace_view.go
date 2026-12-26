@@ -256,6 +256,10 @@ func renderSingleTabBody(app *AppState, tab *TabSession) {
 		RenderKVMStudioTab(app, tab)
 		return
 	}
+	if tab.Kind == TabKindTopology {
+		RenderNetworkTopologyTab(app, tab)
+		return
+	}
 	renderActiveTabWorkspace(app, tab)
 }
 
@@ -609,7 +613,7 @@ func renderTabStrip(app *AppState) {
 					})
 					return
 				}
-				if tab.Kind == TabKindPacket || tab.Kind == TabKindInspector || tab.Kind == TabKindCrypto || tab.Kind == TabKindKVM {
+				if tab.Kind == TabKindPacket || tab.Kind == TabKindInspector || tab.Kind == TabKindCrypto || tab.Kind == TabKindKVM || tab.Kind == TabKindTopology {
 					return
 				}
 				if sch := ExtractURIScheme(tab.RawURI); sch == "libvirt" || sch == "libvirt+ssh" {

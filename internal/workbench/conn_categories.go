@@ -377,6 +377,8 @@ func TabProtocolIcon(tab *TabSession) *ui.SVG {
 		return IconCpu
 	case TabKindCrypto:
 		return IconCrypto
+	case TabKindTopology:
+		return IconRelay
 	default:
 		if tab.IsLocalTerm {
 			return IconAppBrand

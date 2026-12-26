@@ -71,7 +71,7 @@ func main() {
 	mode := flag.String("mode", "full", "Pipeline mode: full (9-stage QA) or deps (fast dependency upgrade bot verification)")
 	skipCross := flag.Bool("skip-cross", false, "Mark cross-architecture binary matrix stage as SKIPPED")
 	crossTier := flag.String("cross-tier", "smoke", "Cross-build matrix tier for full mode: smoke (core 5 agents + 3 OSes) or all (17 agents + 10 OS/arch targets)")
-	minCovPct := flag.Float64("min-core-coverage", 80.0, "Minimum aggregate statement coverage (%) across the 13 core audited packages")
+	minCovPct := flag.Float64("min-core-coverage", 82.0, "Minimum aggregate statement coverage (%) across the 13 core audited packages")
 	minPkgCovPct := flag.Float64("min-pkg-coverage", 70.0, "Minimum per-package statement coverage (%) across each of the 13 core audited packages")
 	flag.Parse()
 
@@ -325,7 +325,7 @@ func buildFullStages(
 		// Stage 6: Adversarial Security, Integer-Overflow & Fuzz Smoke Suite
 		{
 			ID:      "06_security_and_fuzz_suite",
-			Title:   "Adversarial Wire-Frame Overflow, Path-Traversal & 19-Target Fuzz Smoke Verification",
+			Title:   "Adversarial Wire-Frame Overflow, Path-Traversal & 25-Target Fuzz Smoke Verification",
 			Timeout: 6 * time.Minute,
 			Execute: func(ctx context.Context, logBuf *bytes.Buffer, _ string) ([]qatrace.CaseRecord, qatrace.Status, string) {
 				fuzzTargets := []struct {
@@ -334,6 +334,7 @@ func buildFullStages(
 				}{
 					{"./pkg/rsync", "FuzzRsyncSafeJoinTraversalGuard"},
 					{"./pkg/rsync", "FuzzRsyncDeltaRoundTrip"},
+					{"./pkg/rsync", "FuzzRsyncMuxAndHandshakeWire"},
 					{"./pkg/rsyncctl", "FuzzParseRsyncProgress"},
 					{"./pkg/libvirt", "FuzzLibvirtSentinelStreamRelay"},
 					{"./pkg/libvirt", "FuzzLibvirtXDRFrameDecode"},
@@ -341,6 +342,11 @@ func buildFullStages(
 					{"./pkg/remotedesk", "FuzzVNCRFBReadLoopBoundary"},
 					{"./pkg/wireguard", "FuzzWireGuardParseClientConf"},
 					{"./pkg/wireguard", "FuzzAllocateNextTenantIP"},
+					{"./pkg/mydesk", "FuzzMRLYRelayServerRawConn"},
+					{"./pkg/mydesk", "FuzzMUDPWirePacket"},
+					{"./pkg/mydesk", "FuzzNormalizeRelayAddr"},
+					{"./pkg/relay", "FuzzChainServiceAutoListenerWire"},
+					{"./pkg/httpfileshare", "FuzzHTTPFileShareRequestPath"},
 					{"./pkg/updater", "FuzzCompareVersions"},
 					{"./pkg/updater", "FuzzParseSHA256Sums"},
 					{"./pkg/dataprotect", "FuzzRedactSensitiveBytes"},

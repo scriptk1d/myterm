@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -54,8 +55,9 @@ type WireGuardUIState struct {
 	Notice   *ui.Signal[string]
 	Revision *ui.Signal[int]
 
-	mu     sync.Mutex
-	srvCfg wireguard.ServerConfig
+	mu            sync.Mutex
+	srvCfg        wireguard.ServerConfig
+	transitioning atomic.Bool
 }
 
 var (
@@ -233,6 +235,15 @@ func (st *WireGuardUIState) isKnownNICIP(ip string) bool {
 }
 
 func (st *WireGuardUIState) bump() {
+	if st == nil || st.Revision == nil {
+		return
+	}
+	if st.app != nil {
+		st.app.RunOnUI(func() {
+			st.Revision.Set(st.Revision.Peek() + 1)
+		})
+		return
+	}
 	st.Revision.Set(st.Revision.Peek() + 1)
 }
 
@@ -285,34 +296,70 @@ func (st *WireGuardUIState) currentServerConfig() wireguard.ServerConfig {
 	return cp
 }
 
-func (st *WireGuardUIState) startServer() {
+func (st *WireGuardUIState) setNotice(msg string) {
+	if st == nil || st.Notice == nil {
+		return
+	}
+	if st.app != nil {
+		st.app.RunOnUI(func() {
+			st.Notice.Set(msg)
+			st.Revision.Set(st.Revision.Peek() + 1)
+		})
+		return
+	}
+	st.Notice.Set(msg)
+	st.Revision.Set(st.Revision.Peek() + 1)
+}
+
+func (st *WireGuardUIState) startServerSync() {
 	if srv := wireguard.DefaultManager.Server(); srv != nil && srv.IsRunning() {
 		_ = srv.Stop()
 	}
 	cfg := st.currentServerConfig()
 	srv := wireguard.NewServer(cfg)
 	if err := srv.Start(); err != nil {
-		st.Notice.Set(err.Error())
-		st.bump()
+		st.setNotice(err.Error())
 		return
 	}
 	wireguard.DefaultManager.SetServer(srv)
 	snap := srv.StatusSnapshot()
-	if snap.FallbackNotice != "" {
-		st.Notice.Set(snap.FallbackNotice)
-	} else {
-		st.Notice.Set("")
-	}
+	st.setNotice(snap.FallbackNotice)
 	st.persistVault()
-	st.bump()
 }
 
-func (st *WireGuardUIState) stopServer() {
+func (st *WireGuardUIState) stopServerSync() {
 	if srv := wireguard.DefaultManager.Server(); srv != nil && srv.IsRunning() {
 		_ = srv.Stop()
 	}
-	st.Notice.Set("")
-	st.bump()
+	st.setNotice("")
+}
+
+func (st *WireGuardUIState) startServer() {
+	if st.app != nil && st.app.Window() != nil {
+		if !st.transitioning.CompareAndSwap(false, true) {
+			return
+		}
+		st.app.SafeGo("wireguard-server-start", func(_ context.Context) {
+			defer st.transitioning.Store(false)
+			st.startServerSync()
+		})
+		return
+	}
+	st.startServerSync()
+}
+
+func (st *WireGuardUIState) stopServer() {
+	if st.app != nil && st.app.Window() != nil {
+		if !st.transitioning.CompareAndSwap(false, true) {
+			return
+		}
+		st.app.SafeGo("wireguard-server-stop", func(_ context.Context) {
+			defer st.transitioning.Store(false)
+			st.stopServerSync()
+		})
+		return
+	}
+	st.stopServerSync()
 }
 
 func (st *WireGuardUIState) toggleServer() {
@@ -525,6 +572,9 @@ func RenderWireGuardToolkitSection(app *AppState) {
 			if srvRunning {
 				lbl = app.T("wg.srv_stop")
 			}
+			GhostPillButton(app.T("topo.entry_btn"), app.TP("topo.scope_wireguard"), false, func() {
+				app.OpenNetworkTopology("wireguard")
+			})
 			RenderToolkitServiceSwitch(lbl, srvRunning, false, func(next bool) {
 				if next {
 					st.startServer()
@@ -668,8 +718,8 @@ func renderWireGuardToolkitBody(app *AppState, st *WireGuardUIState) {
 						wireguard.DefaultManager.UpsertProfile(next)
 						st.persistVault()
 						if wasRunning {
-							go func() {
-								ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+							app.SafeGo("wireguard-client-restart", func(parentCtx context.Context) {
+								ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 								defer cancel()
 								if tun, err := wireguard.DefaultManager.EnsureStarted(ctx, next.ID); err != nil {
 									app.PostUI(func() { st.Notice.Set(err.Error()); st.bump() })
@@ -678,7 +728,7 @@ func renderWireGuardToolkitBody(app *AppState, st *WireGuardUIState) {
 								} else {
 									app.PostUI(func() { st.bump() })
 								}
-							}()
+							})
 						}
 						st.bump()
 					})
@@ -692,8 +742,8 @@ func renderWireGuardToolkitBody(app *AppState, st *WireGuardUIState) {
 							_ = wireguard.DefaultManager.StopProfile(prof.ID)
 							st.bump()
 						} else {
-							go func() {
-								ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+							app.SafeGo("wireguard-client-start", func(parentCtx context.Context) {
+								ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 								defer cancel()
 								tun, err := wireguard.DefaultManager.EnsureStarted(ctx, prof.ID)
 								app.PostUI(func() {
@@ -706,7 +756,7 @@ func renderWireGuardToolkitBody(app *AppState, st *WireGuardUIState) {
 									}
 									st.bump()
 								})
-							}()
+							})
 						}
 					})
 				})
@@ -789,6 +839,10 @@ func RenderWireGuardStudioModal(app *AppState) {
 							ui.Text(app.T("wg.title")).Style(s.FontSize(14), s.FontWeight(s.Semibold))
 						})
 						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+							GhostPillButton(app.T("topo.entry_btn"), app.TP("topo.scope_wireguard"), false, func() {
+								st.StudioOpen.Set(false)
+								app.OpenNetworkTopology("wireguard")
+							})
 							GhostPillButton(app.T("wg.refresh_status"), app.TP("wg.refresh_status"), false, func() {
 								st.AvailableNICs.Set(mydesk.ListBindableNetworkInterfaces())
 								st.bump()
@@ -1203,8 +1257,8 @@ func renderWireGuardClientTab(app *AppState, st *WireGuardUIState) {
 						_ = wireguard.DefaultManager.StopProfile(prof.ID)
 						st.bump()
 					} else {
-						go func() {
-							ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+						app.SafeGo("wireguard-bastion-start", func(parentCtx context.Context) {
+							ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 							defer cancel()
 							tun, err := wireguard.DefaultManager.EnsureStarted(ctx, prof.ID)
 							app.PostUI(func() {
@@ -1215,7 +1269,7 @@ func renderWireGuardClientTab(app *AppState, st *WireGuardUIState) {
 								}
 								st.bump()
 							})
-						}()
+						})
 					}
 				})
 

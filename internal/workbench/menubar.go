@@ -13,8 +13,6 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-
-	"myterm/pkg/updater"
 )
 
 // RenderCustomTitleMenuBar draws a unified, clean 28px client-side title & menu bar:
@@ -616,6 +614,9 @@ func PopulateToolsMenu(m *ui.Menu, app *AppState) {
 	m.Item(app.TP("menu.keyring_studio")).OnClick(func() {
 		app.OpenKeyringStudio("vaults")
 	})
+	m.Item(app.TP("topo.tab_title")).OnClick(func() {
+		app.OpenNetworkTopology("all")
+	})
 	m.Separator()
 
 	// Category 1: SSH, Keys & Session Migration
@@ -731,8 +732,12 @@ func PopulateToolsMenu(m *ui.Menu, app *AppState) {
 		})
 	})
 
-	// Category 5: Network Audit, Tunnels & Web Share
+	// Category 5: Network Audit, Tunnels & Web Share + Topology
 	m.Submenu(app.TP("tools.cat_net"), func(sub *ui.Menu) {
+		sub.Item(app.TP("topo.tab_title")).OnClick(func() {
+			app.OpenNetworkTopology("all")
+		})
+		sub.Separator()
 		sub.Item(app.TP("menu.remote_tcpdump")).OnClick(func() {
 			app.OpenRemoteTcpdumpDialog(cur)
 		})
@@ -822,10 +827,6 @@ func PopulateToolsMenu(m *ui.Menu, app *AppState) {
 
 func PopulateHelpMenu(m *ui.Menu, app *AppState) {
 	m.Item(app.TP("upd.menu_check")).OnClick(func() {
-		app.CheckForUpdatesAsync(true)
-	})
-	m.Item(app.TP("upd.menu_check_beta")).OnClick(func() {
-		app.SetUpdateChannel(updater.ChannelPrerelease, false)
 		app.CheckForUpdatesAsync(true)
 	})
 	m.Item(app.TP("menu.about")).OnClick(func() {

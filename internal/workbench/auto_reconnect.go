@@ -192,6 +192,14 @@ func (a *AppState) ScheduleTabAutoReconnectIfEligible(tab *TabSession, expectedC
 	if scheme == "" || strings.HasSuffix(scheme, "-listen") {
 		return
 	}
+	if scheme == "libvirt" || scheme == "libvirt+ssh" {
+		tab.RawURI = forceLibvirtURIAutoStartFalse(tab.RawURI)
+		if parsed, pErr := ParseLibvirtConnectionURI(tab.RawURI); pErr == nil && parsed.VMName != "" {
+			if a.IsKVMVMAutoStartSuppressed(parsed.SSHHost, parsed.VMName) {
+				return
+			}
+		}
+	}
 	if isPermanentAuthOrHostKeyFailure(reason) {
 		return
 	}

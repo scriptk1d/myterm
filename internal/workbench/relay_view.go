@@ -516,7 +516,12 @@ func RenderTunnelChainDialog(app *AppState) {
 		ApplyResizableStudioPanelStyle(app, panel, "relay.dialog_title", 980, 0)
 
 		ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
-			RenderUnifiedStudioHeader(app, IconRelay, "relay.dialog_title", "relay.dialog_sub", nil, func() {
+			RenderUnifiedStudioHeader(app, IconRelay, "relay.dialog_title", "relay.dialog_sub", func() {
+				GhostPillButton(app.T("topo.entry_btn"), app.TP("topo.scope_bastion"), false, func() {
+					app.RelayDialogOpen.Set(false)
+					app.OpenNetworkTopology("bastion")
+				})
+			}, func() {
 				rd.ErrorText.Set("")
 				app.RelayDialogOpen.Set(false)
 			})
@@ -1362,6 +1367,9 @@ func RenderTunnelChainPanelSection(app *AppState) {
 			if live {
 				lbl = app.T("tunnels.stop") + " (" + app.T("tunnels.chain_title") + ")"
 			}
+			GhostPillButton(app.T("topo.entry_btn"), app.TP("topo.scope_bastion"), false, func() {
+				app.OpenNetworkTopology("bastion")
+			})
 			RenderToolkitServiceSwitch(lbl, live, false, func(next bool) {
 				if next {
 					startedAny := false
