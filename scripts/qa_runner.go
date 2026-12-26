@@ -99,7 +99,8 @@ func main() {
 	rootCtx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSig()
 
-	zeroCGOEnv := withEnv(os.Environ(), "CGO_ENABLED", "0")
+	baseEnv := withEnv(os.Environ(), "XDG_CONFIG_HOME", "")
+	zeroCGOEnv := withEnv(baseEnv, "CGO_ENABLED", "0")
 	raceEnv := withEnv(os.Environ(), "CGO_ENABLED", "1")
 
 	var stages []qatrace.StageSpec

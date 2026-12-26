@@ -409,9 +409,14 @@ var testDefaultVaultSeq atomic.Uint64
 
 // DefaultPath returns the user's config path (~/.config/myterm/vault.json),
 // isolating unconfigured `go test` runs so unit tests never overwrite or cross-pollute the host user's real vault.
+var startupXDGConfigHome = os.Getenv("XDG_CONFIG_HOME")
+
 func DefaultPath() string {
-	if testing.Testing() && os.Getenv("XDG_CONFIG_HOME") == "" {
-		return filepath.Join(os.TempDir(), fmt.Sprintf("myterm-test-vault-%d-%d.json", os.Getpid(), testDefaultVaultSeq.Add(1)))
+	if testing.Testing() {
+		curXDG := os.Getenv("XDG_CONFIG_HOME")
+		if curXDG == "" || curXDG == startupXDGConfigHome {
+			return filepath.Join(os.TempDir(), fmt.Sprintf("myterm-test-vault-%d-%d.json", os.Getpid(), testDefaultVaultSeq.Add(1)))
+		}
 	}
 	dir, err := os.UserConfigDir()
 	if err != nil || dir == "" {

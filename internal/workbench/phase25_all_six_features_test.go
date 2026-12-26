@@ -262,6 +262,7 @@ func newIsolatedTestApp(t *testing.T) (*AppState, *ui.Tester) {
 	t.Helper()
 	_ = terminal.Load()
 	tmpDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpDir, "xdg"))
 	app := NewAppState()
 	app.VaultPath = filepath.Join(tmpDir, "vault.json")
 	app.AutostartBaseDir = filepath.Join(tmpDir, "autostart")
