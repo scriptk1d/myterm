@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -171,7 +170,7 @@ func normalizeTopologyScope(scope string) string {
 	}
 }
 
-// OpenNetworkTopology opens or reuses a single unified Network Topology tab and switches its focus scope.
+// OpenNetworkTopology opens or focuses the single unified Main-View Network Topology tab and sets its active scope.
 func (a *AppState) OpenNetworkTopology(focusScope string) *TabSession {
 	if a == nil {
 		return nil
@@ -181,11 +180,16 @@ func (a *AppState) OpenNetworkTopology(focusScope string) *TabSession {
 	st.FocusScope.Set(scope)
 	st.bump()
 
-	tabs := a.Tabs.Peek()
-	for _, tab := range tabs {
-		if tab != nil && tab.Kind == TabKindTopology {
-			a.ActiveTabID.Set(tab.ID)
-			return tab
+	for _, existing := range a.Tabs.Peek() {
+		if existing != nil && existing.Kind == TabKindTopology {
+			if existing.Title != nil && (existing.CustomTitleLocked == nil || !existing.CustomTitleLocked.Peek()) {
+				existing.Title.Set(a.TP("topo.tab_title"))
+			}
+			if existing.Subtitle != nil {
+				existing.Subtitle.Set(a.TP("topo.subtitle"))
+			}
+			a.SetActiveTab(existing.ID)
+			return existing
 		}
 	}
 
@@ -193,42 +197,17 @@ func (a *AppState) OpenNetworkTopology(focusScope string) *TabSession {
 }
 
 func (a *AppState) insertTopologyTab(scope string) *TabSession {
-	tab := newTopologyTabSession(a)
-	cur := a.Tabs.Peek()
-	next := make([]*TabSession, len(cur)+1)
-	copy(next, cur)
-	next[len(cur)] = tab
-	a.Tabs.Set(next)
-	a.ActiveTabID.Set(tab.ID)
+	tab := a.newBlankTab(a.TP("topo.tab_title"), a.TP("topo.subtitle"), "topology://network", "#74c7ec", ViewModeVT)
+	tab.Kind = TabKindTopology
+	tab.Connecting.Set(false)
+	tab.Disconnected.Set(false)
+	tab.StateText.Set("ready")
+	tab.StatsText.Set("")
+	a.mountTab(tab)
 	st := TopologyState(a)
 	st.FocusScope.Set(normalizeTopologyScope(scope))
 	st.bump()
 	return tab
-}
-
-func newTopologyTabSession(a *AppState) *TabSession {
-	app := a
-	return &TabSession{
-		App:               a,
-		ID:                fmt.Sprintf("topology-%d", time.Now().UnixNano()),
-		Kind:              TabKindTopology,
-		Title:             ui.NewSignal(app.T("topo.tab_title")),
-		Subtitle:          ui.NewSignal(app.T("topo.subtitle")),
-		BadgeHex:          "#74c7ec",
-		BadgeColor:        ui.NewSignal("#74c7ec"),
-		Pinned:            ui.NewSignal(false),
-		CustomTitleLocked: ui.NewSignal(false),
-		SessionRev:        ui.NewSignal(uint64(1)),
-		Disconnected:      ui.NewSignal(false),
-		Connecting:        ui.NewSignal(false),
-		DisconnectReason:  ui.NewSignal(""),
-		DisconnectedAt:    ui.NewSignal(""),
-		Mode:              ui.NewSignal("visual"),
-		SplitPercent:      ui.NewSignal(float32(0.5)),
-		SyncChannel:       ui.NewSignal(0),
-		StateText:         ui.NewSignal("topology"),
-		StatsText:         ui.NewSignal(""),
-	}
 }
 
 // BuildUnifiedTopologyGraph constructs the 4-column left-to-right dataflow DAG
@@ -1035,272 +1014,287 @@ func RenderNetworkTopologyTab(app *AppState, _ *TabSession) {
 	RenderNetworkTopologyModalOrPane(app)
 }
 
-// RenderNetworkTopologyModalOrPane renders the reusable Unified Network Topology Studio UI.
+// RenderNetworkTopologyModalOrPane renders the reusable Unified Network Topology Studio UI in Main View.
 func RenderNetworkTopologyModalOrPane(app *AppState) {
 	if app == nil {
 		return
 	}
 	st := TopologyState(app)
-	_ = st.Revision.Get()
-	scope := st.FocusScope.Get()
-	showSaved := st.ShowSaved.Get()
-	query := st.SearchQuery.Get()
-	zoom := st.ZoomPercent.Get()
-	if zoom < 60 {
-		zoom = 60
-	} else if zoom > 160 {
-		zoom = 160
-	}
-	selectedID := st.SelectedNodeID.Get()
-
-	graph := BuildUnifiedTopologyGraphFiltered(app, scope, showSaved, query)
-	scale := float32(zoom) / 100.0
-
-	var selectedNode *TopologyNode
-	for i := range graph.Nodes {
-		if graph.Nodes[i].ID == selectedID {
-			selectedNode = &graph.Nodes[i]
-			break
-		}
-	}
 
 	ui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
-		s.Background(s.Hex("#181825")),
-		s.Padding(12), s.Gap(10),
+		s.Background(s.Palette.Background),
+		s.Padding(12), s.Gap(10), s.Overflow(s.Clip),
 	).Children(func() {
+		// Top Unified Header & Topology Scope Selector Bar (Search TextInput kept outside reactive graph rebuild)
 		ui.Row().Style(
-			s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Wrap(true),
+			s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true),
+			s.Padding(8, 10), s.Radius(8),
+			s.Background(s.Palette.Surface),
+			s.BorderWidth(1), s.BorderColor(s.Palette.Border),
 		).Children(func() {
-			ui.Text(app.T("topo.title")).Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(s.Hex("#cdd6f4")))
-			ui.Text(fmt.Sprintf(app.T("topo.nodes_count"), len(graph.Nodes), len(graph.Edges))).
-				Style(s.FontSize(11), s.TextColor(s.Hex("#9399b2")))
+			ui.Dynamic(func() {
+				_ = app.Locale.Get()
+				_ = st.Revision.Get()
+				scope := st.FocusScope.Get()
+				showSaved := st.ShowSaved.Get()
+				query := st.SearchQuery.Get()
+				graph := BuildUnifiedTopologyGraphFiltered(app, scope, showSaved, query)
 
-			scopePill := func(key, label string) {
-				active := scope == key
-				bg := s.Hex("#313244")
-				fg := s.Hex("#cdd6f4")
-				if active {
-					bg = s.Hex("#89b4fa")
-					fg = s.Hex("#11111b")
-				}
-				txt := fmt.Sprintf("%s (%d)", label, graph.Counts[key])
-				ui.Button(txt).Style(
-					s.Background(bg), s.TextColor(fg), s.Radius(12),
-					s.Padding(4, 10), s.FontSize(11),
-				).OnClick(func() {
-					st.FocusScope.Set(key)
-					st.bump()
+				ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+					ui.Icon(IconRelay).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.Accent), s.Shrink(0))
+					ui.Text(app.T("topo.title")).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+					ui.Text(fmt.Sprintf(app.T("topo.nodes_count"), len(graph.Nodes), len(graph.Edges))).
+						Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+
+					scopePill := func(key, label string) {
+						active := scope == key
+						txt := fmt.Sprintf("%s (%d)", label, graph.Counts[key])
+						GhostPillButton(txt, label, active, func() {
+							st.FocusScope.Set(key)
+							st.bump()
+						})
+					}
+					scopePill(TopoScopeAll, app.T("topo.scope_all"))
+					scopePill(TopoScopeWireGuard, app.T("topo.scope_wireguard"))
+					scopePill(TopoScopeBastion, app.T("topo.scope_bastion"))
+					scopePill(TopoScopeRelay, app.T("topo.scope_relay"))
 				})
-			}
-			scopePill(TopoScopeAll, app.T("topo.scope_all"))
-			scopePill(TopoScopeWireGuard, app.T("topo.scope_wireguard"))
-			scopePill(TopoScopeBastion, app.T("topo.scope_bastion"))
-			scopePill(TopoScopeRelay, app.T("topo.scope_relay"))
-
-			toggleLabel := app.T("topo.filter_active")
-			if showSaved {
-				toggleLabel = app.T("topo.filter_saved")
-			}
-			ui.Button(toggleLabel).Style(
-				s.Background(s.Hex("#313244")), s.TextColor(s.Hex("#cdd6f4")),
-				s.Radius(6), s.Padding(4, 8), s.FontSize(11),
-			).OnClick(func() {
-				st.ShowSaved.Set(!showSaved)
-				st.bump()
 			})
 
-			ui.TextInput(st.SearchQuery).Placeholder(app.T("topo.search_ph")).Style(
-				s.Width(210), s.FontSize(11), s.Padding(4, 8),
-				s.Background(s.Hex("#1e1e2e")), s.TextColor(s.Hex("#cdd6f4")),
-				s.BorderWidth(1), s.BorderColor(s.Hex("#45475a")), s.Radius(6),
-			)
-
-			ui.Button("-").Style(s.Padding(4, 7), s.FontSize(11), s.Background(s.Hex("#313244")), s.TextColor(s.Hex("#cdd6f4")), s.Radius(6)).
-				OnClick(func() {
-					if z := zoom - 15; z >= 60 {
-						st.ZoomPercent.Set(z)
+			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+				ui.Dynamic(func() {
+					_ = app.Locale.Get()
+					showSaved := st.ShowSaved.Get()
+					toggleLabel := app.T("topo.filter_active")
+					if showSaved {
+						toggleLabel = app.T("topo.filter_saved")
 					}
-				})
-			ui.Text(fmt.Sprintf("%d%%", zoom)).Style(s.FontSize(11), s.TextColor(s.Hex("#bac2de")))
-			ui.Button("+").Style(s.Padding(4, 7), s.FontSize(11), s.Background(s.Hex("#313244")), s.TextColor(s.Hex("#cdd6f4")), s.Radius(6)).
-				OnClick(func() {
-					if z := zoom + 15; z <= 160 {
-						st.ZoomPercent.Set(z)
-					}
+					GhostPillButton(toggleLabel, toggleLabel, showSaved, func() {
+						st.ShowSaved.Set(!showSaved)
+						st.bump()
+					})
 				})
 
-			ui.Button(app.T("topo.refresh")).Style(
-				s.Background(s.Hex("#313244")), s.TextColor(s.Hex("#a6e3a1")),
-				s.Radius(6), s.Padding(4, 10), s.FontSize(11),
-			).OnClick(func() {
-				st.bump()
+				ui.TextInput(st.SearchQuery).
+					Placeholder(app.TP("topo.search_ph")).
+					Style(s.Width(196), s.MaxHeight(28), s.FontSize(11), s.Overflow(s.Clip))
+
+				ui.Dynamic(func() {
+					_ = app.Locale.Get()
+					zoom := st.ZoomPercent.Get()
+					if zoom < 60 {
+						zoom = 60
+					} else if zoom > 160 {
+						zoom = 160
+					}
+					ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+						GhostPillButton("-", "-", false, func() {
+							if z := zoom - 15; z >= 60 {
+								st.ZoomPercent.Set(z)
+							}
+						})
+						ui.Text(fmt.Sprintf("%d%%", zoom)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+						GhostPillButton("+", "+", false, func() {
+							if z := zoom + 15; z <= 160 {
+								st.ZoomPercent.Set(z)
+							}
+						})
+						GhostPillButton(app.T("topo.refresh"), app.TP("topo.refresh"), false, func() {
+							st.bump()
+						})
+					})
+				})
 			})
 		})
 
-		ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(10)).Children(func() {
-			ui.Column().Style(
-				s.Grow(1), s.Height(s.Fill), s.MinWidth(0),
-				s.Background(s.Hex("#11111b")),
-				s.BorderWidth(1), s.BorderColor(s.Hex("#313244")),
-				s.Radius(8), s.Overflow(s.Scroll),
-			).Children(func() {
-				if len(graph.Nodes) <= 1 && scope != TopoScopeAll {
-					renderTopologyEmptyState(app, st)
-					return
+		// Main Interactive 4-Column DAG Canvas + Right-Side Node Inspector
+		ui.Dynamic(func() {
+			_ = app.Locale.Get()
+			_ = st.Revision.Get()
+			scope := st.FocusScope.Get()
+			showSaved := st.ShowSaved.Get()
+			query := st.SearchQuery.Get()
+			zoom := st.ZoomPercent.Get()
+			if zoom < 60 {
+				zoom = 60
+			} else if zoom > 160 {
+				zoom = 160
+			}
+			selectedID := st.SelectedNodeID.Get()
+
+			graph := BuildUnifiedTopologyGraphFiltered(app, scope, showSaved, query)
+			scale := float32(zoom) / 100.0
+
+			var selectedNode *TopologyNode
+			for i := range graph.Nodes {
+				if graph.Nodes[i].ID == selectedID {
+					selectedNode = &graph.Nodes[i]
+					break
 				}
+			}
 
-				cw := graph.CanvasW * scale
-				ch := graph.CanvasH * scale
-				nodeByID := make(map[string]TopologyNode, len(graph.Nodes))
-				for _, n := range graph.Nodes {
-					nodeByID[n.ID] = n
-				}
-
-				ui.Box().Style(s.Width(cw), s.Height(ch), s.Position(s.Relative)).Draw(func(p *ui.Painter, r ui.Rect) {
-					step := float32(28) * scale
-					if step < 14 {
-						step = 14
-					}
-					for gx := r.X + step; gx < r.X+r.W; gx += step {
-						for gy := r.Y + step; gy < r.Y+r.H; gy += step {
-							p.Fill(ui.Rect{X: gx, Y: gy, W: 1.5, H: 1.5}, s.Hex("#313244"), 1)
-						}
-					}
-					for _, e := range graph.Edges {
-						fromN, ok1 := nodeByID[e.FromID]
-						toN, ok2 := nodeByID[e.ToID]
-						if !ok1 || !ok2 {
-							continue
-						}
-						x1 := r.X + (fromN.X+fromN.W)*scale
-						y1 := r.Y + (fromN.Y+fromN.H*0.5)*scale
-						x2 := r.X + toN.X*scale
-						y2 := r.Y + (toN.Y+toN.H*0.5)*scale
-						cx := (x1 + x2) * 0.5
-						edgeColor := s.Hex("#585b70")
-						width := float32(1.4)
-						if e.Active {
-							edgeColor = s.Hex("#a6e3a1")
-							width = 2.1
-						}
-						var path ui.Path
-						path.MoveTo(x1, y1)
-						path.CubeTo(cx, y1, cx, y2, x2, y2)
-						if !e.Active {
-							path.Dash(0, 6*scale, 4*scale)
-						}
-						p.StrokePath(&path, width, edgeColor)
-
-						var arrow ui.Path
-						ah := float32(5) * scale
-						arrow.MoveTo(x2, y2)
-						arrow.LineTo(x2-ah*1.5, y2-ah)
-						arrow.LineTo(x2-ah*1.5, y2+ah)
-						arrow.Close()
-						p.FillPath(&arrow, edgeColor)
-					}
-				}).Children(func() {
-					colTitles := [4]string{
-						app.T("topo.col0_title"),
-						app.T("topo.col1_title"),
-						app.T("topo.col2_title"),
-						app.T("topo.col3_title"),
-					}
-					for ci, ct := range colTitles {
-						hx := (24 + float32(ci)*(200+64)) * scale
-						ui.Text(ct).Style(
-							s.Position(s.Absolute),
-							s.Left(hx), s.Top(12*scale),
-							s.Width(200*scale),
-							s.FontSize(10.5*scale), s.FontWeight(s.Bold),
-							s.TextColor(s.Hex("#89b4fa")),
-						)
+			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(10)).Children(func() {
+				ui.Box().Style(
+					s.Grow(1), s.Height(s.Fill), s.MinWidth(0),
+					s.Background(s.Palette.Background),
+					s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+					s.Radius(8), s.Overflow(s.ScrollBoth),
+				).Children(func() {
+					if len(graph.Nodes) <= 1 && scope != TopoScopeAll {
+						renderTopologyEmptyState(app, st)
+						return
 					}
 
+					cw := graph.CanvasW * scale
+					ch := graph.CanvasH * scale
+					nodeByID := make(map[string]TopologyNode, len(graph.Nodes))
 					for _, n := range graph.Nodes {
-						node := n
-						isSel := node.ID == selectedID
-						borderCol := s.Hex("#45475a")
-						if isSel {
-							borderCol = s.Hex("#89b4fa")
-						} else if node.Status == TopoStatusOnline {
-							borderCol = s.Hex("#a6e3a1")
-						}
-						dotCol := topologyStatusColor(node.Status)
+						nodeByID[n.ID] = n
+					}
 
-						ui.Column().Style(
-							s.Position(s.Absolute),
-							s.Left(node.X*scale), s.Top(node.Y*scale),
-							s.Width(node.W*scale), s.Height(node.H*scale),
-							s.Background(s.Hex("#1e1e2e")),
-							s.BorderWidth(1.2), s.BorderColor(borderCol),
-							s.Radius(8*scale),
-							s.Padding(6*scale, 9*scale),
-							s.Gap(2*scale),
-							s.Cursor(s.CursorPointer),
-						).OnClick(func() {
-							st.SelectedNodeID.Set(node.ID)
-						}).Children(func() {
-							ui.Row().Style(s.Align(s.Center), s.Gap(5*scale)).Children(func() {
-								ui.Box().Style(s.Width(7*scale), s.Height(7*scale), s.Radius(4*scale), s.Background(dotCol))
-								ui.Text(node.Title).Style(
-									s.FontSize(11*scale), s.FontWeight(s.Bold),
-									s.TextColor(s.Hex("#cdd6f4")),
-									s.SingleLine(true), s.Grow(1), s.MinWidth(0),
-								)
-								if node.Badge != "" {
-									ui.Text(node.Badge).Style(
-										s.FontSize(9*scale),
-										s.TextColor(s.Hex("#11111b")),
-										s.Background(dotCol),
-										s.Radius(4*scale),
-										s.Padding(1*scale, 4*scale),
+					ui.Box().Style(s.Width(cw), s.Height(ch), s.Shrink(0), s.Position(s.Relative)).Draw(func(p *ui.Painter, r ui.Rect) {
+						step := float32(28) * scale
+						if step < 14 {
+							step = 14
+						}
+						gridDot := s.RGBA(128, 134, 156, 0.22)
+						for gx := r.X + step; gx < r.X+r.W; gx += step {
+							for gy := r.Y + step; gy < r.Y+r.H; gy += step {
+								p.Fill(ui.Rect{X: gx, Y: gy, W: 1.5, H: 1.5}, gridDot, 1)
+							}
+						}
+						for _, e := range graph.Edges {
+							fromN, ok1 := nodeByID[e.FromID]
+							toN, ok2 := nodeByID[e.ToID]
+							if !ok1 || !ok2 {
+								continue
+							}
+							x1 := r.X + (fromN.X+fromN.W)*scale
+							y1 := r.Y + (fromN.Y+fromN.H*0.5)*scale
+							x2 := r.X + toN.X*scale
+							y2 := r.Y + (toN.Y+toN.H*0.5)*scale
+							cx := (x1 + x2) * 0.5
+							edgeColor := s.RGBA(136, 142, 168, 0.65)
+							width := float32(1.4)
+							if e.Active {
+								edgeColor = s.Hex("#a6e3a1")
+								width = 2.1
+							}
+							var path ui.Path
+							path.MoveTo(x1, y1)
+							path.CubeTo(cx, y1, cx, y2, x2, y2)
+							if !e.Active {
+								path.Dash(0, 6*scale, 4*scale)
+							}
+							p.StrokePath(&path, width, edgeColor)
+
+							var arrow ui.Path
+							ah := float32(5) * scale
+							arrow.MoveTo(x2, y2)
+							arrow.LineTo(x2-ah*1.5, y2-ah)
+							arrow.LineTo(x2-ah*1.5, y2+ah)
+							arrow.Close()
+							p.FillPath(&arrow, edgeColor)
+						}
+					}).Children(func() {
+						colTitles := [4]string{
+							app.T("topo.col0_title"),
+							app.T("topo.col1_title"),
+							app.T("topo.col2_title"),
+							app.T("topo.col3_title"),
+						}
+						for ci, ct := range colTitles {
+							hx := (24 + float32(ci)*(200+64)) * scale
+							ui.Text(ct).Style(
+								s.Position(s.Absolute),
+								s.Left(hx), s.Top(12*scale),
+								s.Width(200*scale),
+								s.FontSize(10.5*scale), s.FontWeight(s.Semibold),
+								s.TextColor(s.Palette.Accent),
+							)
+						}
+
+						for _, n := range graph.Nodes {
+							node := n
+							isSel := node.ID == selectedID
+							borderCol := s.Palette.Border
+							if isSel {
+								borderCol = s.Palette.Accent
+							} else if node.Status == TopoStatusOnline {
+								borderCol = s.Hex("#a6e3a1")
+							}
+							dotCol := topologyStatusColor(node.Status)
+
+							ui.Column().Style(
+								s.Position(s.Absolute),
+								s.Left(node.X*scale), s.Top(node.Y*scale),
+								s.Width(node.W*scale), s.Height(node.H*scale),
+								s.Background(s.Palette.Surface),
+								s.BorderWidth(1.3), s.BorderColor(borderCol),
+								s.Radius(8*scale),
+								s.Padding(6*scale, 9*scale),
+								s.Gap(2*scale),
+								s.Overflow(s.Clip),
+								s.Cursor(s.CursorPointer),
+							).OnClick(func() {
+								st.SelectedNodeID.Set(node.ID)
+							}).Children(func() {
+								ui.Row().Style(s.Align(s.Center), s.Gap(5*scale), s.Width(s.Fill)).Children(func() {
+									ui.Box().Style(s.Width(7*scale), s.Height(7*scale), s.Radius(4*scale), s.Background(dotCol), s.Shrink(0))
+									ui.Text(node.Title).Style(
+										s.FontSize(11*scale), s.FontWeight(s.Semibold),
+										s.TextColor(s.Palette.Text),
+										s.SingleLine(true), s.Grow(1), s.MinWidth(0),
 									)
+									if node.Badge != "" {
+										ui.Text(node.Badge).Style(
+											s.FontSize(9*scale),
+											s.TextColor(s.Hex("#11111b")),
+											s.Background(dotCol),
+											s.Radius(4*scale),
+											s.Padding(1*scale, 4*scale),
+											s.Shrink(0),
+										)
+									}
+								})
+								if node.Address != "" {
+									ui.Text(node.Address).Style(s.FontSize(9.5*scale), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+								}
+								if node.LatencyText != "" || node.ScopeLabel != "" {
+									meta := node.ScopeLabel
+									if node.LatencyText != "" {
+										if meta != "" {
+											meta += " · "
+										}
+										meta += node.LatencyText
+									}
+									ui.Text(meta).Style(s.FontSize(9*scale), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 								}
 							})
-							if node.Address != "" {
-								ui.Text(node.Address).Style(s.FontSize(9.5*scale), s.TextColor(s.Hex("#9399b2")), s.SingleLine(true))
-							}
-							if node.LatencyText != "" || node.ScopeLabel != "" {
-								meta := node.ScopeLabel
-								if node.LatencyText != "" {
-									if meta != "" {
-										meta += " · "
-									}
-									meta += node.LatencyText
-								}
-								ui.Text(meta).Style(s.FontSize(9*scale), s.TextColor(s.Hex("#a6adc8")), s.SingleLine(true))
-							}
-						})
-					}
+						}
+					})
 				})
-			})
 
-			renderTopologyInspector(app, st, graph, selectedNode)
+				renderTopologyInspector(app, st, graph, selectedNode)
+			})
 		})
 	})
 }
 
-func renderTopologyEmptyState(app *AppState, st *TopologyUIState) {
+func renderTopologyEmptyState(app *AppState, _ *TopologyUIState) {
 	ui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Align(s.Center), s.Justify(s.Center),
 		s.Gap(10), s.Padding(28),
 	).Children(func() {
-		ui.Text(app.T("topo.empty_title")).Style(s.FontSize(14), s.FontWeight(s.Bold), s.TextColor(s.Hex("#cdd6f4")))
-		ui.Text(app.T("topo.empty_hint")).Style(s.FontSize(11.5), s.TextColor(s.Hex("#9399b2")))
+		ui.Text(app.T("topo.empty_title")).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+		ui.Text(app.T("topo.empty_hint")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-			ui.Button(app.T("topo.empty_btn_wg")).Style(
-				s.Background(s.Hex("#89b4fa")), s.TextColor(s.Hex("#11111b")),
-				s.Radius(6), s.Padding(6, 12), s.FontSize(11.5),
-			).OnClick(func() {
+			GhostPillButton(app.T("topo.empty_btn_wg"), app.TP("topo.empty_btn_wg"), true, func() {
 				WireGuardState(app).StudioOpen.Set(true)
 			})
-			ui.Button(app.T("topo.empty_btn_chain")).Style(
-				s.Background(s.Hex("#313244")), s.TextColor(s.Hex("#cdd6f4")),
-				s.Radius(6), s.Padding(6, 12), s.FontSize(11.5),
-			).OnClick(func() {
+			GhostPillButton(app.T("topo.empty_btn_chain"), app.TP("topo.empty_btn_chain"), false, func() {
 				if app.RelayDraft != nil && app.RelayDraft.StudioTab != nil {
 					app.RelayDraft.StudioTab.Set("chain")
 				}
@@ -1308,10 +1302,7 @@ func renderTopologyEmptyState(app *AppState, st *TopologyUIState) {
 					app.RelayDialogOpen.Set(true)
 				}
 			})
-			ui.Button(app.T("topo.empty_btn_relay")).Style(
-				s.Background(s.Hex("#313244")), s.TextColor(s.Hex("#cdd6f4")),
-				s.Radius(6), s.Padding(6, 12), s.FontSize(11.5),
-			).OnClick(func() {
+			GhostPillButton(app.T("topo.empty_btn_relay"), app.TP("topo.empty_btn_relay"), false, func() {
 				app.OpenMyDeskRelayManagerModal()
 			})
 		})
@@ -1320,182 +1311,153 @@ func renderTopologyEmptyState(app *AppState, st *TopologyUIState) {
 
 func renderTopologyInspector(app *AppState, st *TopologyUIState, graph TopologyGraph, node *TopologyNode) {
 	ui.Column().Style(
-		s.Width(280), s.Height(s.Fill),
-		s.Background(s.Hex("#1e1e2e")),
-		s.BorderWidth(1), s.BorderColor(s.Hex("#313244")),
-		s.Radius(8), s.Padding(12), s.Gap(8), s.Overflow(s.Scroll),
+		s.Width(276), s.Height(s.Fill), s.Shrink(0),
+		s.Background(s.Palette.Surface),
+		s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+		s.Radius(8), s.Padding(12), s.Gap(8), s.Overflow(s.Clip),
 	).Children(func() {
-		ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-			ui.Text(app.T("topo.inspector_title")).Style(s.FontSize(12.5), s.FontWeight(s.Bold), s.TextColor(s.Hex("#cdd6f4")))
+		ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
+			ui.Text(app.T("topo.inspector_title")).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 			if node != nil {
-				ui.Button(app.T("topo.act_close")).Style(
-					s.FontSize(10), s.Padding(2, 6),
-					s.Background(s.Hex("#313244")), s.TextColor(s.Hex("#bac2de")), s.Radius(4),
-				).OnClick(func() {
+				GhostPillButton(app.T("topo.act_close"), app.TP("topo.act_close"), false, func() {
 					st.SelectedNodeID.Set("")
 				})
 			}
 		})
 
-		if node == nil {
-			ui.Text(app.T("topo.inspector_empty")).Style(s.FontSize(11), s.TextColor(s.Hex("#9399b2")))
-			ui.Column().Style(s.Gap(4), s.Padding(12, 0, 0, 0)).Children(func() {
-				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-					ui.Box().Style(s.Width(16), s.Height(2), s.Background(s.Hex("#a6e3a1")))
-					ui.Text(app.T("topo.legend_active")).Style(s.FontSize(10.5), s.TextColor(s.Hex("#bac2de")))
-				})
-				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-					ui.Box().Style(s.Width(16), s.Height(2), s.Background(s.Hex("#585b70")))
-					ui.Text(app.T("topo.legend_saved")).Style(s.FontSize(10.5), s.TextColor(s.Hex("#bac2de")))
-				})
-			})
-			return
-		}
-
-		kv := func(label, val string) {
-			if strings.TrimSpace(val) == "" {
-				return
-			}
-			ui.Column().Style(s.Gap(1)).Children(func() {
-				ui.Text(label).Style(s.FontSize(9.5), s.TextColor(s.Hex("#7f849c")))
-				ui.Text(val).Style(s.FontSize(11), s.TextColor(s.Hex("#cdd6f4")))
-			})
-		}
-		ui.Text(node.Title).Style(s.FontSize(13), s.FontWeight(s.Bold), s.TextColor(s.Hex("#cdd6f4")))
-		kv(app.T("topo.field_type"), string(node.Kind))
-		kv(app.T("topo.field_status"), topologyStatusLabel(app, node.Status))
-		kv(app.T("topo.field_addr"), node.Address)
-		kv(app.T("topo.field_scope"), node.ScopeLabel)
-		kv(app.T("topo.field_latency"), node.LatencyText)
-		kv(app.T("topo.field_traffic"), node.TrafficText)
-
-		var ups, downs []string
-		for _, e := range graph.Edges {
-			if e.ToID == node.ID {
-				ups = append(ups, e.FromID)
-			}
-			if e.FromID == node.ID {
-				downs = append(downs, e.ToID)
-			}
-		}
-		if len(ups) > 0 || len(downs) > 0 {
-			kv(app.T("topo.field_path"), fmt.Sprintf("%d in -> %d out", len(ups), len(downs)))
-		}
-
-		ui.Column().Style(s.Gap(6), s.Padding(8, 0, 0, 0)).Children(func() {
-			switch node.Kind {
-			case TopoNodeWGServer:
-				btnText := app.T("topo.act_start")
-				if node.Running {
-					btnText = app.T("topo.act_stop")
-				}
-				ui.Button(btnText).Style(
-					s.Background(s.Hex("#89b4fa")), s.TextColor(s.Hex("#11111b")),
-					s.Radius(6), s.Padding(5, 10), s.FontSize(11),
-				).OnClick(func() {
-					WireGuardState(app).toggleServer()
-					st.bump()
-				})
-				ui.Button(app.T("topo.act_open_wg")).Style(
-					s.Background(s.Hex("#313244")), s.TextColor(s.Hex("#cdd6f4")),
-					s.Radius(6), s.Padding(5, 10), s.FontSize(11),
-				).OnClick(func() {
-					WireGuardState(app).StudioOpen.Set(true)
-				})
-			case TopoNodeWGClient:
-				btnText := app.T("topo.act_connect")
-				if node.Running {
-					btnText = app.T("topo.act_disconnect")
-				}
-				ui.Button(btnText).Style(
-					s.Background(s.Hex("#89b4fa")), s.TextColor(s.Hex("#11111b")),
-					s.Radius(6), s.Padding(5, 10), s.FontSize(11),
-				).OnClick(func() {
-					refID := node.RefID
-					running := node.Running
-					go func() {
-						mgr := wireguard.DefaultManager
-						if mgr == nil {
-							return
-						}
-						if running {
-							_ = mgr.StopProfile(refID)
-						} else {
-							_, _ = mgr.EnsureStarted(context.Background(), refID)
-						}
-						app.PostUI(func() {
-							st.bump()
+		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+			ui.Column().Style(s.Gap(8), s.Width(s.Fill), s.PaddingRight(4)).Children(func() {
+				if node == nil {
+					ui.Text(app.T("topo.inspector_empty")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+					ui.Column().Style(s.Gap(6), s.Padding(8, 0, 0, 0)).Children(func() {
+						ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+							ui.Box().Style(s.Width(16), s.Height(2), s.Background(s.Hex("#a6e3a1")))
+							ui.Text(app.T("topo.legend_active")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
 						})
-					}()
-				})
-				ui.Button(app.T("topo.act_new_wg_jump")).Style(
-					s.Background(s.Hex("#313244")), s.TextColor(s.Hex("#cdd6f4")),
-					s.Radius(6), s.Padding(5, 10), s.FontSize(11),
-				).OnClick(func() {
-					refID := node.RefID
-					app.OpenNewConnectionDialog()
-					if d := app.DraftState; d != nil {
-						sc := d.SelectedScheme.Peek()
-						d.strSig(sc, "proxy_url").Set("wg://" + refID)
-						d.ProxyMode.Set("direct")
-					}
-				})
-				ui.Button(app.T("topo.act_open_wg")).Style(
-					s.Background(s.Hex("#313244")), s.TextColor(s.Hex("#cdd6f4")),
-					s.Radius(6), s.Padding(5, 10), s.FontSize(11),
-				).OnClick(func() {
-					WireGuardState(app).StudioOpen.Set(true)
-				})
-			case TopoNodeMyDeskRelay, TopoNodeMyDeskHost:
-				ui.Button(app.T("topo.act_probe_relay")).Style(
-					s.Background(s.Hex("#313244")), s.TextColor(s.Hex("#cdd6f4")),
-					s.Radius(6), s.Padding(5, 10), s.FontSize(11),
-				).OnClick(func() {
-					app.ProbeAllMyDeskRelayServersAsync()
-				})
-				ui.Button(app.T("topo.act_open_relay")).Style(
-					s.Background(s.Hex("#89b4fa")), s.TextColor(s.Hex("#11111b")),
-					s.Radius(6), s.Padding(5, 10), s.FontSize(11),
-				).OnClick(func() {
-					app.OpenMyDeskRelayManagerModal()
-				})
-			case TopoNodeChainHop, TopoNodeRelayRule, TopoNodeSSHJump, TopoNodeLocalListen:
-				ui.Button(app.T("topo.act_open_tunnels")).Style(
-					s.Background(s.Hex("#89b4fa")), s.TextColor(s.Hex("#11111b")),
-					s.Radius(6), s.Padding(5, 10), s.FontSize(11),
-				).OnClick(func() {
-					if app.RelayDraft != nil && app.RelayDraft.StudioTab != nil {
-						app.RelayDraft.StudioTab.Set("chain")
-					}
-					if app.RelayDialogOpen != nil {
-						app.RelayDialogOpen.Set(true)
-					}
-				})
-			case TopoNodeSession:
-				if strings.TrimSpace(node.RefID) != "" {
-					ui.Button(app.T("topo.act_connect_bm")).Style(
-						s.Background(s.Hex("#a6e3a1")), s.TextColor(s.Hex("#11111b")),
-						s.Radius(6), s.Padding(5, 10), s.FontSize(11),
-					).OnClick(func() {
-						app.SetActiveTab(node.RefID)
+						ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+							ui.Box().Style(s.Width(16), s.Height(2), s.Background(s.RGBA(136, 142, 168, 0.75)))
+							ui.Text(app.T("topo.legend_saved")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+						})
 					})
+					return
 				}
-			case TopoNodeBookmark:
-				ui.Button(app.T("topo.act_connect_bm")).Style(
-					s.Background(s.Hex("#a6e3a1")), s.TextColor(s.Hex("#11111b")),
-					s.Radius(6), s.Padding(5, 10), s.FontSize(11),
-				).OnClick(func() {
-					if app.Bookmarks == nil {
+
+				kv := func(label, val string) {
+					if strings.TrimSpace(val) == "" {
 						return
 					}
-					for _, bm := range app.Bookmarks.Peek() {
-						if bm.ID == node.RefID {
-							app.OpenBookmark(bm)
-							return
+					ui.Column().Style(s.Gap(1), s.Width(s.Fill)).Children(func() {
+						ui.Text(label).Style(s.FontSize(9.5), s.TextColor(s.Palette.TextMuted))
+						ui.Text(val).Style(s.FontSize(11), s.TextColor(s.Palette.Text))
+					})
+				}
+				ui.Text(node.Title).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+				kv(app.T("topo.field_type"), string(node.Kind))
+				kv(app.T("topo.field_status"), topologyStatusLabel(app, node.Status))
+				kv(app.T("topo.field_addr"), node.Address)
+				kv(app.T("topo.field_scope"), node.ScopeLabel)
+				kv(app.T("topo.field_latency"), node.LatencyText)
+				kv(app.T("topo.field_traffic"), node.TrafficText)
+
+				var ups, downs []string
+				for _, e := range graph.Edges {
+					if e.ToID == node.ID {
+						ups = append(ups, e.FromID)
+					}
+					if e.FromID == node.ID {
+						downs = append(downs, e.ToID)
+					}
+				}
+				if len(ups) > 0 || len(downs) > 0 {
+					kv(app.T("topo.field_path"), fmt.Sprintf("%d in -> %d out", len(ups), len(downs)))
+				}
+
+				ui.Column().Style(s.Gap(6), s.Padding(6, 0, 0, 0), s.Width(s.Fill)).Children(func() {
+					switch node.Kind {
+					case TopoNodeWGServer:
+						btnText := app.T("topo.act_start")
+						if node.Running {
+							btnText = app.T("topo.act_stop")
 						}
+						GhostPillButton(btnText, btnText, true, func() {
+							WireGuardState(app).toggleServer()
+							st.bump()
+						})
+						GhostPillButton(app.T("topo.act_open_wg"), app.TP("topo.act_open_wg"), false, func() {
+							WireGuardState(app).StudioOpen.Set(true)
+						})
+					case TopoNodeWGClient:
+						btnText := app.T("topo.act_connect")
+						if node.Running {
+							btnText = app.T("topo.act_disconnect")
+						}
+						GhostPillButton(btnText, btnText, true, func() {
+							refID := node.RefID
+							running := node.Running
+							app.SafeGo("topo.wg_client_toggle", func(ctx context.Context) {
+								mgr := wireguard.DefaultManager
+								if mgr == nil {
+									return
+								}
+								if running {
+									_ = mgr.StopProfile(refID)
+								} else {
+									_, _ = mgr.EnsureStarted(ctx, refID)
+								}
+								app.PostUI(func() {
+									st.bump()
+								})
+							})
+						})
+						GhostPillButton(app.T("topo.act_new_wg_jump"), app.TP("topo.act_new_wg_jump"), false, func() {
+							refID := node.RefID
+							app.OpenNewConnectionDialog()
+							if d := app.DraftState; d != nil {
+								sc := d.SelectedScheme.Peek()
+								d.strSig(sc, "proxy_url").Set("wg://" + refID)
+								d.ProxyMode.Set("direct")
+							}
+						})
+						GhostPillButton(app.T("topo.act_open_wg"), app.TP("topo.act_open_wg"), false, func() {
+							WireGuardState(app).StudioOpen.Set(true)
+						})
+					case TopoNodeMyDeskRelay, TopoNodeMyDeskHost:
+						GhostPillButton(app.T("topo.act_probe_relay"), app.TP("topo.act_probe_relay"), false, func() {
+							app.ProbeAllMyDeskRelayServersAsync()
+						})
+						GhostPillButton(app.T("topo.act_open_relay"), app.TP("topo.act_open_relay"), true, func() {
+							app.OpenMyDeskRelayManagerModal()
+						})
+					case TopoNodeChainHop, TopoNodeRelayRule, TopoNodeSSHJump, TopoNodeLocalListen:
+						GhostPillButton(app.T("topo.act_open_tunnels"), app.TP("topo.act_open_tunnels"), true, func() {
+							if app.RelayDraft != nil && app.RelayDraft.StudioTab != nil {
+								app.RelayDraft.StudioTab.Set("chain")
+							}
+							if app.RelayDialogOpen != nil {
+								app.RelayDialogOpen.Set(true)
+							}
+						})
+					case TopoNodeSession:
+						if strings.TrimSpace(node.RefID) != "" {
+							GhostPillButton(app.T("topo.act_connect_bm"), app.TP("topo.act_connect_bm"), true, func() {
+								app.SetActiveTab(node.RefID)
+							})
+						}
+					case TopoNodeBookmark:
+						GhostPillButton(app.T("topo.act_connect_bm"), app.TP("topo.act_connect_bm"), true, func() {
+							if app.Bookmarks == nil {
+								return
+							}
+							for _, bm := range app.Bookmarks.Peek() {
+								if bm.ID == node.RefID {
+									app.OpenBookmark(bm)
+									return
+								}
+							}
+						})
 					}
 				})
-			}
+			})
 		})
 	})
 }

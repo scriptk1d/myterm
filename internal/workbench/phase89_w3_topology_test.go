@@ -8,6 +8,7 @@ package workbench
 
 import (
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -155,4 +156,69 @@ func TestTopologyStudioRendersHeadless(t *testing.T) {
 		RenderNetworkTopologyModalOrPane(app)
 	}, 1200, 760)
 	_ = tr
+}
+
+func TestTopologyFullRootViewUnifiedEntryAndNoCrash(t *testing.T) {
+	app, tt := newIsolatedTestApp(t)
+	app.SetLanguage("zh-CN")
+	app.ApplyBuiltinTheme("Dracula")
+	app.Bookmarks.Set([]Bookmark{
+		{
+			ID:   "bm-full-topo",
+			Name: "Prod App via Jump",
+			URI:  "ssh://ops@10.20.0.15:22?jump_host=root@10.20.0.1:22",
+		},
+	})
+
+	// Reveal Toolkit in Right Dock alongside Outline panel to exercise all dock panels simultaneously.
+	app.RightDockOpen.Set(true)
+	app.RevealPanel(PanelTunnels)
+	app.RevealPanel(PanelOutline)
+	tt.Advance(60 * time.Millisecond)
+
+	// Verify Toolkit does NOT scatter repeated "网络拓扑图" buttons across individual service items.
+	if _, foundClutter := tt.Find(app.T("topo.entry_btn")); foundClutter {
+		t.Fatalf("expected zero per-item %q buttons cluttering individual Toolkit service rows", app.T("topo.entry_btn"))
+	}
+
+	// Verify the single unified entry exists in Toolkit and clicking it expands into Main View without crashing.
+	if _, ok := tt.Find(app.T("topo.title")); !ok {
+		t.Fatalf("expected single unified %q launcher row in Toolkit", app.T("topo.title"))
+	}
+	if err := tt.Click(app.T("topo.open_main_btn")); err != nil {
+		t.Fatalf("clicking unified topology launcher %q failed: %v", app.T("topo.open_main_btn"), err)
+	}
+	tt.Advance(80 * time.Millisecond)
+
+	curTab := app.ActiveTab()
+	if curTab == nil || curTab.Kind != TabKindTopology {
+		t.Fatalf("expected clicking unified entry to open Main-View TabKindTopology, got %+v", curTab)
+	}
+	if curTab.OutlineItems == nil || curTab.Frames == nil || curTab.OpsState == nil {
+		t.Fatalf("expected TabKindTopology to initialize full TabSession signals via newBlankTab")
+	}
+
+	// Switch across all 4 topology scopes inside Main View, search, zoom, select node, switch locales & close tab.
+	st := TopologyState(app)
+	for _, sc := range []string{TopoScopeWireGuard, TopoScopeBastion, TopoScopeRelay, TopoScopeAll} {
+		app.OpenNetworkTopology(sc)
+		tt.Advance(40 * time.Millisecond)
+		if st.FocusScope.Peek() != sc {
+			t.Fatalf("expected FocusScope=%q, got %q", sc, st.FocusScope.Peek())
+		}
+	}
+	st.SearchQuery.Set("10.20.0.15")
+	tt.Advance(40 * time.Millisecond)
+	st.SearchQuery.Set("")
+	st.ZoomPercent.Set(115)
+	st.SelectedNodeID.Set("bm:bm-full-topo")
+	tt.Advance(40 * time.Millisecond)
+
+	for _, lang := range []string{"en", "ja", "zh-TW", "zh-CN"} {
+		app.SetLanguage(lang)
+		tt.Advance(30 * time.Millisecond)
+	}
+
+	app.CloseTab(curTab.ID)
+	tt.Advance(40 * time.Millisecond)
 }

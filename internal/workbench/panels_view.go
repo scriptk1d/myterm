@@ -1402,7 +1402,7 @@ func renderOutlinePanelBody(app *AppState) {
 
 		ui.Dynamic(func() {
 			tab := app.ActiveTab()
-			if tab == nil {
+			if tab == nil || tab.OutlineItems == nil {
 				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(16)).Children(func() {
 					ui.Text(func() string { return app.T("outline.no_session") }).
 						Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
@@ -1499,15 +1499,6 @@ func renderTunnelsPanelBody(app *AppState) {
 	fwdTarget := ui.NewSignal("127.0.0.1:80")
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Padding(5, 8, 3, 8), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
-			ui.Row().Style(s.Gap(5), s.Align(s.Center), s.MinWidth(0), s.Grow(1)).Children(func() {
-				ui.Icon(IconRelay).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.Accent), s.Shrink(0))
-				ui.Text(func() string { return app.T("topo.subtitle") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-			})
-			GhostPillButton(app.T("topo.entry_btn"), app.TP("topo.title"), false, func() {
-				app.OpenNetworkTopology("all")
-			})
-		})
 		ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).Children(func() {
 			ui.Column().Style(s.Padding(4, 8, 8, 6), s.Gap(2), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 				// 1. Computer Screen Web Share (`IconDisplay` + Switch)
@@ -1533,9 +1524,6 @@ func renderTunnelsPanelBody(app *AppState) {
 						if running {
 							lbl = app.T("mydesk.hub_stop")
 						}
-						GhostPillButton(app.T("topo.entry_btn"), app.TP("topo.scope_relay"), false, func() {
-							app.OpenNetworkTopology("relay")
-						})
 						RenderToolkitServiceSwitch(lbl, running, false, func(next bool) {
 							if next {
 								_, _ = app.StartMyDeskRelayHub()
@@ -1733,6 +1721,41 @@ func renderTunnelsPanelBody(app *AppState) {
 						},
 					)
 				})
+
+				// 9A. Unified Network Topology Studio Launcher (single entry -> opens in Main View to switch scopes)
+				RenderToolkitCollapsibleSection(
+					app,
+					"network_topology",
+					IconRelay,
+					func() string { return app.T("topo.title") },
+					nil,
+					func() {
+						GhostPillButton(app.T("topo.open_main_btn"), app.TP("topo.subtitle"), false, func() {
+							app.OpenNetworkTopology("all")
+						})
+					},
+					nil,
+					func() {
+						ui.Column().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
+							ui.Text(func() string { return app.T("topo.toolkit_desc") }).
+								Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+							ui.Row().Style(s.Gap(6), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+								ui.Button(func() string { return app.T("topo.scope_all") }).
+									Style(s.FontSize(10.5)).
+									OnClick(func() { app.OpenNetworkTopology(TopoScopeAll) })
+								ui.Button(func() string { return app.T("topo.scope_wireguard") }).
+									Style(s.FontSize(10.5)).
+									OnClick(func() { app.OpenNetworkTopology(TopoScopeWireGuard) })
+								ui.Button(func() string { return app.T("topo.scope_bastion") }).
+									Style(s.FontSize(10.5)).
+									OnClick(func() { app.OpenNetworkTopology(TopoScopeBastion) })
+								ui.Button(func() string { return app.T("topo.scope_relay") }).
+									Style(s.FontSize(10.5)).
+									OnClick(func() { app.OpenNetworkTopology(TopoScopeRelay) })
+							})
+						})
+					},
+				)
 
 				// 9B. Crypto Workbench Studio & KeePass Keyring Quick Launcher (collapsed by default)
 				RenderToolkitCollapsibleSection(

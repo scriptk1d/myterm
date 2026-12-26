@@ -1339,9 +1339,6 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 			if running {
 				lbl = app.T("mydesk.stop")
 			}
-			GhostPillButton(app.T("topo.entry_btn"), app.TP("topo.scope_relay"), false, func() {
-				app.OpenNetworkTopology("relay")
-			})
 			RenderToolkitServiceSwitch(lbl, running, authorizing, func(next bool) {
 				if next {
 					app.RequestStartMyDeskHostOrServiceAsync()

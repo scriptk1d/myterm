@@ -12,6 +12,8 @@ func init() {
 	rows := map[string][4]string{
 		"topo.tab_title":        {"网络拓扑图", "網路拓撲圖", "Network Topology", "ネットワークトポロジ"},
 		"topo.entry_btn":        {"网络拓扑图", "網路拓撲圖", "Topology", "トポロジ図"},
+		"topo.open_main_btn":    {"打开视图", "開啟視圖", "Open View", "ビューを開く"},
+		"topo.toolkit_desc":     {"在主视图展开交互式四列拓扑图，统一查看与切换中继、WireGuard 组网及多级跳板链路。", "在主視圖展開互動式四列拓撲圖，統一檢視與切換中繼、WireGuard 組網及多級跳板鏈路。", "Expand interactive 4-column topology in Main View to inspect and switch across Relay, WireGuard Mesh, and Bastion chains.", "メインビューで4列トポロジを展開し、中継・WireGuard・多段踏み台を切り替えて確認します。"},
 		"topo.title":            {"统一网络拓扑视图", "統一網路拓撲視圖", "Unified Network Topology", "統合ネットワークトポロジ"},
 		"topo.subtitle":         {"中继 · 组网 · 跳板 · 目标会话", "中繼 · 組網 · 跳板 · 目標會話", "Relay · Mesh · Bastion · Targets", "中継 · メッシュ · 踏み台 · 接続先"},
 		"topo.scope_all":        {"全局全景", "全域全景", "All Fabric", "全体表示"},

@@ -572,9 +572,6 @@ func RenderWireGuardToolkitSection(app *AppState) {
 			if srvRunning {
 				lbl = app.T("wg.srv_stop")
 			}
-			GhostPillButton(app.T("topo.entry_btn"), app.TP("topo.scope_wireguard"), false, func() {
-				app.OpenNetworkTopology("wireguard")
-			})
 			RenderToolkitServiceSwitch(lbl, srvRunning, false, func(next bool) {
 				if next {
 					st.startServer()
@@ -839,10 +836,6 @@ func RenderWireGuardStudioModal(app *AppState) {
 							ui.Text(app.T("wg.title")).Style(s.FontSize(14), s.FontWeight(s.Semibold))
 						})
 						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							GhostPillButton(app.T("topo.entry_btn"), app.TP("topo.scope_wireguard"), false, func() {
-								st.StudioOpen.Set(false)
-								app.OpenNetworkTopology("wireguard")
-							})
 							GhostPillButton(app.T("wg.refresh_status"), app.TP("wg.refresh_status"), false, func() {
 								st.AvailableNICs.Set(mydesk.ListBindableNetworkInterfaces())
 								st.bump()

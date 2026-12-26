@@ -166,7 +166,7 @@ jobs:
           python3 - << 'PY'
           import json, sys
           rep = json.loads(open("qa-artifacts/qa-report.json", encoding="utf-8").read())
-          if not rep.get("ReleaseGatePass", False):
+          if not rep.get("release_gate_pass", rep.get("ReleaseGatePass", False)):
               sys.exit("Dependency upgrade gate FAILED; inspect myterm-dep-contract-report.")
           print("Dependency upgrade gate PASSED")
           PY
@@ -220,7 +220,7 @@ jobs:
           python3 - << 'PY'
           import json, sys
           rep = json.loads(open("qa-artifacts/qa-report.json", encoding="utf-8").read())
-          if not rep.get("ReleaseGatePass", False):
+          if not rep.get("release_gate_pass", rep.get("ReleaseGatePass", False)):
               sys.exit("QA acceptance gate FAILED; inspect qa-artifacts/qa-report.md.")
           print("QA acceptance gate PASSED")
           PY
