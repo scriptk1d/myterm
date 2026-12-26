@@ -378,7 +378,7 @@ func (a *AppState) resolveBoundHostTabForKVM(studioTab *TabSession, st *KVMStudi
 	}
 	if st != nil {
 		if id := st.BoundHostTabID.Peek(); id != "" {
-			hostTab = a.findTabByID(id)
+			hostTab = a.findTabByIDPeek(id)
 			if hostTab != nil && boundSSH == nil {
 				boundSSH, _ = hostTab.Session().(*protocol.SSHSession)
 			}
@@ -820,7 +820,7 @@ func (a *AppState) refreshRemoteHypervisorDir(aux *KVMAuxUIState, dirPath string
 	aux.RPickDir.Set(cleanDir)
 	aux.RPickLoading.Set(true)
 	hostURI := aux.RPickHostURI.Peek()
-	hostTab := a.findTabByID(aux.RPickHostTabID.Peek())
+	hostTab := a.findTabByIDPeek(aux.RPickHostTabID.Peek())
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -2454,7 +2454,7 @@ func (a *AppState) submitKVMQuickCreateWizard(aux *KVMAuxUIState) {
 	netSrc := aux.WizNetSource.Peek()
 	startNow := aux.WizStartNow.Peek()
 	hostURI := aux.CreateHostURI.Peek()
-	hostTab := a.findTabByID(aux.CreateHostTabID.Peek())
+	hostTab := a.findTabByIDPeek(aux.CreateHostTabID.Peek())
 	studio := aux.CreateStudio
 
 	aux.WizBusy.Set(true)

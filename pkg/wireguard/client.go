@@ -13,8 +13,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"os/exec"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -27,7 +25,6 @@ import (
 
 	"myterm/pkg/protocol"
 	"myterm/pkg/relay"
-	"myterm/pkg/sysfallback"
 )
 
 // ClientStatusSnapshot describes live state and telemetry for a ClientTunnel.
@@ -44,6 +41,7 @@ type ClientStatusSnapshot struct {
 	TxBytes        uint64    `json:"tx_bytes"`
 	RxBytes        uint64    `json:"rx_bytes"`
 	FallbackNotice string    `json:"fallback_notice"`
+	FallbackReason string    `json:"fallback_reason"`
 	LastError      string    `json:"last_error"`
 }
 
@@ -53,9 +51,12 @@ type ClientTunnel struct {
 	cfg            ClientProfileConfig
 	dev            *device.Device
 	tnet           *netstack.Net
+	bridge         *localServiceBridge
+	tunState       *appliedTUNState
 	running        bool
 	effectiveMode  string
 	fallbackNotice string
+	fallbackReason string
 	lastErr        string
 }
 
@@ -70,8 +71,8 @@ func NewClientTunnel(cfg ClientProfileConfig) *ClientTunnel {
 	if strings.TrimSpace(cfg.AllowedIPs) == "" {
 		cfg.AllowedIPs = "0.0.0.0/0, ::/0"
 	}
-	if cfg.PersistentKeepalive <= 0 {
-		cfg.PersistentKeepalive = DefaultKeepalive
+	if cfg.PersistentKeepalive < 0 {
+		cfg.PersistentKeepalive = 0
 	}
 	return &ClientTunnel{cfg: cfg}
 }
@@ -105,8 +106,11 @@ func (c *ClientTunnel) Start(ctx context.Context) error {
 
 	var tunDev tun.Device
 	var tnet *netstack.Net
+	var bridge *localServiceBridge
+	var tunState *appliedTUNState
 	effectiveMode := ScopeApp
 	fallbackNotice := ""
+	fallbackReason := FallbackReasonNone
 
 	if c.cfg.Scope == ScopeTUN {
 		tunName := "wg-mt-" + sanitizeID(c.cfg.Name)
@@ -115,15 +119,19 @@ func (c *ClientTunnel) Start(ctx context.Context) error {
 		}
 		osTun, osErr := tun.CreateTUN(tunName, c.cfg.MTU)
 		if osErr == nil {
-			if cfgErr := configureOSTUNAddress(ctx, tunName, c.cfg.InterfaceAddress); cfgErr != nil {
+			st, cfgErr := configureOSTUN(ctx, tunName, c.cfg.InterfaceAddress, c.cfg.MTU, c.cfg.AllowedIPs, c.cfg.Endpoint)
+			if cfgErr != nil {
 				_ = osTun.Close()
-				fallbackNotice = fmt.Sprintf("OS TUN address config failed (%v); using app-scoped userspace mode", cfgErr)
+				fallbackNotice = fmt.Sprintf("OS TUN route/address config failed (%v); using app-scoped userspace mode", cfgErr)
+				fallbackReason = ClassifyTUNError(cfgErr)
 			} else {
 				tunDev = osTun
+				tunState = st
 				effectiveMode = ScopeTUN
 			}
 		} else {
 			fallbackNotice = fmt.Sprintf("System TUN unavailable (%v); fell back to app-scoped userspace mode (admin/root or wintun.dll required)", osErr)
+			fallbackReason = ClassifyTUNError(osErr)
 		}
 	}
 
@@ -141,6 +149,12 @@ func (c *ClientTunnel) Start(ctx context.Context) error {
 			return fmt.Errorf("create client netstack tun: %w", err)
 		}
 		tunDev = nsTun
+		effMode := c.cfg.EffectiveIngressMode()
+		if br, brErr := newLocalServiceBridge(nsTun, localAddrs, c.cfg.MTU, effMode != IngressModeOff); brErr == nil {
+			_ = br.SetPolicy(effMode, c.cfg.IngressRules)
+			bridge = br
+			tunDev = br
+		}
 		tnet = nsNet
 		effectiveMode = ScopeApp
 	}
@@ -151,25 +165,37 @@ func (c *ClientTunnel) Start(ctx context.Context) error {
 	uapi, err := buildClientUAPI(c.cfg)
 	if err != nil {
 		dev.Close()
+		if tunState != nil {
+			removeOSTUNRoutes(context.Background(), tunState)
+		}
 		c.lastErr = err.Error()
 		return err
 	}
 	if err := dev.IpcSet(uapi); err != nil {
 		dev.Close()
+		if tunState != nil {
+			removeOSTUNRoutes(context.Background(), tunState)
+		}
 		c.lastErr = err.Error()
 		return fmt.Errorf("client ipc set: %w", err)
 	}
 	if err := dev.Up(); err != nil {
 		dev.Close()
+		if tunState != nil {
+			removeOSTUNRoutes(context.Background(), tunState)
+		}
 		c.lastErr = err.Error()
 		return fmt.Errorf("client up: %w", err)
 	}
 
 	c.dev = dev
 	c.tnet = tnet
+	c.bridge = bridge
+	c.tunState = tunState
 	c.running = true
 	c.effectiveMode = effectiveMode
 	c.fallbackNotice = fallbackNotice
+	c.fallbackReason = fallbackReason
 	c.lastErr = ""
 	return nil
 }
@@ -178,12 +204,20 @@ func (c *ClientTunnel) Start(ctx context.Context) error {
 func (c *ClientTunnel) Stop() error {
 	c.mu.Lock()
 	dev := c.dev
+	tunState := c.tunState
 	c.dev = nil
 	c.tnet = nil
+	c.bridge = nil
+	c.tunState = nil
 	c.running = false
 	c.mu.Unlock()
 	if dev != nil {
 		dev.Close()
+	}
+	if tunState != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		removeOSTUNRoutes(ctx, tunState)
+		cancel()
 	}
 	return nil
 }
@@ -219,17 +253,42 @@ func (c *ClientTunnel) DialContext(ctx context.Context, network, addr string) (n
 	return d.DialContext(ctx, network, addr)
 }
 
+// Ping sends an ICMP Echo Request through the userspace netstack to targetIP and returns the RTT.
+func (c *ClientTunnel) Ping(ctx context.Context, targetIP string) (time.Duration, error) {
+	c.mu.RLock()
+	running := c.running
+	tnet := c.tnet
+	c.mu.RUnlock()
+	if !running {
+		return 0, errors.New("wireguard client tunnel is not running")
+	}
+	if tnet == nil {
+		return 0, errors.New("client ping via netstack is only available in app-scoped mode")
+	}
+	return pingViaNetstack(ctx, tnet, targetIP)
+}
+
 // ListenStream implements protocol.TransportDialer.
 func (c *ClientTunnel) ListenStream(ctx context.Context, network, addr string) (net.Listener, error) {
 	c.mu.RLock()
 	tnet := c.tnet
+	bridge := c.bridge
 	c.mu.RUnlock()
 	if tnet != nil {
 		ap, err := netip.ParseAddrPort(addr)
 		if err != nil {
 			return nil, err
 		}
-		return tnet.ListenTCPAddrPort(ap)
+		ln, err := tnet.ListenTCPAddrPort(ap)
+		if err != nil {
+			return nil, err
+		}
+		if bridge != nil {
+			if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
+				bridge.ReservePort("tcp", uint16(tcpAddr.Port))
+			}
+		}
+		return ln, nil
 	}
 	var lc net.ListenConfig
 	return lc.Listen(ctx, network, addr)
@@ -239,13 +298,23 @@ func (c *ClientTunnel) ListenStream(ctx context.Context, network, addr string) (
 func (c *ClientTunnel) ListenPacket(ctx context.Context, network, addr string) (net.PacketConn, error) {
 	c.mu.RLock()
 	tnet := c.tnet
+	bridge := c.bridge
 	c.mu.RUnlock()
 	if tnet != nil {
 		ap, err := netip.ParseAddrPort(addr)
 		if err != nil {
 			return nil, err
 		}
-		return tnet.ListenUDPAddrPort(ap)
+		pc, err := tnet.ListenUDPAddrPort(ap)
+		if err != nil {
+			return nil, err
+		}
+		if bridge != nil {
+			if udpAddr, ok := pc.LocalAddr().(*net.UDPAddr); ok {
+				bridge.ReservePort("udp", uint16(udpAddr.Port))
+			}
+		}
+		return pc, nil
 	}
 	var lc net.ListenConfig
 	return lc.ListenPacket(ctx, network, addr)
@@ -263,6 +332,7 @@ func (c *ClientTunnel) Status() ClientStatusSnapshot {
 		Endpoint:       c.cfg.Endpoint,
 		InterfaceIP:    c.cfg.InterfaceAddress,
 		FallbackNotice: c.fallbackNotice,
+		FallbackReason: c.fallbackReason,
 		LastError:      c.lastErr,
 	}
 	dev := c.dev
@@ -312,8 +382,8 @@ func buildClientUAPI(cfg ClientProfileConfig) (string, error) {
 		fmt.Fprintf(&b, "endpoint=%s\n", resolved)
 	}
 	ka := cfg.PersistentKeepalive
-	if ka <= 0 {
-		ka = DefaultKeepalive
+	if ka < 0 {
+		ka = 0
 	}
 	fmt.Fprintf(&b, "persistent_keepalive_interval=%d\n", ka)
 	b.WriteString("replace_allowed_ips=true\n")
@@ -343,36 +413,61 @@ func resolveEndpointIP(ep string) string {
 	return net.JoinHostPort(ips[0].String(), port)
 }
 
-func configureOSTUNAddress(ctx context.Context, tunName, addr string) error {
-	first := strings.TrimSpace(strings.Split(addr, ",")[0])
-	if first == "" {
-		return errors.New("empty interface address")
+func pingViaNetstack(ctx context.Context, tnet *netstack.Net, targetIP string) (time.Duration, error) {
+	ip := strings.TrimSpace(targetIP)
+	if ip == "" {
+		return 0, errors.New("empty ping target")
 	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "linux":
-		cmd = exec.CommandContext(ctx, "ip", "addr", "add", first, "dev", tunName)
-	case "darwin":
-		ip := strings.Split(first, "/")[0]
-		cmd = exec.CommandContext(ctx, "ifconfig", tunName, "inet", ip, ip, "up")
-	case "windows":
-		ip := strings.Split(first, "/")[0]
-		cmd = exec.CommandContext(ctx, "netsh", "interface", "ip", "set", "address", tunName, "static", ip, "255.255.255.0")
-	default:
-		return fmt.Errorf("unsupported OS %s for system TUN configuration", runtime.GOOS)
+	network := "ping4"
+	if addr, err := netip.ParseAddr(ip); err == nil && addr.Is6() {
+		network = "ping6"
+	} else if err != nil {
+		network = "ping"
 	}
-	sysfallback.HideSubprocessWindow(cmd)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	conn, err := tnet.DialContext(ctx, network, ip)
+	if err != nil {
+		return 0, err
 	}
-	if runtime.GOOS == "linux" {
-		upCmd := exec.CommandContext(ctx, "ip", "link", "set", "up", "dev", tunName)
-		sysfallback.HideSubprocessWindow(upCmd)
-		if out, err := upCmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	defer conn.Close()
+
+	overallDL := time.Now().Add(5 * time.Second)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(overallDL) {
+		overallDL = dl
+	}
+
+	var lastErr error
+	buf := make([]byte, 128)
+	for seq := uint16(1); time.Now().Before(overallDL); seq++ {
+		req := []byte{
+			8, 0, 0, 0, 0x12, 0x34, byte(seq >> 8), byte(seq),
+			'm', 'y', 't', 'e', 'r', 'm', 'p', 'g',
+		}
+		sum := internetChecksum(req)
+		req[2] = byte(sum >> 8)
+		req[3] = byte(sum)
+
+		attemptDL := time.Now().Add(600 * time.Millisecond)
+		if overallDL.Before(attemptDL) {
+			attemptDL = overallDL
+		}
+		_ = conn.SetDeadline(attemptDL)
+		start := time.Now()
+		if _, err := conn.Write(req); err != nil {
+			return 0, fmt.Errorf("icmp write: %w", err)
+		}
+		n, err := conn.Read(buf)
+		if err == nil {
+			if n < 8 {
+				return 0, fmt.Errorf("short icmp reply (%d bytes)", n)
+			}
+			return time.Since(start), nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			break
 		}
 	}
-	return nil
+	return 0, fmt.Errorf("icmp read: %w", lastErr)
 }
 
 // Manager holds the built-in WireGuard server instance and all client tunnel profiles.
@@ -628,4 +723,50 @@ func (m *Manager) EnsureStarted(ctx context.Context, idOrName string) (*ClientTu
 		return nil, err
 	}
 	return tun, nil
+}
+
+// UpdateIngressPolicy hot-updates the userspace inbound exposure policy without restarting the client tunnel.
+func (c *ClientTunnel) UpdateIngressPolicy(mode, rulesSpec string) error {
+	norm := NormalizeIngressMode(mode, nil)
+	if strings.TrimSpace(rulesSpec) != "" {
+		if _, err := ParseIngressRules(rulesSpec); err != nil {
+			return err
+		}
+	}
+	c.mu.Lock()
+	c.cfg.IngressMode = norm
+	c.cfg.IngressRules = strings.TrimSpace(rulesSpec)
+	c.cfg.ExposeLocalServices = BoolPtr(norm != IngressModeOff)
+	br := c.bridge
+	c.mu.Unlock()
+	if br != nil {
+		return br.SetPolicy(norm, rulesSpec)
+	}
+	return nil
+}
+
+// UpdateProfileIngressPolicy persists and hot-applies a new userspace inbound exposure policy for profile id.
+func (m *Manager) UpdateProfileIngressPolicy(id, mode, rulesSpec string) error {
+	norm := NormalizeIngressMode(mode, nil)
+	if strings.TrimSpace(rulesSpec) != "" {
+		if _, err := ParseIngressRules(rulesSpec); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	p, ok := m.profiles[id]
+	if !ok {
+		m.mu.Unlock()
+		return fmt.Errorf("wireguard profile %q not found", id)
+	}
+	p.IngressMode = norm
+	p.IngressRules = strings.TrimSpace(rulesSpec)
+	p.ExposeLocalServices = BoolPtr(norm != IngressModeOff)
+	m.profiles[id] = p
+	tun := m.tunnels[id]
+	m.mu.Unlock()
+	if tun != nil {
+		return tun.UpdateIngressPolicy(norm, rulesSpec)
+	}
+	return nil
 }

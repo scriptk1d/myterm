@@ -48,6 +48,7 @@ type ServerStatusSnapshot struct {
 	PublicKey      string          `json:"public_key"`
 	Mode           string          `json:"mode"` // "userspace" or "tun"
 	FallbackNotice string          `json:"fallback_notice"`
+	FallbackReason string          `json:"fallback_reason"`
 	OnlinePeers    int             `json:"online_peers"`
 	TotalPeers     int             `json:"total_peers"`
 	TotalTxBytes   uint64          `json:"total_tx_bytes"`
@@ -64,9 +65,12 @@ type Server struct {
 	bind           trackableBind
 	tnet           *netstack.Net
 	mesh           *meshSwitchTUN
+	bridge         *localServiceBridge
+	tunState       *appliedTUNState
 	running        bool
 	mode           string
 	fallbackNotice string
+	fallbackReason string
 	lastErr        string
 }
 
@@ -117,8 +121,11 @@ func (s *Server) Start() error {
 	var tunDev tun.Device
 	var tnet *netstack.Net
 	var mesh *meshSwitchTUN
+	var bridge *localServiceBridge
+	var tunState *appliedTUNState
 	mode := "userspace"
 	fallbackNotice := ""
+	fallbackReason := FallbackReasonNone
 
 	if s.cfg.EnableSystemTUN {
 		name := strings.TrimSpace(s.cfg.TUNName)
@@ -127,10 +134,22 @@ func (s *Server) Start() error {
 		}
 		osTun, osErr := tun.CreateTUN(name, s.cfg.MTU)
 		if osErr == nil {
-			tunDev = osTun
-			mode = "tun"
+			subnetRoute := prefix.Masked().String()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			st, cfgErr := configureOSTUN(ctx, name, s.cfg.SubnetCIDR, s.cfg.MTU, subnetRoute, "")
+			cancel()
+			if cfgErr != nil {
+				_ = osTun.Close()
+				fallbackNotice = fmt.Sprintf("System TUN config failed (%v); running in userspace mesh mode", cfgErr)
+				fallbackReason = ClassifyTUNError(cfgErr)
+			} else {
+				tunDev = osTun
+				tunState = st
+				mode = "tun"
+			}
 		} else {
 			fallbackNotice = fmt.Sprintf("System TUN unavailable (%v); running in userspace mesh mode", osErr)
+			fallbackReason = ClassifyTUNError(osErr)
 		}
 	}
 
@@ -140,7 +159,14 @@ func (s *Server) Start() error {
 			s.lastErr = err.Error()
 			return fmt.Errorf("create netstack tun: %w", err)
 		}
-		mesh = newMeshSwitchTUN(baseTun, serverVIP)
+		innerTun := baseTun
+		effMode := s.cfg.EffectiveIngressMode()
+		if br, brErr := newLocalServiceBridge(baseTun, []netip.Addr{serverVIP}, s.cfg.MTU, effMode != IngressModeOff); brErr == nil {
+			_ = br.SetPolicy(effMode, s.cfg.IngressRules)
+			bridge = br
+			innerTun = br
+		}
+		mesh = newMeshSwitchTUN(innerTun, serverVIP)
 		mesh.SetPeerIPs(collectTenantIPs(s.cfg.Tenants))
 		tunDev = mesh
 		tnet = netStack
@@ -153,16 +179,25 @@ func (s *Server) Start() error {
 	uapiConf, err := buildServerUAPI(s.cfg)
 	if err != nil {
 		dev.Close()
+		if tunState != nil {
+			removeOSTUNRoutes(context.Background(), tunState)
+		}
 		s.lastErr = err.Error()
 		return err
 	}
 	if err := dev.IpcSet(uapiConf); err != nil {
 		dev.Close()
+		if tunState != nil {
+			removeOSTUNRoutes(context.Background(), tunState)
+		}
 		s.lastErr = err.Error()
 		return fmt.Errorf("server ipc set: %w", err)
 	}
 	if err := dev.Up(); err != nil {
 		dev.Close()
+		if tunState != nil {
+			removeOSTUNRoutes(context.Background(), tunState)
+		}
 		s.lastErr = err.Error()
 		return fmt.Errorf("server up: %w", err)
 	}
@@ -171,9 +206,12 @@ func (s *Server) Start() error {
 	s.bind = b
 	s.tnet = tnet
 	s.mesh = mesh
+	s.bridge = bridge
+	s.tunState = tunState
 	s.running = true
 	s.mode = mode
 	s.fallbackNotice = fallbackNotice
+	s.fallbackReason = fallbackReason
 	s.lastErr = ""
 	return nil
 }
@@ -182,14 +220,22 @@ func (s *Server) Start() error {
 func (s *Server) Stop() error {
 	s.mu.Lock()
 	dev := s.dev
+	tunState := s.tunState
 	s.dev = nil
 	s.bind = nil
 	s.tnet = nil
 	s.mesh = nil
+	s.bridge = nil
+	s.tunState = nil
 	s.running = false
 	s.mu.Unlock()
 	if dev != nil {
 		dev.Close()
+	}
+	if tunState != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		removeOSTUNRoutes(ctx, tunState)
+		cancel()
 	}
 	return nil
 }
@@ -225,6 +271,15 @@ func (s *Server) DialContext(ctx context.Context, network, addr string) (net.Con
 		return nil, errors.New("wireguard server netstack is not available")
 	}
 	return tnet.DialContext(ctx, network, addr)
+}
+
+// Ping sends an ICMP Echo Request through the server's userspace netstack to targetIP and returns the RTT.
+func (s *Server) Ping(ctx context.Context, targetIP string) (time.Duration, error) {
+	tnet := s.Netstack()
+	if tnet == nil {
+		return 0, errors.New("wireguard server netstack is not available")
+	}
+	return pingViaNetstack(ctx, tnet, targetIP)
 }
 
 // Config returns a copy of the current ServerConfig.
@@ -270,6 +325,7 @@ func (s *Server) StatusSnapshot() ServerStatusSnapshot {
 		PublicKey:      s.cfg.PublicKey,
 		Mode:           s.mode,
 		FallbackNotice: s.fallbackNotice,
+		FallbackReason: s.fallbackReason,
 		TotalPeers:     len(s.cfg.Tenants),
 		LastError:      s.lastErr,
 	}
@@ -445,6 +501,7 @@ func collectTenantIPs(tenants []TenantConfig) map[netip.Addr]struct{} {
 type meshSwitchTUN struct {
 	base      tun.Device
 	serverVIP netip.Addr
+	mtu       int
 
 	peerMu  sync.RWMutex
 	peerIPs map[netip.Addr]struct{}
@@ -458,6 +515,7 @@ func newMeshSwitchTUN(base tun.Device, serverVIP netip.Addr) *meshSwitchTUN {
 	m := &meshSwitchTUN{
 		base:      base,
 		serverVIP: serverVIP,
+		mtu:       DefaultMTU,
 		peerIPs:   make(map[netip.Addr]struct{}),
 		mergedCh:  make(chan []byte, 1024),
 		closeCh:   make(chan struct{}),
@@ -484,7 +542,15 @@ func (m *meshSwitchTUN) isPeerIP(dst netip.Addr) bool {
 
 func (m *meshSwitchTUN) pumpBase() {
 	const bufOff = 16
-	buf := make([]byte, 2048+bufOff)
+	mtu, err := m.base.MTU()
+	if err != nil || mtu <= 0 {
+		mtu = DefaultMTU
+	}
+	bufSize := mtu + bufOff + 64
+	if bufSize < 2048+bufOff {
+		bufSize = 2048 + bufOff
+	}
+	buf := make([]byte, bufSize)
 	bufs := [][]byte{buf}
 	sizes := []int{0}
 	for {
@@ -581,4 +647,24 @@ func extractPacketDstIP(pkt []byte) (netip.Addr, bool) {
 	default:
 		return netip.Addr{}, false
 	}
+}
+
+// UpdateIngressPolicy hot-updates the userspace inbound exposure policy without restarting the WireGuard server.
+func (s *Server) UpdateIngressPolicy(mode, rulesSpec string) error {
+	norm := NormalizeIngressMode(mode, nil)
+	if strings.TrimSpace(rulesSpec) != "" {
+		if _, err := ParseIngressRules(rulesSpec); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	s.cfg.IngressMode = norm
+	s.cfg.IngressRules = strings.TrimSpace(rulesSpec)
+	s.cfg.ExposeLocalServices = BoolPtr(norm != IngressModeOff)
+	br := s.bridge
+	s.mu.Unlock()
+	if br != nil {
+		return br.SetPolicy(norm, rulesSpec)
+	}
+	return nil
 }

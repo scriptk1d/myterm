@@ -163,7 +163,7 @@ func (a *AppState) SaveUserCrontabAtomic() error {
 		return fmt.Errorf("crontab editor unavailable")
 	}
 	st := a.CronEditUI
-	tab := a.findTabByID(st.TabID.Peek())
+	tab := a.findTabByIDPeek(st.TabID.Peek())
 	if tab == nil {
 		tab = a.ActiveTab()
 	}

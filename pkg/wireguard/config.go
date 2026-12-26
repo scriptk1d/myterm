@@ -33,20 +33,52 @@ const (
 	DefaultKeepalive  = 25
 )
 
+// BoolPtr returns a pointer to v for optional boolean config fields that default to true.
+func BoolPtr(v bool) *bool {
+	return &v
+}
+
 // ServerConfig holds the persistent configuration for the built-in WireGuard server.
 type ServerConfig struct {
-	Enabled         bool           `json:"enabled"`
-	ListenIP        string         `json:"listen_ip"`
-	ListenPort      int            `json:"listen_port"`
-	Endpoint        string         `json:"endpoint"`
-	SubnetCIDR      string         `json:"subnet_cidr"`
-	DNS             string         `json:"dns"`
-	MTU             int            `json:"mtu"`
-	PrivateKey      string         `json:"private_key"`
-	PublicKey       string         `json:"public_key"`
-	EnableSystemTUN bool           `json:"enable_system_tun"`
-	TUNName         string         `json:"tun_name"`
-	Tenants         []TenantConfig `json:"tenants"`
+	Enabled             bool           `json:"enabled"`
+	ListenIP            string         `json:"listen_ip"`
+	ListenPort          int            `json:"listen_port"`
+	Endpoint            string         `json:"endpoint"`
+	SubnetCIDR          string         `json:"subnet_cidr"`
+	DNS                 string         `json:"dns"`
+	MTU                 int            `json:"mtu"`
+	Keepalive           int            `json:"keepalive,omitempty"`
+	ExposeLocalServices *bool          `json:"expose_local_services,omitempty"`
+	IngressMode         string         `json:"ingress_mode,omitempty"`
+	IngressRules        string         `json:"ingress_rules,omitempty"`
+	PrivateKey          string         `json:"private_key"`
+	PublicKey           string         `json:"public_key"`
+	EnableSystemTUN     bool           `json:"enable_system_tun"`
+	TUNName             string         `json:"tun_name"`
+	Tenants             []TenantConfig `json:"tenants"`
+}
+
+// ExposeLocalServicesEnabled returns whether inbound mesh connections to the server VIP
+// should be bridged to host loopback services (defaults to true when unset).
+func (c ServerConfig) ExposeLocalServicesEnabled() bool {
+	return c.EffectiveIngressMode() != IngressModeOff
+}
+
+// EffectiveIngressMode resolves the userspace inbound policy for the WireGuard server VIP.
+func (c ServerConfig) EffectiveIngressMode() string {
+	return NormalizeIngressMode(c.IngressMode, c.ExposeLocalServices)
+}
+
+// EffectiveKeepalive returns the server's default PersistentKeepalive interval in seconds.
+// A zero (unset) value defaults to DefaultKeepalive (25s); a negative value disables keepalive (0).
+func (c ServerConfig) EffectiveKeepalive() int {
+	if c.Keepalive < 0 {
+		return 0
+	}
+	if c.Keepalive == 0 {
+		return DefaultKeepalive
+	}
+	return c.Keepalive
 }
 
 // TenantConfig describes a single client peer authorized on the built-in WireGuard server.
@@ -78,7 +110,21 @@ type ClientProfileConfig struct {
 	Endpoint            string `json:"endpoint"`
 	AllowedIPs          string `json:"allowed_ips"`
 	PersistentKeepalive int    `json:"persistent_keepalive"`
+	ExposeLocalServices *bool  `json:"expose_local_services,omitempty"`
+	IngressMode         string `json:"ingress_mode,omitempty"`
+	IngressRules        string `json:"ingress_rules,omitempty"`
 	AutoStart           bool   `json:"auto_start"`
+}
+
+// ExposeLocalServicesEnabled returns whether inbound mesh connections to this client's virtual IP
+// should be bridged to host loopback services (defaults to true when unset).
+func (c ClientProfileConfig) ExposeLocalServicesEnabled() bool {
+	return c.EffectiveIngressMode() != IngressModeOff
+}
+
+// EffectiveIngressMode resolves the userspace inbound policy for this client tunnel's virtual IP.
+func (c ClientProfileConfig) EffectiveIngressMode() string {
+	return NormalizeIngressMode(c.IngressMode, c.ExposeLocalServices)
 }
 
 // GenerateKeyPair creates a clamped Curve25519 private key and its corresponding public key
@@ -157,14 +203,16 @@ func decodeWGKey(b64 string) ([]byte, error) {
 func DefaultServerConfig() ServerConfig {
 	priv, pub, _ := GenerateKeyPair()
 	return ServerConfig{
-		ListenIP:   "0.0.0.0",
-		ListenPort: DefaultPort,
-		SubnetCIDR: DefaultSubnetCIDR,
-		DNS:        DefaultDNS,
-		MTU:        DefaultMTU,
-		PrivateKey: priv,
-		PublicKey:  pub,
-		TUNName:    "wg-myterm0",
+		ListenIP:            "0.0.0.0",
+		ListenPort:          DefaultPort,
+		SubnetCIDR:          DefaultSubnetCIDR,
+		DNS:                 DefaultDNS,
+		MTU:                 DefaultMTU,
+		Keepalive:           DefaultKeepalive,
+		ExposeLocalServices: BoolPtr(true),
+		PrivateKey:          priv,
+		PublicKey:           pub,
+		TUNName:             "wg-myterm0",
 	}
 }
 
@@ -265,7 +313,7 @@ func NewTenantConfig(srv ServerConfig, name string, fullTunnel bool) (TenantConf
 		PresharedKey:        psk,
 		AllowedIPs:          allowed,
 		FullTunnel:          fullTunnel,
-		PersistentKeepalive: DefaultKeepalive,
+		PersistentKeepalive: srv.EffectiveKeepalive(),
 		Enabled:             true,
 		CreatedAt:           time.Now().UTC().Format(time.RFC3339),
 	}, nil
@@ -338,10 +386,12 @@ func RenderTenantClientConf(srv ServerConfig, tenant TenantConfig) string {
 	}
 	fmt.Fprintf(&b, "Endpoint = %s\n", ep)
 	ka := tenant.PersistentKeepalive
-	if ka <= 0 {
-		ka = DefaultKeepalive
+	if ka == 0 {
+		ka = srv.EffectiveKeepalive()
 	}
-	fmt.Fprintf(&b, "PersistentKeepalive = %d\n", ka)
+	if ka > 0 {
+		fmt.Fprintf(&b, "PersistentKeepalive = %d\n", ka)
+	}
 	return b.String()
 }
 

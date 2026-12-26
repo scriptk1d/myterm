@@ -22,6 +22,10 @@ import (
 	"time"
 )
 
+// CustomProxyMiddlewareResolver resolves a custom-scheme proxy URI (e.g. ssh-bm://<id>, chain://<id>)
+// into a composable TransportMiddleware that layers cleanly on top of `next`.
+type CustomProxyMiddlewareResolver func(rawURI string) (TransportMiddleware, error)
+
 // CustomProxyDialerResolver resolves a custom-scheme proxy URI (e.g. wg://<profile-id>)
 // into a TransportDialer.
 type CustomProxyDialerResolver func(rawURI string) (TransportDialer, error)
@@ -29,7 +33,19 @@ type CustomProxyDialerResolver func(rawURI string) (TransportDialer, error)
 var (
 	customProxyDialersMu sync.RWMutex
 	customProxyDialers   = map[string]CustomProxyDialerResolver{}
+	customProxyMWs       = map[string]CustomProxyMiddlewareResolver{}
 )
+
+// RegisterCustomProxyMiddleware registers a composable TransportMiddleware resolver for a custom proxy scheme.
+func RegisterCustomProxyMiddleware(scheme string, resolver CustomProxyMiddlewareResolver) {
+	s := strings.ToLower(strings.TrimSpace(scheme))
+	if s == "" || resolver == nil {
+		return
+	}
+	customProxyDialersMu.Lock()
+	customProxyMWs[s] = resolver
+	customProxyDialersMu.Unlock()
+}
 
 // RegisterCustomProxyDialer registers a resolver for a custom proxy URI scheme such as "wg" or "wireguard".
 func RegisterCustomProxyDialer(scheme string, resolver CustomProxyDialerResolver) {
@@ -40,6 +56,17 @@ func RegisterCustomProxyDialer(scheme string, resolver CustomProxyDialerResolver
 	customProxyDialersMu.Lock()
 	customProxyDialers[s] = resolver
 	customProxyDialersMu.Unlock()
+}
+
+func resolveCustomProxyMiddleware(scheme, rawURI string) (TransportMiddleware, bool, error) {
+	customProxyDialersMu.RLock()
+	fn, ok := customProxyMWs[strings.ToLower(strings.TrimSpace(scheme))]
+	customProxyDialersMu.RUnlock()
+	if !ok {
+		return nil, false, nil
+	}
+	mw, err := fn(rawURI)
+	return mw, true, err
 }
 
 func resolveCustomProxyDialer(scheme, rawURI string) (TransportDialer, bool, error) {
@@ -179,8 +206,50 @@ func (c *bufferedPrefixConn) Read(p []byte) (int, error) {
 	return c.Conn.Read(p)
 }
 
+// ChainProxyMiddlewares parses one or more ordered proxy/tunnel URIs (comma- or pipe-separated,
+// e.g. "wg://office,ssh://user@10.66.66.2:22" or "wg://office|socks5://10.66.66.2:1080")
+// into composable TransportMiddleware layers applied sequentially from left to right.
+func ChainProxyMiddlewares(rawSpec string) ([]TransportMiddleware, error) {
+	trimmed := strings.TrimSpace(rawSpec)
+	if trimmed == "" || strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "direct") {
+		return nil, nil
+	}
+	parts := splitProxyChainSpec(trimmed)
+	mws := make([]TransportMiddleware, 0, len(parts))
+	for _, part := range parts {
+		mw, err := ProxyURIMiddleware(part)
+		if err != nil {
+			return nil, err
+		}
+		if mw != nil {
+			mws = append(mws, mw)
+		}
+	}
+	return mws, nil
+}
+
+func splitProxyChainSpec(raw string) []string {
+	var out []string
+	var cur strings.Builder
+	for _, r := range raw {
+		if r == ',' || r == '|' {
+			if tok := strings.TrimSpace(cur.String()); tok != "" {
+				out = append(out, tok)
+			}
+			cur.Reset()
+			continue
+		}
+		cur.WriteRune(r)
+	}
+	if tok := strings.TrimSpace(cur.String()); tok != "" {
+		out = append(out, tok)
+	}
+	return out
+}
+
 // ProxyURIMiddleware parses an upstream proxy URL (`socks5://[user:pass@]host:port`, `socks5h://...`,
-// or `http://[user:pass@]host:port`) into a composable `TransportMiddleware`.
+// `http://[user:pass@]host:port`, `ssh://[user[:pass]@]host:port`, `wg://<id-or-name>`, `ssh-bm://<id>`,
+// or `chain://<id>`) into a composable `TransportMiddleware`.
 func ProxyURIMiddleware(rawProxyURL string) (TransportMiddleware, error) {
 	trimmed := strings.TrimSpace(rawProxyURL)
 	if trimmed == "" || strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "direct") {
@@ -218,7 +287,18 @@ func ProxyURIMiddleware(rawProxyURL string) (TransportMiddleware, error) {
 			port = "8080"
 		}
 		return HTTPConnectMiddleware(net.JoinHostPort(host, port), auth), nil
+	case "ssh":
+		if port == "" {
+			port = "22"
+		}
+		return sshProxyURIMiddleware(u, net.JoinHostPort(host, port)), nil
 	default:
+		if customMW, found, mErr := resolveCustomProxyMiddleware(scheme, trimmed); found {
+			if mErr != nil {
+				return nil, mErr
+			}
+			return customMW, nil
+		}
 		if customDialer, found, rErr := resolveCustomProxyDialer(scheme, trimmed); found {
 			if rErr != nil {
 				return nil, rErr
@@ -227,8 +307,90 @@ func ProxyURIMiddleware(rawProxyURL string) (TransportMiddleware, error) {
 				return customDialer
 			}, nil
 		}
-		return nil, fmt.Errorf("unsupported proxy_url scheme %q (use socks5://, http://, or wg://)", u.Scheme)
+		return nil, fmt.Errorf("unsupported proxy_url scheme %q (use socks5://, http://, ssh://, wg://, ssh-bm://, or chain://)", u.Scheme)
 	}
+}
+
+func sshProxyURIMiddleware(u *url.URL, hopAddr string) TransportMiddleware {
+	return func(next TransportDialer) TransportDialer {
+		return &sshProxyTransport{
+			next:    next,
+			u:       u,
+			hopAddr: hopAddr,
+		}
+	}
+}
+
+type sshProxyTransport struct {
+	next    TransportDialer
+	u       *url.URL
+	hopAddr string
+}
+
+func (s *sshProxyTransport) Name() string { return s.next.Name() + "+ssh(" + s.hopAddr + ")" }
+
+func (s *sshProxyTransport) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	hopCfg := ConfigMap{
+		"user":            "root",
+		"auth_method":     "auto",
+		"connect_timeout": 15 * time.Second,
+	}
+	if s.u.User != nil {
+		if un := s.u.User.Username(); un != "" {
+			hopCfg["user"] = un
+		}
+		if pw, hasPw := s.u.User.Password(); hasPw {
+			hopCfg["password"] = pw
+		}
+	}
+	for k, vals := range s.u.Query() {
+		if len(vals) > 0 {
+			hopCfg[k] = vals[0]
+		}
+	}
+	sshCfg, closer, err := buildSSHClientConfigWithAgentCloser(ctx, hopCfg.String("user")+"@"+s.hopAddr, hopCfg, nil)
+	if closer != nil {
+		defer closer.Close()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ssh proxy %s config: %w", s.hopAddr, err)
+	}
+	cli, rawC, err := dialSSHClientOverTransport(ctx, s.next, s.hopAddr, sshCfg)
+	if err != nil {
+		return nil, fmt.Errorf("ssh proxy dial %s: %w", s.hopAddr, err)
+	}
+	conn, err := cli.DialContext(ctx, network, addr)
+	if err != nil {
+		_ = cli.Close()
+		_ = rawC.Close()
+		return nil, fmt.Errorf("ssh proxy tunnel %s -> %s: %w", s.hopAddr, addr, err)
+	}
+	return &ownedSSHTunnelConn{Conn: newSSHDeadlineConn(conn, nil), cli: cli, raw: rawC}, nil
+}
+
+func (s *sshProxyTransport) ListenStream(context.Context, string, string) (net.Listener, error) {
+	return nil, fmt.Errorf("ssh proxy listener not supported: %w", ErrUnsupportedFeature)
+}
+
+func (s *sshProxyTransport) ListenPacket(context.Context, string, string) (net.PacketConn, error) {
+	return nil, fmt.Errorf("ssh proxy packet socket not supported: %w", ErrUnsupportedFeature)
+}
+
+type ownedSSHTunnelConn struct {
+	net.Conn
+	cli interface{ Close() error }
+	raw net.Conn
+}
+
+func (c *ownedSSHTunnelConn) Close() error {
+	err := c.Conn.Close()
+	if c.cli != nil {
+		_ = c.cli.Close()
+	}
+	if c.raw != nil {
+		_ = c.raw.Close()
+	}
+	return err
 }
 
 // BuildWakeOnLANPacket constructs the 102-byte IEEE Wake-on-LAN Magic Packet (`6 x 0xFF` + `16 x 6-byte MAC`).

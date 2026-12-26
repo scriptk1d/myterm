@@ -821,6 +821,8 @@ func NewAppState() *AppState {
 
 	st.DraftState = NewConnDialogStateFor(reg)
 	st.DraftState.App = st
+	RegisterWorkbenchProxyMiddlewares(st)
+	RegisterWorkbenchBuiltinServicesProvider(st)
 	st.loadVaultOnStartup()
 	st.SyncKnownHostsPathWithVault()
 	st.ApplyExperimentalGateSideEffects(st.ExperimentalEnabledPeek())

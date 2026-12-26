@@ -266,6 +266,8 @@ func RenderRootView(app *AppState) {
 					RenderKVMModals(app)
 					RenderVisualFilePickerModal(app)
 					RenderSudoPromptDialog(app)
+					RenderWintunProvisionDialog(app)
+					RenderLinuxTunAuthDialog(app)
 					RenderPopupTextEditorModal(app)
 
 					ui.Show(func() bool { return !app.CompactHeaderMode.Get() && !app.RemoteFullscreen.Get() }, func() {

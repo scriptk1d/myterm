@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -832,7 +833,17 @@ func (d *WebSocketDriver) Open(ctx context.Context, req OpenRequest) (Session, e
 		pathStr = "/" + pathStr
 	}
 	wsURL := fmt.Sprintf("%s://%s:%d%s", req.Scheme, req.Config.String("host"), req.Config.Int("port"), pathStr)
-	wsConn, _, err := websocket.Dial(ctx, wsURL, nil)
+	var wsOpts *websocket.DialOptions
+	if req.Transport != nil {
+		wsOpts = &websocket.DialOptions{
+			HTTPClient: &http.Client{
+				Transport: &http.Transport{
+					DialContext: req.Transport.DialContext,
+				},
+			},
+		}
+	}
+	wsConn, _, err := websocket.Dial(ctx, wsURL, wsOpts)
 	if err != nil {
 		return nil, fmt.Errorf("websocket dial %s: %w", wsURL, err)
 	}

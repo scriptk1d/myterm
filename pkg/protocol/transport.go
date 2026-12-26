@@ -33,6 +33,21 @@ type TransportDialer interface {
 	ListenPacket(ctx context.Context, network, addr string) (net.PacketConn, error)
 }
 
+// PacketTransportDialer is optionally implemented by transports that can dial packet streams (e.g. UDP over a tunnel).
+type PacketTransportDialer interface {
+	DialPacketContext(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+// IsDirectTransport reports whether t is nil or a bare host-native DirectTransport
+// with no proxy, tunnel, or middleware layered on top.
+func IsDirectTransport(t TransportDialer) bool {
+	if t == nil {
+		return true
+	}
+	_, ok := t.(*DirectTransport)
+	return ok
+}
+
 // TransportMiddleware wraps an upstream TransportDialer with an additional protocol layer.
 type TransportMiddleware func(next TransportDialer) TransportDialer
 

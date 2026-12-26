@@ -368,7 +368,7 @@ func (a *AppState) ExecutePlaybookSelectedTarget() {
 		}
 	}
 	if strings.HasPrefix(choice, "tab:") {
-		if t := a.findTabByID(strings.TrimPrefix(choice, "tab:")); t != nil {
+		if t := a.findTabByIDPeek(strings.TrimPrefix(choice, "tab:")); t != nil {
 			a.ExecutePlaybookOnTab(t)
 			return
 		}

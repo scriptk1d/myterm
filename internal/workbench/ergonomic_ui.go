@@ -611,6 +611,10 @@ func ApplySmartConnectionToDraft(d *NewConnDialogState, raw string) bool {
 	}
 	if spec.JumpHost != "" && ns == "ssh" {
 		d.strSig(ns, "jump_host").Set(spec.JumpHost)
+		if d.RouteMode != nil && d.RouteSSHJumpSpec != nil {
+			d.RouteMode.Set(RouteModeSSHJump)
+			d.RouteSSHJumpSpec.Set(spec.JumpHost)
+		}
 	}
 	if spec.RemotePath != "" {
 		d.strSig(ns, "path").Set(spec.RemotePath)

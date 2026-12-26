@@ -489,6 +489,7 @@ func (a *AppState) StartWebScreenShare() (string, error) {
 		Provider:          a.CaptureLivePresentationFrame,
 	})
 	if err != nil {
+		a.PromptPrivilegeElevationIfDenied(err, "Web Screen Share", "cap_net_bind_service+ep", nil)
 		ws.Running.Set(false)
 		ws.Paused.Set(false)
 		ws.ErrorText.Set(err.Error())

@@ -113,6 +113,7 @@ func (a *AppState) StartHTTPFileShare() error {
 		uiState.Running.Set(false)
 		uiState.ErrorText.Set(err.Error())
 		a.StatusBanner.Set(a.TP("fileshare.err_prefix") + err.Error())
+		a.PromptPrivilegeElevationIfDenied(err, "HTTP File Share", "cap_net_bind_service+ep", nil)
 		return err
 	}
 

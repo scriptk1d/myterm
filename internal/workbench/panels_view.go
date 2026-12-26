@@ -1817,6 +1817,7 @@ func renderTunnelsPanelBody(app *AppState) {
 										app.TFTPAllowWrite.Peek(),
 									); err != nil {
 										app.StatusBanner.Set("TFTP error: " + err.Error())
+										app.PromptPrivilegeElevationIfDenied(err, "TFTP Server", "cap_net_bind_service+ep", nil)
 										return
 									}
 									app.TFTPRunning.Set(true)

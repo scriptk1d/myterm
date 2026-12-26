@@ -1413,9 +1413,7 @@ func renderTopologyInspector(app *AppState, st *TopologyUIState, graph TopologyG
 							refID := node.RefID
 							app.OpenNewConnectionDialog()
 							if d := app.DraftState; d != nil {
-								sc := d.SelectedScheme.Peek()
-								d.strSig(sc, "proxy_url").Set("wg://" + refID)
-								d.ProxyMode.Set("direct")
+								d.SetWireGuardRoute(refID)
 							}
 						})
 						GhostPillButton(app.T("topo.act_open_wg"), app.TP("topo.act_open_wg"), false, func() {

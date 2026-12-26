@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-MIT-No-Anthropic AND LicenseRef-MITNC-1.1
+
 /**
  * @file driver.go
  * @brief `protocol.Driver` registration for `mydesk://` E2EE Remote Desktop Control sessions,
@@ -217,8 +219,14 @@ func (d *MyDeskDriver) Open(ctx context.Context, req protocol.OpenRequest) (prot
 		Transport:   req.Config.String("transport"),
 		DisableP2P:  strings.EqualFold(strings.TrimSpace(req.Config.String("p2p")), "off") || strings.EqualFold(strings.TrimSpace(req.Config.String("transport")), "tcp"),
 	}
-	if strings.TrimSpace(req.Config.String("proxy_url")) != "" && req.Transport != nil {
-		cfg.Dial = req.Transport.DialContext
+	if req.Transport != nil {
+		if !protocol.IsDirectTransport(req.Transport) {
+			cfg.Dial = req.Transport.DialContext
+			cfg.IsTunneled = true
+			cfg.DisableP2P = true
+		} else if strings.TrimSpace(req.Config.String("local_addr")) != "" {
+			cfg.Dial = req.Transport.DialContext
+		}
 	}
 	return DialClient(ctx, cfg)
 }

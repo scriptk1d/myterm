@@ -39,7 +39,20 @@ type WireGuardUIState struct {
 	ServerSubnet        *ui.Signal[string]
 	ServerDNS           *ui.Signal[string]
 	ServerMTU           *ui.Signal[string]
+	ServerKeepalive     *ui.Signal[string]
+	ServerExposeLocal   *ui.Signal[bool]
+	ServerIngressMode   *ui.Signal[string]
+	ServerIngressRules  *ui.Signal[string]
 	ServerEnableTUN     *ui.Signal[bool]
+	EditingClientID     *ui.Signal[string]
+	EditCliEndpoint     *ui.Signal[string]
+	EditCliAllowedIPs   *ui.Signal[string]
+	EditCliDNS          *ui.Signal[string]
+	EditCliMTU          *ui.Signal[string]
+	EditCliKeepalive    *ui.Signal[string]
+	EditCliExposeLocal  *ui.Signal[bool]
+	EditCliIngressMode  *ui.Signal[string]
+	EditCliIngressRules *ui.Signal[string]
 	AvailableNICs       *ui.Signal[[]mydesk.NetworkInterfaceOption]
 	NewTenantName       *ui.Signal[string]
 	NewTenantFullTunnel *ui.Signal[bool]
@@ -96,7 +109,20 @@ func WireGuardState(app *AppState) *WireGuardUIState {
 		ServerSubnet:        ui.NewSignal(def.SubnetCIDR),
 		ServerDNS:           ui.NewSignal(def.DNS),
 		ServerMTU:           ui.NewSignal(strconv.Itoa(def.MTU)),
+		ServerKeepalive:     ui.NewSignal(strconv.Itoa(def.EffectiveKeepalive())),
+		ServerExposeLocal:   ui.NewSignal(def.ExposeLocalServicesEnabled()),
+		ServerIngressMode:   ui.NewSignal(def.EffectiveIngressMode()),
+		ServerIngressRules:  ui.NewSignal(def.IngressRules),
 		ServerEnableTUN:     ui.NewSignal(false),
+		EditingClientID:     ui.NewSignal(""),
+		EditCliEndpoint:     ui.NewSignal(""),
+		EditCliAllowedIPs:   ui.NewSignal(""),
+		EditCliDNS:          ui.NewSignal(""),
+		EditCliMTU:          ui.NewSignal("1420"),
+		EditCliKeepalive:    ui.NewSignal("25"),
+		EditCliExposeLocal:  ui.NewSignal(true),
+		EditCliIngressMode:  ui.NewSignal(wireguard.IngressModeAllLocal),
+		EditCliIngressRules: ui.NewSignal(""),
 		AvailableNICs:       ui.NewSignalFunc(nics, nil),
 		NewTenantName:       ui.NewSignal(""),
 		NewTenantFullTunnel: ui.NewSignal(false),
@@ -216,6 +242,10 @@ func (st *WireGuardUIState) ApplyStoredWireGuardSection(sec *vault.WireGuardVaul
 	st.ServerSubnet.Set(cfg.SubnetCIDR)
 	st.ServerDNS.Set(cfg.DNS)
 	st.ServerMTU.Set(strconv.Itoa(cfg.MTU))
+	st.ServerKeepalive.Set(strconv.Itoa(cfg.EffectiveKeepalive()))
+	st.ServerExposeLocal.Set(cfg.ExposeLocalServicesEnabled())
+	st.ServerIngressMode.Set(cfg.EffectiveIngressMode())
+	st.ServerIngressRules.Set(cfg.IngressRules)
 	st.ServerEnableTUN.Set(cfg.EnableSystemTUN)
 
 	wireguard.DefaultManager.ReplaceProfiles(sec.ClientProfiles)
@@ -284,6 +314,18 @@ func (st *WireGuardUIState) currentServerConfig() wireguard.ServerConfig {
 	if m, err := strconv.Atoi(strings.TrimSpace(st.ServerMTU.Peek())); err == nil && m >= 576 && m <= 9000 {
 		cp.MTU = m
 	}
+	if ka, err := strconv.Atoi(strings.TrimSpace(st.ServerKeepalive.Peek())); err == nil && ka >= 0 && ka <= 3600 {
+		if ka == 0 {
+			cp.Keepalive = -1
+		} else {
+			cp.Keepalive = ka
+		}
+	}
+	ingMode := wireguard.NormalizeIngressMode(st.ServerIngressMode.Peek(), nil)
+	cp.IngressMode = ingMode
+	cp.IngressRules = strings.TrimSpace(st.ServerIngressRules.Peek())
+	cp.ExposeLocalServices = wireguard.BoolPtr(ingMode != wireguard.IngressModeOff)
+	st.ServerExposeLocal.Set(ingMode != wireguard.IngressModeOff)
 	cp.EnableSystemTUN = st.ServerEnableTUN.Peek()
 	cp.Tenants = append([]wireguard.TenantConfig(nil), st.srvCfg.Tenants...)
 	st.srvCfg.ListenIP = cp.ListenIP
@@ -292,6 +334,10 @@ func (st *WireGuardUIState) currentServerConfig() wireguard.ServerConfig {
 	st.srvCfg.SubnetCIDR = cp.SubnetCIDR
 	st.srvCfg.DNS = cp.DNS
 	st.srvCfg.MTU = cp.MTU
+	st.srvCfg.Keepalive = cp.Keepalive
+	st.srvCfg.IngressMode = cp.IngressMode
+	st.srvCfg.IngressRules = cp.IngressRules
+	st.srvCfg.ExposeLocalServices = cp.ExposeLocalServices
 	st.srvCfg.EnableSystemTUN = cp.EnableSystemTUN
 	return cp
 }
@@ -324,6 +370,14 @@ func (st *WireGuardUIState) startServerSync() {
 	wireguard.DefaultManager.SetServer(srv)
 	snap := srv.StatusSnapshot()
 	st.setNotice(snap.FallbackNotice)
+	if snap.FallbackReason != "" && st.app != nil {
+		reason, notice := snap.FallbackReason, snap.FallbackNotice
+		st.app.PostUI(func() {
+			HandleWireGuardTUNFallback(st.app, reason, notice, "Server", func() {
+				st.startServer()
+			})
+		})
+	}
 	st.persistVault()
 }
 
@@ -720,8 +774,23 @@ func renderWireGuardToolkitBody(app *AppState, st *WireGuardUIState) {
 								defer cancel()
 								if tun, err := wireguard.DefaultManager.EnsureStarted(ctx, next.ID); err != nil {
 									app.PostUI(func() { st.Notice.Set(err.Error()); st.bump() })
-								} else if fn := tun.Status().FallbackNotice; fn != "" {
-									app.PostUI(func() { st.Notice.Set(fn); st.bump() })
+								} else if status := tun.Status(); status.FallbackNotice != "" {
+									app.PostUI(func() {
+										st.Notice.Set(status.FallbackNotice)
+										if status.FallbackReason != "" {
+											pID := next.ID
+											HandleWireGuardTUNFallback(app, status.FallbackReason, status.FallbackNotice, next.Name, func() {
+												app.SafeGo("wg-retry-tun", func(pCtx context.Context) {
+													_ = wireguard.DefaultManager.StopProfile(pID)
+													rCtx, rCancel := context.WithTimeout(pCtx, 10*time.Second)
+													defer rCancel()
+													_, _ = wireguard.DefaultManager.EnsureStarted(rCtx, pID)
+													app.PostUI(func() { st.bump() })
+												})
+											})
+										}
+										st.bump()
+									})
 								} else {
 									app.PostUI(func() { st.bump() })
 								}
@@ -746,8 +815,20 @@ func renderWireGuardToolkitBody(app *AppState, st *WireGuardUIState) {
 								app.PostUI(func() {
 									if err != nil {
 										st.Notice.Set(err.Error())
-									} else if fn := tun.Status().FallbackNotice; fn != "" {
-										st.Notice.Set(fn)
+									} else if status := tun.Status(); status.FallbackNotice != "" {
+										st.Notice.Set(status.FallbackNotice)
+										if status.FallbackReason != "" {
+											pID := prof.ID
+											HandleWireGuardTUNFallback(app, status.FallbackReason, status.FallbackNotice, prof.Name, func() {
+												app.SafeGo("wg-retry-tun", func(pCtx context.Context) {
+													_ = wireguard.DefaultManager.StopProfile(pID)
+													rCtx, rCancel := context.WithTimeout(pCtx, 10*time.Second)
+													defer rCancel()
+													_, _ = wireguard.DefaultManager.EnsureStarted(rCtx, pID)
+													app.PostUI(func() { st.bump() })
+												})
+											})
+										}
 									} else {
 										st.Notice.Set("")
 									}
@@ -797,17 +878,19 @@ func RenderWireGuardBastionPicker(app *AppState, d *NewConnDialogState) {
 				ui.Text(app.T("wg.picker_empty")).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
 				return
 			}
-			scheme := d.SelectedScheme.Get()
-			curProxy := strings.TrimSpace(d.strSig(scheme, "proxy_url").Get())
+			curWG := strings.TrimSpace(d.RouteWGProfileID.Get())
+			isDirect := d.RouteMode.Get() != RouteModeWireGuard || curWG == ""
 			ui.Row().Style(s.Gap(5), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+				GhostPillButton(app.T("route.wg_none_direct"), app.TP("route.clear_tip"), isDirect, func() {
+					d.ClearNetworkRoute()
+				})
 				for _, p := range profiles {
 					prof := p
 					uri := "wg://" + prof.ID
-					selected := strings.EqualFold(curProxy, uri) || strings.EqualFold(curProxy, "wg://"+prof.Name)
-					GhostPillButton(prof.Name+" ("+uri+")", prof.Endpoint, selected, func() {
-						sc := d.SelectedScheme.Peek()
-						d.strSig(sc, "proxy_url").Set(uri)
-						d.ProxyMode.Set("direct")
+					selected := d.RouteMode.Get() == RouteModeWireGuard &&
+						(strings.EqualFold(curWG, prof.ID) || strings.EqualFold(curWG, prof.Name))
+					GhostPillButton(prof.Name+" ("+uri+")", app.TP("route.wg_toggle_tip"), selected, func() {
+						d.ToggleWireGuardRoute(prof.ID)
 					})
 				}
 			})
@@ -979,6 +1062,12 @@ func renderWireGuardServerTab(app *AppState, st *WireGuardUIState) {
 						OnChange(func() { st.applyServerBindLive() }).
 						Style(s.Font("monospace"), s.Width(s.Fill))
 				})
+				flexField(app.T("wg.keepalive_lbl"), func() {
+					ui.TextInput(st.ServerKeepalive).
+						Placeholder("25").
+						OnChange(func() { st.persistVault() }).
+						Style(s.Font("monospace"), s.Width(s.Fill))
+				})
 			})
 
 			ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
@@ -1001,6 +1090,28 @@ func renderWireGuardServerTab(app *AppState, st *WireGuardUIState) {
 				}
 				ui.PrimaryButton(lbl).OnClick(func() { st.toggleServer() })
 			})
+			if !st.ServerEnableTUN.Get() {
+				RenderWireGuardIngressPolicyCard(app, st, st.ServerIngressMode, st.ServerIngressRules, true, func(mode, rules string) {
+					if mode == wireguard.IngressModeCustom && rules != "" {
+						if _, err := wireguard.ParseIngressRules(rules); err != nil {
+							st.Notice.Set(err.Error())
+							st.bump()
+							return
+						}
+					}
+					st.Notice.Set("")
+					st.ServerIngressMode.Set(mode)
+					st.ServerIngressRules.Set(rules)
+					_ = st.currentServerConfig()
+					if liveSrv := wireguard.DefaultManager.Server(); liveSrv != nil && liveSrv.IsRunning() {
+						if err := liveSrv.UpdateIngressPolicy(mode, rules); err != nil {
+							st.Notice.Set(err.Error())
+						}
+					}
+					st.persistVault()
+					st.bump()
+				})
+			}
 		})
 
 		// Multi-Tenant Creation Bar
@@ -1188,89 +1299,245 @@ func renderWireGuardClientTab(app *AppState, st *WireGuardUIState) {
 			})
 		})
 
+		editID := st.EditingClientID.Get()
 		for _, p := range wireguard.DefaultManager.Profiles() {
 			prof := p
 			cs := wireguard.DefaultManager.Status(prof.ID)
-			ui.Row().Style(
+			isEditing := editID == prof.ID
+			ui.Column().Style(
 				s.Gap(6),
-				s.Align(s.Center),
-				s.Wrap(true),
 				s.Width(s.Fill),
 				s.Padding(7, 10),
 				s.Radius(5),
 				s.BorderWidth(1),
 				s.BorderColor(s.Palette.Border),
 			).Children(func() {
-				dotCol := s.Palette.TextMuted
-				if cs.Running {
-					dotCol = s.Palette.Success
-				}
-				ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(dotCol))
-				ui.Text(fmt.Sprintf("%s · %s -> %s (wg://%s)", prof.Name, prof.InterfaceAddress, prof.Endpoint, prof.ID)).
-					Style(s.Font("monospace"), s.FontSize(10.5), s.Grow(1), s.SingleLine(true))
-				ui.Text(formatWGHandshake(cs.LastHandshake, app.T("wg.never"))+" · "+formatWGBytes(cs.TxBytes)+"/"+formatWGBytes(cs.RxBytes)).
-					Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.TextMuted))
-
-				scopeLbl := app.T("wg.scope_app_short")
-				if prof.Scope == wireguard.ScopeTUN {
-					scopeLbl = app.T("wg.scope_tun_short")
-				}
-				GhostPillButton(scopeLbl, app.T("wg.scope_app")+" / "+app.T("wg.scope_tun"), prof.Scope == wireguard.ScopeTUN, func() {
-					next := prof
-					if next.Scope == wireguard.ScopeTUN {
-						next.Scope = wireguard.ScopeApp
-					} else {
-						next.Scope = wireguard.ScopeTUN
-					}
-					wireguard.DefaultManager.UpsertProfile(next)
-					st.persistVault()
-					st.bump()
-				})
-
-				GhostPillButton(app.T("wg.use_as_bastion"), "wg://"+prof.ID, false, func() {
-					if app.DraftState != nil {
-						sc := app.DraftState.SelectedScheme.Peek()
-						if sc == "" {
-							sc = "ssh"
-							app.DraftState.SelectedScheme.Set(sc)
-						}
-						app.DraftState.strSig(sc, "proxy_url").Set("wg://" + prof.ID)
-						app.DraftState.ProxyMode.Set("direct")
-						app.NewConnOpen.Set(true)
-					}
-					st.StudioOpen.Set(false)
-				})
-
-				toggleLbl := app.T("wg.cli_connect")
-				if cs.Running {
-					toggleLbl = app.T("wg.cli_disconnect")
-				}
-				GhostPillButton(toggleLbl, prof.Endpoint, cs.Running, func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+					dotCol := s.Palette.TextMuted
 					if cs.Running {
-						_ = wireguard.DefaultManager.StopProfile(prof.ID)
+						dotCol = s.Palette.Success
+					}
+					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(dotCol))
+					ui.Text(fmt.Sprintf("%s · %s -> %s (wg://%s)", prof.Name, prof.InterfaceAddress, prof.Endpoint, prof.ID)).
+						Style(s.Font("monospace"), s.FontSize(10.5), s.Grow(1), s.SingleLine(true))
+					ui.Text(formatWGHandshake(cs.LastHandshake, app.T("wg.never"))+" · "+formatWGBytes(cs.TxBytes)+"/"+formatWGBytes(cs.RxBytes)).
+						Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+
+					scopeLbl := app.T("wg.scope_app_short")
+					scopeActive := false
+					if prof.Scope == wireguard.ScopeTUN {
+						if cs.Running && cs.EffectiveMode != wireguard.ScopeTUN {
+							scopeLbl = app.T("wg.scope_tun_pending")
+						} else {
+							scopeLbl = app.T("wg.scope_tun_short")
+							scopeActive = true
+						}
+					}
+					GhostPillButton(scopeLbl, app.T("wg.scope_app")+" / "+app.T("wg.scope_tun"), scopeActive, func() {
+						next := prof
+						if next.Scope == wireguard.ScopeTUN {
+							next.Scope = wireguard.ScopeApp
+						} else {
+							next.Scope = wireguard.ScopeTUN
+						}
+						wireguard.DefaultManager.UpsertProfile(next)
+						st.persistVault()
+						if cs.Running {
+							app.SafeGo("wireguard-studio-scope-switch", func(parentCtx context.Context) {
+								_ = wireguard.DefaultManager.StopProfile(next.ID)
+								ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+								defer cancel()
+								tun, err := wireguard.DefaultManager.EnsureStarted(ctx, next.ID)
+								app.PostUI(func() {
+									if err != nil {
+										st.Notice.Set(err.Error())
+									} else if status := tun.Status(); status.FallbackNotice != "" {
+										st.Notice.Set(status.FallbackNotice)
+										if status.FallbackReason != "" {
+											pID := next.ID
+											HandleWireGuardTUNFallback(app, status.FallbackReason, status.FallbackNotice, next.Name, func() {
+												app.SafeGo("wg-retry-tun", func(pCtx context.Context) {
+													_ = wireguard.DefaultManager.StopProfile(pID)
+													rCtx, rCancel := context.WithTimeout(pCtx, 10*time.Second)
+													defer rCancel()
+													_, _ = wireguard.DefaultManager.EnsureStarted(rCtx, pID)
+													app.PostUI(func() { st.bump() })
+												})
+											})
+										}
+									} else {
+										st.Notice.Set("")
+									}
+									st.bump()
+								})
+							})
+						} else {
+							st.bump()
+						}
+					})
+
+					GhostPillButton(app.T("wg.cli_edit_params"), app.TP("wg.cli_edit_params"), isEditing, func() {
+						if isEditing {
+							st.EditingClientID.Set("")
+						} else {
+							st.EditCliEndpoint.Set(prof.Endpoint)
+							st.EditCliAllowedIPs.Set(prof.AllowedIPs)
+							st.EditCliDNS.Set(prof.DNS)
+							mtu := prof.MTU
+							if mtu <= 0 {
+								mtu = wireguard.DefaultMTU
+							}
+							st.EditCliMTU.Set(strconv.Itoa(mtu))
+							ka := prof.PersistentKeepalive
+							if ka < 0 {
+								ka = 0
+							}
+							st.EditCliKeepalive.Set(strconv.Itoa(ka))
+							st.EditCliExposeLocal.Set(prof.ExposeLocalServicesEnabled())
+							st.EditCliIngressMode.Set(prof.EffectiveIngressMode())
+							st.EditCliIngressRules.Set(prof.IngressRules)
+							st.EditingClientID.Set(prof.ID)
+						}
 						st.bump()
-					} else {
-						app.SafeGo("wireguard-bastion-start", func(parentCtx context.Context) {
-							ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-							defer cancel()
-							tun, err := wireguard.DefaultManager.EnsureStarted(ctx, prof.ID)
-							app.PostUI(func() {
-								if err != nil {
-									st.Notice.Set(err.Error())
-								} else if fn := tun.Status().FallbackNotice; fn != "" {
-									st.Notice.Set(fn)
-								}
-								st.bump()
+					})
+
+					GhostPillButton(app.T("wg.use_as_bastion"), "wg://"+prof.ID, false, func() {
+						app.OpenNewConnectionDialog()
+						if app.DraftState != nil {
+							app.DraftState.SetWireGuardRoute(prof.ID)
+						}
+						st.StudioOpen.Set(false)
+					})
+
+					toggleLbl := app.T("wg.cli_connect")
+					if cs.Running {
+						toggleLbl = app.T("wg.cli_disconnect")
+					}
+					GhostPillButton(toggleLbl, prof.Endpoint, cs.Running, func() {
+						if cs.Running {
+							_ = wireguard.DefaultManager.StopProfile(prof.ID)
+							st.bump()
+						} else {
+							app.SafeGo("wireguard-bastion-start", func(parentCtx context.Context) {
+								ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+								defer cancel()
+								tun, err := wireguard.DefaultManager.EnsureStarted(ctx, prof.ID)
+								app.PostUI(func() {
+									if err != nil {
+										st.Notice.Set(err.Error())
+									} else if status := tun.Status(); status.FallbackNotice != "" {
+										st.Notice.Set(status.FallbackNotice)
+										if status.FallbackReason != "" {
+											pID := prof.ID
+											HandleWireGuardTUNFallback(app, status.FallbackReason, status.FallbackNotice, prof.Name, func() {
+												app.SafeGo("wg-retry-tun", func(pCtx context.Context) {
+													_ = wireguard.DefaultManager.StopProfile(pID)
+													rCtx, rCancel := context.WithTimeout(pCtx, 10*time.Second)
+													defer rCancel()
+													_, _ = wireguard.DefaultManager.EnsureStarted(rCtx, pID)
+													app.PostUI(func() { st.bump() })
+												})
+											})
+										}
+									} else {
+										st.Notice.Set("")
+									}
+									st.bump()
+								})
+							})
+						}
+					})
+
+					GhostPillButton(app.T("wg.tenant_delete"), app.TP("wg.tenant_delete"), false, func() {
+						if st.EditingClientID.Peek() == prof.ID {
+							st.EditingClientID.Set("")
+						}
+						wireguard.DefaultManager.RemoveProfile(prof.ID)
+						st.persistVault()
+						st.bump()
+					})
+				})
+
+				if isEditing {
+					ui.Column().Style(
+						s.Gap(6), s.Width(s.Fill), s.Padding(8, 10), s.Radius(5),
+						s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+					).Children(func() {
+						paramField := func(lbl string, w float32, child func()) {
+							ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(w)).Children(func() {
+								ui.Text(lbl).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+								child()
+							})
+						}
+						ui.Row().Style(s.Gap(8), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+							paramField(app.T("wg.cli_endpoint_lbl"), 170, func() {
+								ui.TextInput(st.EditCliEndpoint).Placeholder("host:51820").Style(s.Font("monospace"), s.Width(s.Fill))
+							})
+							paramField(app.T("wg.cli_allowed_ips_lbl"), 190, func() {
+								ui.TextInput(st.EditCliAllowedIPs).Placeholder("10.66.66.0/24").Style(s.Font("monospace"), s.Width(s.Fill))
+							})
+							paramField(app.T("wg.srv_dns"), 150, func() {
+								ui.TextInput(st.EditCliDNS).Placeholder("1.1.1.1, 8.8.8.8").Style(s.Font("monospace"), s.Width(s.Fill))
+							})
+							paramField(app.T("wg.srv_mtu"), 84, func() {
+								ui.TextInput(st.EditCliMTU).Placeholder("1420").Style(s.Font("monospace"), s.Width(s.Fill))
+							})
+							paramField(app.T("wg.keepalive_lbl"), 110, func() {
+								ui.TextInput(st.EditCliKeepalive).Placeholder("25").Style(s.Font("monospace"), s.Width(s.Fill))
 							})
 						})
-					}
-				})
-
-				GhostPillButton(app.T("wg.tenant_delete"), app.TP("wg.tenant_delete"), false, func() {
-					wireguard.DefaultManager.RemoveProfile(prof.ID)
-					st.persistVault()
-					st.bump()
-				})
+						if prof.Scope != wireguard.ScopeTUN {
+							RenderWireGuardIngressPolicyCard(app, st, st.EditCliIngressMode, st.EditCliIngressRules, false, nil)
+						}
+						ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Justify(s.End), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+							ui.PrimaryButton(app.T("wg.cli_save_params")).OnClick(func() {
+								ingMode := wireguard.NormalizeIngressMode(st.EditCliIngressMode.Peek(), nil)
+								ingRules := strings.TrimSpace(st.EditCliIngressRules.Peek())
+								if ingMode == wireguard.IngressModeCustom && ingRules != "" {
+									if _, err := wireguard.ParseIngressRules(ingRules); err != nil {
+										st.Notice.Set(err.Error())
+										st.bump()
+										return
+									}
+								}
+								next := prof
+								if ep := strings.TrimSpace(st.EditCliEndpoint.Peek()); ep != "" {
+									next.Endpoint = ep
+								}
+								if aips := strings.TrimSpace(st.EditCliAllowedIPs.Peek()); aips != "" {
+									next.AllowedIPs = aips
+								}
+								next.DNS = strings.TrimSpace(st.EditCliDNS.Peek())
+								if m, err := strconv.Atoi(strings.TrimSpace(st.EditCliMTU.Peek())); err == nil && m >= 576 && m <= 9000 {
+									next.MTU = m
+								}
+								if ka, err := strconv.Atoi(strings.TrimSpace(st.EditCliKeepalive.Peek())); err == nil && ka >= 0 && ka <= 3600 {
+									next.PersistentKeepalive = ka
+								}
+								next.IngressMode = ingMode
+								next.IngressRules = ingRules
+								next.ExposeLocalServices = wireguard.BoolPtr(ingMode != wireguard.IngressModeOff)
+								st.EditCliExposeLocal.Set(ingMode != wireguard.IngressModeOff)
+								wireguard.DefaultManager.UpsertProfile(next)
+								st.Notice.Set("")
+								st.persistVault()
+								st.EditingClientID.Set("")
+								if cs.Running {
+									pID := next.ID
+									app.SafeGo("wg-apply-client-params", func(parentCtx context.Context) {
+										_ = wireguard.DefaultManager.StopProfile(pID)
+										ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+										defer cancel()
+										_, _ = wireguard.DefaultManager.EnsureStarted(ctx, pID)
+										app.PostUI(func() { st.bump() })
+									})
+								} else {
+									st.bump()
+								}
+							})
+						})
+					})
+				}
 			})
 		}
 	})

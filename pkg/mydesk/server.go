@@ -631,6 +631,17 @@ func (s *HostServer) IsRunning() bool {
 	return running
 }
 
+// ListenAddr returns the active TCP/UDP listener address ("host:port") while running, or "".
+func (s *HostServer) ListenAddr() string {
+	s.mu.RLock()
+	addr := ""
+	if s.cancel != nil {
+		addr = s.listen
+	}
+	s.mu.RUnlock()
+	return addr
+}
+
 func (s *HostServer) globalPermMask() uint8 {
 	var flags uint8
 	if s.allowInput.Load() {

@@ -28,6 +28,7 @@ import (
 	"myterm/pkg/appicon"
 	"myterm/pkg/mydesk"
 	"myterm/pkg/updater"
+	"myterm/pkg/wireguard"
 )
 
 // squareWindowGTKCSS overrides GTK 4's default client-side decoration rounding (`window.csd { border-radius: 12px }`)
@@ -67,8 +68,17 @@ func main() {
 	mydeskSessionHost := flag.Bool("mydesk-session-host", false, "Internal active-session LocalSystem MyDesk Host worker spawned by myterm-mydesk-svc")
 	mydeskUserClip := flag.String("mydesk-user-clip", "", "Internal de-elevated Windows desktop user clipboard helper (set|get)")
 	mydeskHandoffConsole := flag.Bool("mydesk-handoff-console", false, "Hand off current Windows RDP (3389) session to local console (tscon /dest:console) and exit")
+	installWintunPath := flag.String("install-wintun", "", "Internal elevated helper to atomically install a staged wintun.dll beside myterm executable")
 	showVersion := flag.Bool("version", false, "Print myterm version, author, GitHub/X links, and copyright information")
 	flag.Parse()
+
+	if strings.TrimSpace(*installWintunPath) != "" {
+		if err := wireguard.CopyWintunFileElevated(strings.TrimSpace(*installWintunPath), ""); err != nil {
+			log.Printf("install-wintun: %v", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 
 	if strings.TrimSpace(*mydeskUserClip) != "" {
 		if err := mydesk.RunUserClipboardHelperCLI(strings.TrimSpace(*mydeskUserClip)); err != nil {

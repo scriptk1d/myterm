@@ -46,6 +46,28 @@ type NewConnDialogState struct {
 	WrapTLS       *ui.Signal[bool]
 	TLSSkipVerify *ui.Signal[bool]
 
+	// Unified scheme-independent Network Route & Tunnel state (preserved across protocol tab switches)
+	RouteMode          *ui.Signal[string]
+	RouteWGProfileID   *ui.Signal[string]
+	RouteSSHBookmarkID *ui.Signal[string]
+	RouteSSHJumpSpec   *ui.Signal[string]
+	RouteChainID       *ui.Signal[string]
+	RouteProxyProto    *ui.Signal[string]
+	RouteProxyHost     *ui.Signal[string]
+	RouteProxyPort     *ui.Signal[string]
+	RouteProxyUser     *ui.Signal[string]
+	RouteProxyPass     *ui.Signal[string]
+	RouteProxyAuthOpen *ui.Signal[bool]
+	RouteSecondaryOpen *ui.Signal[bool]
+	RouteSecondaryMode *ui.Signal[string]
+	RouteSecondarySpec *ui.Signal[string]
+
+	// Collapsible Advanced & Pre-Connect options (scheme-independent)
+	AdvancedOpen        *ui.Signal[bool]
+	PreConnectWOLMAC    *ui.Signal[string]
+	PreConnectWOLBcast  *ui.Signal[string]
+	PreConnectPortKnock *ui.Signal[string]
+
 	SerialPicker *SerialPickerState
 
 	strSignals   map[string]*ui.Signal[string]
@@ -105,6 +127,7 @@ func NewConnDialogStateFor(reg *protocol.ProtocolRegistry) *NewConnDialogState {
 		}
 	}
 	st.initSchemaSignals("framer", st.framerSchema)
+	st.initRouteSignals()
 	return st
 }
 
@@ -235,6 +258,7 @@ func (d *NewConnDialogState) ResetForNewConnection(targetFolder string) {
 	d.SOCKS5Pass.Set("")
 	d.WrapTLS.Set(false)
 	d.TLSSkipVerify.Set(true)
+	d.ResetRouteState()
 
 	if d.App != nil {
 		mgr := d.App.ensureMyDeskRelayMgr()
@@ -393,6 +417,7 @@ func (a *AppState) OpenEditConnectionDialog(bm Bookmark) bool {
 	d.SaveBookmark.Set(true)
 	d.ProxyMode.Set("direct")
 	d.WrapTLS.Set(false)
+	d.ParseRouteFromConfig(parsedCfg)
 	d.ActiveSection.Set("basic")
 	d.ValidationErr.Set("")
 	a.KeyringState().ConnBoundKeyringID.Set(strings.TrimSpace(parsedCfg.String("keyring_id")))
@@ -421,6 +446,7 @@ func RenderNewConnectionDialog(app *AppState) {
 	d := app.DraftState
 
 	MountNewConnS3ReactiveSync(d)
+	RegisterWorkbenchProxyMiddlewares(app)
 
 	// Keep SelectedCategory automatically aligned whenever SelectedDriver is set programmatically!
 	ui.Effect(func() {
@@ -642,17 +668,21 @@ func RenderNewConnectionDialog(app *AppState) {
 				})
 			})
 
-			// Capability-Gated Section Switcher (Connection | Framing & CRC [only when AllowFraming] | Proxy & TLS / SSH Jump)
+			// Capability-Gated Section Switcher (Connection | Framing & CRC | Route & Tunnel)
 			ui.Dynamic(func() {
+				_ = app.Locale.Get()
 				caps := d.activeCapabilities()
-				allowProxy := !strings.EqualFold(caps.Scheme, "serial") && !strings.EqualFold(caps.Scheme, "serial-ssh")
+				allowRoute := schemeSupportsNetworkRoute(caps.Scheme)
 				curSec := d.ActiveSection.Peek()
 				if curSec == "framing" && !caps.AllowFraming {
 					d.ActiveSection.Set("basic")
-				} else if curSec == "proxy" && !allowProxy {
+				} else if curSec == "proxy" && !allowRoute {
 					d.ActiveSection.Set("basic")
 				}
-
+				if !caps.AllowFraming && !allowRoute {
+					return
+				}
+				badge := d.ShortRouteBadge()
 				ui.Row().Style(
 					s.Gap(4),
 					s.Padding(3),
@@ -664,14 +694,22 @@ func RenderNewConnectionDialog(app *AppState) {
 					if caps.AllowFraming {
 						renderDialogTabChip(d.ActiveSection, "framing", func() string { return app.T("conn.tab_framing") })
 					}
-					if allowProxy {
-						renderDialogTabChip(d.ActiveSection, "proxy", func() string { return app.T("conn.tab_proxy") })
+					if allowRoute {
+						renderDialogTabChip(d.ActiveSection, "proxy", func() string {
+							if badge != "" {
+								return fmt.Sprintf(app.T("route.tab_active_fmt"), badge)
+							}
+							return app.T("route.tab_title")
+						})
 					}
 				})
 			})
 
+			// Pinned above-the-fold Active Tunnel Banner (visible on ALL tabs without scrolling; 1-click Clear Tunnel!)
+			RenderPinnedActiveRouteBanner(app, d)
+
 			// Active Tab Form Content (viewport-adaptive flex scroll so header & footer never clip on small windows or zoomed UI)
-			ui.ScrollView().Style(s.Grow(1), s.Shrink(1), s.MinHeight(120), s.MaxHeight(365), s.Width(s.Fill)).Children(func() {
+			ui.ScrollView().Style(s.Grow(1), s.Shrink(1), s.MinHeight(120), s.MaxHeight(380), s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Gap(10), s.Padding(2, 10, 6, 2), s.Width(s.Fill)).Children(func() {
 					ui.Dynamic(func() {
 						lang := app.Locale.Get()
@@ -683,7 +721,7 @@ func RenderNewConnectionDialog(app *AppState) {
 							fSnap := d.SnapshotConfig("framer", d.framerSchema)
 							renderSchemaSectionResponsive(d, "framer", d.framerSchema, fSnap, lang)
 
-						case sec == "proxy" && !strings.EqualFold(caps.Scheme, "serial") && !strings.EqualFold(caps.Scheme, "serial-ssh"):
+						case sec == "proxy" && schemeSupportsNetworkRoute(caps.Scheme):
 							renderProxyAndTLSSection(app, d)
 
 						default:
@@ -724,8 +762,12 @@ func RenderNewConnectionDialog(app *AppState) {
 							}
 							schema := drv.Schema()
 							snap := d.SnapshotConfig(drvName, schema)
-							if drvName == "mydesk" && app.ensureMyDeskRelayMgr().NewConnMode.Get() == myDeskModeRelayID {
-								renderMyDeskRelayIDFormCompact(d, schema, lang)
+							if drvName == "mydesk" {
+								if app.ensureMyDeskRelayMgr().NewConnMode.Get() == myDeskModeRelayID {
+									renderMyDeskRelayIDFormCompact(d, schema, lang)
+								} else {
+									renderMyDeskLANDirectFormCompact(d, schema, lang)
+								}
 							} else {
 								renderSchemaSectionResponsive(d, drvName, schema, snap, lang)
 							}
@@ -775,6 +817,7 @@ func RenderNewConnectionDialog(app *AppState) {
 					_ = aux.ConnGuestUser.Get()
 					scheme = app.SyncLibvirtNewConnIntoSnapshot(d, snap)
 				}
+				d.ApplyUnifiedRouteToConfig(scheme, snap, false)
 				previewURI := formatConnectionPreviewURI(scheme, snap, &schema)
 
 				ui.Column().Style(
@@ -841,51 +884,9 @@ func RenderNewConnectionDialog(app *AppState) {
 }
 
 func renderProxyAndTLSSection(app *AppState, d *NewConnDialogState) {
-	ui.Column().Style(s.Gap(11), s.Width(s.Fill)).Children(func() {
-		ui.Dynamic(func() {
-			proxyOpts := []string{"direct", "socks5"}
-			for _, tab := range app.Tabs.Get() {
-				if tab.ProtoSess != nil && tab.CapabilitiesPeek().AllowSSHTunnel {
-					if _, isTun := tab.ProtoSess.(protocol.TunnelSession); isTun {
-						proxyOpts = append(proxyOpts, "ssh-tab:"+tab.ID)
-					}
-				}
-			}
-			ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-				ui.Text(func() string { return app.T("conn.upstream_proxy") }).
-					Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-				ui.Select(d.ProxyMode, proxyOpts).Style(s.Width(s.Fill))
-			})
-		})
-
-		ui.Show(func() bool { return d.ProxyMode.Get() == "socks5" }, func() {
-			ui.Column().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
-				RenderSOCKS5KeyringPicker(app, d)
-				ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
-				flexField(app.T("conn.socks5_addr"), func() {
-					ui.TextInput(d.SOCKS5Addr).Placeholder("127.0.0.1:1080").Style(s.Width(s.Fill))
-				})
-				flexField(app.T("conn.socks5_user"), func() {
-					ui.TextInput(d.SOCKS5User).Style(s.Width(s.Fill))
-				})
-				flexField(app.T("conn.socks5_pass"), func() {
-					PasswordInputWithEye(app, d.SOCKS5Pass, PasswordInputOptions{
-						Height:     28,
-						OuterStyle: []s.Attr{s.Width(s.Fill)},
-					})
-				})
-				})
-			})
-		})
-
-		RenderWireGuardBastionPicker(app, d)
-
-		ui.Row().Style(s.Gap(18), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-			ui.Checkbox(d.WrapTLS, app.T("conn.wrap_tls"))
-			ui.Show(d.WrapTLS, func() {
-				ui.Checkbox(d.TLSSkipVerify, app.T("conn.tls_skip_verify"))
-			})
-		})
+	ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
+		RenderUnifiedNetworkRouteCard(app, d)
+		RenderAdvancedPreConnectCard(app, d)
 	})
 }
 
@@ -950,6 +951,9 @@ func renderSchemaSectionResponsive(
 ) {
 	var visible []protocol.FieldSpec
 	for _, field := range schema.Fields {
+		if isHiddenRouteSchemaKey(field.Key) {
+			continue
+		}
 		if field.VisibleWhen.Evaluate(snap) {
 			visible = append(visible, field)
 		}
@@ -1220,6 +1224,7 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 		delete(normCfg, "private_key_pem")
 		delete(normCfg, "secret_access_key")
 	}
+	d.ApplyUnifiedRouteToConfig(scheme, normCfg, true)
 	uri := protocol.FormatURI(scheme, normCfg, true, &schema)
 	title := strings.TrimSpace(d.SessionTitle.Peek())
 	editIDPreview := strings.TrimSpace(d.EditingBookmarkID.Peek())
@@ -1471,3 +1476,37 @@ func DeriveDefaultConnectionTitle(scheme string, cfg map[string]any, rawURI stri
 	return path
 }
 
+
+// renderMyDeskLANDirectFormCompact renders ONLY Direct IP/Tunnel-relevant MyDesk fields in a clean 2-column grid,
+// hiding Public Relay Device-ID / Relay Override / Relay Auth Token clutter when Direct LAN IP mode is active.
+func renderMyDeskLANDirectFormCompact(d *NewConnDialogState, schema protocol.ConfigSchema, lang string) {
+	byKey := make(map[string]protocol.FieldSpec, len(schema.Fields))
+	for _, f := range schema.Fields {
+		byKey[f.Key] = f
+	}
+	renderPair := func(k1, k2 string) {
+		f1, ok1 := byKey[k1]
+		f2, ok2 := byKey[k2]
+		if ok1 && ok2 {
+			ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
+				renderScalarOrSelectCell(d, "mydesk", f1, lang, true)
+				renderScalarOrSelectCell(d, "mydesk", f2, lang, true)
+			})
+		} else if ok1 {
+			renderScalarOrSelectCell(d, "mydesk", f1, lang, false)
+		} else if ok2 {
+			renderScalarOrSelectCell(d, "mydesk", f2, lang, false)
+		}
+	}
+	ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+		renderPair("host", "port")
+		renderPair("password", "transport")
+		renderPair("resolution", "quality_mode")
+		if f, ok := byKey["max_fps"]; ok {
+			renderScalarOrSelectCell(d, "mydesk", f, lang, false)
+		}
+		if f, ok := byKey["view_only"]; ok {
+			renderBoolFieldRow(d, "mydesk", f, lang)
+		}
+	})
+}

@@ -104,6 +104,7 @@ type SSHSyncOptions struct {
 	DeleteExtraneous bool
 	Excludes         []string
 	SSHClient        *ssh.Client // Optional pre-connected SSH client (skips dialing when non-nil)
+	DialContext      func(ctx context.Context, network, addr string) (net.Conn, error)
 	OnLine           func(line string)
 	OnProgress       func(doneFiles, totalFiles int, currentFile string, bytesTransferred, literalBytes int64)
 }
@@ -194,9 +195,15 @@ func dialPureGoSSHClient(ctx context.Context, opts SSHSyncOptions) (*ssh.Client,
 	}
 
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	var d net.Dialer
-	d.Timeout = 15 * time.Second
-	rawConn, err := d.DialContext(ctx, "tcp", addr)
+	var rawConn net.Conn
+	var err error
+	if opts.DialContext != nil {
+		rawConn, err = opts.DialContext(ctx, "tcp", addr)
+	} else {
+		var d net.Dialer
+		d.Timeout = 15 * time.Second
+		rawConn, err = d.DialContext(ctx, "tcp", addr)
+	}
 	if err != nil {
 		if agentConn != nil {
 			_ = agentConn.Close()

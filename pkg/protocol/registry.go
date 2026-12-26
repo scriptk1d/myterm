@@ -333,15 +333,13 @@ func (r *ProtocolRegistry) prepareOpenRequest(ctx context.Context, scheme string
 		})
 	}
 
-	allMiddlewares := make([]TransportMiddleware, 0, len(o.middlewares)+1)
+	allMiddlewares := make([]TransportMiddleware, 0, len(o.middlewares)+2)
 	if proxySpec := strings.TrimSpace(validated.String("proxy_url")); proxySpec != "" {
-		proxyMW, pErr := ProxyURIMiddleware(proxySpec)
+		proxyMWs, pErr := ChainProxyMiddlewares(proxySpec)
 		if pErr != nil {
 			return nil, OpenRequest{}, pErr
 		}
-		if proxyMW != nil {
-			allMiddlewares = append(allMiddlewares, proxyMW)
-		}
+		allMiddlewares = append(allMiddlewares, proxyMWs...)
 	}
 	allMiddlewares = append(allMiddlewares, o.middlewares...)
 	chainedTransport := ChainTransport(baseTransport, allMiddlewares...)

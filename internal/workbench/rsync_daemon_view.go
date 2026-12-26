@@ -405,6 +405,7 @@ func (a *AppState) StartRsyncDaemonServer() (string, error) {
 	if startErr != nil {
 		u.ErrorText.Set(startErr.Error())
 		u.Running.Set(false)
+		a.PromptPrivilegeElevationIfDenied(startErr, "Rsync Server", "cap_net_bind_service+ep", nil)
 		return "", startErr
 	}
 

@@ -367,7 +367,7 @@ func (a *AppState) StartRemoteTcpdumpDiagnostic() {
 	isLocal := targetID == netDiagLocalTargetID
 	var targetTab *TabSession
 	if !isLocal {
-		targetTab = a.findTabByID(targetID)
+		targetTab = a.findTabByIDPeek(targetID)
 		if !isConnectedSSHTab(targetTab) {
 			if cur := a.ActiveTab(); isConnectedSSHTab(cur) {
 				targetTab = cur

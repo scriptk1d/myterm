@@ -998,6 +998,11 @@ func RenderNewConnKeyringBar(app *AppState, d *NewConnDialogState, drvName strin
 							app.ApplyKeyringEntryToNewConnDraft(d, drvName, entry, false)
 						}
 					})
+				ui.Button(app.T("kr.conn_unbind")).
+					Style(s.Shrink(0), s.FontSize(11)).
+					OnClick(func() {
+						st.ConnBoundKeyringID.Set("")
+					})
 			}
 			if st.Mgr.HasLockedVaults() {
 				ui.Button(app.T("kr.unlock_kdbx_short")).

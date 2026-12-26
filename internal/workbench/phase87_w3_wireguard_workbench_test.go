@@ -227,9 +227,10 @@ func TestPhase87_W3_WireGuardAndToolkitHeadlessGUIRender(t *testing.T) {
 	if app.DraftState != nil {
 		app.DraftState.SelectedScheme.Set("ssh")
 		app.DraftState.ActiveSection.Set("proxy")
+		app.DraftState.RouteMode.Set(RouteModeWireGuard)
 	}
 	tt.Advance(50 * time.Millisecond)
-	if _, ok := tt.Find(app.T("wg.picker_label")); !ok {
-		t.Fatalf("expected New Connection proxy tab to render WireGuard Bastion Picker %q", app.T("wg.picker_label"))
+	if _, ok := tt.Find(app.T("route.mode_wireguard")); !ok {
+		t.Fatalf("expected New Connection route card to render WireGuard mode pill %q", app.T("route.mode_wireguard"))
 	}
 }

@@ -354,8 +354,9 @@ func BuildCanonicalLibvirtURI(p ParsedLibvirtURI) string {
 type KVMHypervisorHandle struct {
 	Parsed   ParsedLibvirtURI
 	Client   *libvirt.Client
-	SSHSess  *protocol.SSHSession
-	OwnsSSH  bool
+	SSHSess   *protocol.SSHSession
+	Transport protocol.TransportDialer
+	OwnsSSH   bool
 	HostName string
 }
 
@@ -390,6 +391,9 @@ func (h *KVMHypervisorHandle) DialHypervisorTCP(ctx context.Context, addr string
 			return c, nil
 		}
 		return libvirt.DialTCPViaStreamExec(ctx, h.SSHSess.ExecStream, addr)
+	}
+	if h.Transport != nil {
+		return h.Transport.DialContext(ctx, "tcp", addr)
 	}
 	var d net.Dialer
 	return d.DialContext(ctx, "tcp", addr)
@@ -500,8 +504,15 @@ func (a *AppState) ConnectKVMHypervisor(
 					}
 				}
 			}
+			if uRaw, uErr := url.Parse(rawURI); uErr == nil {
+				for _, qk := range []string{"proxy_url", "jump_host"} {
+					if qv := strings.TrimSpace(uRaw.Query().Get(qk)); qv != "" {
+						mergedOverrides[qk] = qv
+					}
+				}
+			}
 			for k, v := range extraOverrides {
-				if k == "password" && v != "" {
+				if (k == "password" || k == "proxy_url" || k == "jump_host") && v != "" {
 					mergedOverrides[k] = v
 				}
 			}
@@ -556,6 +567,21 @@ func (a *AppState) ConnectKVMHypervisor(
 		connOpts.Exec = sshSess.ExecCommand
 		connOpts.StreamExec = sshSess.ExecStream
 	} else {
+		proxySpec := ""
+		if uRaw, uErr := url.Parse(rawURI); uErr == nil {
+			proxySpec = strings.TrimSpace(uRaw.Query().Get("proxy_url"))
+		}
+		if extraOverrides != nil && strings.TrimSpace(extraOverrides.String("proxy_url")) != "" {
+			proxySpec = strings.TrimSpace(extraOverrides.String("proxy_url"))
+		}
+		if proxySpec != "" {
+			if mws, mwErr := protocol.ChainProxyMiddlewares(proxySpec); mwErr == nil && len(mws) > 0 {
+				tx := protocol.ChainTransport(nil, mws...)
+				connOpts.DialTCP = func(c context.Context, addr string) (net.Conn, error) {
+					return tx.DialContext(c, "tcp", addr)
+				}
+			}
+		}
 		connOpts.Exec = func(c context.Context, cmd string) (string, error) {
 			if a.OpsExecHook != nil {
 				return a.OpsExecHook(c, boundTab, cmd)

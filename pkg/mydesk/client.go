@@ -45,6 +45,7 @@ type ClientConfig struct {
 	DiscoveryPort       int      // Optional custom UDP LAN discovery port (0 = DefaultDiscoveryPort 21120)
 	LANBroadcastAddrs   []string // Optional explicit broadcast target addresses for LAN DeviceID probe
 	LocalBindIP         string   // Optional local NIC IPv4 for outbound LAN discovery broadcast
+	IsTunneled          bool     // True when dialing through a non-direct proxy/tunnel transport (disables raw UDP/LAN bypass)
 	Dial                func(ctx context.Context, network, addr string) (net.Conn, error)
 	OnClipText          func(string)
 	OnClipFiles         func([]string)
@@ -249,7 +250,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 	selectedTransport := TransportLANDirectTCP
 
 	dialDirectEndpoint := func(target string) (net.Conn, string, error) {
-		if cfg.Dial == nil && (transportReq == "udp" || transportReq == "" || transportReq == "auto") {
+		if !cfg.IsTunneled && (transportReq == "udp" || transportReq == "" || transportReq == "auto") {
 			uTimeout := 260 * time.Millisecond
 			if transportReq == "udp" {
 				uTimeout = 3 * time.Second
@@ -281,7 +282,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 		hasExplicitRelay := relayAddr != "" || (hostTrim != "" && cfg.Port == DefaultRelayPort)
 
 		// Serverless LAN Device-ID mode (used ONLY when no explicit Relay Server was selected):
-		if !hasExplicitRelay && !cfg.DisableLANDiscovery && cfg.Dial == nil && hostTrim == "" {
+		if !hasExplicitRelay && !cfg.DisableLANDiscovery && !cfg.IsTunneled && hostTrim == "" {
 			plog.Logf("[%s] Probing local LAN via UDP broadcast for Device %s ...", StatusDialing, formatPrettyDeviceID(normDevID))
 			lanPeer, lanErr := ResolveDeviceIDOnLAN(ctx, normDevID, LANDiscoveryOptions{
 				DiscoveryPort:  cfg.DiscoveryPort,
@@ -308,7 +309,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 				dPort = DefaultDirectPort
 			}
 			directTarget := net.JoinHostPort(hostTrim, strconv.Itoa(dPort))
-			if c, tr, dErr := tryProbeDirectMRDPEndpoint(ctx, dialFn, cfg.Dial == nil, transportReq, directTarget, plog); dErr == nil && c != nil {
+			if c, tr, dErr := tryProbeDirectMRDPEndpoint(ctx, dialFn, !cfg.IsTunneled, transportReq, directTarget, plog); dErr == nil && c != nil {
 				rawConn = c
 				selectedTransport = tr
 				viaRelay = false
@@ -335,7 +336,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 				return nil, missErr
 			}
 			viaRelay = true
-			disableP2P := cfg.DisableP2P || transportReq == "tcp" || cfg.Dial != nil
+			disableP2P := cfg.DisableP2P || transportReq == "tcp" || cfg.IsTunneled
 			rawConn, selectedTransport, err = DialSmartThroughRelayWithProgress(
 				ctx,
 				cfg.Dial,
