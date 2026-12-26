@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -203,7 +204,12 @@ func DefaultSocketCandidates(uri string, explicitSocket string) []string {
 }
 
 const sudoRelayReadyMagic = "__MYTERM_LIBVIRT_READY__\n"
-const sudoRelayReadyPrefix = "__MYTERM_LIBVIRT_READY__|"
+const (
+	sudoRelayReadyPrefix    = "__MYTERM_LIBVIRT_READY__|"
+	sudoRelayPromptSentinel = "__MYTERM_SUDO_PROMPT__"
+	maxLibvirtXDRListCap    = 4096
+	maxConsoleRingBytes     = 1 << 20
+)
 
 type stdioRelayConn struct {
 	r       io.Reader
@@ -264,20 +270,42 @@ func isDefaultSystemOrSessionSocket(cands []string) bool {
 	return false
 }
 
+func isSafeRelayHostnameOrIP(host string) bool {
+	if host == "" || len(host) > 253 || strings.HasPrefix(host, "-") {
+		return false
+	}
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	for i := 0; i < len(host); i++ {
+		b := host[i]
+		if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 func buildUnixStreamRelayCommand(uri string, socketCandidates []string, sudoPrefix string, allowVirtSSHHelper bool) string {
-	var quotedCands []string
 	var shellCands []string
 	for _, sc := range socketCandidates {
-		quotedCands = append(quotedCands, posixSingleQuote(sc))
-		shellCands = append(shellCands, posixSingleQuote(sc))
+		cleanSC := strings.TrimSpace(sc)
+		if cleanSC == "" || strings.ContainsAny(cleanSC, "\x00\r\n") {
+			continue
+		}
+		shellCands = append(shellCands, posixSingleQuote(cleanSC))
 	}
-	pyList := "[" + strings.Join(quotedCands, ",") + "]"
+	pyArgvTail := posixSingleQuote(uri)
+	if len(shellCands) > 0 {
+		pyArgvTail += " " + strings.Join(shellCands, " ")
+	}
 
-	relayPy := fmt.Sprintf(
-		`import os,sys,socket,threading
-cands=%s
+	// Static Python script receiving dynamic `uri` and `socketCandidates` strictly via `sys.argv` (zero source interpolation).
+	const relayPyTemplate = `import os,sys,socket,threading
+uri=sys.argv[1] if len(sys.argv)>1 else ""
+cands=list(sys.argv[2:])
 xdg=os.environ.get("XDG_RUNTIME_DIR","").strip()
-if xdg and "/session" in %s:
+if xdg and "/session" in uri:
     cands=[os.path.join(xdg,"libvirt","virtqemud-sock"),os.path.join(xdg,"libvirt","libvirt-sock")]+cands
 sock_path=""
 for p in cands:
@@ -319,22 +347,21 @@ try:
         os.write(1,d)
 except Exception:
     pass
-`, pyList, posixSingleQuote(uri), sudoRelayReadyPrefix)
+`
+	relayPy := fmt.Sprintf(relayPyTemplate, sudoRelayReadyPrefix)
 
 	var helperBlock string
-	if allowVirtSSHHelper && uri != "" {
+	if allowVirtSSHHelper && uri != "" && !strings.HasPrefix(uri, "-") && !strings.ContainsAny(uri, "\x00\r\n") {
 		helperBlock = fmt.Sprintf(
-			`if command -v virt-ssh-helper >/dev/null 2>&1; then printf '%s%%s\n' %s; exec virt-ssh-helper %s; fi; `,
+			`if command -v virt-ssh-helper >/dev/null 2>&1; then printf '%s%%s\n' %s; exec virt-ssh-helper -- %s; fi; `,
 			sudoRelayReadyPrefix,
 			posixSingleQuote("virt-ssh-helper:"+uri),
 			posixSingleQuote(uri),
 		)
 	}
 
-	// For default/non-sudo tests where StreamExec strips "sudo -S -p '' " prefix directly before python3,
-	// keep the sudo prefix directly on the command when only python3 is needed, otherwise cascade via sh -c.
 	if sudoPrefix != "" && !allowVirtSSHHelper {
-		return fmt.Sprintf("%spython3 -u -c %s", sudoPrefix, posixSingleQuote(relayPy))
+		return fmt.Sprintf("%spython3 -u -c %s %s", sudoPrefix, posixSingleQuote(relayPy), pyArgvTail)
 	}
 
 	shBody := fmt.Sprintf(
@@ -342,14 +369,15 @@ except Exception:
 			`if [ -z "$SOCK" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then for p in "$XDG_RUNTIME_DIR/libvirt/virtqemud-sock" "$XDG_RUNTIME_DIR/libvirt/libvirt-sock"; do if [ -S "$p" ] || [ -e "$p" ]; then SOCK="$p"; break; fi; done; fi; `+
 			`if [ -z "$SOCK" ]; then echo "NO_LIBVIRT_SOCKET" >&2; exit 44; fi; `+
 			`if [ ! -r "$SOCK" ] || [ ! -w "$SOCK" ]; then echo "permission denied: $SOCK" >&2; exit 13; fi; `+
-			`if command -v python3 >/dev/null 2>&1; then exec python3 -u -c %s; fi; `+
-			`if command -v socat >/dev/null 2>&1; then printf '%s%%s\n' "$SOCK"; exec socat STDIO UNIX-CONNECT:"$SOCK"; fi; `+
-			`if command -v ncat >/dev/null 2>&1; then printf '%s%%s\n' "$SOCK"; exec ncat -U "$SOCK"; fi; `+
-			`if command -v nc >/dev/null 2>&1 && nc -h 2>&1 | grep -q -- '-U'; then printf '%s%%s\n' "$SOCK"; exec nc -U "$SOCK"; fi; `+
+			`if command -v python3 >/dev/null 2>&1; then exec python3 -u -c %s %s; fi; `+
+			`case "$SOCK" in -*|*,*|*\"*) ;; *) if command -v socat >/dev/null 2>&1; then printf '%s%%s\n' "$SOCK"; exec socat STDIO UNIX-CONNECT:"$SOCK"; fi ;; esac; `+
+			`case "$SOCK" in -*) ;; *) if command -v ncat >/dev/null 2>&1; then printf '%s%%s\n' "$SOCK"; exec ncat -U -- "$SOCK"; fi ;; esac; `+
+			`case "$SOCK" in -*) ;; *) if command -v nc >/dev/null 2>&1 && nc -h 2>&1 | grep -q -- '-U'; then printf '%s%%s\n' "$SOCK"; exec nc -U "$SOCK"; fi ;; esac; `+
 			`echo "NO_UNIX_BRIDGE_TOOL" >&2; exit 127`,
 		helperBlock,
 		strings.Join(shellCands, " "),
 		posixSingleQuote(relayPy),
+		pyArgvTail,
 		sudoRelayReadyPrefix,
 		sudoRelayReadyPrefix,
 		sudoRelayReadyPrefix,
@@ -366,10 +394,29 @@ func runSentinelStreamRelay(ctx context.Context, streamExec StreamExecFunc, full
 	outR, outW := io.Pipe()
 	var stderrBuf bytes.Buffer
 	var errMu sync.Mutex
+	var sudoSentOnce sync.Once
+	sendSudoPw := func() {
+		if sudoPassword == "" {
+			return
+		}
+		sudoSentOnce.Do(func() {
+			go func() {
+				if _, err := io.WriteString(inW, sudoPassword+"\n"); err != nil {
+					_ = inW.Close()
+					cancel()
+				}
+			}()
+		})
+	}
 	safeStderr := writerFunc(func(p []byte) (int, error) {
 		errMu.Lock()
-		defer errMu.Unlock()
-		return stderrBuf.Write(p)
+		n, err := stderrBuf.Write(p)
+		curErr := stderrBuf.String()
+		errMu.Unlock()
+		if sudoPassword != "" && strings.Contains(curErr, sudoRelayPromptSentinel) {
+			sendSudoPw()
+		}
+		return n, err
 	})
 
 	go func() {
@@ -385,13 +432,6 @@ func runSentinelStreamRelay(ctx context.Context, streamExec StreamExecFunc, full
 		_ = inR.Close()
 	}()
 
-	if sudoPassword != "" {
-		if _, err := io.WriteString(inW, sudoPassword+"\n"); err != nil {
-			cancel()
-			return nil, "", err
-		}
-	}
-
 	br := bufio.NewReaderSize(outR, 32768)
 	type readyRes struct {
 		sock string
@@ -401,6 +441,9 @@ func runSentinelStreamRelay(ctx context.Context, streamExec StreamExecFunc, full
 	go func() {
 		for {
 			line, rErr := br.ReadString('\n')
+			if sudoPassword != "" && strings.Contains(line, sudoRelayPromptSentinel) {
+				sendSudoPw()
+			}
 			if idx := strings.Index(line, sudoRelayReadyPrefix); idx >= 0 {
 				chosen := strings.TrimSpace(line[idx+len(sudoRelayReadyPrefix):])
 				readyCh <- readyRes{sock: chosen}
@@ -408,7 +451,7 @@ func runSentinelStreamRelay(ctx context.Context, streamExec StreamExecFunc, full
 			}
 			if rErr != nil {
 				errMu.Lock()
-				se := strings.TrimSpace(stderrBuf.String())
+				se := strings.TrimSpace(strings.ReplaceAll(stderrBuf.String(), sudoRelayPromptSentinel, ""))
 				errMu.Unlock()
 				if se != "" {
 					readyCh <- readyRes{err: errors.New(se)}
@@ -477,11 +520,24 @@ func DialTCPViaStreamExec(ctx context.Context, streamExec StreamExecFunc, addr s
 	if host == "" {
 		host = "127.0.0.1"
 	}
-	tcpPy := fmt.Sprintf(
-		`import os,sys,socket,threading
-s=socket.create_connection((%s,int(%s)),timeout=5)
+	if !isSafeRelayHostnameOrIP(host) {
+		return nil, fmt.Errorf("unsafe TCP relay target host %q", host)
+	}
+	portNum, pErr := strconv.Atoi(portStr)
+	if pErr != nil || portNum < 1 || portNum > 65535 {
+		return nil, fmt.Errorf("invalid TCP relay target port %q", portStr)
+	}
+	cleanPortStr := strconv.Itoa(portNum)
+	cleanAddr := net.JoinHostPort(host, cleanPortStr)
+	socatHost := host
+	if strings.Contains(host, ":") {
+		socatHost = "[" + host + "]"
+	}
+
+	const tcpPyTemplate = `import os,sys,socket,threading
+s=socket.create_connection((sys.argv[1],int(sys.argv[2])),timeout=5)
 s.settimeout(None)
-sys.stdout.buffer.write(b"%s" + (%s).encode("utf-8") + b"\n")
+sys.stdout.buffer.write(b"%s" + sys.argv[3].encode("utf-8") + b"\n")
 sys.stdout.buffer.flush()
 def pump_in():
     try:
@@ -504,18 +560,20 @@ try:
         os.write(1,d)
 except Exception:
     pass
-`, posixSingleQuote(host), posixSingleQuote(portStr), sudoRelayReadyPrefix, posixSingleQuote(addr))
+`
+	tcpPy := fmt.Sprintf(tcpPyTemplate, sudoRelayReadyPrefix)
+	pyArgs := fmt.Sprintf("%s %s %s", posixSingleQuote(host), posixSingleQuote(cleanPortStr), posixSingleQuote(cleanAddr))
 
 	shBody := fmt.Sprintf(
-		`if command -v python3 >/dev/null 2>&1; then exec python3 -u -c %s; fi; `+
+		`if command -v python3 >/dev/null 2>&1; then exec python3 -u -c %s %s; fi; `+
 			`if command -v socat >/dev/null 2>&1; then printf '%s%%s\n' %s; exec socat STDIO TCP:%s:%s; fi; `+
-			`if command -v ncat >/dev/null 2>&1; then printf '%s%%s\n' %s; exec ncat %s %s; fi; `+
+			`if command -v ncat >/dev/null 2>&1; then printf '%s%%s\n' %s; exec ncat -- %s %s; fi; `+
 			`if command -v nc >/dev/null 2>&1; then printf '%s%%s\n' %s; exec nc %s %s; fi; `+
 			`echo "NO_TCP_BRIDGE_TOOL" >&2; exit 127`,
-		posixSingleQuote(tcpPy),
-		sudoRelayReadyPrefix, posixSingleQuote(addr), posixSingleQuote(host), posixSingleQuote(portStr),
-		sudoRelayReadyPrefix, posixSingleQuote(addr), posixSingleQuote(host), posixSingleQuote(portStr),
-		sudoRelayReadyPrefix, posixSingleQuote(addr), posixSingleQuote(host), posixSingleQuote(portStr),
+		posixSingleQuote(tcpPy), pyArgs,
+		sudoRelayReadyPrefix, posixSingleQuote(cleanAddr), posixSingleQuote(socatHost), posixSingleQuote(cleanPortStr),
+		sudoRelayReadyPrefix, posixSingleQuote(cleanAddr), posixSingleQuote(host), posixSingleQuote(cleanPortStr),
+		sudoRelayReadyPrefix, posixSingleQuote(cleanAddr), posixSingleQuote(host), posixSingleQuote(cleanPortStr),
 	)
 	conn, _, dErr := runSentinelStreamRelay(ctx, streamExec, "sh -c "+posixSingleQuote(shBody), "", "tcp-stdio", 6*time.Second)
 	return conn, dErr
@@ -596,7 +654,7 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 			if opts.UseSudo || opts.SudoPassword != "" {
 				sudoPrefix := "sudo -n "
 				if opts.SudoPassword != "" {
-					sudoPrefix = "sudo -S -p '' "
+					sudoPrefix = "sudo -S -p '" + sudoRelayPromptSentinel + "\n' "
 				}
 				sc, sockUsed, sErr := dialUnixViaStreamRelay(ctx, opts.StreamExec, uri, cands, sudoPrefix, opts.SudoPassword)
 				if sErr == nil {
@@ -1026,7 +1084,10 @@ func (c *Client) ListAllDomains(ctx context.Context, flags uint32) ([]DomainRef,
 	if err != nil {
 		return nil, err
 	}
-	out := make([]DomainRef, 0, n)
+	if n > 65536 || int(n)*4 > dec.Remaining() {
+		return nil, fmt.Errorf("libvirt: invalid domain count %d (remaining=%d)", n, dec.Remaining())
+	}
+	out := make([]DomainRef, 0, min(int(n), maxLibvirtXDRListCap))
 	for i := uint32(0); i < n; i++ {
 		ref, rErr := dec.ReadDomainRef()
 		if rErr != nil {
@@ -1465,7 +1526,10 @@ func (c *Client) ListSnapshots(ctx context.Context, dom DomainRef) ([]SnapshotIn
 	if err != nil {
 		return nil, err
 	}
-	refs := make([]SnapshotRef, 0, n)
+	if n > 65536 || int(n)*4 > dec.Remaining() {
+		return nil, fmt.Errorf("libvirt: invalid snapshot count %d (remaining=%d)", n, dec.Remaining())
+	}
+	refs := make([]SnapshotRef, 0, min(int(n), maxLibvirtXDRListCap))
 	for i := uint32(0); i < n; i++ {
 		sr, rErr := dec.ReadSnapshotRef()
 		if rErr != nil {
@@ -1549,7 +1613,10 @@ func (c *Client) ListStoragePools(ctx context.Context) ([]StoragePoolSummary, er
 	if err != nil {
 		return nil, err
 	}
-	refs := make([]StoragePoolRef, 0, n)
+	if n > 65536 || int(n)*4 > dec.Remaining() {
+		return nil, fmt.Errorf("libvirt: invalid storage pool count %d (remaining=%d)", n, dec.Remaining())
+	}
+	refs := make([]StoragePoolRef, 0, min(int(n), maxLibvirtXDRListCap))
 	for i := uint32(0); i < n; i++ {
 		pr, rErr := dec.ReadStoragePoolRef()
 		if rErr != nil {
@@ -1601,7 +1668,10 @@ func (c *Client) ListStorageVolumes(ctx context.Context, pool StoragePoolRef) ([
 	if err != nil {
 		return nil, err
 	}
-	refs := make([]StorageVolRef, 0, n)
+	if n > 65536 || int(n)*4 > dec.Remaining() {
+		return nil, fmt.Errorf("libvirt: invalid storage volume count %d (remaining=%d)", n, dec.Remaining())
+	}
+	refs := make([]StorageVolRef, 0, min(int(n), maxLibvirtXDRListCap))
 	for i := uint32(0); i < n; i++ {
 		vr, rErr := dec.ReadStorageVolRef()
 		if rErr != nil {
@@ -1680,7 +1750,10 @@ func (c *Client) ListNetworks(ctx context.Context) ([]NetworkRef, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]NetworkRef, 0, n)
+	if n > 65536 || int(n)*4 > dec.Remaining() {
+		return nil, fmt.Errorf("libvirt: invalid network count %d (remaining=%d)", n, dec.Remaining())
+	}
+	out := make([]NetworkRef, 0, min(int(n), maxLibvirtXDRListCap))
 	for i := uint32(0); i < n; i++ {
 		nr, rErr := dec.ReadNetworkRef()
 		if rErr != nil {
@@ -1702,8 +1775,11 @@ type ConsoleStream struct {
 	serial uint32
 	proc   int32
 
-	pipeR  *io.PipeReader
-	pipeW  *io.PipeWriter
+	rxMu   sync.Mutex
+	rxCond *sync.Cond
+	rxBuf  bytes.Buffer
+	rxDone bool
+	rxErr  error
 	closed atomic.Bool
 }
 
@@ -1714,14 +1790,12 @@ func (c *Client) OpenDomainConsole(ctx context.Context, dom DomainRef, devName s
 	}
 	serial := c.nextSerial.Add(1)
 	replyCh := make(chan pendingReply, 1)
-	pr, pw := io.Pipe()
 	st := &ConsoleStream{
 		client: c,
 		serial: serial,
 		proc:   ProcDomainOpenConsole,
-		pipeR:  pr,
-		pipeW:  pw,
 	}
+	st.rxCond = sync.NewCond(&st.rxMu)
 
 	c.mu.Lock()
 	if c.closed {
@@ -1790,7 +1864,21 @@ func (s *ConsoleStream) handleIncomingFrame(hdr MessageHeader, body []byte) {
 			s.abortFromServer(io.EOF)
 			return
 		}
-		_, _ = s.pipeW.Write(body)
+		s.rxMu.Lock()
+		if !s.rxDone {
+			chunk := body
+			if len(chunk) > maxConsoleRingBytes {
+				chunk = chunk[len(chunk)-maxConsoleRingBytes:]
+			}
+			if overflow := s.rxBuf.Len() + len(chunk) - maxConsoleRingBytes; overflow > 0 {
+				_ = s.rxBuf.Next(overflow)
+			}
+			_, _ = s.rxBuf.Write(chunk)
+			if s.rxCond != nil {
+				s.rxCond.Broadcast()
+			}
+		}
+		s.rxMu.Unlock()
 	case StatusOK:
 		s.abortFromServer(io.EOF)
 	case StatusError:
@@ -1801,17 +1889,41 @@ func (s *ConsoleStream) handleIncomingFrame(hdr MessageHeader, body []byte) {
 func (s *ConsoleStream) abortFromServer(err error) {
 	if s.closed.CompareAndSwap(false, true) {
 		s.client.unregisterStream(s.serial)
-		if err == nil || errors.Is(err, io.EOF) {
-			_ = s.pipeW.Close()
-		} else {
-			_ = s.pipeW.CloseWithError(err)
+	}
+	if err == nil {
+		err = io.EOF
+	}
+	s.rxMu.Lock()
+	if !s.rxDone {
+		s.rxDone = true
+		s.rxErr = err
+		if s.rxCond != nil {
+			s.rxCond.Broadcast()
 		}
 	}
+	s.rxMu.Unlock()
 }
 
 // Read reads raw terminal output bytes emitted by the guest serial console.
 func (s *ConsoleStream) Read(p []byte) (int, error) {
-	return s.pipeR.Read(p)
+	if len(p) == 0 {
+		return 0, nil
+	}
+	s.rxMu.Lock()
+	defer s.rxMu.Unlock()
+	if s.rxCond == nil {
+		s.rxCond = sync.NewCond(&s.rxMu)
+	}
+	for s.rxBuf.Len() == 0 && !s.rxDone {
+		s.rxCond.Wait()
+	}
+	if s.rxBuf.Len() > 0 {
+		return s.rxBuf.Read(p)
+	}
+	if s.rxErr != nil {
+		return 0, s.rxErr
+	}
+	return 0, io.EOF
 }
 
 // Write transmits raw terminal input bytes to the guest serial console in VIR_NET_STREAM chunks.
@@ -1859,8 +1971,15 @@ func (s *ConsoleStream) Close() error {
 			Status:  StatusOK,
 		}, nil)
 		_ = s.client.sendRawFrame(eofFrame)
-		_ = s.pipeW.Close()
-		_ = s.pipeR.Close()
+		s.rxMu.Lock()
+		if !s.rxDone {
+			s.rxDone = true
+			s.rxErr = io.ErrClosedPipe
+			if s.rxCond != nil {
+				s.rxCond.Broadcast()
+			}
+		}
+		s.rxMu.Unlock()
 	}
 	return nil
 }

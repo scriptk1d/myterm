@@ -230,9 +230,9 @@ func TestLibvirtSudoStreamBridgeFallbackWhenPermissionDenied(t *testing.T) {
 			return nil, &libvirt.PermissionDeniedError{SocketPath: sockPath}
 		},
 		StreamExec: func(sCtx context.Context, command string, stdin io.Reader, stdout, stderr io.Writer) error {
-			realCmd := strings.TrimPrefix(command, "sudo -S -p '' ")
-			// Consume one password line + emit fake sudo warning noise before python3 starts to prove sentinel framing!
-			wrapped := "read _pw_line; printf 'sudo: lecture banner noise\\n'; exec " + realCmd
+			realCmd := strings.TrimPrefix(command, "sudo -S -p '__MYTERM_SUDO_PROMPT__\n' ")
+			// Emit the custom sudo prompt sentinel on stderr, consume the password line, and emit sudo lecture noise before python3 starts!
+			wrapped := "printf '__MYTERM_SUDO_PROMPT__\\n' >&2; read _pw_line; printf 'sudo: lecture banner noise\\n'; exec " + realCmd
 			cmd := exec.CommandContext(sCtx, "sh", "-c", wrapped)
 			cmd.Stdin = stdin
 			cmd.Stdout = stdout

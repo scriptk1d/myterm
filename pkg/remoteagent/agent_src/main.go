@@ -4,8 +4,10 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -127,9 +129,9 @@ type openUARTPort struct {
 	streamID uint16
 	path     string
 	fd       int
+	fdMu     sync.RWMutex
 	writeMu  sync.Mutex
 	closed   bool
-	closeMu  sync.Mutex
 }
 
 type agentServer struct {
@@ -188,13 +190,86 @@ func (s *agentServer) closeAllPorts() {
 	}
 }
 
+func safeGo(fn func()) {
+	go func() {
+		defer func() { _ = recover() }()
+		fn()
+	}()
+}
+
+func isAllowedSerialDevicePrefix(p string, allowByID bool) bool {
+	if !strings.HasPrefix(p, "/dev/") {
+		return false
+	}
+	if allowByID && (strings.HasPrefix(p, "/dev/serial/by-id/") || strings.HasPrefix(p, "/dev/serial/by-path/")) {
+		return len(p) > len("/dev/serial/by-id/")
+	}
+	if strings.HasPrefix(p, "/dev/tty") {
+		return len(p) > len("/dev/tty")
+	}
+	for _, pfx := range []string{"/dev/cu.", "/dev/cua", "/dev/pts/", "/dev/rfcomm", "/dev/usb/tts/", "/dev/mxc", "/dev/AMA"} {
+		if strings.HasPrefix(p, pfx) && len(p) > len(pfx) {
+			return true
+		}
+	}
+	return false
+}
+
+func openValidatedSerialFD(rawPath string) (int, error) {
+	cleaned := filepath.Clean(strings.TrimSpace(rawPath))
+	if !isAllowedSerialDevicePrefix(cleaned, true) {
+		return -1, errors.New("serial device path not in /dev serial allowlist")
+	}
+	resolved, err := filepath.EvalSymlinks(cleaned)
+	if err != nil {
+		return -1, err
+	}
+	resolved = filepath.Clean(resolved)
+	if !isAllowedSerialDevicePrefix(resolved, false) {
+		return -1, errors.New("resolved serial target is not an allowed /dev tty device")
+	}
+	fd, err := syscall.Open(resolved, syscall.O_RDWR|syscall.O_NOCTTY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return -1, err
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		_ = syscall.Close(fd)
+		return -1, err
+	}
+	if (uint32(st.Mode) & uint32(syscall.S_IFMT)) != uint32(syscall.S_IFCHR) {
+		_ = syscall.Close(fd)
+		return -1, syscall.ENOTTY
+	}
+	return fd, nil
+}
+
+func (p *openUARTPort) isClosed() bool {
+	p.fdMu.RLock()
+	c := p.closed
+	p.fdMu.RUnlock()
+	return c
+}
+
+func (p *openUARTPort) withFD(fn func(fd int) error) error {
+	p.fdMu.RLock()
+	defer p.fdMu.RUnlock()
+	if p.closed || p.fd < 0 {
+		return syscall.EBADF
+	}
+	return fn(p.fd)
+}
+
 func (p *openUARTPort) closeFD() {
-	p.closeMu.Lock()
+	p.fdMu.Lock()
 	if !p.closed {
 		p.closed = true
-		_ = syscall.Close(p.fd)
+		if p.fd >= 0 {
+			_ = syscall.Close(p.fd)
+			p.fd = -1
+		}
 	}
-	p.closeMu.Unlock()
+	p.fdMu.Unlock()
 }
 
 func (s *agentServer) handleSerialOpen(streamID uint16, payload []byte) {
@@ -215,6 +290,12 @@ func (s *agentServer) handleSerialOpen(streamID uint16, payload []byte) {
 		_ = s.sendError(streamID, "open "+req.Path+": "+err.Error())
 		return
 	}
+	readFD, err := syscall.Dup(fd)
+	if err != nil {
+		_ = syscall.Close(fd)
+		_ = s.sendError(streamID, "dup "+req.Path+": "+err.Error())
+		return
+	}
 
 	port := &openUARTPort{
 		streamID: streamID,
@@ -223,20 +304,29 @@ func (s *agentServer) handleSerialOpen(streamID uint16, payload []byte) {
 	}
 
 	s.portsMu.Lock()
-	if old, exists := s.ports[streamID]; exists {
-		old.closeFD()
-	}
+	old := s.ports[streamID]
 	s.ports[streamID] = port
 	s.portsMu.Unlock()
+	if old != nil {
+		old.closeFD()
+	}
 
-	pins, _ := getUARTModemPins(fd)
+	var pins serialPinState
+	_ = port.withFD(func(rawFD int) error {
+		pins, _ = getUARTModemPins(rawFD)
+		return nil
+	})
 	_ = s.sendFrame(opSerialOpenResp, streamID, encodePinsJSON(pins))
 
-	go func() {
+	safeGo(func() {
+		defer func() { _ = syscall.Close(readFD) }()
 		buf := make([]byte, 4096)
-		for {
-			n, rErr := syscall.Read(fd, buf)
+		fastZeroReads := 0
+		for !port.isClosed() {
+			t0 := time.Now()
+			n, rErr := syscall.Read(readFD, buf)
 			if n > 0 {
+				fastZeroReads = 0
 				if wErr := s.sendFrame(opSerialData, streamID, buf[:n]); wErr != nil {
 					break
 				}
@@ -249,7 +339,17 @@ func (s *agentServer) handleSerialOpen(streamID uint16, payload []byte) {
 				break
 			}
 			if n == 0 {
-				break
+				if port.isClosed() {
+					break
+				}
+				if time.Since(t0) < 20*time.Millisecond {
+					fastZeroReads++
+					if fastZeroReads >= 5 {
+						break
+					}
+				} else {
+					fastZeroReads = 0
+				}
 			}
 		}
 		s.portsMu.Lock()
@@ -259,7 +359,7 @@ func (s *agentServer) handleSerialOpen(streamID uint16, payload []byte) {
 		s.portsMu.Unlock()
 		port.closeFD()
 		_ = s.sendFrame(opSerialClose, streamID, nil)
-	}()
+	})
 }
 
 func (s *agentServer) handleSerialData(streamID uint16, payload []byte) {
@@ -275,26 +375,29 @@ func (s *agentServer) handleSerialData(streamID uint16, payload []byte) {
 	port.writeMu.Lock()
 	defer port.writeMu.Unlock()
 
-	written := 0
-	for written < len(payload) {
-		n, err := syscall.Write(port.fd, payload[written:])
-		if n > 0 {
-			written += n
-		}
-		if err != nil {
-			if err == syscall.EINTR {
-				continue
+	_ = port.withFD(func(fd int) error {
+		written := 0
+		for written < len(payload) {
+			n, err := syscall.Write(fd, payload[written:])
+			if n > 0 {
+				written += n
 			}
-			if err == syscall.EAGAIN {
-				time.Sleep(time.Millisecond)
-				continue
+			if err != nil {
+				if err == syscall.EINTR {
+					continue
+				}
+				if err == syscall.EAGAIN {
+					time.Sleep(time.Millisecond)
+					continue
+				}
+				return err
 			}
-			return
+			if n == 0 {
+				return io.ErrShortWrite
+			}
 		}
-		if n == 0 {
-			return
-		}
-	}
+		return nil
+	})
 }
 
 func (s *agentServer) handleSerialCtrl(streamID uint16, payload []byte) {
@@ -313,15 +416,27 @@ func (s *agentServer) handleSerialCtrl(streamID uint16, payload []byte) {
 
 	switch req.Action {
 	case "set_pins":
-		if err := setUARTModemPins(port.fd, req.DTR, req.RTS); err != nil {
+		var pins serialPinState
+		err := port.withFD(func(fd int) error {
+			if e := setUARTModemPins(fd, req.DTR, req.RTS); e != nil {
+				return e
+			}
+			pins, _ = getUARTModemPins(fd)
+			return nil
+		})
+		if err != nil {
 			_ = s.sendError(streamID, err.Error())
 			return
 		}
-		pins, _ := getUARTModemPins(port.fd)
 		_ = s.sendFrame(opSerialCtrlResp, streamID, encodePinsJSON(pins))
 
 	case "get_pins":
-		pins, err := getUARTModemPins(port.fd)
+		var pins serialPinState
+		err := port.withFD(func(fd int) error {
+			var e error
+			pins, e = getUARTModemPins(fd)
+			return e
+		})
 		if err != nil {
 			_ = s.sendError(streamID, err.Error())
 			return
@@ -333,11 +448,21 @@ func (s *agentServer) handleSerialCtrl(streamID uint16, payload []byte) {
 		if dur <= 0 {
 			dur = 250 * time.Millisecond
 		}
-		if err := sendUARTBreak(port.fd, dur); err != nil {
+		if dur > 5*time.Second {
+			dur = 5 * time.Second
+		}
+		var pins serialPinState
+		err := port.withFD(func(fd int) error {
+			if e := sendUARTBreak(fd, dur); e != nil {
+				return e
+			}
+			pins, _ = getUARTModemPins(fd)
+			return nil
+		})
+		if err != nil {
 			_ = s.sendError(streamID, err.Error())
 			return
 		}
-		pins, _ := getUARTModemPins(port.fd)
 		_ = s.sendFrame(opSerialCtrlResp, streamID, encodePinsJSON(pins))
 
 	case "reconfig":
@@ -345,11 +470,18 @@ func (s *agentServer) handleSerialCtrl(streamID uint16, payload []byte) {
 			_ = s.sendError(streamID, "missing reconfig params")
 			return
 		}
-		if err := configureOpenUARTFD(port.fd, *req.Reconfig); err != nil {
+		var pins serialPinState
+		err := port.withFD(func(fd int) error {
+			if e := configureOpenUARTFD(fd, *req.Reconfig); e != nil {
+				return e
+			}
+			pins, _ = getUARTModemPins(fd)
+			return nil
+		})
+		if err != nil {
 			_ = s.sendError(streamID, err.Error())
 			return
 		}
-		pins, _ := getUARTModemPins(port.fd)
 		_ = s.sendFrame(opSerialCtrlResp, streamID, encodePinsJSON(pins))
 
 	default:
@@ -382,6 +514,9 @@ func main() {
 		}
 		if arg == "--self-unlink" {
 			_ = os.Remove(os.Args[0])
+			if d := os.Getenv("MYTERM_SELF_RMDIR"); d != "" {
+				_ = syscall.Rmdir(d)
+			}
 		}
 	}
 	closeInheritedFDs()
@@ -448,21 +583,25 @@ func main() {
 		case opPing:
 			_ = srv.sendFrame(opPong, streamID, payload)
 		case opEnumSerialReq:
-			go func(id uint16) {
+			id := streamID
+			safeGo(func() {
 				ports := enumerateSerialPorts()
 				_ = srv.sendFrame(opEnumSerialResp, id, encodeSerialPortsJSON(ports))
-			}(streamID)
+			})
 		case opHostInfoReq:
-			go func(id uint16) {
+			id := streamID
+			safeGo(func() {
 				snap := collectHostTelemetry()
 				_ = srv.sendFrame(opHostInfoResp, id, encodeHostTelemetryJSON(snap))
-			}(streamID)
+			})
 		case opSerialOpenReq:
-			go srv.handleSerialOpen(streamID, payload)
+			id, pl := streamID, payload
+			safeGo(func() { srv.handleSerialOpen(id, pl) })
 		case opSerialData:
 			srv.handleSerialData(streamID, payload)
 		case opSerialCtrlReq:
-			go srv.handleSerialCtrl(streamID, payload)
+			id, pl := streamID, payload
+			safeGo(func() { srv.handleSerialCtrl(id, pl) })
 		case opSerialClose:
 			srv.handleSerialClose(streamID)
 		}

@@ -93,6 +93,7 @@ func TestPhase90_ThreeNodeUserspaceMesh_MyDeskAndStackedSSHOverWireGuard(t *test
 	confPeer3.ID = "wgc-peer3"
 	confPeer3.Name = "peer-3"
 	confPeer3.Scope = wireguard.ScopeApp
+	confPeer3.IngressMode = wireguard.IngressModeAllLocal
 	wireguard.DefaultManager.UpsertProfile(confPeer3)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)

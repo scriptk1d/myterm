@@ -102,11 +102,13 @@ func parseMCSConnectResponse(pkt []byte) (*rdpServerSecurityInfo, error) {
 				info.encLevel = binary.LittleEndian.Uint32(blk[8:12])
 			}
 			if len(blk) >= 20 && (info.encMethod != 0 || info.encLevel != 0) {
-				randLen := int(binary.LittleEndian.Uint32(blk[12:16]))
-				certLen := int(binary.LittleEndian.Uint32(blk[16:20]))
-				if 20+randLen+certLen <= len(blk) && randLen > 0 {
-					info.serverRandom = append([]byte{}, blk[20:20+randLen]...)
-					certData := blk[20+randLen : 20+randLen+certLen]
+				randLen := uint64(binary.LittleEndian.Uint32(blk[12:16]))
+				certLen := uint64(binary.LittleEndian.Uint32(blk[16:20]))
+				if randLen >= 32 && 20+randLen+certLen <= uint64(len(blk)) {
+					rEnd := 20 + int(randLen)
+					cEnd := rEnd + int(certLen)
+					info.serverRandom = append([]byte{}, blk[20:rEnd]...)
+					certData := blk[rEnd:cEnd]
 					_ = parseRDPServerCertificate(certData, info)
 				}
 			}
@@ -211,6 +213,9 @@ func rsaEncryptLittleEndian(plain []byte, secInfo *rdpServerSecurityInfo) []byte
 func setupRDPStandardSecurity(secInfo *rdpServerSecurityInfo) (*rdpStandardCipher, []byte, error) {
 	if secInfo == nil || secInfo.encMethod == 0 || len(secInfo.rsaModulusLE) == 0 || len(secInfo.serverRandom) == 0 {
 		return nil, nil, nil
+	}
+	if len(secInfo.serverRandom) < 24 {
+		return nil, nil, fmt.Errorf("rdp standard security serverRandom too short (%d < 24)", len(secInfo.serverRandom))
 	}
 	clientRandom := make([]byte, 32)
 	_, _ = rand.Read(clientRandom)

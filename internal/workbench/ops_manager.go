@@ -28,6 +28,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"myterm/pkg/containerctl"
+	"myterm/pkg/memguard"
 	"myterm/pkg/opsprobe"
 	"myterm/pkg/protocol"
 	"myterm/pkg/sysfallback"
@@ -98,9 +99,11 @@ type OpsManagerState struct {
 	Endpoint         *ui.Signal[containerctl.RuntimeEndpoint]
 
 	// Permission-Denied & Sudo Privilege Escalation Prompt State
-	PermDenied   *ui.Signal[*containerctl.PermissionDeniedError]
-	UseSudo      *ui.Signal[bool]
-	SudoPassword *ui.Signal[string] // Session-only in-memory sudo password (never written to disk)
+	PermDenied    *ui.Signal[*containerctl.PermissionDeniedError]
+	UseSudo       *ui.Signal[bool]
+	SudoPassword  *ui.Signal[string] // Ephemeral UI input signal (wiped after use/lock/shutdown)
+	sudoCacheMu   sync.Mutex
+	sudoCachedBuf []byte // Zeroizable session-only sudo password buffer
 
 	// Local .tar Import / Export, Commit & Rename Modal State
 	TarModalOpen    *ui.Signal[bool]
@@ -126,6 +129,50 @@ type OpsManagerState struct {
 	secondaryCountsWarmed  atomic.Bool
 	secondaryProbing       atomic.Bool
 	startupWarmupScheduled atomic.Bool
+}
+
+// SetCachedSudoBytes stores or wipes the mutable session-only sudo password buffer.
+func (o *OpsManagerState) SetCachedSudoBytes(pw string) {
+	if o == nil {
+		return
+	}
+	o.sudoCacheMu.Lock()
+	memguard.WipeBytes(o.sudoCachedBuf)
+	if pw == "" {
+		o.sudoCachedBuf = nil
+	} else {
+		o.sudoCachedBuf = append([]byte(nil), pw...)
+	}
+	o.sudoCacheMu.Unlock()
+	if pw == "" && o.SudoPassword != nil {
+		o.SudoPassword.Set("")
+	}
+}
+
+// CachedSudoString returns the session-cached sudo password, falling back to any transient UI input signal.
+func (o *OpsManagerState) CachedSudoString() string {
+	if o == nil {
+		return ""
+	}
+	o.sudoCacheMu.Lock()
+	if len(o.sudoCachedBuf) > 0 {
+		s := string(o.sudoCachedBuf)
+		o.sudoCacheMu.Unlock()
+		return s
+	}
+	o.sudoCacheMu.Unlock()
+	if o.SudoPassword != nil {
+		return o.SudoPassword.Peek()
+	}
+	return ""
+}
+
+// WipeSudoSecrets zeroizes the cached sudo byte slice and clears the UI input signal.
+func (o *OpsManagerState) WipeSudoSecrets() {
+	if o == nil {
+		return
+	}
+	o.SetCachedSudoBytes("")
 }
 
 // NewOpsManagerState initializes clean per-tab reactive container & VM management signals.
@@ -1530,10 +1577,23 @@ func (a *AppState) OpenWorkloadInteractiveTerminal(srcTab *TabSession, item Serv
 			if targetOS == "windows" || runtime.GOOS == "windows" {
 				pasteCmd = execCmd + "\r\n"
 			}
-			go func() {
-				time.Sleep(140 * time.Millisecond)
-				nt.Term.Paste(pasteCmd)
-			}()
+			tabCtx := nt.LifecycleContext()
+			a.SafeGo("workload-local-paste", func(appCtx context.Context) {
+				tmr := time.NewTimer(140 * time.Millisecond)
+				defer tmr.Stop()
+				select {
+				case <-appCtx.Done():
+					return
+				case <-tabCtx.Done():
+					return
+				case <-tmr.C:
+				}
+				a.PostUI(func() {
+					if !nt.userClosing.Load() && nt.Term != nil {
+						nt.Term.Paste(pasteCmd)
+					}
+				})
+			})
 		}
 		return nt
 	}

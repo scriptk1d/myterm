@@ -537,6 +537,10 @@ func readASN1DERSequence(r io.Reader) ([]byte, error) {
 
 // performCredSSP executes the complete MS-CSSP (CredSSP v2..v6) NTLMv2 NLA handshake over tlsConn.
 func performCredSSP(tlsConn *tls.Conn, domain, user, password string, plog *ProtoLogBuffer) error {
+	return performCredSSPWithPolicy(tlsConn, domain, user, password, false, plog)
+}
+
+func performCredSSPWithPolicy(tlsConn *tls.Conn, domain, user, password string, allowLegacy bool, plog *ProtoLogBuffer) error {
 	state := tlsConn.ConnectionState()
 	if len(state.PeerCertificates) == 0 {
 		return fmt.Errorf("credssp: server provided no X.509 certificate during TLS handshake")
@@ -579,6 +583,9 @@ func performCredSSP(tlsConn *tls.Conn, domain, user, password string, plog *Prot
 	srvVer := resp1.Version
 	if srvVer <= 0 {
 		srvVer = 2
+	}
+	if srvVer < 5 && !allowLegacy {
+		return fmt.Errorf("credssp server version %d < 5 rejected (CredSSP downgrade protection)", srvVer)
 	}
 	useVer := min(6, srvVer)
 	plog.Logf("CredSSP: received server NTLM Type 2 Challenge (CredSSP v%d)", srvVer)
@@ -638,8 +645,15 @@ func performCredSSP(tlsConn *tls.Conn, domain, user, password string, plog *Prot
 		if !hmac.Equal(srvPlain, wantHash) {
 			return fmt.Errorf("credssp server binding hash mismatch")
 		}
-	} else if len(srvPlain) == 0 || srvPlain[0] != pubKeyBytes[0]+1 {
-		return fmt.Errorf("credssp legacy pubKeyAuth mismatch")
+	} else {
+		if len(pubKeyBytes) == 0 || len(srvPlain) != len(pubKeyBytes) {
+			return fmt.Errorf("credssp legacy pubKeyAuth length mismatch")
+		}
+		wantLegacy := append([]byte(nil), pubKeyBytes...)
+		wantLegacy[0]++
+		if !hmac.Equal(srvPlain, wantLegacy) {
+			return fmt.Errorf("credssp legacy pubKeyAuth mismatch")
+		}
 	}
 
 	// 5. Send TSRequest #4 with sealed TSCredentials (TSPasswordCreds)

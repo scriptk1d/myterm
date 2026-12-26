@@ -325,7 +325,6 @@ func (st *WireGuardUIState) currentServerConfig() wireguard.ServerConfig {
 	cp.IngressMode = ingMode
 	cp.IngressRules = strings.TrimSpace(st.ServerIngressRules.Peek())
 	cp.ExposeLocalServices = wireguard.BoolPtr(ingMode != wireguard.IngressModeOff)
-	st.ServerExposeLocal.Set(ingMode != wireguard.IngressModeOff)
 	cp.EnableSystemTUN = st.ServerEnableTUN.Peek()
 	cp.Tenants = append([]wireguard.TenantConfig(nil), st.srvCfg.Tenants...)
 	st.srvCfg.ListenIP = cp.ListenIP
@@ -1522,7 +1521,7 @@ func renderWireGuardClientTab(app *AppState, st *WireGuardUIState) {
 								st.Notice.Set("")
 								st.persistVault()
 								st.EditingClientID.Set("")
-								if cs.Running {
+								if wireguard.DefaultManager.Status(next.ID).Running {
 									pID := next.ID
 									app.SafeGo("wg-apply-client-params", func(parentCtx context.Context) {
 										_ = wireguard.DefaultManager.StopProfile(pID)

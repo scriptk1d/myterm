@@ -727,7 +727,15 @@ func (a *AppState) StartMyDeskRelayHub() (string, error) {
 		a.MyDeskUI = NewMyDeskUIState()
 	}
 	u := a.MyDeskUI
-	addr, err := a.MyDeskRelay.Start(strings.TrimSpace(u.HubBindAddr.Peek()), strings.TrimSpace(u.HubToken.Peek()))
+	hubTok := strings.TrimSpace(u.HubToken.Peek())
+	if hubTok == "" {
+		hubTok = mydesk.GenerateRelayAuthToken()
+		u.HubToken.Set(hubTok)
+		if strings.TrimSpace(u.RelayToken.Peek()) == "" {
+			u.RelayToken.Set(hubTok)
+		}
+	}
+	addr, err := a.MyDeskRelay.Start(strings.TrimSpace(u.HubBindAddr.Peek()), hubTok)
 	if err != nil {
 		u.HubRunning.Set(false)
 		u.ErrorText.Set(err.Error())

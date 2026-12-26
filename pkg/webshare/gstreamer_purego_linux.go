@@ -36,7 +36,7 @@ const (
 type cGError struct {
 	domain  uint32
 	code    int32
-	message uintptr
+	message unsafe.Pointer
 }
 
 var (
@@ -49,11 +49,11 @@ var (
 	gstElementSetState      func(elem uintptr, state int32) int32
 	gstElementGetState      func(elem uintptr, state *int32, pending *int32, timeout uint64) int32
 	gstSampleGetBuffer      func(sample uintptr) uintptr
-	gstBufferExtractDup     func(buf uintptr, offset uintptr, size uintptr, dest *uintptr, destSize *uintptr)
+	gstBufferExtractDup     func(buf uintptr, offset uintptr, size uintptr, dest *unsafe.Pointer, destSize *uintptr)
 	gstMiniObjectUnref      func(miniObj uintptr)
 	gstObjectUnref          func(obj uintptr)
 	gstAppSinkTryPullSample func(appsink uintptr, timeout uint64) uintptr
-	gFree                   func(mem uintptr)
+	gFree                   func(mem unsafe.Pointer)
 	gClearError             func(errOut **cGError)
 )
 
@@ -142,7 +142,7 @@ func ensureLibGStreamerLoaded() error {
 		var gerr *cGError
 		if gstInitCheck(0, 0, &gerr) == 0 {
 			msg := "gst_init_check failed"
-			if gerr != nil && gerr.message != 0 {
+			if gerr != nil && gerr.message != nil {
 				msg = pwGoStr(gerr.message)
 				gClearError(&gerr)
 			}
@@ -173,7 +173,7 @@ func startNativeGStreamerPipeWireCapturer(owner *waylandPortalCapturer, pwFD int
 		var gerr *cGError
 		p := gstParseLaunch(pwCStr(desc), &gerr)
 		if gerr != nil {
-			if gerr.message != 0 {
+			if gerr.message != nil {
 				parseErrMsg = pwGoStr(gerr.message)
 			}
 			gClearError(&gerr)
@@ -237,13 +237,12 @@ func startNativeGStreamerPipeWireCapturer(owner *waylandPortalCapturer, pwFD int
 			}
 			buf := gstSampleGetBuffer(sample)
 			if buf != 0 {
-				var dataPtr uintptr
+				var dataPtr unsafe.Pointer
 				var dataLen uintptr
 				gstBufferExtractDup(buf, 0, ^uintptr(0), &dataPtr, &dataLen)
-				if dataPtr != 0 && dataLen > 4 && dataLen < 32*1024*1024 {
-					rawPtr := *(*unsafe.Pointer)(unsafe.Pointer(&dataPtr))
+				if dataPtr != nil && dataLen > 4 && dataLen < 32*1024*1024 {
 					jpg := make([]byte, int(dataLen))
-					copy(jpg, unsafe.Slice((*byte)(rawPtr), int(dataLen)))
+					copy(jpg, unsafe.Slice((*byte)(dataPtr), int(dataLen)))
 					gFree(dataPtr)
 
 					if cfg, decErr := jpeg.DecodeConfig(bytes.NewReader(jpg)); decErr == nil && cfg.Width > 0 && cfg.Height > 0 {
@@ -262,7 +261,7 @@ func startNativeGStreamerPipeWireCapturer(owner *waylandPortalCapturer, pwFD int
 							}
 						})
 					}
-				} else if dataPtr != 0 {
+				} else if dataPtr != nil {
 					gFree(dataPtr)
 				}
 			}

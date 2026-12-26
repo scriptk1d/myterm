@@ -250,7 +250,8 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 	selectedTransport := TransportLANDirectTCP
 
 	dialDirectEndpoint := func(target string) (net.Conn, string, error) {
-		if !cfg.IsTunneled && (transportReq == "udp" || transportReq == "" || transportReq == "auto") {
+		canRawUDP := !cfg.IsTunneled && cfg.Dial == nil
+		if canRawUDP && (transportReq == "udp" || transportReq == "" || transportReq == "auto") {
 			uTimeout := 260 * time.Millisecond
 			if transportReq == "udp" {
 				uTimeout = 3 * time.Second
@@ -282,7 +283,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 		hasExplicitRelay := relayAddr != "" || (hostTrim != "" && cfg.Port == DefaultRelayPort)
 
 		// Serverless LAN Device-ID mode (used ONLY when no explicit Relay Server was selected):
-		if !hasExplicitRelay && !cfg.DisableLANDiscovery && !cfg.IsTunneled && hostTrim == "" {
+		if !hasExplicitRelay && !cfg.DisableLANDiscovery && !cfg.IsTunneled && cfg.Dial == nil && hostTrim == "" {
 			plog.Logf("[%s] Probing local LAN via UDP broadcast for Device %s ...", StatusDialing, formatPrettyDeviceID(normDevID))
 			lanPeer, lanErr := ResolveDeviceIDOnLAN(ctx, normDevID, LANDiscoveryOptions{
 				DiscoveryPort:  cfg.DiscoveryPort,
@@ -309,7 +310,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 				dPort = DefaultDirectPort
 			}
 			directTarget := net.JoinHostPort(hostTrim, strconv.Itoa(dPort))
-			if c, tr, dErr := tryProbeDirectMRDPEndpoint(ctx, dialFn, !cfg.IsTunneled, transportReq, directTarget, plog); dErr == nil && c != nil {
+			if c, tr, dErr := tryProbeDirectMRDPEndpoint(ctx, dialFn, !cfg.IsTunneled && cfg.Dial == nil, transportReq, directTarget, plog); dErr == nil && c != nil {
 				rawConn = c
 				selectedTransport = tr
 				viaRelay = false
@@ -336,7 +337,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 				return nil, missErr
 			}
 			viaRelay = true
-			disableP2P := cfg.DisableP2P || transportReq == "tcp" || cfg.IsTunneled
+			disableP2P := cfg.DisableP2P || transportReq == "tcp" || cfg.IsTunneled || cfg.Dial != nil
 			rawConn, selectedTransport, err = DialSmartThroughRelayWithProgress(
 				ctx,
 				cfg.Dial,
@@ -1096,10 +1097,11 @@ func (c *ClientSession) readLoop() {
 
 			c.fbMu.RLock()
 			prev := c.fb
-			scratch := c.fbScratch
 			c.fbMu.RUnlock()
 
-			nextFB, _, decErr := ApplyFramePatchInto(scratch, prev, payload[16:])
+			// Allocate a fresh target RGBA frame (dst=nil) so previously published `c.fb` snapshots
+			// held concurrently by UI or test readers remain immutable and completely race-free.
+			nextFB, _, decErr := ApplyFramePatchInto(nil, prev, payload[16:])
 			if decErr != nil || nextFB == nil {
 				// Request a fresh keyframe if any delta desynchronization ever occurs
 				_ = c.RequestKeyframe()
@@ -1107,11 +1109,6 @@ func (c *ClientSession) readLoop() {
 			}
 			b := nextFB.Bounds()
 			c.fbMu.Lock()
-			if nextFB == scratch {
-				c.fbScratch = prev
-			} else if c.fbScratch == nil || c.fbScratch.Bounds() != b {
-				c.fbScratch = image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-			}
 			c.fb = nextFB
 			c.width = b.Dx()
 			c.height = b.Dy()

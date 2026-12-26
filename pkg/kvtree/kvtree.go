@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -77,14 +78,39 @@ func (d *ParsedDocument) NodeByID(id string) *KVNode {
 }
 
 // Breadcrumbs returns the root-to-target folder breadcrumb trail for `nodeID`.
+const maxKVTreeDepth = 64
+
+// ChildNodeID returns a collision-free child node ID under parentID, preserving plain "parent.key"
+// IDs for keys without '.' or '\' while escaping '.' and '\' so dotted keys never collide.
+func ChildNodeID(parentID, key string) string {
+	esc := strings.ReplaceAll(key, `\`, `\\`)
+	esc = strings.ReplaceAll(esc, `.`, `\.`)
+	return parentID + "." + esc
+}
+
+func uniqueChildNodeID(parentID, key string, seq int, index map[string]*KVNode) string {
+	cid := ChildNodeID(parentID, key)
+	if index != nil {
+		if _, exists := index[cid]; exists {
+			cid = cid + "#" + strconv.Itoa(seq)
+		}
+	}
+	return cid
+}
+
 func (d *ParsedDocument) Breadcrumbs(nodeID string) []BreadcrumbItem {
 	n := d.NodeByID(nodeID)
 	if n == nil {
 		return nil
 	}
 	var chain []BreadcrumbItem
+	visited := make(map[string]struct{}, 16)
 	cur := n
-	for cur != nil && cur.ID != "root" {
+	for steps := 0; cur != nil && cur.ID != "root" && steps <= maxKVTreeDepth+8; steps++ {
+		if _, seen := visited[cur.ID]; seen {
+			break
+		}
+		visited[cur.ID] = struct{}{}
 		chain = append(chain, BreadcrumbItem{
 			NodeID:   cur.ID,
 			Label:    cur.Key,
@@ -318,6 +344,15 @@ func buildNode(id, parentID, key, path string, val any, depth int, total *int, i
 	if index != nil {
 		index[id] = node
 	}
+	if depth >= maxKVTreeDepth {
+		node.Kind = KindString
+		if b, err := json.Marshal(val); err == nil {
+			node.ValueText = string(b)
+		} else {
+			node.ValueText = fmt.Sprintf("%v", val)
+		}
+		return node
+	}
 
 	switch tv := val.(type) {
 	case map[string]any:
@@ -360,7 +395,7 @@ func buildNode(id, parentID, key, path string, val any, depth int, total *int, i
 					childPath = path + "." + k
 				}
 			}
-			childID := id + "." + k
+			childID := uniqueChildNodeID(id, k, *total+1, index)
 			node.Children = append(node.Children, buildNode(childID, id, k, childPath, tv[k], depth+1, total, index))
 		}
 
@@ -387,8 +422,8 @@ func buildNode(id, parentID, key, path string, val any, depth int, total *int, i
 				eq := strings.IndexByte(str, '=')
 				ek, ev := str[:eq], str[eq+1:]
 				childPath := fmt.Sprintf("%s[%d](%s)", path, idx, ek)
-				childID := fmt.Sprintf("%s.%d", id, idx)
 				*total++
+				childID := uniqueChildNodeID(id, strconv.Itoa(idx), *total, index)
 				leaf := &KVNode{
 					ID:        childID,
 					ParentID:  id,
@@ -412,7 +447,7 @@ func buildNode(id, parentID, key, path string, val any, depth int, total *int, i
 				}
 			}
 			childPath := fmt.Sprintf("%s[%d]", path, idx)
-			childID := fmt.Sprintf("%s.%d", id, idx)
+			childID := uniqueChildNodeID(id, strconv.Itoa(idx), *total+1, index)
 			node.Children = append(node.Children, buildNode(childID, id, idxKey, childPath, elem, depth+1, total, index))
 		}
 

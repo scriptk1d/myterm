@@ -415,6 +415,7 @@ func (a *AppState) ConnectKVMHypervisor(
 	}
 
 	var sshSess *protocol.SSHSession
+	var routedTransport protocol.TransportDialer
 	ownsSSH := false
 
 	// 1. Reuse explicitly bound SSHSession or active SSH tab if matching!
@@ -574,12 +575,18 @@ func (a *AppState) ConnectKVMHypervisor(
 		if extraOverrides != nil && strings.TrimSpace(extraOverrides.String("proxy_url")) != "" {
 			proxySpec = strings.TrimSpace(extraOverrides.String("proxy_url"))
 		}
-		if proxySpec != "" {
-			if mws, mwErr := protocol.ChainProxyMiddlewares(proxySpec); mwErr == nil && len(mws) > 0 {
-				tx := protocol.ChainTransport(nil, mws...)
-				connOpts.DialTCP = func(c context.Context, addr string) (net.Conn, error) {
-					return tx.DialContext(c, "tcp", addr)
-				}
+		if proxySpec != "" && !strings.EqualFold(proxySpec, "direct") && !strings.EqualFold(proxySpec, "none") {
+			mws, mwErr := protocol.ChainProxyMiddlewares(proxySpec)
+			if mwErr != nil {
+				return nil, fmt.Errorf("KVM proxy route %q failed: %w", proxySpec, mwErr)
+			}
+			if len(mws) == 0 {
+				return nil, fmt.Errorf("KVM proxy route %q resolved to zero hops", proxySpec)
+			}
+			tx := protocol.ChainTransport(nil, mws...)
+			routedTransport = tx
+			connOpts.DialTCP = func(c context.Context, addr string) (net.Conn, error) {
+				return tx.DialContext(c, "tcp", addr)
 			}
 		}
 		connOpts.Exec = func(c context.Context, cmd string) (string, error) {
@@ -629,11 +636,12 @@ func (a *AppState) ConnectKVMHypervisor(
 	}
 
 	return &KVMHypervisorHandle{
-		Parsed:   parsed,
-		Client:   lvCli,
-		SSHSess:  sshSess,
-		OwnsSSH:  ownsSSH,
-		HostName: hn,
+		Parsed:    parsed,
+		Client:    lvCli,
+		SSHSess:   sshSess,
+		Transport: routedTransport,
+		OwnsSSH:   ownsSSH,
+		HostName:  hn,
 	}, nil
 }
 
@@ -1148,38 +1156,58 @@ func (a *AppState) LaunchSPICEExternalViewerViaTunnel(rawHypervisorURI, vmName s
 		}
 
 		// Auto-expire idle ephemeral listener after 30 minutes or when viewer disconnects.
-		go func() {
+		appCtx := a.LifecycleContext()
+		a.SafeGo("kvm-spice-tunnel", func(_ context.Context) {
+			listenerDone := make(chan struct{})
 			defer func() {
+				close(listenerDone)
 				_ = ln.Close()
 				_ = handle.Close()
 			}()
 			var activeConns atomic.Int32
-			hadClient := false
-			go func() {
-				time.Sleep(30 * time.Minute)
-				if activeConns.Load() == 0 {
+			var hadClient atomic.Bool
+			a.SafeGo("kvm-spice-idle-expiry", func(_ context.Context) {
+				tmr := time.NewTimer(30 * time.Minute)
+				defer tmr.Stop()
+				select {
+				case <-listenerDone:
+					return
+				case <-appCtx.Done():
 					_ = ln.Close()
+					return
+				case <-tmr.C:
+					if activeConns.Load() == 0 {
+						_ = ln.Close()
+					}
 				}
-			}()
+			})
 			for {
 				clientConn, aErr := ln.Accept()
 				if aErr != nil {
 					return
 				}
-				hadClient = true
+				hadClient.Store(true)
 				activeConns.Add(1)
-				go func(cc net.Conn) {
+				a.SafeGo("kvm-spice-client", func(_ context.Context) {
+					cc := clientConn
 					defer func() {
 						_ = cc.Close()
-						if activeConns.Add(-1) == 0 && hadClient {
+						if activeConns.Add(-1) == 0 && hadClient.Load() {
 							// Keep listener alive briefly for SPICE multi-channel connections (display/inputs/cursor/main)!
-							time.Sleep(45 * time.Second)
-							if activeConns.Load() == 0 {
+							tmr := time.NewTimer(45 * time.Second)
+							defer tmr.Stop()
+							select {
+							case <-listenerDone:
+							case <-appCtx.Done():
 								_ = ln.Close()
+							case <-tmr.C:
+								if activeConns.Load() == 0 {
+									_ = ln.Close()
+								}
 							}
 						}
 					}()
-					dCtx, dCancel := context.WithTimeout(context.Background(), 8*time.Second)
+					dCtx, dCancel := context.WithTimeout(appCtx, 8*time.Second)
 					var remoteConn net.Conn
 					var dErr error
 					if spiceGfx.Socket != "" {
@@ -1196,9 +1224,9 @@ func (a *AppState) LaunchSPICEExternalViewerViaTunnel(rawHypervisorURI, vmName s
 					go func() { _, _ = io.Copy(remoteConn, cc); done <- struct{}{} }()
 					go func() { _, _ = io.Copy(cc, remoteConn); done <- struct{}{} }()
 					<-done
-				}(clientConn)
+				})
 			}
-		}()
+		})
 
 		// Launch local remote-viewer / virt-viewer if available, else fall back to OS URI handler.
 		launched := false
@@ -1208,7 +1236,7 @@ func (a *AppState) LaunchSPICEExternalViewerViaTunnel(rawHypervisorURI, vmName s
 				sysfallback.HideSubprocessWindow(cmd)
 				if sErr := cmd.Start(); sErr == nil {
 					launched = true
-					go func() { _ = cmd.Wait() }()
+					a.SafeGo("kvm-spice-viewer-wait", func(_ context.Context) { _ = cmd.Wait() })
 					break
 				}
 			}
@@ -1217,9 +1245,10 @@ func (a *AppState) LaunchSPICEExternalViewerViaTunnel(rawHypervisorURI, vmName s
 			_ = sysfallback.OpenHostURLOrFile(spiceURL)
 		}
 
+		safeSpiceEndpoint := "spice://" + localAddr
 		a.PostUI(func() {
-			a.CopyTextToClipboard(spiceURL)
-			a.StatusBanner.Set(fmt.Sprintf(a.TP("kvm.spice_tunnel_ok"), spiceURL))
+			a.CopyTextToClipboard(safeSpiceEndpoint)
+			a.StatusBanner.Set(fmt.Sprintf(a.TP("kvm.spice_tunnel_ok"), safeSpiceEndpoint))
 		})
 	}()
 }

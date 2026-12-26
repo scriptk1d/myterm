@@ -20,6 +20,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"myterm/pkg/migration"
+	"myterm/pkg/sysfallback"
 	"myterm/pkg/protocol"
 	"myterm/pkg/sshagent"
 	"myterm/pkg/textdiff"
@@ -239,10 +240,10 @@ func (a *AppState) ExportBookmarksToCSV(explicitDest string) (string, error) {
 	if dest == "" {
 		dest = filepath.Join(a.defaultExportDir(), fmt.Sprintf("myterm-bookmarks-%s.csv", time.Now().Format("20060102-150405")))
 	}
-	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(dest, raw, 0644); err != nil {
+	if err := os.WriteFile(dest, raw, 0600); err != nil {
 		return "", err
 	}
 	if a.MigrationUI != nil {
@@ -492,35 +493,48 @@ func (a *AppState) DiffEditorAgainstSaved(tab *TabSession) {
 	targetPath := tab.EditorPath
 	remoteVFS := tab.EditorRemote
 
-	go func() {
+	a.SafeGo("diff-editor-against-saved", func(appCtx context.Context) {
+		const maxDiffBytes = 4 * 1024 * 1024
 		var savedBytes []byte
 		var err error
 		if remoteVFS != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(appCtx, 10*time.Second)
 			rc, oErr := remoteVFS.OpenReader(ctx, targetPath, 0)
 			if oErr != nil {
 				err = oErr
 			} else {
-				savedBytes, err = io.ReadAll(io.LimitReader(rc, 4*1024*1024))
+				savedBytes, err = io.ReadAll(io.LimitReader(rc, maxDiffBytes))
 				_ = rc.Close()
 			}
 			cancel()
+		} else if f, oErr := os.Open(targetPath); oErr != nil {
+			err = oErr
 		} else {
-			savedBytes, err = os.ReadFile(targetPath)
+			savedBytes, err = io.ReadAll(io.LimitReader(f, maxDiffBytes))
+			_ = f.Close()
 		}
-		a.PostUI(func() {
-			if err != nil {
+		if err != nil {
+			a.PostUI(func() {
 				a.StatusBanner.Set("Diff read failed: " + err.Error())
+			})
+			return
+		}
+		savedStr := string(savedBytes)
+		rows, sum := textdiff.SideBySide(savedStr, liveText)
+		a.PostUI(func() {
+			if a.DiffUI == nil {
 				return
 			}
-			a.OpenSideBySideDiffModal(
-				"Saved: "+targetPath,
-				"Unsaved Buffer: "+targetPath,
-				string(savedBytes),
-				liveText,
-			)
+			st := a.DiffUI
+			st.LeftTitle.Set("Saved: " + targetPath)
+			st.RightTitle.Set("Unsaved Buffer: " + targetPath)
+			st.LeftText.Set(savedStr)
+			st.RightText.Set(liveText)
+			st.Rows.Set(rows)
+			st.Summary.Set(sum)
+			st.Open.Set(true)
 		})
-	}()
+	})
 }
 
 // PreviewFilerSyncFileDiff loads both the local and remote versions of relPath in Filer Directory Sync and opens the Diff Viewer.
@@ -538,28 +552,50 @@ func (a *AppState) PreviewFilerSyncFileDiff(relPath string) {
 		return
 	}
 
-	localFile := filepath.Join(localRoot, filepath.FromSlash(relPath))
-	remoteFile := path.Join(remoteRoot, relPath)
+	cleanRel := path.Clean("/" + strings.TrimLeft(strings.ReplaceAll(relPath, "\\", "/"), "/"))
+	cleanRel = strings.TrimPrefix(cleanRel, "/")
+	if cleanRel == "" || cleanRel == "." || strings.HasPrefix(cleanRel, "..") {
+		a.StatusBanner.Set("Invalid relative path for sync diff")
+		return
+	}
+	localFile, confErr := sysfallback.ConfineLocalPathWithSymlinkCheck(localRoot, filepath.FromSlash(cleanRel), false)
+	if confErr != nil {
+		a.StatusBanner.Set("Sync diff path blocked: " + confErr.Error())
+		return
+	}
+	remoteFile := path.Join(remoteRoot, cleanRel)
 
-	go func() {
-		localBytes, _ := os.ReadFile(localFile)
+	a.SafeGo("preview-filer-sync-diff", func(appCtx context.Context) {
+		const maxDiffBytes = 4 * 1024 * 1024
+		var localBytes []byte
+		if f, oErr := os.Open(localFile); oErr == nil {
+			localBytes, _ = io.ReadAll(io.LimitReader(f, maxDiffBytes))
+			_ = f.Close()
+		}
 		var remoteBytes []byte
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(appCtx, 10*time.Second)
 		if rc, err := vfs.OpenReader(ctx, remoteFile, 0); err == nil {
-			remoteBytes, _ = io.ReadAll(io.LimitReader(rc, 4*1024*1024))
+			remoteBytes, _ = io.ReadAll(io.LimitReader(rc, maxDiffBytes))
 			_ = rc.Close()
 		}
 		cancel()
 
+		leftStr, rightStr := string(localBytes), string(remoteBytes)
+		rows, sum := textdiff.SideBySide(leftStr, rightStr)
 		a.PostUI(func() {
-			a.OpenSideBySideDiffModal(
-				"Local: "+localFile,
-				"Remote: "+remoteFile,
-				string(localBytes),
-				string(remoteBytes),
-			)
+			if a.DiffUI == nil {
+				return
+			}
+			st := a.DiffUI
+			st.LeftTitle.Set("Local: " + localFile)
+			st.RightTitle.Set("Remote: " + remoteFile)
+			st.LeftText.Set(leftStr)
+			st.RightText.Set(rightStr)
+			st.Rows.Set(rows)
+			st.Summary.Set(sum)
+			st.Open.Set(true)
 		})
-	}()
+	})
 }
 
 // RenderSideBySideDiffDialog mounts the Side-by-Side Myers Text Diff Viewer modal.

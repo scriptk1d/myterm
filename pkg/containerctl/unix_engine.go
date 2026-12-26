@@ -181,9 +181,24 @@ func (c *Client) execCmd(ctx context.Context, rawCmd string) (string, error) {
 	return out, err
 }
 
+func validRuntimeBinary(rt RuntimeKind) (string, error) {
+	clean := strings.ToLower(strings.TrimSpace(string(rt)))
+	switch clean {
+	case "", "auto":
+		return "docker", nil
+	case "docker", "podman", "nerdctl", "crictl", "incus", "lxc":
+		return clean, nil
+	default:
+		return "", fmt.Errorf("containerctl: unsupported runtime binary %q", rt)
+	}
+}
+
 // unixSocketRequestViaSudoCurl executes a REST request against a root-protected Unix domain socket
 // using `curl --unix-socket` first, automatically falling back to `python3` AF_UNIX or `nc -U` when `curl` is absent.
 func (c *Client) unixSocketRequestViaSudoCurl(ctx context.Context, sockPath, method, apiPath string) ([]byte, int, error) {
+	if strings.ContainsAny(method, "\r\n\x00 \t") || strings.ContainsAny(apiPath, "\r\n\x00 \t") {
+		return nil, 0, fmt.Errorf("containerctl: invalid HTTP request characters in method or apiPath")
+	}
 	urlStr := "http://localhost" + apiPath
 	curlCmd := fmt.Sprintf("curl -sS -i -X %s --unix-socket %s %s",
 		shSingleQuote(method), shSingleQuote(sockPath), shSingleQuote(urlStr))
@@ -195,13 +210,9 @@ while True:
  b=s.recv(65536)
  if not b: break
  out+=b
-sys.stdout.buffer.write(out)' %s %s %s; else printf '%%s %s HTTP/1.0
-Host: localhost
-Connection: close
-
-' %s | nc -U %s; fi`,
+sys.stdout.buffer.write(out)' %s %s %s; else printf '%%s %%s HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n' %s %s | nc -U %s; fi`,
 			shSingleQuote(sockPath), shSingleQuote(method), shSingleQuote(apiPath),
-			apiPath, shSingleQuote(method), shSingleQuote(sockPath),
+			shSingleQuote(method), shSingleQuote(apiPath), shSingleQuote(sockPath),
 		)
 		out, err = c.execCmd(ctx, pyFallback)
 	}
@@ -716,7 +727,15 @@ func (c *Client) listViaMultiRuntimeCLI(ctx context.Context, pref RuntimeKind, e
 	}
 
 	if pref != RuntimeAuto {
-		script = fmt.Sprintf("echo '__CTR_RT__|%s'; %s 2>&1", pref, buildProbe(pref))
+		rtBin, vErr := validRuntimeBinary(pref)
+		if vErr != nil {
+			return RuntimeEndpoint{}, nil, vErr
+		}
+		probeCmd := buildProbe(RuntimeKind(rtBin))
+		if probeCmd == "" {
+			return RuntimeEndpoint{}, nil, fmt.Errorf("containerctl: unsupported runtime probe %q", pref)
+		}
+		script = fmt.Sprintf("echo '__CTR_RT__|%s'; %s 2>&1", rtBin, probeCmd)
 	} else {
 		script = strings.Join([]string{
 			`if command -v docker >/dev/null 2>&1; then`,
@@ -857,9 +876,9 @@ func (c *Client) PerformAction(ctx context.Context, ep RuntimeEndpoint, ctr Cont
 		}
 	}
 
-	rt := string(ctr.Runtime)
-	if rt == "" {
-		rt = "docker"
+	rt, vErr := validRuntimeBinary(ctr.Runtime)
+	if vErr != nil {
+		return vErr
 	}
 	q := shSingleQuote(target)
 	var cmd string
@@ -868,19 +887,25 @@ func (c *Client) PerformAction(ctx context.Context, ep RuntimeEndpoint, ctr Cont
 		switch action {
 		case "start", "stop", "restart", "pause":
 			cmd = fmt.Sprintf("%s %s %s", rt, action, q)
+		case "unpause":
+			cmd = fmt.Sprintf("%s start %s", rt, q)
+		case "kill":
+			cmd = fmt.Sprintf("%s stop -f %s", rt, q)
 		case "force_remove", "remove":
 			cmd = fmt.Sprintf("%s delete -f %s", rt, q)
 		default:
-			cmd = fmt.Sprintf("%s %s %s", rt, action, q)
+			return fmt.Errorf("containerctl: unsupported lifecycle action %q", action)
 		}
 	default:
 		switch action {
+		case "start", "stop", "restart", "pause", "unpause", "kill":
+			cmd = fmt.Sprintf("%s %s %s", rt, action, q)
 		case "remove":
 			cmd = fmt.Sprintf("%s rm %s", rt, q)
 		case "force_remove":
 			cmd = fmt.Sprintf("%s rm -f %s", rt, q)
 		default:
-			cmd = fmt.Sprintf("%s %s %s", rt, action, q)
+			return fmt.Errorf("containerctl: unsupported lifecycle action %q", action)
 		}
 	}
 	out, err := c.execCmd(ctx, cmd+" 2>&1")
@@ -914,9 +939,9 @@ func (c *Client) RenameContainer(ctx context.Context, ep RuntimeEndpoint, ctr Co
 		}
 		return fmt.Errorf("rename HTTP %d: %s", code, strings.TrimSpace(string(body)))
 	}
-	rt := string(ctr.Runtime)
-	if rt == "" {
-		rt = "docker"
+	rt, vErr := validRuntimeBinary(ctr.Runtime)
+	if vErr != nil {
+		return vErr
 	}
 	out, err := c.execCmd(ctx, fmt.Sprintf("%s rename %s %s 2>&1", rt, shSingleQuote(target), shSingleQuote(newName)))
 	if err != nil {
@@ -952,9 +977,9 @@ func (c *Client) CommitContainer(ctx context.Context, ep RuntimeEndpoint, ctr Co
 		}
 		return "", fmt.Errorf("commit HTTP %d: %s", code, strings.TrimSpace(string(body)))
 	}
-	rt := string(ctr.Runtime)
-	if rt == "" {
-		rt = "docker"
+	rt, vErr := validRuntimeBinary(ctr.Runtime)
+	if vErr != nil {
+		return "", vErr
 	}
 	out, err := c.execCmd(ctx, fmt.Sprintf("%s commit %s %s 2>&1", rt, shSingleQuote(target), shSingleQuote(repo+":"+tag)))
 	if err != nil {
@@ -987,9 +1012,9 @@ func (c *Client) FetchLogs(ctx context.Context, ep RuntimeEndpoint, ctr Containe
 		}
 		return "", fmt.Errorf("logs HTTP %d: %s", code, strings.TrimSpace(string(raw)))
 	}
-	rt := string(ctr.Runtime)
-	if rt == "" {
-		rt = "docker"
+	rt, vErr := validRuntimeBinary(ctr.Runtime)
+	if vErr != nil {
+		return "", vErr
 	}
 	if tail < 0 {
 		out, err := c.execCmd(ctx, fmt.Sprintf("%s logs %s 2>&1", rt, shSingleQuote(target)))
@@ -1042,9 +1067,9 @@ func (c *Client) InspectContainer(ctx context.Context, ep RuntimeEndpoint, ctr C
 		}
 		rawJSON = b
 	} else {
-		rt := string(ctr.Runtime)
-		if rt == "" {
-			rt = "docker"
+		rt, vErr := validRuntimeBinary(ctr.Runtime)
+		if vErr != nil {
+			return "", vErr
 		}
 		out, err := c.execCmd(ctx, fmt.Sprintf("%s inspect %s 2>&1", rt, shSingleQuote(target)))
 		if err != nil && strings.TrimSpace(out) == "" {
@@ -1131,9 +1156,9 @@ func (c *Client) FetchStats(ctx context.Context, ep RuntimeEndpoint, ctr Contain
 			return parseEngineStatsJSON(target, b), nil
 		}
 	}
-	rt := string(ctr.Runtime)
-	if rt == "" {
-		rt = "docker"
+	rt, vErr := validRuntimeBinary(ctr.Runtime)
+	if vErr != nil {
+		return ContainerStats{}, vErr
 	}
 	out, err := c.execCmd(ctx, fmt.Sprintf("%s stats --no-stream --format '{{.CPUPerc}}|{{.MemUsage}}|{{.MemPerc}}|{{.NetIO}}|{{.PIDs}}' %s 2>&1", rt, shSingleQuote(target)))
 	if err != nil {
@@ -1260,9 +1285,9 @@ func (c *Client) ExportContainerToLocalTar(ctx context.Context, ep RuntimeEndpoi
 		apiURL := "http://localhost/containers/" + url.PathEscape(target) + "/export"
 		cmd = c.sudoPrefix() + fmt.Sprintf("curl -fsS --unix-socket %s %s", shSingleQuote(ep.SocketPath), shSingleQuote(apiURL))
 	} else {
-		rt := string(ctr.Runtime)
-		if rt == "" {
-			rt = "docker"
+		rt, vErr := validRuntimeBinary(ctr.Runtime)
+		if vErr != nil {
+			return 0, vErr
 		}
 		cmd = c.sudoPrefix() + fmt.Sprintf("%s export %s", rt, shSingleQuote(target))
 	}
@@ -1357,9 +1382,9 @@ func (c *Client) ImportFromLocalTar(ctx context.Context, ep RuntimeEndpoint, loc
 		cmd = c.sudoPrefix() + fmt.Sprintf("curl -fsS -X POST -H 'Content-Type: application/x-tar' --data-binary @- --unix-socket %s %s",
 			shSingleQuote(ep.SocketPath), shSingleQuote(apiURL))
 	} else {
-		rt := string(ep.Kind)
-		if rt == "" || rt == "auto" {
-			rt = "docker"
+		rt, vErr := validRuntimeBinary(ep.Kind)
+		if vErr != nil {
+			return "", vErr
 		}
 		if mode == "load" {
 			cmd = c.sudoPrefix() + fmt.Sprintf("%s load", rt)

@@ -223,6 +223,12 @@ func (m *Manager) EnqueueSingleFileDownload(vfs protocol.VFSSession, targetLabel
 	if _, sErr := sysfallback.SanitizeSingleFileName(base); sErr != nil {
 		return "", sErr
 	}
+	if lst, lErr := os.Lstat(localDestFilePath); lErr == nil && lst.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("xferqueue: refusing to overwrite symlink destination %q", localDestFilePath)
+	}
+	if pst, pErr := os.Lstat(localDestFilePath + ".mytermpart"); pErr == nil && pst.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("xferqueue: refusing symlink staging file %q.mytermpart", localDestFilePath)
+	}
 	if !allowResume {
 		_ = os.Remove(localDestFilePath + ".mytermpart")
 	}
@@ -321,6 +327,12 @@ func (m *Manager) EnqueueDownload(vfs protocol.VFSSession, targetLabel, remotePa
 		base := filepath.Base(localDestPath)
 		if _, sErr := sysfallback.SanitizeSingleFileName(base); sErr != nil {
 			return nil, sErr
+		}
+		if lst, lErr := os.Lstat(localDestPath); lErr == nil && lst.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("xferqueue: refusing to overwrite symlink destination %q", localDestPath)
+		}
+		if pst, pErr := os.Lstat(localDestPath + ".mytermpart"); pErr == nil && pst.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("xferqueue: refusing symlink staging file %q.mytermpart", localDestPath)
 		}
 		id := m.addSingleJob(vfs, DirDownload, targetLabel, localDestPath, remotePath, st.Size, allowResume)
 		return []string{id}, nil
@@ -652,13 +664,19 @@ func (m *Manager) runDownload(
 	}
 	defer rc.Close()
 
+	if lst, lErr := os.Lstat(localPath); lErr == nil && lst.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("xferqueue: refusing to overwrite symlink destination %q", localPath)
+	}
+	if pst, pErr := os.Lstat(partPath); pErr == nil && pst.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("xferqueue: refusing symlink staging file %q", partPath)
+	}
 	flags := os.O_CREATE | os.O_WRONLY
 	if offset > 0 {
 		flags |= os.O_APPEND
 	} else {
 		flags |= os.O_TRUNC
 	}
-	outF, err := os.OpenFile(partPath, flags, 0644)
+	outF, err := os.OpenFile(partPath, flags, 0600)
 	if err != nil {
 		return err
 	}
@@ -942,6 +960,11 @@ func (m *Manager) StartExternalEdit(
 	}
 
 	m.watchMu.Lock()
+	if existing, ok := m.watches[watchKey]; ok {
+		localP := existing.localTemp
+		m.watchMu.Unlock()
+		return localP, nil
+	}
 	m.watches[watchKey] = w
 	m.watchMu.Unlock()
 

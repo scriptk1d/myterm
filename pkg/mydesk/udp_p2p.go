@@ -48,11 +48,13 @@ const (
 	udpPktSTUNReq  byte = 0x20
 	udpPktSTUNResp byte = 0x21
 
-	udpHeaderSize     = 28
-	udpMaxPayloadSize = 1200 // 1228B total wire datagram <= 1280B IPv6 minimum MTU (zero IP fragmentation)
-	udpMaxInFlight    = 1280 // 1280 * 1200B = 1.536 MB sliding window (eliminates mid-keyframe window stalls at 60 FPS)
-	udpMaxOOO         = 1280
-	udpMaxWireSize    = udpHeaderSize + udpMaxPayloadSize
+	udpHeaderSize      = 28
+	udpMaxPayloadSize  = 1200 // 1228B total wire datagram <= 1280B IPv6 minimum MTU (zero IP fragmentation)
+	udpMaxInFlight     = 1280 // 1280 * 1200B = 1.536 MB sliding window (eliminates mid-keyframe window stalls at 60 FPS)
+	udpMaxOOO          = 1280
+	udpMaxWireSize     = udpHeaderSize + udpMaxPayloadSize
+	udpMaxRxBufferSize = 4 << 20 // 4 MiB per-stream rxBuf cap prevents OOM under slow reader
+	udpMaxListenerConns = 128
 	udpKernelSockBuf  = 4 * 1024 * 1024 // 4 MB SO_RCVBUF / SO_SNDBUF prevents OS kernel burst drops on LAN UDP
 
 	// onLinkPreferenceWindow gives a directly attached L2 on-link subnet candidate up to 8 ms to beat
@@ -472,27 +474,29 @@ func (c *UDPStreamConn) deliverWirePacket(pkt []byte) {
 			// Duplicate old segment -> immediately re-ACK
 			sendImmAck = true
 		} else if seq == c.rxNextSeq {
-			c.rxBuf.Write(payload)
-			c.rxNextSeq++
-			for {
-				nextChunk, ok := c.rxOOO[c.rxNextSeq]
-				if !ok {
-					break
-				}
-				delete(c.rxOOO, c.rxNextSeq)
-				c.rxBuf.Write(nextChunk)
+			if c.rxBuf.Len()+len(payload) <= udpMaxRxBufferSize {
+				c.rxBuf.Write(payload)
 				c.rxNextSeq++
+				for {
+					nextChunk, ok := c.rxOOO[c.rxNextSeq]
+					if !ok || c.rxBuf.Len()+len(nextChunk) > udpMaxRxBufferSize {
+						break
+					}
+					delete(c.rxOOO, c.rxNextSeq)
+					c.rxBuf.Write(nextChunk)
+					c.rxNextSeq++
+				}
+				c.rxUnackedCnt++
+				if len(payload) <= 64 || c.rxUnackedCnt >= 4 || len(c.rxOOO) > 0 {
+					sendImmAck = true
+					c.rxUnackedCnt = 0
+				}
+				if c.peerFINSeq > 0 && c.rxNextSeq >= c.peerFINSeq {
+					c.peerFIN = true
+				}
+				c.rxCond.Broadcast()
 			}
-			c.rxUnackedCnt++
-			if len(payload) <= 64 || c.rxUnackedCnt >= 4 || len(c.rxOOO) > 0 {
-				sendImmAck = true
-				c.rxUnackedCnt = 0
-			}
-			if c.peerFINSeq > 0 && c.rxNextSeq >= c.peerFINSeq {
-				c.peerFIN = true
-			}
-			c.rxCond.Broadcast()
-		} else if seq <= c.rxNextSeq+udpMaxOOO {
+		} else if seq <= c.rxNextSeq+udpMaxOOO && len(c.rxOOO) < 512 && c.rxBuf.Len() < udpMaxRxBufferSize {
 			if _, exists := c.rxOOO[seq]; !exists {
 				cp := make([]byte, len(payload))
 				copy(cp, payload)
@@ -535,8 +539,13 @@ func (c *UDPStreamConn) retransmitAndKeepaliveLoop() {
 				_ = c.sendControlPacket(udpPktACK, 0, ackVal, sackVal)
 			}
 
-			// Check unacknowledged TX segments for RTO retransmission (zero-copy ref-counted segments)
-			var resend []*udpTxSegment
+			// Check unacknowledged TX segments for RTO retransmission (copy into pooled scratch buffer
+			// so seg.buf remains 100% immutable across concurrent sendRaw callers).
+			type resendCopy struct {
+				buf     *[udpMaxWireSize]byte
+				wireLen int
+			}
+			var resend []resendCopy
 			var timedOut bool
 			c.txMu.Lock()
 			if len(c.txUnacked) > 0 {
@@ -556,10 +565,13 @@ func (c *UDPStreamConn) retransmitAndKeepaliveLoop() {
 						}
 						seg.retries++
 						seg.sentAt = now
-						binary.BigEndian.PutUint32(seg.buf[16:20], latestAck)
-						binary.BigEndian.PutUint64(seg.buf[20:28], latestSack)
-						seg.refs.Add(1)
-						resend = append(resend, seg)
+						if seg.buf != nil && seg.wireLen >= udpHeaderSize {
+							cpBuf := udpWireBufPool.Get().(*[udpMaxWireSize]byte)
+							copy(cpBuf[:seg.wireLen], seg.buf[:seg.wireLen])
+							binary.BigEndian.PutUint32(cpBuf[16:20], latestAck)
+							binary.BigEndian.PutUint64(cpBuf[20:28], latestSack)
+							resend = append(resend, resendCopy{buf: cpBuf, wireLen: seg.wireLen})
+						}
 						if len(resend) >= 48 {
 							break
 						}
@@ -569,17 +581,15 @@ func (c *UDPStreamConn) retransmitAndKeepaliveLoop() {
 			c.txMu.Unlock()
 
 			if timedOut {
-				for _, seg := range resend {
-					seg.release()
+				for _, rc := range resend {
+					udpWireBufPool.Put(rc.buf)
 				}
 				_ = c.Close()
 				return
 			}
-			for _, seg := range resend {
-				if seg.buf != nil {
-					_ = c.sendRaw(seg.buf[:seg.wireLen])
-				}
-				seg.release()
+			for _, rc := range resend {
+				_ = c.sendRaw(rc.buf[:rc.wireLen])
+				udpWireBufPool.Put(rc.buf)
 			}
 
 			// Fast liveness probe: send MUDP PING after 1.2s idle; tear down dead UDP peer after 4.0s silence
@@ -705,10 +715,13 @@ func (c *UDPStreamConn) Flush(timeout time.Duration) {
 		if pending > 0 {
 			latestAck, latestSack := c.currentAckState()
 			for _, seg := range c.txUnacked {
-				binary.BigEndian.PutUint32(seg.buf[16:20], latestAck)
-				binary.BigEndian.PutUint64(seg.buf[20:28], latestSack)
+				if seg.buf == nil || seg.wireLen < udpHeaderSize {
+					continue
+				}
 				cp := make([]byte, seg.wireLen)
 				copy(cp, seg.buf[:seg.wireLen])
+				binary.BigEndian.PutUint32(cp[16:20], latestAck)
+				binary.BigEndian.PutUint64(cp[20:28], latestSack)
 				resend = append(resend, cp)
 			}
 		}
@@ -844,13 +857,19 @@ type udpDemuxKey struct {
 }
 
 // UDPListener multiplexes incoming direct `UDPStreamConn` sessions on a single local UDP port (e.g. `UDP :21119`).
+type udpSYNRateBucket struct {
+	windowSec int64
+	count     int
+}
+
 type UDPListener struct {
-	pconn    net.PacketConn
-	mu       sync.Mutex
-	conns    map[udpDemuxKey]*UDPStreamConn
-	acceptCh chan *UDPStreamConn
-	closedCh chan struct{}
-	once     sync.Once
+	pconn     net.PacketConn
+	mu        sync.Mutex
+	conns     map[udpDemuxKey]*UDPStreamConn
+	synByIP   map[[16]byte]udpSYNRateBucket
+	acceptCh  chan *UDPStreamConn
+	closedCh  chan struct{}
+	once      sync.Once
 }
 
 var _ net.Listener = (*UDPListener)(nil)
@@ -865,6 +884,7 @@ func ListenUDPStreams(bindAddr string) (*UDPListener, error) {
 	ul := &UDPListener{
 		pconn:    pconn,
 		conns:    make(map[udpDemuxKey]*UDPStreamConn),
+		synByIP:  make(map[[16]byte]udpSYNRateBucket),
 		acceptCh: make(chan *UDPStreamConn, 32),
 		closedCh: make(chan struct{}),
 	}
@@ -908,6 +928,10 @@ func (l *UDPListener) demuxLoop() {
 		l.mu.Lock()
 		existing := l.conns[key]
 		if existing == nil && pktType == udpPktSYN {
+			if len(l.conns) >= udpMaxListenerConns || !l.allowSYNLocked(key.ip, time.Now().Unix()) {
+				l.mu.Unlock()
+				continue
+			}
 			mode := classifyUDPPeerTransportMode(uaddr.IP, false)
 			var stream *UDPStreamConn
 			stream = newUDPStreamConn(l.pconn, false, uaddr, connID, mode, true, func() {
@@ -1395,4 +1419,30 @@ func punchUDPP2PWithSubnets(
 			}
 		}
 	}
+}
+
+func (l *UDPListener) allowSYNLocked(ipKey [16]byte, nowSec int64) bool {
+	if len(l.synByIP) >= 1024 {
+		for k, b := range l.synByIP {
+			if b.windowSec != nowSec {
+				delete(l.synByIP, k)
+			}
+		}
+		if len(l.synByIP) >= 1024 {
+			if _, ok := l.synByIP[ipKey]; !ok {
+				return false
+			}
+		}
+	}
+	b := l.synByIP[ipKey]
+	if b.windowSec != nowSec {
+		l.synByIP[ipKey] = udpSYNRateBucket{windowSec: nowSec, count: 1}
+		return true
+	}
+	if b.count >= 24 {
+		return false
+	}
+	b.count++
+	l.synByIP[ipKey] = b
+	return true
 }

@@ -522,17 +522,36 @@ func (a *AppState) OpenRemoteFileInExternalEditor(item FilerItem) (string, error
 		return localTemp, nil
 	}
 	if editorCmd != "" {
-		fields := strings.Fields(editorCmd)
+		fields, splitErr := splitExternalCommandArgs(editorCmd)
+		if splitErr != nil {
+			a.PostUI(func() {
+				a.StatusBanner.Set("Invalid external editor command: " + splitErr.Error())
+			})
+			return localTemp, splitErr
+		}
 		if len(fields) > 0 {
+			binPath, lpErr := exec.LookPath(fields[0])
+			if lpErr != nil {
+				a.PostUI(func() {
+					a.StatusBanner.Set("External editor not found: " + lpErr.Error())
+				})
+				return localTemp, lpErr
+			}
 			safeTarget := filepath.Clean(localTemp)
 			args := append([]string{}, fields[1:]...)
 			if strings.HasPrefix(filepath.Base(safeTarget), "-") {
 				args = append(args, "--")
 			}
 			args = append(args, safeTarget)
-			cmd := exec.Command(fields[0], args...)
+			cmd := exec.Command(binPath, args...)
 			sysfallback.HideSubprocessWindow(cmd)
-			_ = cmd.Start()
+			if startErr := cmd.Start(); startErr != nil {
+				a.PostUI(func() {
+					a.StatusBanner.Set("Failed to launch external editor: " + startErr.Error())
+				})
+				return localTemp, startErr
+			}
+			a.SafeGo("external-editor-wait", func(_ context.Context) { _ = cmd.Wait() })
 			return localTemp, nil
 		}
 	}
@@ -541,6 +560,50 @@ func (a *AppState) OpenRemoteFileInExternalEditor(item FilerItem) (string, error
 		launchOSDefaultFileOpener(localTemp)
 	}
 	return localTemp, nil
+}
+
+func splitExternalCommandArgs(raw string) ([]string, error) {
+	var args []string
+	var cur strings.Builder
+	inToken := false
+	var quote rune
+	for i := 0; i < len(raw); i++ {
+		ch := rune(raw[i])
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+				continue
+			}
+			if ch == '\\' && quote == '"' && i+1 < len(raw) && (raw[i+1] == '"' || raw[i+1] == '\\') {
+				i++
+				cur.WriteByte(raw[i])
+				continue
+			}
+			cur.WriteByte(raw[i])
+			continue
+		}
+		switch ch {
+		case ' ', '\t', '\r', '\n':
+			if inToken {
+				args = append(args, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		case '"', '\'':
+			quote = ch
+			inToken = true
+		default:
+			cur.WriteByte(raw[i])
+			inToken = true
+		}
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("unterminated quote in %q", raw)
+	}
+	if inToken {
+		args = append(args, cur.String())
+	}
+	return args, nil
 }
 
 func launchOSDefaultFileOpener(localPath string) {

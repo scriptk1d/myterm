@@ -219,7 +219,45 @@ func isKVMTab(tab *TabSession) bool {
 	return scheme == "libvirt" || scheme == "libvirt+ssh"
 }
 
-func (a *AppState) resolveKVMVMTarget(ctx context.Context, tab *TabSession) (client *libvirt.Client, vmName, hostEndpoint string, closeFn func(), isKVM bool, err error) {
+type kvmTelemetryTargetSnap struct {
+	isKVMStudio bool
+	selectedVM  string
+	targetURI   string
+	hostTab     *TabSession
+	sshSess     *protocol.SSHSession
+	useSudo     bool
+	sudoPW      string
+	noVMMsg     string
+}
+
+func (a *AppState) snapshotKVMTelemetryTargetUI(tab *TabSession) kvmTelemetryTargetSnap {
+	if tab == nil || tab.Kind != TabKindKVM {
+		return kvmTelemetryTargetSnap{}
+	}
+	st := getKVMStudioForTab(tab)
+	sel := strings.TrimSpace(st.SelectedVM.Peek())
+	targetURI := strings.TrimSpace(st.TargetURI.Peek())
+	if targetURI == "" {
+		targetURI = tab.RawURI
+	}
+	hostTab, sshSess := a.resolveBoundHostTabForKVM(tab, st)
+	sudoPW := st.SudoPassword.Peek()
+	if sudoPW == "" && hostTab != nil {
+		sudoPW = a.CachedSessionSudoPassword(hostTab)
+	}
+	return kvmTelemetryTargetSnap{
+		isKVMStudio: true,
+		selectedVM:  sel,
+		targetURI:   targetURI,
+		hostTab:     hostTab,
+		sshSess:     sshSess,
+		useSudo:     st.UseSudo.Peek(),
+		sudoPW:      sudoPW,
+		noVMMsg:     a.TP("host.kvm_no_vm_selected"),
+	}
+}
+
+func (a *AppState) resolveKVMVMTargetWithSnap(ctx context.Context, tab *TabSession, snap kvmTelemetryTargetSnap) (client *libvirt.Client, vmName, hostEndpoint string, closeFn func(), isKVM bool, err error) {
 	if tab == nil {
 		return nil, "", "", nil, false, nil
 	}
@@ -242,20 +280,13 @@ func (a *AppState) resolveKVMVMTarget(ctx context.Context, tab *TabSession) (cli
 			return nil, name, "", nil, true, fmt.Errorf("KVM hypervisor handle unavailable for VM %q", name)
 		}
 	}
-	if tab.Kind == TabKindKVM {
-		st := getKVMStudioForTab(tab)
-		sel := strings.TrimSpace(st.SelectedVM.Peek())
-		if sel == "" {
-			return nil, "", "", nil, true, fmt.Errorf("%s", a.TP("host.kvm_no_vm_selected"))
+	if snap.isKVMStudio {
+		if snap.selectedVM == "" {
+			return nil, "", "", nil, true, fmt.Errorf("%s", snap.noVMMsg)
 		}
-		targetURI := strings.TrimSpace(st.TargetURI.Peek())
-		if targetURI == "" {
-			targetURI = tab.RawURI
-		}
-		hostTab, sshSess := a.resolveBoundHostTabForKVM(tab, st)
-		h, cErr := a.ConnectKVMHypervisor(ctx, targetURI, hostTab, sshSess, nil, st.UseSudo.Peek(), st.SudoPassword.Peek())
+		h, cErr := a.ConnectKVMHypervisor(ctx, snap.targetURI, snap.hostTab, snap.sshSess, nil, snap.useSudo, snap.sudoPW)
 		if cErr != nil {
-			return nil, sel, targetURI, nil, true, cErr
+			return nil, snap.selectedVM, snap.targetURI, nil, true, cErr
 		}
 		ep := h.HostName
 		if h.Client != nil && h.Client.SocketPath() != "" {
@@ -267,7 +298,7 @@ func (a *AppState) resolveKVMVMTarget(ctx context.Context, tab *TabSession) (cli
 		} else if h.Parsed.SSHHost != "" {
 			ep = h.Parsed.SSHHost
 		}
-		return h.Client, sel, ep, func() { _ = h.Close() }, true, nil
+		return h.Client, snap.selectedVM, ep, func() { _ = h.Close() }, true, nil
 	}
 	return nil, "", "", nil, false, nil
 }
@@ -426,6 +457,7 @@ func (a *AppState) RefreshActiveHostTelemetry(tab *TabSession) {
 	tab.hostDelta.mu.Unlock()
 
 	prevUpdated := tab.HostInfo.Peek().UpdatedAt
+	kvmSnap := a.snapshotKVMTelemetryTargetUI(tab)
 	tab.HostProbing.Set(true)
 
 	tab.SafeGo(a, "host-telemetry", func(parentCtx context.Context) {
@@ -447,7 +479,7 @@ func (a *AppState) RefreshActiveHostTelemetry(tab *TabSession) {
 		t0 := time.Now()
 		var snap HostTelemetrySnapshot
 
-		if kvmCli, vmName, hostEP, closeFn, isKVM, kvmErr := a.resolveKVMVMTarget(ctx, tab); isKVM {
+		if kvmCli, vmName, hostEP, closeFn, isKVM, kvmErr := a.resolveKVMVMTargetWithSnap(ctx, tab, kvmSnap); isKVM {
 			if closeFn != nil {
 				defer closeFn()
 			}

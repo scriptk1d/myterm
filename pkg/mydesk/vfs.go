@@ -289,9 +289,17 @@ func (s *HostServer) defaultVirtualPwd() string {
 }
 
 func (s *HostServer) handleVFSRequest(v *hostViewer, payload []byte) {
-	RunAsInteractiveDesktopUser(func() {
+	if err := RunAsInteractiveDesktopUser(func() {
 		s.handleVFSRequestInUserContext(v, payload)
-	})
+	}); err != nil {
+		var req vfsRPCRequest
+		if json.Unmarshal(payload, &req) == nil && req.ReqID != 0 {
+			raw, mErr := json.Marshal(vfsRPCResponse{ReqID: req.ReqID, Err: err.Error()})
+			if mErr == nil {
+				_ = v.encConn.WriteMessage(MsgVFSResp, raw)
+			}
+		}
+	}
 }
 
 func (s *HostServer) handleVFSRequestInUserContext(v *hostViewer, payload []byte) {

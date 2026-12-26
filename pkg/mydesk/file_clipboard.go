@@ -779,7 +779,9 @@ func (c *ClientSession) handleIncomingClipFilesOffer(payload []byte) {
 	if json.Unmarshal(payload, &offer) != nil || len(offer.Items) == 0 {
 		return
 	}
-	batchDir := filepath.Join(c.SharedDriveDir(), "RemoteClipboard", fmt.Sprintf("batch_%d", offer.BatchSeq))
+	clipParent := filepath.Join(c.SharedDriveDir(), "RemoteClipboard")
+	batchName := fmt.Sprintf("batch_%d", offer.BatchSeq)
+	batchDir := filepath.Join(clipParent, batchName)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
@@ -791,6 +793,7 @@ func (c *ClientSession) handleIncomingClipFilesOffer(payload []byte) {
 		return
 	}
 
+	pruneSupersededClipBatchDirs(clipParent, "batch_", batchName, 2)
 	c.clipFilesMu.Lock()
 	c.remoteClipTopFiles = topPaths
 	c.remoteClipFiles = allFiles
@@ -860,9 +863,11 @@ func (s *HostServer) handleViewerClipPullReq(v *hostViewer, payload []byte) {
 		return
 	}
 	var resp []byte
-	RunAsInteractiveDesktopUser(func() {
+	if err := RunAsInteractiveDesktopUser(func() {
 		resp = serveClipPullRequestFromBatch(&s.hostClipMu, &s.activeHostClipBatch, payload)
-	})
+	}); err != nil {
+		return
+	}
 	if len(resp) > 0 {
 		_ = v.encConn.WriteMessage(MsgClipFilePullResp, resp)
 	}
@@ -944,17 +949,26 @@ func (s *HostServer) handleViewerClipFilesOffer(ctx context.Context, v *hostView
 	if json.Unmarshal(payload, &offer) != nil || len(offer.Items) == 0 {
 		return
 	}
-	stageRoot := filepath.Join(s.ClipboardStageBaseDir(), ".mydesk_clipboard", fmt.Sprintf("viewer_%d_batch_%d", v.id, offer.BatchSeq))
+	clipBaseParent := filepath.Join(s.ClipboardStageBaseDir(), ".mydesk_clipboard")
+	viewerPrefix := fmt.Sprintf("viewer_%d_batch_", v.id)
+	batchName := fmt.Sprintf("%s%d", viewerPrefix, offer.BatchSeq)
+	stageRoot := filepath.Join(clipBaseParent, batchName)
 	pullCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
 	var topPaths []string
 	var err error
-	RunAsInteractiveDesktopUser(func() {
+	if impErr := RunAsInteractiveDesktopUser(func() {
 		topPaths, _, err = pullOfferedClipboardBatchToDir(pullCtx, stageRoot, offer, func(c context.Context, bSeq uint64, rel string, off int64, l int) ([]byte, bool, error) {
 			return s.pullViewerClipChunk(c, v, bSeq, rel, off, l)
 		})
-	})
+		if err == nil && len(topPaths) > 0 {
+			pruneSupersededClipBatchDirs(clipBaseParent, viewerPrefix, batchName, 2)
+			pruneSupersededClipBatchDirs(clipBaseParent, "viewer_", batchName, 6)
+		}
+	}); impErr != nil {
+		return
+	}
 	if err != nil || len(topPaths) == 0 {
 		return
 	}
@@ -1063,3 +1077,35 @@ func (s *HostServer) hostClipboardWatchLoop(ctx context.Context) {
 
 // Keep `path` referenced for cross-OS forward-slash helpers.
 var _ = path.Clean
+
+func pruneSupersededClipBatchDirs(parentDir, prefix, keepActiveName string, maxKeep int) {
+	entries, err := os.ReadDir(parentDir)
+	if err != nil {
+		return
+	}
+	type dirItem struct {
+		name    string
+		modTime time.Time
+	}
+	var matched []dirItem
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) || e.Name() == keepActiveName {
+			continue
+		}
+		var mt time.Time
+		if info, iErr := e.Info(); iErr == nil {
+			mt = info.ModTime()
+		}
+		matched = append(matched, dirItem{name: e.Name(), modTime: mt})
+	}
+	keepOther := max(0, maxKeep-1)
+	if len(matched) <= keepOther {
+		return
+	}
+	sort.Slice(matched, func(i, j int) bool {
+		return matched[i].modTime.Before(matched[j].modTime)
+	})
+	for i := 0; i < len(matched)-keepOther; i++ {
+		_ = os.RemoveAll(filepath.Join(parentDir, matched[i].name))
+	}
+}

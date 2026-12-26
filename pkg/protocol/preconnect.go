@@ -140,6 +140,9 @@ func (h *httpConnectTransport) DialContext(ctx context.Context, network, addr st
 	default:
 		return nil, fmt.Errorf("http-connect middleware supports tcp streams, got %q: %w", network, ErrUnsupportedFeature)
 	}
+	if strings.ContainsAny(addr, "\r\n\x00") {
+		return nil, fmt.Errorf("http-connect destination %q contains control characters", addr)
+	}
 	conn, err := h.next.DialContext(ctx, "tcp", h.proxyAddr)
 	if err != nil {
 		return nil, fmt.Errorf("http-connect dial proxy %s: %w", h.proxyAddr, err)
@@ -216,7 +219,21 @@ func ChainProxyMiddlewares(rawSpec string) ([]TransportMiddleware, error) {
 	}
 	parts := splitProxyChainSpec(trimmed)
 	mws := make([]TransportMiddleware, 0, len(parts))
-	for _, part := range parts {
+	for idx, part := range parts {
+		if idx > 0 {
+			probe := part
+			if !strings.Contains(probe, "://") {
+				probe = "socks5://" + probe
+			}
+			if u, uErr := url.Parse(probe); uErr == nil {
+				sc := strings.ToLower(strings.TrimSpace(u.Scheme))
+				if _, hasMW, _ := resolveCustomProxyMiddleware(sc, probe); !hasMW {
+					if _, hasDialer, _ := resolveCustomProxyDialer(sc, probe); hasDialer {
+						return nil, fmt.Errorf("non-composable proxy scheme %q cannot follow preceding hop %q (place %s:// as the first hop)", sc, parts[idx-1], sc)
+					}
+				}
+			}
+		}
 		mw, err := ProxyURIMiddleware(part)
 		if err != nil {
 			return nil, err
@@ -303,7 +320,13 @@ func ProxyURIMiddleware(rawProxyURL string) (TransportMiddleware, error) {
 			if rErr != nil {
 				return nil, rErr
 			}
-			return func(TransportDialer) TransportDialer {
+			return func(next TransportDialer) TransportDialer {
+				if next != nil && !IsDirectTransport(next) {
+					return &rejectedChainDialer{
+						name: next.Name() + "+" + scheme,
+						err:  fmt.Errorf("non-composable proxy scheme %q cannot tunnel over preceding transport %q", scheme, next.Name()),
+					}
+				}
 				return customDialer
 			}, nil
 		}
@@ -344,8 +367,21 @@ func (s *sshProxyTransport) DialContext(ctx context.Context, network, addr strin
 		}
 	}
 	for k, vals := range s.u.Query() {
-		if len(vals) > 0 {
-			hopCfg[k] = vals[0]
+		if len(vals) == 0 || vals[0] == "" {
+			continue
+		}
+		v := vals[0]
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "auth_method", "key_path", "passphrase", "cert_path", "totp_secret", "identity_agent", "keyring_id", "host_key_policy":
+			hopCfg[strings.ToLower(strings.TrimSpace(k))] = v
+		case "private_key_path":
+			hopCfg["key_path"] = v
+		case "connect_timeout":
+			if d, err := time.ParseDuration(v); err == nil && d > 0 {
+				hopCfg["connect_timeout"] = d
+			} else if sec, err := strconv.Atoi(v); err == nil && sec > 0 {
+				hopCfg["connect_timeout"] = time.Duration(sec) * time.Second
+			}
 		}
 	}
 	sshCfg, closer, err := buildSSHClientConfigWithAgentCloser(ctx, hopCfg.String("user")+"@"+s.hopAddr, hopCfg, nil)
@@ -521,4 +557,20 @@ func RunPreConnectHooksIfConfigured(ctx context.Context, cfg ConfigMap) error {
 		}
 	}
 	return nil
+}
+
+type rejectedChainDialer struct {
+	name string
+	err  error
+}
+
+func (r *rejectedChainDialer) Name() string { return r.name }
+func (r *rejectedChainDialer) DialContext(context.Context, string, string) (net.Conn, error) {
+	return nil, r.err
+}
+func (r *rejectedChainDialer) ListenStream(context.Context, string, string) (net.Listener, error) {
+	return nil, r.err
+}
+func (r *rejectedChainDialer) ListenPacket(context.Context, string, string) (net.PacketConn, error) {
+	return nil, r.err
 }

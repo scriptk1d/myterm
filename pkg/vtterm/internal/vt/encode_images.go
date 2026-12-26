@@ -942,6 +942,21 @@ func (t *Terminal) Placements(fn func(Placement)) {
 	}
 }
 
+const maxKittyAPCParams = 32
+
+func (t *Terminal) maxKittyAPCB64Bytes() int {
+	if t.imageLimit <= 0 {
+		return 0
+	}
+	// Base64 expands 3 raw bytes into 4 chars; cap at 64 MiB even if imageLimit is huge.
+	limit64 := uint64(t.imageLimit)*4/3 + 4096
+	const hardCap = 64 << 20
+	if limit64 > hardCap {
+		return hardCap
+	}
+	return int(limit64)
+}
+
 func (t *Terminal) dispatchAPC(payload []byte) {
 	if len(payload) == 0 || payload[0] != 'G' {
 		return
@@ -956,15 +971,23 @@ func (t *Terminal) dispatchAPC(payload []byte) {
 
 	curParams := make(map[string]string, 8)
 	for _, kv := range strings.Split(string(hdr), ",") {
-		if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
+		if len(curParams) >= maxKittyAPCParams {
+			break
+		}
+		if k, v, ok := strings.Cut(kv, "="); ok && k != "" && len(k) <= 16 && len(v) <= 256 {
 			curParams[k] = v
 		}
 	}
 	more := curParams["m"] == "1"
+	maxB64 := t.maxKittyAPCB64Bytes()
 
 	if t.apcChunk.active {
+		if maxB64 <= 0 || len(dataPart) > maxB64-t.apcChunk.b64Buf.Len() {
+			t.apcChunk = kittyChunkState{}
+			return
+		}
 		for k, v := range curParams {
-			if k != "m" {
+			if k != "m" && (len(t.apcChunk.params) < maxKittyAPCParams || t.apcChunk.params[k] != "") {
 				t.apcChunk.params[k] = v
 			}
 		}
@@ -980,10 +1003,17 @@ func (t *Terminal) dispatchAPC(payload []byte) {
 	}
 
 	if more {
+		if maxB64 <= 0 || len(dataPart) > maxB64 {
+			t.apcChunk = kittyChunkState{}
+			return
+		}
 		t.apcChunk.active = true
 		t.apcChunk.params = curParams
 		t.apcChunk.b64Buf.Reset()
 		t.apcChunk.b64Buf.Write(dataPart)
+		return
+	}
+	if maxB64 <= 0 && len(dataPart) > 0 && curParams["a"] != "d" && curParams["a"] != "q" {
 		return
 	}
 	t.execKittyGraphics(curParams, string(dataPart))

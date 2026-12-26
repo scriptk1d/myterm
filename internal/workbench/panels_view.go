@@ -1722,40 +1722,31 @@ func renderTunnelsPanelBody(app *AppState) {
 					)
 				})
 
-				// 9A. Unified Network Topology Studio Launcher (single entry -> opens in Main View to switch scopes)
-				RenderToolkitCollapsibleSection(
-					app,
-					"network_topology",
-					IconRelay,
-					func() string { return app.T("topo.title") },
-					nil,
-					func() {
-						GhostPillButton(app.T("topo.open_main_btn"), app.TP("topo.subtitle"), false, func() {
-							app.OpenNetworkTopology("all")
-						})
-					},
-					nil,
-					func() {
-						ui.Column().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
-							ui.Text(func() string { return app.T("topo.toolkit_desc") }).
-								Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
-							ui.Row().Style(s.Gap(6), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-								ui.Button(func() string { return app.T("topo.scope_all") }).
-									Style(s.FontSize(10.5)).
-									OnClick(func() { app.OpenNetworkTopology(TopoScopeAll) })
-								ui.Button(func() string { return app.T("topo.scope_wireguard") }).
-									Style(s.FontSize(10.5)).
-									OnClick(func() { app.OpenNetworkTopology(TopoScopeWireGuard) })
-								ui.Button(func() string { return app.T("topo.scope_bastion") }).
-									Style(s.FontSize(10.5)).
-									OnClick(func() { app.OpenNetworkTopology(TopoScopeBastion) })
-								ui.Button(func() string { return app.T("topo.scope_relay") }).
-									Style(s.FontSize(10.5)).
-									OnClick(func() { app.OpenNetworkTopology(TopoScopeRelay) })
-							})
-						})
-					},
-				)
+				// 9A. Unified Network Topology Studio Launcher (single non-collapsible entry -> opens directly into Main View where scope tabs live)
+				ui.Row().
+					OnClick(func() { app.OpenNetworkTopology(TopoScopeAll) }).
+					Style(
+						s.Width(s.Fill),
+						s.Padding(7, 9),
+						s.Gap(8),
+						s.Align(s.Center),
+						s.Justify(s.SpaceBetween),
+						s.Radius(5),
+						s.Background(s.Palette.Surface),
+						s.BorderWidth(1),
+						s.BorderColor(s.Palette.Border),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.BorderColor(s.Palette.Accent)),
+					).Children(func() {
+					ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+						ui.Icon(IconRelay).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.Accent), s.Shrink(0))
+						ui.Text(func() string { return app.T("topo.title") }).
+							Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true))
+					})
+					GhostPillButton(app.T("topo.open_main_btn"), app.TP("topo.subtitle"), false, func() {
+						app.OpenNetworkTopology(TopoScopeAll)
+					})
+				})
 
 				// 9B. Crypto Workbench Studio & KeePass Keyring Quick Launcher (collapsed by default)
 				RenderToolkitCollapsibleSection(

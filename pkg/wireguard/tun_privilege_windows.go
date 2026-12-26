@@ -10,8 +10,14 @@
 package wireguard
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -66,7 +72,31 @@ func RunElevatedInstallWintun(stagedDLLPath string) error {
 	if err != nil {
 		return err
 	}
-	paramPtr, err := syscall.UTF16PtrFromString(BuildInstallWintunCLIArg(stagedDLLPath))
+	canonStage, err := WintunStagingPath()
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(filepath.Clean(strings.TrimSpace(stagedDLLPath)), filepath.Clean(canonStage)) {
+		return fmt.Errorf("wintun uac: staged path %q does not match canonical staging path", stagedDLLPath)
+	}
+	sf, err := os.Open(canonStage)
+	if err != nil {
+		return fmt.Errorf("wintun uac: open staged dll: %w", err)
+	}
+	sdata, err := io.ReadAll(io.LimitReader(sf, maxWintunDLLBytes+1))
+	_ = sf.Close()
+	if err != nil || len(sdata) > maxWintunDLLBytes {
+		return errors.New("wintun uac: invalid staged dll size")
+	}
+	if err := VerifyPEHeaderForArch(sdata, runtime.GOARCH); err != nil {
+		return err
+	}
+	if err := verifyWintunAuthenticodeOS(canonStage); err != nil {
+		return err
+	}
+	sum := sha256.Sum256(sdata)
+	shaHex := hex.EncodeToString(sum[:])
+	paramPtr, err := syscall.UTF16PtrFromString(BuildInstallWintunCLIArgWithHash(canonStage, shaHex))
 	if err != nil {
 		return err
 	}

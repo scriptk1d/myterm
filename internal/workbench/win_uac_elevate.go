@@ -176,8 +176,8 @@ func (a *AppState) ConfirmWindowsUACElevation() {
 	}
 	st.Busy.Set(true)
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	a.SafeGo("win-uac-elevate", func(_ context.Context) {
+		ctx, cancel := context.WithTimeout(a.LifecycleContext(), 45*time.Second)
 		defer cancel()
 
 		out, err := a.executeElevatedWindowsCommand(ctx, tab, psCmd)
@@ -198,10 +198,14 @@ func (a *AppState) ConfirmWindowsUACElevation() {
 				onOK(out)
 			}
 		})
-	}()
+	})
 }
 
 func (a *AppState) executeElevatedWindowsCommand(ctx context.Context, tab *TabSession, innerPSCmd string) (string, error) {
+	trimmedCmd := strings.TrimSpace(innerPSCmd)
+	if trimmedCmd == "" || strings.ContainsRune(trimmedCmd, '\x00') {
+		return "", errors.New("refusing empty or NUL-containing UAC PowerShell command")
+	}
 	if a.WinUACExecHook != nil {
 		return a.WinUACExecHook(ctx, tab, innerPSCmd)
 	}
@@ -213,18 +217,12 @@ func (a *AppState) executeElevatedWindowsCommand(ctx context.Context, tab *TabSe
 	// 1. Remote graphical desktop session (MyDesk / RDP supporting DesktopPowerShellSession)
 	if tab != nil && !tab.IsLocalTerm {
 		if psSess, ok := tab.Session().(remotedesk.DesktopPowerShellSession); ok && psSess != nil {
-			remoteOut := `$env:TEMP\myterm_uac_out_` + tag + `.txt`
-			remoteRC := `$env:TEMP\myterm_uac_rc_` + tag + `.txt`
+			b64Inner := sysfallback.EncodePowerShellUTF16LEBase64(trimmedCmd)
 			script := fmt.Sprintf(
-				"$outF = %s; $rcF = %s; "+
-					"try { "+
-					"  $inner = @'\n%s\n'@; "+
-					"  $bytes = [System.Text.Encoding]::Unicode.GetBytes($inner); "+
-					"  $b64 = [Convert]::ToBase64String($bytes); "+
-					"  $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList @('-NoProfile','-NonInteractive','-WindowStyle','Hidden','-EncodedCommand',$b64); "+
-					"  if ($null -ne $p -and $p.ExitCode -ne 0) { throw ('UAC exit code ' + $p.ExitCode) } "+
-					"} finally { Remove-Item -LiteralPath $outF,$rcF -Force -ErrorAction SilentlyContinue }",
-				remoteOut, remoteRC, strings.ReplaceAll(innerPSCmd, "'@", "' @"),
+				"$b64 = '%s'; "+
+					"$p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList @('-NoProfile','-NonInteractive','-WindowStyle','Hidden','-EncodedCommand',$b64); "+
+					"if ($null -ne $p -and $p.ExitCode -ne 0) { throw ('UAC exit code ' + $p.ExitCode) }",
+				b64Inner,
 			)
 			return psSess.ExecPowerShellCommand(ctx, script)
 		}
@@ -247,14 +245,22 @@ func (a *AppState) executeElevatedWindowsCommand(ctx context.Context, tab *TabSe
 	if runtime.GOOS != "windows" {
 		return "", errors.New("local Windows UAC elevation requires a Windows host")
 	}
-	outPath := filepath.Join(os.TempDir(), "myterm-uac-out-"+tag+".txt")
-	rcPath := filepath.Join(os.TempDir(), "myterm-uac-rc-"+tag+".txt")
-	_ = os.WriteFile(outPath, nil, 0o600)
-	_ = os.WriteFile(rcPath, nil, 0o600)
+	uacDir, dirErr := os.MkdirTemp("", "myterm-uac-"+tag+"-*")
+	if dirErr != nil {
+		return "", dirErr
+	}
+	_ = os.Chmod(uacDir, 0o700)
 	defer func() {
-		_ = os.Remove(outPath)
-		_ = os.Remove(rcPath)
+		_ = os.RemoveAll(uacDir)
 	}()
+	outPath := filepath.Join(uacDir, "out.txt")
+	rcPath := filepath.Join(uacDir, "rc.txt")
+	if err := os.WriteFile(outPath, nil, 0o600); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(rcPath, nil, 0o600); err != nil {
+		return "", err
+	}
 
 	runAsScript := buildWindowsRunAsWrapperScript(innerPSCmd, outPath, rcPath)
 	rawOut, runErr := sysfallback.ExecHostWindowsPowerShellWithFallback(ctx, runAsScript, "", nil)

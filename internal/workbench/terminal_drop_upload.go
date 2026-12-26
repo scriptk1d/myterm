@@ -90,11 +90,21 @@ func sftpPathToWindowsShellPath(remoteSFTPPath string) string {
 }
 
 // windowsQuoteRemotePath formats and quotes a remote SFTP path on a Windows target, neutralizing control characters
-// and using single-quoted literal syntax whenever PowerShell/cmd expansion metacharacters (`$`, `` ` ``, `%`, `!`) appear.
+// and using single-quoted literal PowerShell syntax whenever shell/expansion metacharacters (`$`, `` ` ``, `%`, `!`, `&`, `|`, `<`, `>`, `^`, `;`, `(`, `)`) appear.
 func windowsQuoteRemotePath(remoteSFTPPath string) string {
+	return windowsQuoteRemotePathForShell(remoteSFTPPath, false)
+}
+
+func windowsQuoteRemotePathForShell(remoteSFTPPath string, isCmdExe bool) string {
 	winPath := sysfallback.SanitizePeerDisplayString(sftpPathToWindowsShellPath(remoteSFTPPath), 4096)
 	winPath = strings.ReplaceAll(winPath, `"`, "")
-	if strings.ContainsAny(winPath, "$`%!") {
+	if isCmdExe {
+		// In cmd.exe, single quotes are not literal delimiters; double-quote and double '%' to suppress %VAR% expansion.
+		safeCmd := strings.ReplaceAll(winPath, "%", "%%")
+		safeCmd = strings.ReplaceAll(safeCmd, "!", "^!")
+		return `"` + safeCmd + `"`
+	}
+	if strings.ContainsAny(winPath, "$`%!&|<>^;()'") {
 		return "'" + strings.ReplaceAll(winPath, "'", "''") + "'"
 	}
 	return `"` + winPath + `"`

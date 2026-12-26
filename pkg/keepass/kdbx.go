@@ -144,6 +144,10 @@ func readHeader(r io.Reader) (*rawHeader, error) {
 			}
 			fieldLen = uint32(len16)
 		}
+		const maxOuterHeaderFieldBytes = 16 << 20
+		if fieldLen > maxOuterHeaderFieldBytes {
+			return nil, fmt.Errorf("keepass: outer header field %d length %d exceeds %d bytes", fieldID[0], fieldLen, maxOuterHeaderFieldBytes)
+		}
 		data := make([]byte, fieldLen)
 		if fieldLen > 0 {
 			if _, err := io.ReadFull(tee, data); err != nil {
@@ -235,6 +239,7 @@ func Open(r io.Reader, creds Credentials) (*Database, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer clear(compKey[:])
 	if rh.info.MajorVersion == kdbxMajor4 {
 		return openKDBX4(r, rh, compKey)
 	}
@@ -270,12 +275,14 @@ func openKDBX4(r io.Reader, rh *rawHeader, compKey [32]byte) (*Database, error) 
 	if err != nil {
 		return nil, err
 	}
+	defer clear(transformed[:])
 
 	masterHash := sha256.New()
 	masterHash.Write(rh.masterSeed)
 	masterHash.Write(transformed[:])
 	var masterKey [32]byte
 	masterHash.Sum(masterKey[:0])
+	defer clear(masterKey[:])
 
 	hmacSeed := sha512.New()
 	hmacSeed.Write(rh.masterSeed)
@@ -283,6 +290,7 @@ func openKDBX4(r io.Reader, rh *rawHeader, compKey [32]byte) (*Database, error) 
 	hmacSeed.Write([]byte{0x01})
 	var hmacBaseKey [64]byte
 	hmacSeed.Sum(hmacBaseKey[:0])
+	defer clear(hmacBaseKey[:])
 
 	wantMAC := computeHeaderHMAC(hmacBaseKey, rh.rawBytes)
 	if !hmac.Equal(headerMAC[:], wantMAC[:]) {
@@ -308,10 +316,12 @@ func openKDBX4(r io.Reader, rh *rawHeader, compKey [32]byte) (*Database, error) 
 	if err != nil {
 		return nil, err
 	}
+	defer clear(streamKey)
 	innerStream, err := newInnerStreamCipher(streamID, streamKey)
 	if err != nil {
 		return nil, err
 	}
+	defer innerStream.Zeroize()
 	return parseKDBXPayload(xmlData, innerStream, bins, rh.info)
 }
 
@@ -325,6 +335,10 @@ func parseInnerHeader(payload []byte) (streamID uint32, streamKey []byte, bins [
 		var flen uint32
 		if err = binary.Read(r, binary.LittleEndian, &flen); err != nil {
 			return 0, nil, nil, nil, fmt.Errorf("keepass: read inner header field length: %w", err)
+		}
+		const maxInnerHeaderFieldBytes = 64 << 20
+		if flen > maxInnerHeaderFieldBytes || int64(flen) > int64(r.Len()) {
+			return 0, nil, nil, nil, fmt.Errorf("keepass: inner header field %d length %d out of bounds", fid[0], flen)
 		}
 		data := make([]byte, flen)
 		if flen > 0 {
@@ -366,11 +380,13 @@ func openKDBX3(r io.Reader, rh *rawHeader, compKey [32]byte) (*Database, error) 
 	if err != nil {
 		return nil, err
 	}
+	defer clear(transformed[:])
 	masterHash := sha256.New()
 	masterHash.Write(rh.masterSeed)
 	masterHash.Write(transformed[:])
 	var masterKey [32]byte
 	masterHash.Sum(masterKey[:0])
+	defer clear(masterKey[:])
 
 	ciphertext, err := io.ReadAll(r)
 	if err != nil {
@@ -397,6 +413,7 @@ func openKDBX3(r io.Reader, rh *rawHeader, compKey [32]byte) (*Database, error) 
 	if err != nil {
 		return nil, err
 	}
+	defer innerStream.Zeroize()
 	return parseKDBXPayload(xmlData, innerStream, nil, rh.info)
 }
 
@@ -406,6 +423,7 @@ func Save(w io.Writer, db *Database, creds Credentials, opts SaveOptions) error 
 	if err != nil {
 		return err
 	}
+	defer clear(compKey[:])
 	if opts.Cipher == "" {
 		opts.Cipher = CipherAES256
 	}
@@ -448,6 +466,7 @@ func Save(w io.Writer, db *Database, creds Credentials, opts SaveOptions) error 
 	if _, err := rand.Read(innerKey); err != nil {
 		return err
 	}
+	defer clear(innerKey)
 
 	var kdfParams VariantDictionary
 	var kdfOrder []string
@@ -519,12 +538,14 @@ func Save(w io.Writer, db *Database, creds Credentials, opts SaveOptions) error 
 	if err != nil {
 		return err
 	}
+	defer clear(transformed[:])
 
 	masterHash := sha256.New()
 	masterHash.Write(masterSeed)
 	masterHash.Write(transformed[:])
 	var masterKey [32]byte
 	masterHash.Sum(masterKey[:0])
+	defer clear(masterKey[:])
 
 	hmacSeed := sha512.New()
 	hmacSeed.Write(masterSeed)
@@ -532,6 +553,7 @@ func Save(w io.Writer, db *Database, creds Credentials, opts SaveOptions) error 
 	hmacSeed.Write([]byte{0x01})
 	var hmacBaseKey [64]byte
 	hmacSeed.Sum(hmacBaseKey[:0])
+	defer clear(hmacBaseKey[:])
 
 	hdrMAC := computeHeaderHMAC(hmacBaseKey, rawHdr)
 
@@ -539,6 +561,7 @@ func Save(w io.Writer, db *Database, creds Credentials, opts SaveOptions) error 
 	if err != nil {
 		return err
 	}
+	defer innerStream.Zeroize()
 	xmlData, bins, err := buildKDBX4XML(db, innerStream)
 	if err != nil {
 		return err

@@ -1771,7 +1771,7 @@ func (v *view) selectAll() {
 // cellAt returns the cell under a point of the element, in DIPs, within
 // the grid.
 func (v *view) cellAt(x, y float32) (col, row int) {
-	if v.cellW == 0 {
+	if v.cellW <= 0 || v.cellH <= 0 || v.cols <= 0 || v.rows <= 0 {
 		return 0, 0
 	}
 	col = int(math.Floor(float64((x*v.scale - float32(v.ox)) / float32(v.cellW))))
@@ -1786,7 +1786,7 @@ func (v *view) pointerEvent(ev ptrEvent) bool {
 	v.pointer = [2]float32{ev.x, ev.y}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.term == nil || v.cellW == 0 {
+	if t.term == nil || v.cellW <= 0 || v.cellH <= 0 {
 		return false
 	}
 	if ev.kind == ui.PointerCancel {
@@ -1996,7 +1996,7 @@ func (v *view) linkRect(h linkSpan) ui.Rect {
 // a file path, and its cells: none without Command, or while the primary
 // button selects or the program has a press; t.mu is held.
 func (v *view) linkUnder(mods ui.Modifiers, x, y float32) (link string, path bool, at linkSpan) {
-	if mods&ui.Cmd == 0 || v.selecting || v.reporting || v.cellW == 0 || v.overScrollbar(x, y) {
+	if mods&ui.Cmd == 0 || v.selecting || v.reporting || v.cellW <= 0 || v.cellH <= 0 || v.overScrollbar(x, y) {
 		return "", false, linkSpan{}
 	}
 	return v.linkAt(v.cellAt(x, y))
@@ -2320,7 +2320,7 @@ func (v *view) scroll(ev ui.ScrollEvent) bool {
 		case rows < 0:
 			button = vt.WheelUp
 		}
-		for range abs(rows) {
+		for range min(abs(rows), 200) {
 			if out := v.mouse.Encode(vt.MousePress, button, vtMods(ev.Mods), ev.X*v.scale, ev.Y*v.scale); len(out) > 0 {
 				t.in.push(append([]byte(nil), out...))
 			}
@@ -2342,7 +2342,7 @@ func (v *view) scroll(ev ui.ScrollEvent) bool {
 		if rows < 0 {
 			key = vt.KeyArrowUp
 		}
-		for range abs(rows) {
+		for range min(abs(rows), 200) {
 			t.in.push(append([]byte(nil), v.keys.Encode(vt.KeyEvent{Action: vt.KeyPress, Key: key})...))
 		}
 	default:

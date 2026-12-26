@@ -289,7 +289,7 @@ func (a *AppState) ExecuteDataSyncPush(ctx context.Context) (datasync.SyncResult
 		return res, err
 	}
 
-	_ = a.SaveVault()
+	a.SaveVaultOrWarn()
 	a.RunOnUI(func() {
 		msg := fmt.Sprintf("Backed up %s -> %s (SHA256:%s)", formatByteCount(uint64(res.Bytes)), res.EndpointURL, res.SHA256Short)
 		ds.StatusOK.Set(true)
@@ -302,7 +302,7 @@ func (a *AppState) ExecuteDataSyncPush(ctx context.Context) (datasync.SyncResult
 func (a *AppState) applyPulledSyncPayload(p vault.Payload, merge bool) {
 	if !merge {
 		a.applyVaultPayload(p)
-		_ = a.SaveVault()
+		a.SaveVaultOrWarn()
 		return
 	}
 	// Merge Bookmarks by URI / ID
@@ -370,7 +370,7 @@ func (a *AppState) applyPulledSyncPayload(p vault.Payload, merge bool) {
 		}
 	}
 	a.SnippetFolders.Set(mergedSF)
-	_ = a.SaveVault()
+	a.SaveVaultOrWarn()
 }
 
 // StartEmbeddedLANSyncHost starts the built-in PeerSyncServer so other workstations can pull/push via this host's IP!
@@ -734,7 +734,21 @@ func (a *AppState) EnrollLockEnclavePassword(password string) error {
 	if a.MemEnclave == nil {
 		a.MemEnclave = memguard.NewAsymmetricVaultEnclave()
 	}
+	if a.MemEnclave.IsSealed() {
+		return memguard.ErrAlreadySealed
+	}
 	return a.MemEnclave.EnrollPassword(password)
+}
+
+// RotateLockEnclavePassword rotates the enclave password after verifying oldPassword when already enrolled.
+func (a *AppState) RotateLockEnclavePassword(oldPassword, newPassword string) error {
+	if a == nil || newPassword == "" {
+		return nil
+	}
+	if a.MemEnclave == nil {
+		a.MemEnclave = memguard.NewAsymmetricVaultEnclave()
+	}
+	return a.MemEnclave.RotatePassword(oldPassword, newPassword)
 }
 
 // SealWorkspaceMemoryOnLock encrypts all sensitive in-memory workspace structures (passwords, URIs,
@@ -838,6 +852,31 @@ func (a *AppState) SealWorkspaceMemoryOnLock() error {
 	if a.DraftState != nil && a.DraftState.SerialPicker != nil {
 		a.DraftState.SerialPicker.RemotePass.Set("")
 	}
+	if a.SudoUI != nil {
+		a.SudoUI.PasswordInput.Set("")
+	}
+	if a.SSHKeyMgr != nil {
+		a.SSHKeyMgr.NewPass.Set("")
+	}
+	if v, ok := appKeyringMap.Load(a); ok && v != nil {
+		kr := v.(*KeyringStudioState)
+		kr.MasterPwInput.Set("")
+		kr.EditPassword.Set("")
+		kr.EditTOTPSecret.Set("")
+		kr.EditPrivateKeyPEM.Set("")
+		kr.EditKeyPassphrase.Set("")
+		kr.EditSecretKey.Set("")
+		kr.KDBXPassword.Set("")
+		kr.GenSSHPass.Set("")
+		kr.GenOutput.Set("")
+	}
+	if v, ok := appUpdaterMap.Load(a); ok && v != nil {
+		v.(*UpdaterUIState).SudoPassword.Set("")
+	}
+	a.clipGuard.mu.Lock()
+	a.clipGuard.lastRemoteText = ""
+	a.clipGuard.lastRemoteFilesSig = ""
+	a.clipGuard.mu.Unlock()
 
 	// Scrub open TabSession URIs, frame ring buffers, drafts, and VT terminal scrollback screens!
 	for _, tb := range tabs {
@@ -857,7 +896,19 @@ func (a *AppState) SealWorkspaceMemoryOnLock() error {
 		tb.Frames.Set(nil)
 
 		if tb.OpsState != nil {
-			tb.OpsState.SudoPassword.Set("")
+			tb.OpsState.WipeSudoSecrets()
+		}
+		if tb.DesktopView != nil {
+			dv := tb.DesktopView
+			dv.clipMu.Lock()
+			dv.LastRemoteClip = ""
+			dv.LastPushedLocalText = ""
+			dv.IgnoredPreDropText = ""
+			dv.LastPushedLocalFilesSig = ""
+			dv.IgnoredPreDropFilesSig = ""
+			dv.HasStagedRemoteFiles = false
+			dv.clipMu.Unlock()
+			dv.ClipText.Set("")
 		}
 		if tb.Term != nil {
 			// ANSI CSI 2J (clear visible screen) + CSI 3J (purge scrollback buffer in pure-Go vtterm!) + CSI H

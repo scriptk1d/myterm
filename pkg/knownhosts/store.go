@@ -14,12 +14,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -111,6 +112,34 @@ type Store struct {
 	onTOFUAdd  func(hostToken, keyType, fingerprint string)
 }
 
+var (
+	defaultStoreMu sync.Mutex
+	defaultStore   *Store
+)
+
+// DefaultStore returns the process-wide TOFU `known_hosts` store.
+// During unit tests (when MYTERM_KNOWN_HOSTS is unset), it isolates to an ephemeral per-process file.
+func DefaultStore() *Store {
+	defaultStoreMu.Lock()
+	defer defaultStoreMu.Unlock()
+	if env := strings.TrimSpace(os.Getenv("MYTERM_KNOWN_HOSTS")); env != "" {
+		if defaultStore == nil || defaultStore.Path() != env {
+			defaultStore = NewStore(env, PolicyTOFU)
+		}
+		return defaultStore
+	}
+	if defaultStore != nil {
+		return defaultStore
+	}
+	if testing.Testing() {
+		tf := filepath.Join(os.TempDir(), fmt.Sprintf("myterm-test-knownhosts-%d-%d", os.Getpid(), time.Now().UnixNano()))
+		defaultStore = NewStore(tf, PolicyTOFU)
+		return defaultStore
+	}
+	defaultStore = NewStore("", PolicyTOFU)
+	return defaultStore
+}
+
 // NewStore creates a `known_hosts` verifier backed by filePath (defaulting to PolicyTOFU).
 func NewStore(filePath string, policy Policy) *Store {
 	if strings.TrimSpace(filePath) == "" {
@@ -183,7 +212,10 @@ func (s *Store) SetCallbacks(
 func (s *Store) HostKeyCallback() ssh.HostKeyCallback {
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		if s == nil {
-			return nil
+			return errors.New("knownhosts: store is nil")
+		}
+		if key == nil {
+			return errors.New("knownhosts: presented public key is nil")
 		}
 		target := hostname
 		if strings.TrimSpace(target) == "" && remote != nil {
@@ -229,8 +261,11 @@ func (s *Store) AddCertAuthority(hostPattern, authorizedCAKey string) error {
 // Verify checks `key` (either a raw host public key or an `*ssh.Certificate` signed by `@cert-authority`)
 // against stored `known_hosts` records for `addr`.
 func (s *Store) Verify(addr string, key ssh.PublicKey) error {
-	if s == nil || key == nil {
-		return nil
+	if s == nil {
+		return errors.New("knownhosts: store is nil")
+	}
+	if key == nil {
+		return errors.New("knownhosts: presented public key is nil")
 	}
 	s.mu.Lock()
 	pol := s.policy
@@ -247,7 +282,11 @@ func (s *Store) Verify(addr string, key ssh.PublicKey) error {
 	bareHost := extractPrincipalHostname(addr)
 
 	s.mu.Lock()
-	records, _ := readAllLinesLocked(fpPath)
+	records, readErr := readAllLinesLocked(fpPath)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		s.mu.Unlock()
+		return fmt.Errorf("knownhosts read %s: %w", fpPath, readErr)
+	}
 
 	// 1. Check OpenSSH Host Certificate (`*ssh.Certificate`) against `@cert-authority` entries!
 	if cert, isCert := key.(*ssh.Certificate); isCert {
@@ -398,10 +437,13 @@ func (s *Store) TrustAndReplaceKey(hostToken, authorizedTypeAndB64 string) error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	records, _ := readAllLinesLocked(s.filePath)
+	records, readErr := readAllLinesLocked(s.filePath)
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return fmt.Errorf("knownhosts read %s: %w", s.filePath, readErr)
+	}
 	var kept []string
 	for _, rec := range records {
-		if rec.valid && !rec.certAuthority && hostMatchesPatternList(normHost, rec.hostsField) {
+		if rec.valid && !rec.certAuthority && !rec.revoked && hostMatchesExactOrHashed(normHost, rec.hostsField) {
 			continue
 		}
 		kept = append(kept, rec.raw)
@@ -411,10 +453,10 @@ func (s *Store) TrustAndReplaceKey(hostToken, authorizedTypeAndB64 string) error
 	return writeLinesAtomicLocked(s.filePath, kept)
 }
 
-// RemoveEntry deletes a trusted host entry by its ID or normalized host pattern.
+// RemoveEntry deletes a trusted host entry by its ID or exact normalized host pattern (without deleting wildcard rules).
 func (s *Store) RemoveEntry(idOrHost string) error {
 	if s == nil {
-		return nil
+		return errors.New("knownhosts: store is nil")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -423,10 +465,11 @@ func (s *Store) RemoveEntry(idOrHost string) error {
 	if err != nil {
 		return err
 	}
+	normTarget := NormalizeHostToken(idOrHost)
 	var kept []string
 	for idx, rec := range records {
 		rowID := fmt.Sprintf("kh-%d", idx+1)
-		if rec.valid && (rowID == idOrHost || rec.hostsField == idOrHost || (!rec.certAuthority && hostMatchesPatternList(NormalizeHostToken(idOrHost), rec.hostsField))) {
+		if rec.valid && (rowID == idOrHost || rec.hostsField == idOrHost || (!rec.certAuthority && hostMatchesExactOrHashed(normTarget, rec.hostsField))) {
 			continue
 		}
 		kept = append(kept, rec.raw)
@@ -488,54 +531,66 @@ func readAllLinesLocked(filePath string) ([]parsedLine, error) {
 	}
 	defer f.Close()
 
+	const maxKnownHostsLineBytes = 4 << 20
 	var out []parsedLine
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 16384), 256*1024)
-	for sc.Scan() {
-		raw := sc.Text()
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			out = append(out, parsedLine{raw: raw})
-			continue
+	br := bufio.NewReaderSize(f, 32*1024)
+	for {
+		line, rErr := br.ReadString('\n')
+		if len(line) > maxKnownHostsLineBytes {
+			return nil, errors.New("knownhosts: line exceeds 4 MiB safety limit")
 		}
-		revoked := false
-		certAuthority := false
-		work := trimmed
-		if strings.HasPrefix(work, "@") {
-			parts := strings.Fields(work)
-			if len(parts) >= 4 {
-				switch parts[0] {
-				case "@revoked":
-					revoked = true
-				case "@cert-authority":
-					certAuthority = true
+		if len(line) > 0 {
+			raw := strings.TrimRight(line, "\r\n")
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				out = append(out, parsedLine{raw: raw})
+			} else {
+				revoked := false
+				certAuthority := false
+				work := trimmed
+				if strings.HasPrefix(work, "@") {
+					parts := strings.Fields(work)
+					if len(parts) >= 4 {
+						switch parts[0] {
+						case "@revoked":
+							revoked = true
+						case "@cert-authority":
+							certAuthority = true
+						}
+						work = strings.TrimSpace(work[len(parts[0]):])
+					}
 				}
-				work = strings.TrimSpace(work[len(parts[0]):])
+				fields := strings.Fields(work)
+				if len(fields) < 3 {
+					out = append(out, parsedLine{raw: raw})
+				} else {
+					hostsField := fields[0]
+					keyLine := strings.Join(fields[1:], " ")
+					pub, cmt, _, _, pErr := ssh.ParseAuthorizedKey([]byte(keyLine))
+					if pErr != nil {
+						out = append(out, parsedLine{raw: raw})
+					} else {
+						out = append(out, parsedLine{
+							raw:           raw,
+							valid:         true,
+							revoked:       revoked,
+							certAuthority: certAuthority,
+							hostsField:    hostsField,
+							pubKey:        pub,
+							comment:       cmt,
+						})
+					}
+				}
 			}
 		}
-		fields := strings.Fields(work)
-		if len(fields) < 3 {
-			out = append(out, parsedLine{raw: raw})
-			continue
+		if rErr == io.EOF {
+			break
 		}
-		hostsField := fields[0]
-		keyLine := strings.Join(fields[1:], " ")
-		pub, cmt, _, _, pErr := ssh.ParseAuthorizedKey([]byte(keyLine))
-		if pErr != nil {
-			out = append(out, parsedLine{raw: raw})
-			continue
+		if rErr != nil {
+			return nil, rErr
 		}
-		out = append(out, parsedLine{
-			raw:           raw,
-			valid:         true,
-			revoked:       revoked,
-			certAuthority: certAuthority,
-			hostsField:    hostsField,
-			pubKey:        pub,
-			comment:       cmt,
-		})
 	}
-	return out, sc.Err()
+	return out, nil
 }
 
 func appendHostKeyLocked(filePath, hostTok, keyType, keyB64 string) error {
@@ -546,43 +601,120 @@ func appendHostKeyLocked(filePath, hostTok, keyType, keyB64 string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 	line := fmt.Sprintf("%s %s %s # myterm-tofu %s\n", hostTok, keyType, keyB64, time.Now().Format("2006-01-02"))
-	_, err = f.WriteString(line)
-	return err
+	if _, err := f.WriteString(line); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func writeLinesAtomicLocked(filePath string, lines []string) error {
-	if err := os.MkdirAll(filepath.Dir(filePath), 0o700); err != nil {
+	dir := filepath.Dir(filePath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp := filePath + ".tmp"
+	tmpF, err := os.CreateTemp(dir, ".known_hosts-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmpF.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
 	content := strings.Join(lines, "\n")
 	if len(lines) > 0 && !strings.HasSuffix(content, "\n") {
 		content += "\n"
 	}
-	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+	if _, err := tmpF.WriteString(content); err != nil {
+		_ = tmpF.Close()
 		return err
 	}
-	return os.Rename(tmp, filePath)
+	if err := tmpF.Chmod(0o600); err != nil {
+		_ = tmpF.Close()
+		return err
+	}
+	if err := tmpF.Sync(); err != nil {
+		_ = tmpF.Close()
+		return err
+	}
+	if err := tmpF.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, filePath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+// opensshWildcardMatch implements OpenSSH known_hosts wildcard matching where only '*' and '?'
+// are wildcards and '[' / ']' (such as in '[host]:2222') are treated as literal characters.
+func opensshWildcardMatch(pat, s string) bool {
+	pi, si := 0, 0
+	starIdx, matchIdx := -1, 0
+	for si < len(s) {
+		if pi < len(pat) && (pat[pi] == '?' || pat[pi] == s[si]) {
+			pi++
+			si++
+		} else if pi < len(pat) && pat[pi] == '*' {
+			starIdx = pi
+			matchIdx = si
+			pi++
+		} else if starIdx >= 0 {
+			pi = starIdx + 1
+			matchIdx++
+			si = matchIdx
+		} else {
+			return false
+		}
+	}
+	for pi < len(pat) && pat[pi] == '*' {
+		pi++
+	}
+	return pi == len(pat)
+}
+
+func hostMatchesHashed(hostTok, patternField string) bool {
+	parts := strings.Split(patternField, "|")
+	if len(parts) == 4 {
+		salt, err1 := base64.StdEncoding.DecodeString(parts[2])
+		wantMAC, err2 := base64.StdEncoding.DecodeString(parts[3])
+		if err1 == nil && err2 == nil {
+			mac := hmac.New(sha1.New, salt)
+			_, _ = mac.Write([]byte(hostTok))
+			return hmac.Equal(mac.Sum(nil), wantMAC)
+		}
+	}
+	return false
+}
+
+func hostMatchesExactOrHashed(hostTok, patternField string) bool {
+	if strings.HasPrefix(patternField, "|1|") {
+		return hostMatchesHashed(hostTok, patternField)
+	}
+	if strings.ContainsAny(patternField, "*?!") {
+		return false
+	}
+	for _, pat := range strings.Split(patternField, ",") {
+		if strings.ToLower(strings.TrimSpace(pat)) == hostTok {
+			return true
+		}
+	}
+	return false
 }
 
 func hostMatchesPatternList(hostTok, patternField string) bool {
-	// OpenSSH hashed host format: |1|<base64_salt>|<base64_hmac_sha1>
 	if strings.HasPrefix(patternField, "|1|") {
-		parts := strings.Split(patternField, "|")
-		if len(parts) == 4 {
-			salt, err1 := base64.StdEncoding.DecodeString(parts[2])
-			wantMAC, err2 := base64.StdEncoding.DecodeString(parts[3])
-			if err1 == nil && err2 == nil {
-				mac := hmac.New(sha1.New, salt)
-				_, _ = mac.Write([]byte(hostTok))
-				return hmac.Equal(mac.Sum(nil), wantMAC)
-			}
-		}
-		return false
+		return hostMatchesHashed(hostTok, patternField)
 	}
-
 	matched := false
 	for _, pat := range strings.Split(patternField, ",") {
 		pat = strings.ToLower(strings.TrimSpace(pat))
@@ -595,9 +727,7 @@ func hostMatchesPatternList(hostTok, patternField string) bool {
 		}
 		hit := pat == hostTok
 		if !hit && strings.ContainsAny(pat, "*?") {
-			if ok, err := path.Match(pat, hostTok); err == nil && ok {
-				hit = true
-			}
+			hit = opensshWildcardMatch(pat, hostTok)
 		}
 		if neg && hit {
 			return false

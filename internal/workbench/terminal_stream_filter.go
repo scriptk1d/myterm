@@ -42,6 +42,7 @@ type TerminalStreamFilter struct {
 	lastTxUnix atomic.Int64
 	closed     atomic.Bool
 	stopCh     chan struct{}
+	expectSem  chan struct{}
 }
 
 // NewTerminalStreamFilter constructs an in-band ZMODEM + Keyword Highlighter + Anti-Idle wrapper for a tab's StreamSession.
@@ -53,11 +54,12 @@ func NewTerminalStreamFilter(app *AppState, tab *TabSession, base protocol.Strea
 		customWords = app.Settings.HighlightCustomWords.Peek()
 	}
 	f := &TerminalStreamFilter{
-		app:    app,
-		tab:    tab,
-		conn:   base,
-		hl:     termhighlight.NewStreamHighlighter(hlOn, customWords),
-		stopCh: make(chan struct{}),
+		app:       app,
+		tab:       tab,
+		conn:      base,
+		hl:        termhighlight.NewStreamHighlighter(hlOn, customWords),
+		stopCh:    make(chan struct{}),
+		expectSem: make(chan struct{}, 8),
 	}
 	if app != nil && tab != nil {
 		app.EnsureTabCommandTracker(tab)
@@ -170,6 +172,11 @@ func (f *TerminalStreamFilter) Read(p []byte) (int, error) {
 					if len(preBytes) > 0 {
 						styled := f.hl.Feed(preBytes)
 						copied := copy(p, styled)
+						if copied < len(styled) {
+							f.mu.Lock()
+							f.pendingStyled = append(f.pendingStyled[:0], styled[copied:]...)
+							f.mu.Unlock()
+						}
 						return copied, err
 					}
 					if err != nil {
@@ -222,10 +229,14 @@ func (d zModemDuplex) Write(p []byte) (int, error) { return d.w.Write(p) }
 func (f *TerminalStreamFilter) beginZModemPipe() (context.Context, *io.PipeReader, *io.PipeWriter, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.zActive.Load() {
+	if f.closed.Load() || f.zActive.Load() || f.app == nil || f.app.IsShuttingDown() {
 		return nil, nil, nil, false
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	parentCtx := f.app.LifecycleContext()
+	if f.tab != nil {
+		parentCtx = f.tab.LifecycleContext()
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
 	pr, pw := io.Pipe()
 	f.zActive.Store(true)
 	f.zCancel = cancel
@@ -323,13 +334,20 @@ func (f *TerminalStreamFilter) startAutoTriggeredZModem(dir string, initialBytes
 		}
 	}
 
-	if f.app == nil {
+	if f.app == nil || f.app.IsShuttingDown() || f.app.FilePicker == nil {
 		_ = transfer.AbortZModem(f.conn)
 		f.endZModemPipe(pr, pw)
 		return
 	}
 
+	var uiDispatched atomic.Bool
 	f.app.PostUI(func() {
+		uiDispatched.Store(true)
+		if f.tab == nil || f.app.IsShuttingDown() {
+			f.AbortActiveZModem(true)
+			f.endZModemPipe(pr, pw)
+			return
+		}
 		f.tab.TransferMsg.Set(f.app.TP("zmodem.waiting_pick"))
 		pickedCh := make(chan string, 1)
 		f.app.OpenVisualFilePicker(
@@ -378,6 +396,19 @@ func (f *TerminalStreamFilter) startAutoTriggeredZModem(dir string, initialBytes
 				}
 			}
 		}()
+	})
+	f.app.SafeGo("zmodem-pick-dispatch-guard", func(_ context.Context) {
+		tmr := time.NewTimer(1500 * time.Millisecond)
+		defer tmr.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-tmr.C:
+			if !uiDispatched.Load() {
+				f.AbortActiveZModem(true)
+				f.endZModemPipe(pr, pw)
+			}
+		}
 	})
 }
 

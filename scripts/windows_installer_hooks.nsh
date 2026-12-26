@@ -130,10 +130,10 @@
   nsExec::ExecToStack 'netsh advfirewall firewall delete rule name="myterm Inbound (UDP)"'
   Pop $0
   Pop $0
-  nsExec::ExecToStack 'netsh advfirewall firewall add rule name="myterm Inbound (TCP)" dir=in action=allow program="$INSTDIR\myterm.exe" protocol=TCP profile=any enable=yes'
+  nsExec::ExecToStack 'netsh advfirewall firewall add rule name="myterm Inbound (TCP)" dir=in action=allow program="$INSTDIR\myterm.exe" protocol=TCP localport=21118-21120 profile=private,domain enable=yes'
   Pop $0
   Pop $0
-  nsExec::ExecToStack 'netsh advfirewall firewall add rule name="myterm Inbound (UDP)" dir=in action=allow program="$INSTDIR\myterm.exe" protocol=UDP profile=any enable=yes'
+  nsExec::ExecToStack 'netsh advfirewall firewall add rule name="myterm Inbound (UDP)" dir=in action=allow program="$INSTDIR\myterm.exe" protocol=UDP localport=21118-21120,51820 profile=private,domain enable=yes'
   Pop $0
   Pop $0
 

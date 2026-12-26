@@ -1128,6 +1128,14 @@ func (a *AppState) ExtractLocalZipToFilerDir(localZipPath, destDir string) error
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 
+	const (
+		maxZipEntries          = 50000
+		maxZipEntryBytes int64 = 512 << 20 // 512 MiB per member
+		maxZipTotalBytes int64 = 2 << 30   // 2 GiB cumulative uncompressed budget
+	)
+	if len(zr.File) > maxZipEntries {
+		return fmt.Errorf("zip archive contains %d entries (exceeds %d limit)", len(zr.File), maxZipEntries)
+	}
 	// Pre-validate every entry for Zip-Slip before writing a single byte
 	for _, zf := range zr.File {
 		if _, err := sanitizeZipMemberRel(zf.Name); err != nil {
@@ -1136,6 +1144,7 @@ func (a *AppState) ExtractLocalZipToFilerDir(localZipPath, destDir string) error
 	}
 
 	extracted := 0
+	var totalExtractedBytes int64
 	for _, zf := range zr.File {
 		rel, err := sanitizeZipMemberRel(zf.Name)
 		if err != nil {
@@ -1176,48 +1185,74 @@ func (a *AppState) ExtractLocalZipToFilerDir(localZipPath, destDir string) error
 			perm = 0o644
 		}
 
+		remainingTotal := maxZipTotalBytes - totalExtractedBytes
+		if remainingTotal <= 0 {
+			_ = rc.Close()
+			return fmt.Errorf("zip extraction exceeded %d byte total uncompressed limit", maxZipTotalBytes)
+		}
+		entryCap := min(maxZipEntryBytes, remainingTotal)
+		limitedRC := io.LimitReader(rc, entryCap+1)
+
 		if vfs == nil {
 			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 				_ = rc.Close()
 				return err
+			}
+			if st, lErr := os.Lstat(targetPath); lErr == nil && st.Mode()&os.ModeSymlink != 0 {
+				_ = rc.Close()
+				return fmt.Errorf("refusing to overwrite symlink %q", targetPath)
 			}
 			outF, err := os.OpenFile(targetPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
 			if err != nil {
 				_ = rc.Close()
 				return err
 			}
-			_, cErr := io.Copy(outF, rc)
+			nWritten, cErr := io.Copy(outF, limitedRC)
 			closeErr := outF.Close()
 			_ = rc.Close()
 			if cErr != nil {
 				return cErr
 			}
+			if nWritten > entryCap {
+				_ = os.Remove(targetPath)
+				return fmt.Errorf("zip member %q exceeds uncompressed size limit (%d bytes)", rel, entryCap)
+			}
 			if closeErr != nil {
 				return closeErr
 			}
+			totalExtractedBytes += nWritten
 		} else {
 			parentRemote := path.Dir(targetPath)
 			if parentRemote != "" && parentRemote != "." && parentRemote != "/" {
 				_ = vfs.MkdirAll(ctx, parentRemote, 0o755)
 			}
+			declaredTotal := int64(0)
+			if zf.UncompressedSize64 <= uint64(entryCap) {
+				declaredTotal = int64(zf.UncompressedSize64)
+			}
 			wc, err := vfs.OpenWriter(ctx, targetPath, protocol.WriteOptions{
 				Perm:      perm,
 				Overwrite: true,
-				TotalSize: int64(zf.UncompressedSize64),
+				TotalSize: declaredTotal,
 			})
 			if err != nil {
 				_ = rc.Close()
 				return err
 			}
-			_, cErr := io.Copy(wc, rc)
+			nWritten, cErr := io.Copy(wc, limitedRC)
 			closeErr := wc.Close()
 			_ = rc.Close()
 			if cErr != nil {
 				return cErr
 			}
+			if nWritten > entryCap {
+				_ = vfs.Remove(ctx, targetPath, false)
+				return fmt.Errorf("zip member %q exceeds uncompressed size limit (%d bytes)", rel, entryCap)
+			}
 			if closeErr != nil {
 				return closeErr
 			}
+			totalExtractedBytes += nWritten
 		}
 		extracted++
 	}
@@ -1253,11 +1288,15 @@ func (a *AppState) ExtractCurrentFilerZipItem(item FilerItem) error {
 		_ = tmpFile.Close()
 		return err
 	}
-	_, copyErr := io.Copy(tmpFile, rc)
+	const maxRemoteZipBytes int64 = 1 << 30 // 1 GiB compressed remote .zip limit
+	nZipBytes, copyErr := io.Copy(tmpFile, io.LimitReader(rc, maxRemoteZipBytes+1))
 	_ = rc.Close()
 	_ = tmpFile.Close()
 	if copyErr != nil {
 		return copyErr
+	}
+	if nZipBytes > maxRemoteZipBytes {
+		return fmt.Errorf("remote zip archive exceeds %d byte staging limit", maxRemoteZipBytes)
 	}
 	return a.ExtractLocalZipToFilerDir(tmpPath, destDir)
 }

@@ -46,11 +46,34 @@ type ImportedSession struct {
 	Forwards []sshconfig.ForwardSpec
 }
 
-// ImportFile reads a file (auto-decoding UTF-16LE BOM for Windows `.reg` exports) and imports sessions.
+const (
+	maxImportFileBytes    = 16 << 20 // 16 MiB file size cap
+	maxSecureCRTXMLDepth  = 32
+)
+
+// ImportFile reads a regular file up to 16 MiB (auto-decoding UTF-16LE BOM for Windows `.reg` exports) and imports sessions.
 func ImportFile(filePath string, explicitFormat FormatKind) (FormatKind, []ImportedSession, error) {
-	raw, err := os.ReadFile(filePath)
+	st, err := os.Stat(filePath)
 	if err != nil {
 		return "", nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return "", nil, fmt.Errorf("migration: refusing non-regular import file %q", filePath)
+	}
+	if st.Size() > maxImportFileBytes {
+		return "", nil, fmt.Errorf("migration: import file exceeds %d MiB safety limit", maxImportFileBytes>>20)
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "", nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxImportFileBytes+1))
+	if err != nil {
+		return "", nil, err
+	}
+	if len(raw) > maxImportFileBytes {
+		return "", nil, fmt.Errorf("migration: import file exceeds %d MiB safety limit", maxImportFileBytes>>20)
 	}
 	text := decodeTextWithUTF16Support(raw)
 	return DetectAndImport(filepath.Base(filePath), text, explicitFormat)
@@ -415,7 +438,38 @@ type crtXMLValue struct {
 	Value string `xml:",chardata"`
 }
 
+func checkXMLMaxDepth(content string, maxDepth int) error {
+	dec := xml.NewDecoder(strings.NewReader(content))
+	depth := 0
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		switch tok.(type) {
+		case xml.StartElement:
+			depth++
+			if depth > maxDepth {
+				return fmt.Errorf("securecrt xml exceeds maximum nesting depth (%d)", maxDepth)
+			}
+		case xml.EndElement:
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+}
+
 func parseSecureCRTXML(content string) ([]ImportedSession, error) {
+	if len(content) > maxImportFileBytes {
+		return nil, fmt.Errorf("securecrt xml exceeds %d MiB safety limit", maxImportFileBytes>>20)
+	}
+	if err := checkXMLMaxDepth(content, maxSecureCRTXMLDepth); err != nil {
+		return nil, fmt.Errorf("securecrt xml parse: %w", err)
+	}
 	dec := xml.NewDecoder(strings.NewReader(content))
 	var root crtXMLNode
 	if err := dec.Decode(&root); err != nil {
@@ -423,8 +477,11 @@ func parseSecureCRTXML(content string) ([]ImportedSession, error) {
 	}
 
 	var out []ImportedSession
-	var walk func(node crtXMLNode, folderPath string, insideSessions bool)
-	walk = func(node crtXMLNode, folderPath string, insideSessions bool) {
+	var walk func(node crtXMLNode, folderPath string, insideSessions bool, depth int)
+	walk = func(node crtXMLNode, folderPath string, insideSessions bool, depth int) {
+		if depth > maxSecureCRTXMLDepth {
+			return
+		}
 		isSessionsRoot := insideSessions || strings.EqualFold(node.Name, "Sessions")
 		props := make(map[string]string)
 		for _, s := range node.Strings {
@@ -481,10 +538,10 @@ func parseSecureCRTXML(content string) ([]ImportedSession, error) {
 			}
 		}
 		for _, child := range node.Keys {
-			walk(child, nextFolder, isSessionsRoot)
+			walk(child, nextFolder, isSessionsRoot, depth+1)
 		}
 	}
-	walk(root, "", false)
+	walk(root, "", false, 0)
 	return out, nil
 }
 

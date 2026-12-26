@@ -113,6 +113,20 @@ func (m *SessionMatcher) Feed(chunk []byte, rules []Rule) []FiredAction {
 		m.window = append([]byte(nil), m.window[len(m.window)-512:]...)
 	}
 
+	if len(m.regexps) > len(rules)+8 {
+		activeKeys := make(map[string]struct{}, len(rules))
+		for _, r := range rules {
+			if r.IsRegex {
+				activeKeys[r.ID+"::"+r.MatchPattern] = struct{}{}
+			}
+		}
+		for k := range m.regexps {
+			if _, ok := activeKeys[k]; !ok {
+				delete(m.regexps, k)
+			}
+		}
+	}
+
 	var actions []FiredAction
 	matchedAny := false
 

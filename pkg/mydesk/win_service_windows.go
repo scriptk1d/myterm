@@ -23,6 +23,8 @@ import (
 	"time"
 	"unsafe"
 
+	"golang.org/x/sys/windows"
+
 	"myterm/pkg/sysfallback"
 )
 
@@ -257,12 +259,27 @@ func runElevatedSelfCommandAndWait(args string, timeout time.Duration) error {
 func InstallAndStartMyDeskWindowsService(cfg ServiceHostFileConfig) error {
 	dstCfgPath := DefaultMyDeskServiceConfigPath()
 	if !IsCurrentProcessElevated() {
-		tmpBootstrap := filepath.Join(os.TempDir(), fmt.Sprintf("myterm_svc_bootstrap_%d.json", os.Getpid()))
+		stageBase := os.TempDir()
+		if localApp := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localApp != "" {
+			privBase := filepath.Join(localApp, "myterm", "staging")
+			if os.MkdirAll(privBase, 0o700) == nil {
+				stageBase = privBase
+			}
+		}
+		stageDir, err := os.MkdirTemp(stageBase, "mydesk-svc-bootstrap-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(stageDir)
+		if err := hardenServiceStagingDirDACL(stageDir); err != nil {
+			return fmt.Errorf("mydesk service: harden bootstrap dir ACL: %w", err)
+		}
+		tmpBootstrap := filepath.Join(stageDir, "bootstrap.json")
 		if err := SaveMyDeskServiceConfigFile(tmpBootstrap, cfg); err != nil {
 			return err
 		}
-		defer os.Remove(tmpBootstrap)
-		args := fmt.Sprintf(`--mydesk-service-install --mydesk-service-config "%s"`, tmpBootstrap)
+		_ = hardenServiceStagingDirDACL(tmpBootstrap)
+		args := "--mydesk-service-install --mydesk-service-config " + syscall.EscapeArg(tmpBootstrap)
 		if err := runElevatedSelfCommandAndWait(args, 20*time.Second); err != nil {
 			return err
 		}
@@ -273,14 +290,17 @@ func InstallAndStartMyDeskWindowsService(cfg ServiceHostFileConfig) error {
 		return nil
 	}
 
+	_ = os.MkdirAll(filepath.Dir(dstCfgPath), 0o700)
+	_ = hardenServiceStagingDirDACL(filepath.Dir(dstCfgPath))
 	if err := SaveMyDeskServiceConfigFile(dstCfgPath, cfg); err != nil {
 		return fmt.Errorf("save service config %s: %w", dstCfgPath, err)
 	}
+	_ = hardenServiceStagingDirDACL(dstCfgPath)
 	exePath, err := os.Executable()
 	if err != nil || strings.TrimSpace(exePath) == "" {
 		return errors.New("mydesk service: unable to resolve executable path")
 	}
-	binCmd := fmt.Sprintf(`"%s" --mydesk-service-run --mydesk-service-config "%s"`, exePath, dstCfgPath)
+	binCmd := syscall.EscapeArg(exePath) + " --mydesk-service-run --mydesk-service-config " + syscall.EscapeArg(dstCfgPath)
 
 	scm, _, openErr := procOpenSCManagerW.Call(0, 0, uintptr(scManagerAllAccess))
 	if scm == 0 {
@@ -545,7 +565,7 @@ func enableTokenPrivilegeByName(tok uintptr, privName string) {
 func resolveBestInteractiveSessionID(autoHandoff bool, lastHandoffAt *time.Time) (uint32, bool) {
 	conSID := activeConsoleSessionID()
 	if procWTSEnumerateSessionsW.Find() == nil {
-		var pInfo uintptr
+		var pInfo *wtsSessionInfoW
 		var count uint32
 		r, _, _ := procWTSEnumerateSessionsW.Call(
 			wtsCurrentServerHandle,
@@ -554,9 +574,9 @@ func resolveBestInteractiveSessionID(autoHandoff bool, lastHandoffAt *time.Time)
 			uintptr(unsafe.Pointer(&pInfo)),
 			uintptr(unsafe.Pointer(&count)),
 		)
-		if r != 0 && pInfo != 0 && count > 0 {
-			defer procWTSFreeMemory.Call(pInfo)
-			entries := unsafe.Slice((*wtsSessionInfoW)(unsafe.Pointer(pInfo)), int(count))
+		if r != 0 && pInfo != nil && count > 0 {
+			defer procWTSFreeMemory.Call(uintptr(unsafe.Pointer(pInfo)))
+			entries := unsafe.Slice(pInfo, int(count))
 			var firstActive uint32
 			hasActive := false
 			for _, e := range entries {
@@ -851,4 +871,24 @@ func HasMyDeskFirewallRule(exePath string) bool {
 		}
 	}
 	return false
+}
+
+func hardenServiceStagingDirDACL(path string) error {
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)")
+	if err != nil {
+		return err
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		return err
+	}
+	return windows.SetNamedSecurityInfo(
+		path,
+		windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil,
+		nil,
+		dacl,
+		nil,
+	)
 }

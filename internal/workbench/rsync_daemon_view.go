@@ -274,11 +274,12 @@ func buildRsyncInternalConnectURI(boundAddr, modName, authUser, authPass string)
 		Path:   "/",
 	}
 	if uname := strings.TrimSpace(authUser); uname != "" {
-		if authPass != "" {
-			u.User = url.UserPassword(uname, authPass)
-		} else {
-			u.User = url.User(uname)
-		}
+		u.User = url.User(uname)
+	}
+	if authPass != "" {
+		q := u.Query()
+		q.Set("cred_ref", rsync.RegisterEphemeralPassword(authPass))
+		u.RawQuery = q.Encode()
 	}
 	return u.String()
 }

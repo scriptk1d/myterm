@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -52,12 +53,16 @@ type ElevationProvisionUIState struct {
 	LinuxTunGranted     *ui.Signal[bool]
 	LinuxTunUnsupported *ui.Signal[string]
 
-	mu       sync.Mutex
-	onRetry  func()
-	capSpec  string
-	release  wireguard.WintunReleaseInfo
-	relaunch func(exePath string) error
-	grantFn  func(ctx context.Context, exePath, pw string, usePkexec bool) (string, error)
+	mu           sync.Mutex
+	onRetry      func()
+	capSpec      string
+	release      wireguard.WintunReleaseInfo
+	relaunch     func(exePath string) error
+	grantFn      func(ctx context.Context, exePath, pw string, usePkexec bool) (string, error)
+	wintunBusy   atomic.Bool
+	linuxBusy    atomic.Bool
+	wintunCancel context.CancelFunc
+	linuxCancel  context.CancelFunc
 }
 
 var (
@@ -140,6 +145,35 @@ func exePathForUAC() string {
 	return strings.ReplaceAll(exe, "'", "''")
 }
 
+// DismissAndScrubElevationModals cancels any in-flight elevation/download tasks, wipes LinuxTunPassword,
+// and closes both elevation modals when locking or shutting down the workspace.
+func DismissAndScrubElevationModals(app *AppState) {
+	if app == nil {
+		return
+	}
+	elevUIMapMu.Lock()
+	st, ok := elevUIMap[app]
+	elevUIMapMu.Unlock()
+	if !ok || st == nil {
+		return
+	}
+	st.mu.Lock()
+	wCancel := st.wintunCancel
+	st.wintunCancel = nil
+	lCancel := st.linuxCancel
+	st.linuxCancel = nil
+	st.mu.Unlock()
+	if wCancel != nil {
+		wCancel()
+	}
+	if lCancel != nil {
+		lCancel()
+	}
+	st.LinuxTunPassword.Set("")
+	st.LinuxTunOpen.Set(false)
+	st.WintunOpen.Set(false)
+}
+
 // OpenWintunProvisionModal displays the Wintun provisioning dialog and asynchronously refreshes
 // the latest version metadata from https://www.wintun.net/.
 func OpenWintunProvisionModal(app *AppState, errDetail string, onRetry func()) {
@@ -147,8 +181,17 @@ func OpenWintunProvisionModal(app *AppState, errDetail string, onRetry func()) {
 		return
 	}
 	st := ElevationUIState(app)
+	if st.wintunBusy.Load() {
+		st.WintunOpen.Set(true)
+		return
+	}
 	st.mu.Lock()
 	st.onRetry = onRetry
+	if st.wintunCancel != nil {
+		st.wintunCancel()
+	}
+	discCtx, discCancel := context.WithTimeout(context.Background(), 8*time.Second)
+	st.wintunCancel = discCancel
 	st.mu.Unlock()
 
 	st.WintunError.Set(strings.TrimSpace(errDetail))
@@ -158,10 +201,12 @@ func OpenWintunProvisionModal(app *AppState, errDetail string, onRetry func()) {
 	st.WintunBusy.Set(false)
 	st.WintunOpen.Set(true)
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer cancel()
-		rel := wireguard.DiscoverLatestWintunRelease(ctx, nil)
+	app.SafeGo("wintun-discover-release", func(_ context.Context) {
+		defer discCancel()
+		rel := wireguard.DiscoverLatestWintunRelease(discCtx, nil)
+		if discCtx.Err() != nil {
+			return
+		}
 		app.PostUI(func() {
 			st.mu.Lock()
 			st.release = rel
@@ -171,7 +216,7 @@ func OpenWintunProvisionModal(app *AppState, errDetail string, onRetry func()) {
 			st.WintunSHA256.Set(rel.SHA256)
 			st.WintunFromDefault.Set(rel.FromFallback)
 		})
-	}()
+	})
 }
 
 // StartWintunAutoDownload downloads, SHA-256 verifies, extracts, and installs wintun.dll.
@@ -180,21 +225,28 @@ func StartWintunAutoDownload(app *AppState) {
 		return
 	}
 	st := ElevationUIState(app)
-	if st.WintunBusy.Peek() {
+	if !st.wintunBusy.CompareAndSwap(false, true) {
 		return
 	}
 	st.mu.Lock()
 	rel := st.release
 	onRetry := st.onRetry
+	if st.wintunCancel != nil {
+		st.wintunCancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	st.wintunCancel = cancel
 	st.mu.Unlock()
 
 	st.WintunBusy.Set(true)
 	st.WintunError.Set("")
 	st.WintunProgressPct.Set(0)
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-		defer cancel()
+	app.SafeGo("wintun-auto-download", func(_ context.Context) {
+		defer func() {
+			cancel()
+			st.wintunBusy.Store(false)
+		}()
 		exePath, _ := wireguard.ResolveCurrentExecutablePath()
 		destDir := ""
 		if exePath != "" {
@@ -223,7 +275,9 @@ func StartWintunAutoDownload(app *AppState) {
 		if err != nil {
 			app.PostUI(func() {
 				st.WintunBusy.Set(false)
-				st.WintunError.Set(err.Error())
+				if ctx.Err() == nil {
+					st.WintunError.Set(err.Error())
+				}
 			})
 			return
 		}
@@ -252,7 +306,7 @@ func StartWintunAutoDownload(app *AppState) {
 				onRetry()
 			}
 		})
-	}()
+	})
 }
 
 // InstallWintunFromLocalPath installs a user-provided local wintun.dll or wintun-*.zip file.
@@ -266,13 +320,17 @@ func InstallWintunFromLocalPath(app *AppState, localPath string) {
 		st.WintunError.Set("missing local file path")
 		return
 	}
+	if !st.wintunBusy.CompareAndSwap(false, true) {
+		return
+	}
 	st.mu.Lock()
 	onRetry := st.onRetry
 	st.mu.Unlock()
 
 	st.WintunBusy.Set(true)
 	st.WintunError.Set("")
-	go func() {
+	app.SafeGo("wintun-local-install", func(_ context.Context) {
+		defer st.wintunBusy.Store(false)
 		exePath, _ := wireguard.ResolveCurrentExecutablePath()
 		destDir := ""
 		if exePath != "" {
@@ -310,7 +368,7 @@ func InstallWintunFromLocalPath(app *AppState, localPath string) {
 				onRetry()
 			}
 		})
-	}()
+	})
 }
 
 // OpenLinuxTunAuthModal opens the Linux least-privilege CAP_NET_ADMIN authorization dialog.
@@ -327,6 +385,10 @@ func OpenLinuxCapabilityAuthModal(app *AppState, capSpec, errDetail string, onRe
 		capSpec = "cap_net_admin+ep"
 	}
 	st := ElevationUIState(app)
+	if st.linuxBusy.Load() {
+		st.LinuxTunOpen.Set(true)
+		return
+	}
 	exePath, _ := wireguard.ResolveCurrentExecutablePath()
 	unsupported, unsupReason := wireguard.DetectSetcapFilesystemUnsupported(exePath)
 	if !unsupported {
@@ -347,28 +409,42 @@ func OpenLinuxCapabilityAuthModal(app *AppState, capSpec, errDetail string, onRe
 	st.LinuxTunOpen.Set(true)
 }
 
-// SubmitLinuxTunAuthorization runs `setcap cap_net_admin+ep <exePath>` via sudo -S or pkexec.
+// SubmitLinuxTunAuthorization runs `setcap <capSpec> <exePath>` via sudo -S or pkexec.
 func SubmitLinuxTunAuthorization(app *AppState, usePkexec bool) bool {
 	if app == nil {
 		return false
 	}
 	st := ElevationUIState(app)
-	if st.LinuxTunBusy.Peek() {
-		return false
-	}
 	pw := st.LinuxTunPassword.Peek()
 	if !usePkexec && pw == "" {
 		st.LinuxTunError.Set(app.TP("lintun.err_empty_pw"))
 		return false
 	}
-	exePath := st.LinuxTunExePath.Peek()
+	if !st.linuxBusy.CompareAndSwap(false, true) {
+		return false
+	}
+	uiExePath := st.LinuxTunExePath.Peek()
 	st.mu.Lock()
-	grantFn := st.grantFn
+	customGrantFn := st.grantFn
 	capSpec := st.capSpec
+	if st.linuxCancel != nil {
+		st.linuxCancel()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	st.linuxCancel = cancel
 	st.mu.Unlock()
+
+	// Re-resolve live executable path right before executing setcap to eliminate UI signal TOCTOU (#29.11).
+	exePath := uiExePath
+	if customGrantFn == nil {
+		if liveExe, err := wireguard.ResolveCurrentExecutablePath(); err == nil && liveExe != "" {
+			exePath = liveExe
+		}
+	}
+	grantFn := customGrantFn
 	if grantFn == nil {
-		grantFn = func(ctx context.Context, exe, pwd string, pk bool) (string, error) {
-			return wireguard.GrantLinuxCapabilities(ctx, exe, capSpec, pwd, pk)
+		grantFn = func(c context.Context, exe, pwd string, pk bool) (string, error) {
+			return wireguard.GrantLinuxCapabilities(c, exe, capSpec, pwd, pk)
 		}
 	}
 
@@ -376,13 +452,18 @@ func SubmitLinuxTunAuthorization(app *AppState, usePkexec bool) bool {
 	st.LinuxTunError.Set("")
 	st.LinuxTunPassword.Set("")
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
+	app.SafeGo("linux-setcap-auth", func(_ context.Context) {
+		defer func() {
+			cancel()
+			st.linuxBusy.Store(false)
+		}()
 		out, err := grantFn(ctx, exePath, pw, usePkexec)
 		app.PostUI(func() {
 			st.LinuxTunBusy.Set(false)
 			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				msg := strings.TrimSpace(out)
 				if msg == "" {
 					msg = err.Error()
@@ -394,29 +475,34 @@ func SubmitLinuxTunAuthorization(app *AppState, usePkexec bool) bool {
 			st.LinuxTunError.Set("")
 			app.StatusBanner.Set(app.TP("lintun.granted_notice"))
 		})
-	}()
+	})
 	return true
 }
 
-// RelaunchForLinuxCapNetAdmin restarts the current executable so kernel execve loads the new CAP_NET_ADMIN capability.
+// RelaunchForLinuxCapNetAdmin gracefully persists vault state and closes active remote sessions before
+// restarting the current executable so kernel execve loads the newly granted file capability.
 func RelaunchForLinuxCapNetAdmin(app *AppState) {
 	if app == nil {
 		return
 	}
 	st := ElevationUIState(app)
-	exePath := st.LinuxTunExePath.Peek()
-	if exePath == "" {
-		exePath, _ = wireguard.ResolveCurrentExecutablePath()
-	}
 	st.mu.Lock()
 	fn := st.relaunch
 	st.mu.Unlock()
+	exePath, _ := wireguard.ResolveCurrentExecutablePath()
+	if exePath == "" || fn != nil {
+		if uiExe := st.LinuxTunExePath.Peek(); uiExe != "" {
+			exePath = uiExe
+		}
+	}
 	if fn != nil {
 		if err := fn(exePath); err != nil {
 			st.LinuxTunError.Set(err.Error())
 		}
 		return
 	}
+	app.SaveVault()
+	app.ShutdownAllRemoteServicesAndSessions()
 	cmd := exec.Command(exePath, os.Args[1:]...)
 	sysfallback.HideSubprocessWindow(cmd)
 	if err := cmd.Start(); err != nil {
@@ -448,9 +534,15 @@ func RenderWintunProvisionDialog(app *AppState) {
 	}
 	st := ElevationUIState(app)
 	closeFn := func() {
-		if !st.WintunBusy.Peek() {
-			st.WintunOpen.Set(false)
+		st.mu.Lock()
+		c := st.wintunCancel
+		st.wintunCancel = nil
+		st.mu.Unlock()
+		if c != nil {
+			c()
 		}
+		st.WintunBusy.Set(false)
+		st.WintunOpen.Set(false)
 	}
 
 	ui.DialogBase(st.WintunOpen, func(backdrop, panel ui.Element) {
@@ -536,10 +628,16 @@ func RenderLinuxTunAuthDialog(app *AppState) {
 	}
 	st := ElevationUIState(app)
 	closeFn := func() {
-		if !st.LinuxTunBusy.Peek() {
-			st.LinuxTunPassword.Set("")
-			st.LinuxTunOpen.Set(false)
+		st.mu.Lock()
+		c := st.linuxCancel
+		st.linuxCancel = nil
+		st.mu.Unlock()
+		if c != nil {
+			c()
 		}
+		st.LinuxTunBusy.Set(false)
+		st.LinuxTunPassword.Set("")
+		st.LinuxTunOpen.Set(false)
 	}
 
 	ui.DialogBase(st.LinuxTunOpen, func(backdrop, panel ui.Element) {

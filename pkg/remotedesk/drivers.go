@@ -216,6 +216,20 @@ func (d *RDPDriver) Schema() protocol.ConfigSchema {
 				Default: true,
 			},
 			{
+				Key:     "insecure_skip_verify",
+				Label:   "Allow Untrusted / Self-Signed RDP TLS Certificate",
+				Group:   "Security",
+				Type:    protocol.FieldBool,
+				Default: false,
+			},
+			{
+				Key:         "cert_sha256",
+				Label:       "Pinned Server Certificate SHA-256 Fingerprint (Optional)",
+				Group:       "Security",
+				Placeholder: "64-hex SHA-256 leaf certificate fingerprint",
+				Type:        protocol.FieldString,
+			},
+			{
 				Key:     "view_only",
 				Label:   "View-Only Mode",
 				Group:   "Display",
@@ -273,7 +287,8 @@ func (d *RDPDriver) Open(ctx context.Context, req protocol.OpenRequest) (protoco
 		ColorDepth:         depth,
 		UseTLS:             useTLS,
 		EnableNLA:          enableNLA && req.Config.String("password") != "",
-		InsecureSkipVerify: true,
+		InsecureSkipVerify: req.Config.Bool("insecure_skip_verify"),
+		CertSHA256:         req.Config.String("cert_sha256"),
 		ViewOnly:           req.Config.Bool("view_only"),
 	}
 	if req.Transport != nil {

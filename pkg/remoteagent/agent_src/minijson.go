@@ -232,7 +232,10 @@ func parseFlatJSONMap(raw string) map[string]string {
 			if c == '"' {
 				return sb.String(), true
 			}
-			if c == '\\' && i < n {
+			if c == '\\' {
+				if i >= n {
+					return "", false
+				}
 				esc := s[i]
 				i++
 				switch esc {
@@ -287,6 +290,9 @@ func parseFlatJSONMap(raw string) map[string]string {
 				c := s[i]
 				if inStr {
 					if c == '\\' {
+						if i+2 > n {
+							return nil
+						}
 						i += 2
 						continue
 					}
@@ -307,6 +313,9 @@ func parseFlatJSONMap(raw string) map[string]string {
 					}
 				}
 				i++
+			}
+			if depth != 0 || inStr || i > n {
+				return nil
 			}
 			out[key] = s[start:i]
 		default:

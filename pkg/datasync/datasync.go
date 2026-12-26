@@ -9,17 +9,20 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,9 +47,50 @@ const (
 
 // PeerSyncConfig configures pulling/pushing encrypted workspace data from a Peer IP or HTTP(S) sync server.
 type PeerSyncConfig struct {
-	Endpoint   string // e.g. "192.168.1.50", "192.168.1.50:9760", or "https://sync.internal/api/v1/myterm/sync"
-	Token      string // Optional Bearer / X-Myterm-Token shared secret
-	Passphrase string // Optional client-side AES-256-GCM encryption passphrase
+	Endpoint          string // e.g. "192.168.1.50", "192.168.1.50:9760", or "https://sync.internal/api/v1/myterm/sync"
+	Token             string // Shared authentication secret (sent via replay-protected HMAC over HTTP, or Bearer over HTTPS)
+	Passphrase        string // Client-side AES-256-GCM encryption passphrase
+	AllowInsecureHTTP bool   // Explicit opt-in to send legacy cleartext headers or unencrypted bundles over non-loopback HTTP
+}
+
+func isLoopbackSyncHost(host string) bool {
+	h := strings.Trim(strings.TrimSpace(host), "[]")
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func computeSyncAuthMAC(token, method, urlPath, ts, nonce, bodySHA256 string) string {
+	mac := hmac.New(sha256.New, []byte(token))
+	_, _ = mac.Write([]byte("myterm-sync-v2\n" + strings.ToUpper(method) + "\n" + urlPath + "\n" + ts + "\n" + nonce + "\n" + strings.ToLower(bodySHA256)))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func attachPeerSyncAuthHeaders(req *http.Request, u *url.URL, cfg PeerSyncConfig, bodySHA256 string) error {
+	tok := strings.TrimSpace(cfg.Token)
+	if tok == "" {
+		return nil
+	}
+	var nonceBuf [16]byte
+	_, _ = rand.Read(nonceBuf[:])
+	nonce := hex.EncodeToString(nonceBuf[:])
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	pathOnly := u.Path
+	if pathOnly == "" {
+		pathOnly = DefaultPeerSyncPath
+	}
+	req.Header.Set("X-Myterm-Timestamp", ts)
+	req.Header.Set("X-Myterm-Nonce", nonce)
+	req.Header.Set("X-Myterm-Auth-MAC", computeSyncAuthMAC(tok, req.Method, pathOnly, ts, nonce, bodySHA256))
+
+	// Never transmit raw shared bearer token in cleartext over non-loopback HTTP unless explicitly opted in.
+	if strings.EqualFold(u.Scheme, "https") || isLoopbackSyncHost(u.Hostname()) || cfg.AllowInsecureHTTP {
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("X-Myterm-Token", tok)
+	}
+	return nil
 }
 
 // OSSConfig configures zero-CGO Object Storage backup & restore (Aliyun OSS, AWS S3, MinIO, Tencent COS, R2).
@@ -109,14 +153,14 @@ func PullFromPeer(ctx context.Context, cfg PeerSyncConfig, httpClient *http.Clie
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 12 * time.Second}
 	}
+	parsedU, _ := url.Parse(fullURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
 	if err != nil {
 		return vault.Payload{}, SyncResult{}, err
 	}
 	req.Header.Set("Accept", "application/octet-stream, application/json")
-	if tok := strings.TrimSpace(cfg.Token); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-		req.Header.Set("X-Myterm-Token", tok)
+	if err := attachPeerSyncAuthHeaders(req, parsedU, cfg, ""); err != nil {
+		return vault.Payload{}, SyncResult{}, err
 	}
 
 	resp, err := httpClient.Do(req)
@@ -163,15 +207,18 @@ func PushToPeer(ctx context.Context, cfg PeerSyncConfig, payload vault.Payload, 
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 12 * time.Second}
 	}
+	parsedU, _ := url.Parse(fullURL)
+	if parsedU != nil && strings.EqualFold(parsedU.Scheme, "http") && !isLoopbackSyncHost(parsedU.Hostname()) && strings.TrimSpace(cfg.Passphrase) == "" && !cfg.AllowInsecureHTTP {
+		return SyncResult{}, errors.New("datasync: refusing to push unencrypted vault bundle over plaintext non-loopback HTTP (set sync passphrase or HTTPS)")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, fullURL, bytes.NewReader(bundle))
 	if err != nil {
 		return SyncResult{}, err
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("X-Myterm-SHA256", sumHex)
-	if tok := strings.TrimSpace(cfg.Token); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-		req.Header.Set("X-Myterm-Token", tok)
+	if err := attachPeerSyncAuthHeaders(req, parsedU, cfg, sumHex); err != nil {
+		return SyncResult{}, err
 	}
 
 	resp, err := httpClient.Do(req)
@@ -202,6 +249,9 @@ type PeerSyncServer struct {
 	token    string
 	running  atomic.Bool
 
+	replayMu    sync.Mutex
+	seenNonces  map[string]int64
+
 	pullCount atomic.Uint64
 	pushCount atomic.Uint64
 
@@ -212,16 +262,63 @@ type PeerSyncServer struct {
 // NewPeerSyncServer constructs an embeddable LAN sync server.
 func NewPeerSyncServer(exportFn func() ([]byte, error), importFn func([]byte) error) *PeerSyncServer {
 	return &PeerSyncServer{
-		exportFn: exportFn,
-		importFn: importFn,
+		seenNonces: make(map[string]int64),
+		exportFn:   exportFn,
+		importFn:   importFn,
 	}
 }
 
-// Start binds the LAN sync HTTP daemon on bindAddr (e.g. "0.0.0.0:9760" or "127.0.0.1:0").
+func (s *PeerSyncServer) checkAndRecordReplayNonce(tsStr, nonce string) bool {
+	if len(nonce) < 16 || len(nonce) > 128 {
+		return false
+	}
+	ts, err := strconv.ParseInt(tsStr, 10, 64)
+	if err != nil {
+		return false
+	}
+	now := time.Now().Unix()
+	const maxSkewSec = 300
+	if ts < now-maxSkewSec || ts > now+maxSkewSec {
+		return false
+	}
+	s.replayMu.Lock()
+	defer s.replayMu.Unlock()
+	if s.seenNonces == nil {
+		s.seenNonces = make(map[string]int64)
+	}
+	for k, exp := range s.seenNonces {
+		if exp < now-maxSkewSec {
+			delete(s.seenNonces, k)
+		}
+	}
+	if _, dup := s.seenNonces[nonce]; dup {
+		return false
+	}
+	if len(s.seenNonces) >= 4096 {
+		return false
+	}
+	s.seenNonces[nonce] = ts
+	return true
+}
+
+// Start binds the LAN sync HTTP daemon on bindAddr (defaulting to "127.0.0.1:9760").
+// Non-loopback bindings strictly require a non-empty sharedToken.
 func (s *PeerSyncServer) Start(bindAddr, sharedToken string) (string, error) {
+	return s.StartWithOptionalTLS(bindAddr, sharedToken, "", "")
+}
+
+// StartWithOptionalTLS binds the sync server on bindAddr with optional TLS certificate/key files.
+func (s *PeerSyncServer) StartWithOptionalTLS(bindAddr, sharedToken, certFile, keyFile string) (string, error) {
 	s.Stop()
 	if strings.TrimSpace(bindAddr) == "" {
-		bindAddr = fmt.Sprintf("0.0.0.0:%d", DefaultPeerSyncPort)
+		bindAddr = fmt.Sprintf("127.0.0.1:%d", DefaultPeerSyncPort)
+	}
+	host, _, splitErr := net.SplitHostPort(bindAddr)
+	if splitErr != nil {
+		return "", fmt.Errorf("datasync: invalid bind address %q: %w", bindAddr, splitErr)
+	}
+	if !isLoopbackSyncHost(host) && strings.TrimSpace(sharedToken) == "" {
+		return "", errors.New("datasync: refusing to expose unauthenticated sync server on non-loopback address (configure a shared token)")
 	}
 	ln, err := net.Listen("tcp", bindAddr)
 	if err != nil {
@@ -236,17 +333,48 @@ func (s *PeerSyncServer) Start(bindAddr, sharedToken string) (string, error) {
 		impFn := s.importFn
 		s.mu.RUnlock()
 
+		var preReadBody []byte
+		var bodyReadDone bool
+		if r.Method == http.MethodPut || r.Method == http.MethodPost {
+			var rErr error
+			preReadBody, rErr = io.ReadAll(io.LimitReader(r.Body, maxSyncBundleBytes+1))
+			if rErr != nil || len(preReadBody) == 0 || len(preReadBody) > maxSyncBundleBytes {
+				http.Error(w, "invalid sync payload", http.StatusBadRequest)
+				return
+			}
+			bodyReadDone = true
+		}
+
 		if expectedTok != "" {
-			got := strings.TrimSpace(r.Header.Get("X-Myterm-Token"))
-			if got == "" {
-				auth := strings.TrimSpace(r.Header.Get("Authorization"))
-				if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
-					got = strings.TrimSpace(auth[7:])
+			authOK := false
+			gotMAC := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Myterm-Auth-MAC")))
+			tsStr := strings.TrimSpace(r.Header.Get("X-Myterm-Timestamp"))
+			nonce := strings.TrimSpace(r.Header.Get("X-Myterm-Nonce"))
+			if gotMAC != "" && tsStr != "" && nonce != "" {
+				bodyHex := ""
+				if bodyReadDone {
+					bs := sha256.Sum256(preReadBody)
+					bodyHex = hex.EncodeToString(bs[:])
+				}
+				wantMAC := computeSyncAuthMAC(expectedTok, r.Method, r.URL.Path, tsStr, nonce, bodyHex)
+				if subtle.ConstantTimeCompare([]byte(gotMAC), []byte(wantMAC)) == 1 && s.checkAndRecordReplayNonce(tsStr, nonce) {
+					authOK = true
+				}
+			} else {
+				got := strings.TrimSpace(r.Header.Get("X-Myterm-Token"))
+				if got == "" {
+					auth := strings.TrimSpace(r.Header.Get("Authorization"))
+					if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+						got = strings.TrimSpace(auth[7:])
+					}
+				}
+				hGot := sha256.Sum256([]byte(got))
+				hWant := sha256.Sum256([]byte(expectedTok))
+				if got != "" && subtle.ConstantTimeCompare(hGot[:], hWant[:]) == 1 {
+					authOK = true
 				}
 			}
-			hGot := sha256.Sum256([]byte(got))
-			hWant := sha256.Sum256([]byte(expectedTok))
-			if subtle.ConstantTimeCompare(hGot[:], hWant[:]) != 1 {
+			if !authOK {
 				http.Error(w, "unauthorized sync token", http.StatusUnauthorized)
 				return
 			}
@@ -278,10 +406,14 @@ func (s *PeerSyncServer) Start(bindAddr, sharedToken string) (string, error) {
 				http.Error(w, "push import disabled on this host", http.StatusForbidden)
 				return
 			}
-			raw, err := io.ReadAll(io.LimitReader(r.Body, maxSyncBundleBytes))
-			if err != nil || len(raw) == 0 {
-				http.Error(w, "invalid sync payload", http.StatusBadRequest)
-				return
+			raw := preReadBody
+			if wantSHA := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Myterm-SHA256"))); wantSHA != "" {
+				gotSum := sha256.Sum256(raw)
+				gotHex := hex.EncodeToString(gotSum[:])
+				if subtle.ConstantTimeCompare([]byte(gotHex), []byte(wantSHA)) != 1 {
+					http.Error(w, "X-Myterm-SHA256 integrity check failed", http.StatusBadRequest)
+					return
+				}
 			}
 			if err := impFn(raw); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -311,8 +443,13 @@ func (s *PeerSyncServer) Start(bindAddr, sharedToken string) (string, error) {
 	s.running.Store(true)
 	s.mu.Unlock()
 
+	useTLS := strings.TrimSpace(certFile) != "" && strings.TrimSpace(keyFile) != ""
 	go func() {
-		_ = httpSrv.Serve(ln)
+		if useTLS {
+			_ = httpSrv.ServeTLS(ln, certFile, keyFile)
+		} else {
+			_ = httpSrv.Serve(ln)
+		}
 		s.running.Store(false)
 	}()
 	return ln.Addr().String(), nil

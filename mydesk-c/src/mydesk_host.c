@@ -6,6 +6,9 @@
  */
 
 #ifndef _WIN32
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #ifndef _XOPEN_SOURCE
 #define _XOPEN_SOURCE 600
 #endif
@@ -38,7 +41,15 @@ static int host_json_bool(const char *j, const char *k, int *out) {
 #include <stdlib.h>
 #include <string.h>
 
+#include <limits.h>
+
 #ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#elif _WIN32_WINNT < 0x0600
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -49,6 +60,7 @@ static int host_json_bool(const char *j, const char *k, int *out) {
 #else
 #include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -269,14 +281,132 @@ static int normalize_abs_path(const char *in, char *out, size_t cap)
     return 0;
 }
 
+static int canonicalize_path_symlinks(const char *abs_in, char *out, size_t cap)
+{
+    char probe[1024];
+    char resolved_anc[2048];
+    size_t full_len;
+    size_t split_at;
+
+    if (!abs_in || !abs_in[0] || cap < 2U) {
+        return -1;
+    }
+    full_len = strlen(abs_in);
+    if (full_len >= sizeof(probe)) {
+        return -1;
+    }
+    memcpy(probe, abs_in, full_len + 1U);
+    split_at = full_len;
+
+    for (;;) {
+        probe[split_at] = '\0';
+#ifdef _WIN32
+        {
+            const char *open_p = (split_at == 0U) ? "/" : probe;
+            DWORD attrs = GetFileAttributesA(open_p);
+            if (attrs != INVALID_FILE_ATTRIBUTES) {
+                HANDLE h = CreateFileA(open_p, 0,
+                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                       NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+                if (h == INVALID_HANDLE_VALUE) {
+                    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0U) {
+                        return -1; /* Broken or inaccessible reparse point / symlink */
+                    }
+                } else {
+                    char win_final[2048];
+                    DWORD n = GetFinalPathNameByHandleA(h, win_final, (DWORD)sizeof(win_final), 0);
+                    CloseHandle(h);
+                    if (n > 0U && n < sizeof(win_final)) {
+                        const char *clean_p = win_final;
+                        if (strncmp(clean_p, "\\?\\UNC\\", 8) == 0) {
+                            clean_p += 6;
+                        } else if (strncmp(clean_p, "\\?\\", 4) == 0) {
+                            clean_p += 4;
+                        }
+                        if (normalize_abs_path(clean_p, resolved_anc, sizeof(resolved_anc)) != 0) {
+                            return -1;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+#else
+        {
+            const char *rp_in = (split_at == 0U) ? "/" : probe;
+            char *rp = realpath(rp_in, NULL);
+            if (rp != NULL) {
+                int nrc = normalize_abs_path(rp, resolved_anc, sizeof(resolved_anc));
+                free(rp);
+                if (nrc != 0) {
+                    return -1;
+                }
+                break;
+            }
+            {
+                struct stat lst;
+                if (lstat(rp_in, &lst) == 0 && S_ISLNK(lst.st_mode)) {
+                    return -1; /* Reject dangling or looping symlink */
+                }
+            }
+        }
+#endif
+        if (split_at == 0U) {
+            return -1;
+        }
+        while (split_at > 0U && !is_path_sep(abs_in[split_at - 1U])) {
+            split_at--;
+        }
+        if (split_at > 0U) {
+            split_at--;
+        }
+    }
+
+    if (split_at == full_len) {
+        if (strlen(resolved_anc) >= cap) {
+            return -1;
+        }
+        snprintf(out, cap, "%s", resolved_anc);
+        return 0;
+    }
+    {
+        char combined[4096];
+        const char *tail = abs_in + split_at;
+        while (is_path_sep(*tail)) {
+            tail++;
+        }
+        if (strcmp(resolved_anc, "/") == 0) {
+            snprintf(combined, sizeof(combined), "/%s", tail);
+        } else {
+            snprintf(combined, sizeof(combined), "%s/%s", resolved_anc, tail);
+        }
+        return normalize_abs_path(combined, out, cap);
+    }
+}
+
+static int is_within_canonical_root(const char *canon_root, const char *canon_target)
+{
+    size_t rlen = strlen(canon_root);
+    if (rlen == 1U && canon_root[0] == '/') {
+        return (canon_target[0] == '/') ? 1 : 0;
+    }
+    if (strncmp(canon_target, canon_root, rlen) != 0) {
+        return 0;
+    }
+    return (canon_target[rlen] == '\0' || canon_target[rlen] == '/') ? 1 : 0;
+}
+
 static int resolve_vfs_path(const md_host_t *host, const char *req_path,
                             char *out, size_t cap)
 {
     const char *root = host->cfg.shared_root;
     if (!req_path || !req_path[0]) {
         if (root[0]) {
-            snprintf(out, cap, "%s", root);
-            return 0;
+            char norm_root[1024];
+            if (normalize_abs_path(root, norm_root, sizeof(norm_root)) != 0) {
+                return -1;
+            }
+            return canonicalize_path_symlinks(norm_root, out, cap);
         }
 #ifdef _WIN32
         if (_getcwd(out, (int)cap) != NULL) {
@@ -292,32 +422,54 @@ static int resolve_vfs_path(const md_host_t *host, const char *req_path,
     }
 
     if (root[0]) {
-        char norm_root[1024];
+        char lex_root[1024];
+        char canon_root[1024];
         char joined[2048];
         char norm_target[1024];
+        char canon_target[1024];
         size_t rlen;
 
-        if (normalize_abs_path(root, norm_root, sizeof(norm_root)) != 0) {
+        if (normalize_abs_path(root, lex_root, sizeof(lex_root)) != 0) {
             return -1;
         }
+        if (canonicalize_path_symlinks(lex_root, canon_root, sizeof(canon_root)) != 0) {
+            return -1;
+        }
+        rlen = strlen(canon_root);
         if (is_path_sep(req_path[0])) {
-            if (strstr(req_path, norm_root) == req_path) {
+            size_t lroot_len = strlen(lex_root);
+            if (strncmp(req_path, canon_root, rlen) == 0 &&
+                (req_path[rlen] == '\0' || is_path_sep(req_path[rlen]))) {
                 snprintf(joined, sizeof(joined), "%s", req_path);
+            } else if (strncmp(req_path, lex_root, lroot_len) == 0 &&
+                       (req_path[lroot_len] == '\0' || is_path_sep(req_path[lroot_len]))) {
+                snprintf(joined, sizeof(joined), "%s/%s", canon_root, req_path + lroot_len);
             } else {
-                snprintf(joined, sizeof(joined), "%s/%s", norm_root, req_path + 1);
+                const char *rel = req_path;
+                while (is_path_sep(*rel)) {
+                    rel++;
+                }
+                snprintf(joined, sizeof(joined), "%s/%s", canon_root, rel);
             }
         } else {
-            snprintf(joined, sizeof(joined), "%s/%s", norm_root, req_path);
+            snprintf(joined, sizeof(joined), "%s/%s", canon_root, req_path);
         }
         if (normalize_abs_path(joined, norm_target, sizeof(norm_target)) != 0) {
             return -1;
         }
-        rlen = strlen(norm_root);
-        if (strncmp(norm_target, norm_root, rlen) != 0 ||
-            (norm_target[rlen] != '\0' && norm_target[rlen] != '/')) {
-            return -1; /* Escapes shared_root */
+        if (!is_within_canonical_root(canon_root, norm_target)) {
+            return -1; /* Lexical escape from shared_root */
         }
-        snprintf(out, cap, "%s", norm_target);
+        if (canonicalize_path_symlinks(norm_target, canon_target, sizeof(canon_target)) != 0) {
+            return -1;
+        }
+        if (!is_within_canonical_root(canon_root, canon_target)) {
+            return -1; /* Symlink escape from shared_root */
+        }
+        if (strlen(canon_target) >= cap) {
+            return -1;
+        }
+        snprintf(out, cap, "%s", canon_target);
         return 0;
     }
 
@@ -390,6 +542,7 @@ struct md_viewer_session;
 
 typedef struct md_shell_chan {
     int in_use;
+    int reader_started;
     uint32_t chan_id;
     struct md_viewer_session *sess;
 #ifdef _WIN32
@@ -398,6 +551,7 @@ typedef struct md_shell_chan {
     HANDLE stdout_rd;
 #else
     int master_fd;
+    int reader_fd;
     pid_t pid;
 #endif
     md_thread_t reader_thread;
@@ -441,7 +595,19 @@ static int sess_write_msg(md_viewer_session_t *sess, uint8_t msg_type,
 static int sess_write_json(md_viewer_session_t *sess, uint8_t msg_type,
                            const char *json)
 {
+    if (!json) {
+        return -1;
+    }
     return sess_write_msg(sess, msg_type, (const uint8_t *)json, strlen(json));
+}
+
+static int md_fseek64(FILE *f, int64_t offset)
+{
+#ifdef _WIN32
+    return _fseeki64(f, (__int64)offset, SEEK_SET);
+#else
+    return fseeko(f, (off_t)offset, SEEK_SET);
+#endif
 }
 
 /* --------------------------------------------------------------------------
@@ -712,8 +878,12 @@ static void handle_vfs_req(md_viewer_session_t *sess, const char *json)
                 } else {
                     size_t nread = 0;
                     int is_eof = 0;
-                    if (offset > 0) {
-                        fseek(f, (long)offset, SEEK_SET);
+                    if (offset > 0 && md_fseek64(f, offset) != 0) {
+                        free(raw);
+                        free(b64);
+                        fclose(f);
+                        sb_append_str(&sb, ",\"err\":\"seek failed\"");
+                        goto vfs_done;
                     }
                     nread = fread(raw, 1, (size_t)length, f);
                     is_eof = (feof(f) || nread < (size_t)length) ? 1 : 0;
@@ -773,8 +943,12 @@ static void handle_vfs_req(md_viewer_session_t *sess, const char *json)
                         sb_append_str(&sb, ",\"err\":\"open for write failed\"");
                     } else {
                         size_t nw;
-                        if (!append_flag && offset > 0) {
-                            fseek(f, (long)offset, SEEK_SET);
+                        if (!append_flag && offset > 0 && md_fseek64(f, offset) != 0) {
+                            fclose(f);
+                            free(raw);
+                            free(b64_in);
+                            sb_append_str(&sb, ",\"err\":\"seek failed\"");
+                            goto vfs_done;
                         }
                         nw = (raw_len > 0) ? fwrite(raw, 1, raw_len, f) : 0;
                         fclose(f);
@@ -840,48 +1014,29 @@ vfs_done:
  * PTY Shell Multiplexer (MsgShellOpen/Data/Resize/Close/Exec)
  * -------------------------------------------------------------------------- */
 
-static void *shell_reader_proc(void *arg)
-{
-    md_shell_chan_t *ch = (md_shell_chan_t *)arg;
-    md_viewer_session_t *sess = ch->sess;
-    uint32_t chan_id = ch->chan_id;
-    uint8_t buf[4 + 4096];
-
-    md_be32_write(buf, chan_id);
-
-#ifdef _WIN32
-    for (;;) {
-        DWORD nread = 0;
-        if (!ReadFile(ch->stdout_rd, buf + 4, 4096, &nread, NULL) || nread == 0) {
-            break;
-        }
-        if (sess->stop_flag || sess_write_msg(sess, MD_MSG_SHELL_DATA, buf, 4U + (size_t)nread) != 0) {
-            break;
-        }
-    }
-#else
-    for (;;) {
-        ssize_t n = read(ch->master_fd, buf + 4, 4096);
-        if (n < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            break;
-        }
-        if (n == 0) {
-            break;
-        }
-        if (sess->stop_flag || sess_write_msg(sess, MD_MSG_SHELL_DATA, buf, 4U + (size_t)n) != 0) {
-            break;
-        }
-    }
+#ifndef _WIN32
+#if !defined(__linux__)
+static pthread_mutex_t g_ptsname_mu = PTHREAD_MUTEX_INITIALIZER;
 #endif
 
-    if (!sess->stop_flag) {
-        sess_write_msg(sess, MD_MSG_SHELL_CLOSE, buf, 4U);
+static int md_ptsname_safe(int mfd, char *buf, size_t cap)
+{
+#if defined(__linux__)
+    return ptsname_r(mfd, buf, cap);
+#else
+    int rc = -1;
+    const char *p;
+    pthread_mutex_lock(&g_ptsname_mu);
+    p = ptsname(mfd);
+    if (p && strlen(p) < cap) {
+        snprintf(buf, cap, "%s", p);
+        rc = 0;
     }
-    return NULL;
+    pthread_mutex_unlock(&g_ptsname_mu);
+    return rc;
+#endif
 }
+#endif
 
 static void shell_chan_close_locked(md_shell_chan_t *ch)
 {
@@ -893,10 +1048,6 @@ static void shell_chan_close_locked(md_shell_chan_t *ch)
     if (ch->stdin_wr) {
         CloseHandle(ch->stdin_wr);
         ch->stdin_wr = NULL;
-    }
-    if (ch->stdout_rd) {
-        CloseHandle(ch->stdout_rd);
-        ch->stdout_rd = NULL;
     }
     if (ch->proc) {
         TerminateProcess(ch->proc, 0);
@@ -910,11 +1061,119 @@ static void shell_chan_close_locked(md_shell_chan_t *ch)
         ch->master_fd = -1;
     }
     if (ch->pid > 0) {
+        kill(ch->pid, SIGHUP);
         kill(ch->pid, SIGTERM);
         waitpid(ch->pid, NULL, WNOHANG);
         ch->pid = -1;
     }
 #endif
+}
+
+static void *shell_reader_proc(void *arg)
+{
+    md_shell_chan_t *ch = (md_shell_chan_t *)arg;
+    md_viewer_session_t *sess = ch->sess;
+    uint32_t chan_id;
+    uint8_t buf[4 + 4096];
+#ifdef _WIN32
+    HANDLE rpipe = NULL;
+#else
+    int rfd = -1;
+#endif
+
+    md_mutex_lock(&sess->shell_lock);
+    chan_id = ch->chan_id;
+#ifdef _WIN32
+    rpipe = ch->stdout_rd;
+    ch->stdout_rd = NULL;
+#else
+    rfd = ch->reader_fd;
+    ch->reader_fd = -1;
+#endif
+    md_mutex_unlock(&sess->shell_lock);
+
+    md_be32_write(buf, chan_id);
+
+#ifdef _WIN32
+    if (rpipe != NULL) {
+        for (;;) {
+            DWORD nread = 0;
+            int active;
+            md_mutex_lock(&sess->shell_lock);
+            active = (!sess->stop_flag && ch->in_use && ch->chan_id == chan_id);
+            md_mutex_unlock(&sess->shell_lock);
+            if (!active) {
+                break;
+            }
+            if (!ReadFile(rpipe, buf + 4, 4096, &nread, NULL) || nread == 0) {
+                break;
+            }
+            if (sess->stop_flag || sess_write_msg(sess, MD_MSG_SHELL_DATA, buf, 4U + (size_t)nread) != 0) {
+                break;
+            }
+        }
+        CloseHandle(rpipe);
+    }
+#else
+    if (rfd >= 0) {
+        for (;;) {
+            struct pollfd pfd;
+            int prc;
+            int active;
+            ssize_t n;
+
+            md_mutex_lock(&sess->shell_lock);
+            active = (!sess->stop_flag && ch->in_use && ch->chan_id == chan_id);
+            md_mutex_unlock(&sess->shell_lock);
+            if (!active) {
+                break;
+            }
+
+            pfd.fd = rfd;
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+            prc = poll(&pfd, 1, 50);
+            if (prc < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                break;
+            }
+            if (prc == 0) {
+                continue;
+            }
+            if ((pfd.revents & POLLIN) == 0) {
+                break;
+            }
+
+            n = read(rfd, buf + 4, 4096);
+            if (n < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                break;
+            }
+            if (n == 0) {
+                break;
+            }
+            if (sess->stop_flag || sess_write_msg(sess, MD_MSG_SHELL_DATA, buf, 4U + (size_t)n) != 0) {
+                break;
+            }
+        }
+        close(rfd);
+    }
+#endif
+
+    md_mutex_lock(&sess->shell_lock);
+    if (ch->in_use && ch->chan_id == chan_id) {
+        shell_chan_close_locked(ch);
+    }
+    md_mutex_unlock(&sess->shell_lock);
+
+    if (!sess->stop_flag) {
+        sess_write_msg(sess, MD_MSG_SHELL_CLOSE, buf, 4U);
+    }
+    return NULL;
 }
 
 static void handle_shell_open(md_viewer_session_t *sess, const char *json)
@@ -926,6 +1185,8 @@ static void handle_shell_open(md_viewer_session_t *sess, const char *json)
     uint8_t ack[4];
     int slot = -1;
     int i;
+    int join_old = 0;
+    md_thread_t old_thr;
 
     if ((sess->granted_perms & MD_PERM_SHELL) == 0U) {
         return;
@@ -937,16 +1198,34 @@ static void handle_shell_open(md_viewer_session_t *sess, const char *json)
     if (rows64 < 1) rows64 = 24;
     chan_id = (uint32_t)chan_id64;
 
+    memset(&old_thr, 0, sizeof(old_thr));
     md_mutex_lock(&sess->shell_lock);
     for (i = 0; i < MD_MAX_SHELL_CHANS; ++i) {
         if (!sess->shells[i].in_use) {
             slot = i;
+            if (sess->shells[i].reader_started) {
+                join_old = 1;
+                old_thr = sess->shells[i].reader_thread;
+                sess->shells[i].reader_started = 0;
+            }
+            sess->shells[i].in_use = 1; /* Reserve slot during optional stale join */
+            sess->shells[i].chan_id = 0;
             break;
         }
     }
     if (slot < 0) {
         md_mutex_unlock(&sess->shell_lock);
         return;
+    }
+    if (join_old) {
+        md_mutex_unlock(&sess->shell_lock);
+        md_thread_join(old_thr);
+        md_mutex_lock(&sess->shell_lock);
+        if (sess->stop_flag) {
+            sess->shells[slot].in_use = 0;
+            md_mutex_unlock(&sess->shell_lock);
+            return;
+        }
     }
 
 #ifdef _WIN32
@@ -965,6 +1244,7 @@ static void handle_shell_open(md_viewer_session_t *sess, const char *json)
             if (in_w) CloseHandle(in_w);
             if (out_r) CloseHandle(out_r);
             if (out_w) CloseHandle(out_w);
+            sess->shells[slot].in_use = 0;
             md_mutex_unlock(&sess->shell_lock);
             return;
         }
@@ -984,6 +1264,7 @@ static void handle_shell_open(md_viewer_session_t *sess, const char *json)
             CloseHandle(in_w);
             CloseHandle(out_r);
             CloseHandle(out_w);
+            sess->shells[slot].in_use = 0;
             md_mutex_unlock(&sess->shell_lock);
             return;
         }
@@ -1001,28 +1282,35 @@ static void handle_shell_open(md_viewer_session_t *sess, const char *json)
 #else
     {
         int mfd = posix_openpt(O_RDWR | O_NOCTTY);
-        char *slave_name;
+        int rfd = -1;
+        char slave_name[128];
         pid_t pid;
 
         if (mfd < 0) {
+            sess->shells[slot].in_use = 0;
             md_mutex_unlock(&sess->shell_lock);
             return;
         }
-        if (grantpt(mfd) != 0 || unlockpt(mfd) != 0) {
+        if (grantpt(mfd) != 0 || unlockpt(mfd) != 0 ||
+            md_ptsname_safe(mfd, slave_name, sizeof(slave_name)) != 0) {
             close(mfd);
+            sess->shells[slot].in_use = 0;
             md_mutex_unlock(&sess->shell_lock);
             return;
         }
-        slave_name = ptsname(mfd);
-        if (!slave_name) {
+        rfd = dup(mfd);
+        if (rfd < 0) {
             close(mfd);
+            sess->shells[slot].in_use = 0;
             md_mutex_unlock(&sess->shell_lock);
             return;
         }
 
         pid = fork();
         if (pid < 0) {
+            close(rfd);
             close(mfd);
+            sess->shells[slot].in_use = 0;
             md_mutex_unlock(&sess->shell_lock);
             return;
         }
@@ -1049,6 +1337,7 @@ static void handle_shell_open(md_viewer_session_t *sess, const char *json)
             if (sfd > STDERR_FILENO) {
                 close(sfd);
             }
+            close(rfd);
             close(mfd);
 
             setenv("TERM", "xterm-256color", 1);
@@ -1069,13 +1358,30 @@ static void handle_shell_open(md_viewer_session_t *sess, const char *json)
         sess->shells[slot].chan_id = chan_id;
         sess->shells[slot].sess = sess;
         sess->shells[slot].master_fd = mfd;
+        sess->shells[slot].reader_fd = rfd;
         sess->shells[slot].pid = pid;
     }
 #endif
 
+    if (md_thread_create(&sess->shells[slot].reader_thread, shell_reader_proc, &sess->shells[slot]) != 0) {
+#ifdef _WIN32
+        if (sess->shells[slot].stdout_rd) {
+            CloseHandle(sess->shells[slot].stdout_rd);
+            sess->shells[slot].stdout_rd = NULL;
+        }
+#else
+        if (sess->shells[slot].reader_fd >= 0) {
+            close(sess->shells[slot].reader_fd);
+            sess->shells[slot].reader_fd = -1;
+        }
+#endif
+        shell_chan_close_locked(&sess->shells[slot]);
+        md_mutex_unlock(&sess->shell_lock);
+        return;
+    }
+    sess->shells[slot].reader_started = 1;
     md_be32_write(ack, chan_id);
     sess_write_msg(sess, MD_MSG_SHELL_OPEN, ack, 4U);
-    md_thread_create_detached(shell_reader_proc, &sess->shells[slot]);
     md_mutex_unlock(&sess->shell_lock);
 }
 
@@ -1146,18 +1452,29 @@ static void handle_shell_close(md_viewer_session_t *sess, const uint8_t *data, s
 {
     uint32_t chan_id;
     int i;
+    int need_join = 0;
+    md_thread_t thr;
     if (len < 4U) {
         return;
     }
+    memset(&thr, 0, sizeof(thr));
     chan_id = md_be32_read(data);
     md_mutex_lock(&sess->shell_lock);
     for (i = 0; i < MD_MAX_SHELL_CHANS; ++i) {
         if (sess->shells[i].in_use && sess->shells[i].chan_id == chan_id) {
             shell_chan_close_locked(&sess->shells[i]);
+            if (sess->shells[i].reader_started) {
+                need_join = 1;
+                thr = sess->shells[i].reader_thread;
+                sess->shells[i].reader_started = 0;
+            }
             break;
         }
     }
     md_mutex_unlock(&sess->shell_lock);
+    if (need_join) {
+        md_thread_join(thr);
+    }
 }
 
 static void handle_shell_exec(md_viewer_session_t *sess, const char *json)
@@ -1416,6 +1733,7 @@ void md_host_serve_viewer_sock(md_host_t *host, md_sock_t sock)
     for (i = 0; i < MD_MAX_SHELL_CHANS; ++i) {
 #ifndef _WIN32
         sess.shells[i].master_fd = -1;
+        sess.shells[i].reader_fd = -1;
         sess.shells[i].pid = -1;
 #endif
     }
@@ -1493,7 +1811,7 @@ void md_host_serve_viewer_sock(md_host_t *host, md_sock_t sock)
             break;
 
         case MD_MSG_CLIPBOARD:
-            if (payload && len > 0) {
+            if ((granted & MD_PERM_INPUT) && payload && len > 0) {
                 md_injector_set_clipboard(&host->injector, (const char *)payload, len);
             }
             break;
@@ -1605,11 +1923,22 @@ void md_host_serve_viewer_sock(md_host_t *host, md_sock_t sock)
         md_thread_join(sess.video_thread);
     }
 
-    md_mutex_lock(&sess.shell_lock);
-    for (i = 0; i < MD_MAX_SHELL_CHANS; ++i) {
-        shell_chan_close_locked(&sess.shells[i]);
+    {
+        md_thread_t join_threads[MD_MAX_SHELL_CHANS];
+        int join_count = 0;
+        md_mutex_lock(&sess.shell_lock);
+        for (i = 0; i < MD_MAX_SHELL_CHANS; ++i) {
+            shell_chan_close_locked(&sess.shells[i]);
+            if (sess.shells[i].reader_started) {
+                join_threads[join_count++] = sess.shells[i].reader_thread;
+                sess.shells[i].reader_started = 0;
+            }
+        }
+        md_mutex_unlock(&sess.shell_lock);
+        for (i = 0; i < join_count; ++i) {
+            md_thread_join(join_threads[i]);
+        }
     }
-    md_mutex_unlock(&sess.shell_lock);
 
     md_mutex_lock(&host->lock);
     {

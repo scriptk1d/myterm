@@ -26,9 +26,21 @@ func stripCompressedDataHeader(src []byte, flags uint16) []byte {
 
 // decompressRDPBitmap decodes a compressed MS-RDPBCGR TS_BITMAP_DATA rectangle (8, 15, 16, 24, or 32 bpp)
 // into a top-down RGBA byte slice of length width*height*4.
+const (
+	maxRDPBitmapDim    = 4096
+	maxRDPBitmapPixels = 4096 * 4096
+)
+
+func validateRDPBitmapDims(width, height int) error {
+	if width <= 0 || height <= 0 || width > maxRDPBitmapDim || height > maxRDPBitmapDim || uint64(width)*uint64(height) > maxRDPBitmapPixels {
+		return fmt.Errorf("rdp bitmap invalid or oversized dimensions %dx%d", width, height)
+	}
+	return nil
+}
+
 func decompressRDPBitmap(src []byte, width, height, bpp int, flags uint16, palette *[256][3]byte) ([]byte, error) {
-	if width <= 0 || height <= 0 {
-		return nil, fmt.Errorf("rdp bitmap invalid dimensions %dx%d", width, height)
+	if err := validateRDPBitmapDims(width, height); err != nil {
+		return nil, err
 	}
 	body := stripCompressedDataHeader(src, flags)
 	switch bpp {
@@ -50,6 +62,9 @@ func decompressRDPBitmap(src []byte, width, height, bpp int, flags uint16, palet
 // --- MS-RDPEGDI §2.2.2.5.1 RDP 6.0 Planar Bitmap Codec (32-bit) ---
 
 func decompressRDP6Planar32(src []byte, width, height int) ([]byte, error) {
+	if err := validateRDPBitmapDims(width, height); err != nil {
+		return nil, err
+	}
 	if len(src) < 1 {
 		return nil, fmt.Errorf("rdp6 planar empty payload")
 	}
@@ -71,6 +86,9 @@ func decompressRDP6Planar32(src []byte, width, height int) ([]byte, error) {
 
 	pos := 1
 	readPlane := func(pw, ph int) ([]byte, error) {
+		if err := validateRDPBitmapDims(pw, ph); err != nil {
+			return nil, err
+		}
 		plane := make([]byte, pw*ph)
 		if !useRLE {
 			if pos+pw*ph > len(src) {
@@ -248,6 +266,12 @@ const (
 )
 
 func decompressInterleavedRLE(src []byte, width, height, bytesPerPx, bpp int, palette *[256][3]byte) ([]byte, error) {
+	if err := validateRDPBitmapDims(width, height); err != nil {
+		return nil, err
+	}
+	if bytesPerPx < 1 || bytesPerPx > 4 {
+		return nil, fmt.Errorf("rdp rle invalid bytesPerPx %d", bytesPerPx)
+	}
 	totalPx := width * height
 	// Bottom-up raw pixel buffer: totalPx * bytesPerPx
 	buf := make([]byte, totalPx*bytesPerPx)

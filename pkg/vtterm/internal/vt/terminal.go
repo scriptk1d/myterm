@@ -1771,6 +1771,33 @@ func (t *Terminal) handleOSC133(arg string) {
 	}
 }
 
+func isValidOSC52Selection(sel string) bool {
+	if len(sel) == 0 || len(sel) > 16 {
+		return false
+	}
+	for i := 0; i < len(sel); i++ {
+		switch sel[i] {
+		case 'c', 'p', 'q', 's', '0', '1', '2', '3', '4', '5', '6', '7':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isValidOSC5522Token(tok string) bool {
+	if len(tok) == 0 || len(tok) > 64 {
+		return false
+	}
+	for i := 0; i < len(tok); i++ {
+		b := tok[i]
+		if !((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 func (t *Terminal) handleOSC52(argBytes, termSeq []byte) {
 	sel := "c"
 	data := argBytes
@@ -1780,6 +1807,9 @@ func (t *Terminal) handleOSC52(argBytes, termSeq []byte) {
 	}
 	if sel == "" {
 		sel = "c"
+	}
+	if !isValidOSC52Selection(sel) {
+		return
 	}
 	primary := strings.Contains(sel, "p") && !strings.Contains(sel, "c")
 	prefix := append([]byte("\x1b]52;"), sel...)
@@ -1860,6 +1890,9 @@ func (t *Terminal) handleOSC5522(argBytes, termSeq []byte) {
 		}
 	}
 	if typ != "read" || t.effects.ClipboardRead == nil {
+		return
+	}
+	if id != "" && !isValidOSC5522Token(id) {
 		return
 	}
 	decodedMimes, err := base64.StdEncoding.DecodeString(string(bodyBytes))
@@ -1951,11 +1984,11 @@ func (d *DeferredClipboardRead) kittyAnswer(contents map[string][]byte, availabl
 		if loc && d.primary {
 			out = append(out, ":loc=primary"...)
 		}
-		if d.id != "" {
+		if d.id != "" && isValidOSC5522Token(d.id) {
 			out = append(out, ":id="...)
 			out = append(out, d.id...)
 		}
-		if d.pw != "" {
+		if d.pw != "" && isValidOSC5522Token(d.pw) {
 			out = append(out, ":pw="...)
 			out = append(out, d.pw...)
 		}

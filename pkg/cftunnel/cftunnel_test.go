@@ -8,6 +8,8 @@
 package cftunnel
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
@@ -69,8 +71,13 @@ func TestBinaryInstallUpdateAndRemoveLifecycle(t *testing.T) {
 	var curArchive atomic.Value
 	curArchive.Store(buildMockCloudflaredTGZ(t, "2026.11.0"))
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		payload := curArchive.Load().([]byte)
+		if strings.HasSuffix(r.URL.Path, ".sha256") {
+			sum := sha256.Sum256(payload)
+			_, _ = fmt.Fprintf(w, "%x  cloudflared.tgz\n", sum)
+			return
+		}
 		w.Header().Set("Content-Type", "application/octet-stream")
 		_, _ = w.Write(payload)
 	}))

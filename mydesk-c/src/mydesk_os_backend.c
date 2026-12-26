@@ -1130,11 +1130,18 @@ static void x11_load_keymap(md_injector_t *inj)
 
     inj->keysym_per_code = (int)rep[1];
     data_words = os_le32_read_local(rep + 4);
+    if (inj->keysym_per_code <= 0 || count <= 0 || data_words == 0U || data_words > (1U << 20)) {
+        return;
+    }
     buf = (uint8_t *)malloc((size_t)data_words * 4U);
     if (!buf) {
         return;
     }
     if (fd_read_all(inj->x11_fd, buf, (size_t)data_words * 4U) != 0) {
+        free(buf);
+        return;
+    }
+    if ((size_t)count * (size_t)inj->keysym_per_code > (size_t)data_words) {
         free(buf);
         return;
     }

@@ -606,7 +606,7 @@ func (a *AppState) SaveS3BookmarkFromManager(bucketName string) {
 		}
 		if updated {
 			a.Bookmarks.Set(next)
-			_ = a.SaveVault()
+			a.SaveVaultOrWarn()
 			st.StatusMsg.Set("Updated S3 account: " + title)
 			return
 		}
@@ -623,7 +623,7 @@ func (a *AppState) SaveS3BookmarkFromManager(bucketName string) {
 	}
 	a.Bookmarks.Set(append(append([]Bookmark(nil), cur...), bm))
 	st.EditingAccountID.Set(bm.ID)
-	_ = a.SaveVault()
+	a.SaveVaultOrWarn()
 	st.StatusMsg.Set("Saved S3 account: " + title)
 }
 

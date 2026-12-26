@@ -137,17 +137,92 @@ func DetectSetcapFilesystemUnsupported(exePath string) (bool, string) {
 	return false, ""
 }
 
-// ResolveSetcapBinary locates the setcap executable on Linux.
-func ResolveSetcapBinary() string {
-	if p, err := exec.LookPath("setcap"); err == nil && p != "" {
-		return p
-	}
-	for _, candidate := range []string{"/usr/sbin/setcap", "/sbin/setcap", "/usr/bin/setcap"} {
-		if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
-			return candidate
+// testSystemBinDir is an unexported test hook allowing package unit tests to point at isolated shims
+// while production builds strictly prefer root-owned /usr/sbin, /sbin, and /usr/bin paths over PATH.
+var testSystemBinDir string
+
+func resolveTrustedSystemBinary(name string, trustedPaths ...string) (string, error) {
+	if testSystemBinDir != "" {
+		cand := filepath.Join(testSystemBinDir, name)
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand, nil
 		}
 	}
-	return "setcap"
+	for _, candidate := range trustedPaths {
+		if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+			return candidate, nil
+		}
+	}
+	if p, err := exec.LookPath(name); err == nil && p != "" {
+		return p, nil
+	}
+	return "", fmt.Errorf("%s is not available on this system", name)
+}
+
+// ResolveSetcapBinary locates the setcap executable on Linux, preferring root-owned system paths before PATH.
+func ResolveSetcapBinary() string {
+	if p, err := resolveTrustedSystemBinary("setcap", "/usr/sbin/setcap", "/sbin/setcap", "/usr/bin/setcap"); err == nil {
+		return p
+	}
+	return "/usr/sbin/setcap"
+}
+
+var allowedLinuxCapSpecs = map[string]bool{
+	"cap_net_admin+ep":                      true,
+	"cap_net_bind_service+ep":               true,
+	"cap_net_admin,cap_net_bind_service+ep": true,
+}
+
+// IsAllowedLinuxCapSpec reports whether capSpec is in the least-privilege file capability allowlist.
+func IsAllowedLinuxCapSpec(capSpec string) bool {
+	spec := strings.ToLower(strings.TrimSpace(capSpec))
+	if spec == "" {
+		return true
+	}
+	return allowedLinuxCapSpecs[spec]
+}
+
+// EscapeWindowsCLIArg quotes a single argument using Windows CommandLineToArgvW backslash-and-quote rules.
+func EscapeWindowsCLIArg(s string) string {
+	if s == "" {
+		return `""`
+	}
+	needsQuote := false
+	for i := 0; i < len(s); i++ {
+		if s[i] == ' ' || s[i] == '\t' || s[i] == '"' {
+			needsQuote = true
+			break
+		}
+	}
+	if !needsQuote && !strings.HasSuffix(s, `\`) {
+		return `"` + s + `"`
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	backslashes := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			backslashes++
+		case '"':
+			for j := 0; j < backslashes*2+1; j++ {
+				b.WriteByte('\\')
+			}
+			b.WriteByte('"')
+			backslashes = 0
+		default:
+			for j := 0; j < backslashes; j++ {
+				b.WriteByte('\\')
+			}
+			backslashes = 0
+			b.WriteByte(s[i])
+		}
+	}
+	for j := 0; j < backslashes*2; j++ {
+		b.WriteByte('\\')
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // BuildLinuxSetcapCommand builds the least-privilege argv to grant only CAP_NET_ADMIN to exePath.
@@ -178,10 +253,18 @@ func BuildLinuxSetcapSpecPreview(exePath, capSpec string) string {
 	return "setcap " + spec + " " + exePath
 }
 
-// BuildInstallWintunCLIArg formats the quoted parameter string for --install-wintun.
+// BuildInstallWintunCLIArg formats the CommandLineToArgvW-safe parameter string for --install-wintun.
 func BuildInstallWintunCLIArg(stagedDLLPath string) string {
-	escaped := strings.ReplaceAll(strings.TrimSpace(stagedDLLPath), `"`, `\"`)
-	return `--install-wintun "` + escaped + `"`
+	return "--install-wintun " + EscapeWindowsCLIArg(strings.TrimSpace(stagedDLLPath))
+}
+
+// BuildInstallWintunCLIArgWithHash formats the parameter string for --install-wintun and --install-wintun-sha256.
+func BuildInstallWintunCLIArgWithHash(stagedDLLPath, sha256Hex string) string {
+	base := BuildInstallWintunCLIArg(stagedDLLPath)
+	if h := strings.ToLower(strings.TrimSpace(sha256Hex)); len(h) == 64 {
+		return base + " --install-wintun-sha256 " + h
+	}
+	return base
 }
 
 // GrantLinuxCapNetAdmin executes `setcap cap_net_admin+ep <exePath>` using either pkexec (Polkit GUI)
@@ -198,26 +281,39 @@ func GrantLinuxCapabilities(ctx context.Context, exePath, capSpec, sudoPassword 
 	if exePath == "" {
 		return "", errors.New("setcap: empty executable path")
 	}
+	if !IsAllowedLinuxCapSpec(capSpec) {
+		return "", fmt.Errorf("setcap: capability spec %q is not in the least-privilege allowlist", capSpec)
+	}
 	if unsupported, reason := DetectSetcapFilesystemUnsupported(exePath); unsupported {
 		return "", errors.New(reason)
 	}
-	setcapArgs := BuildLinuxSetcapSpecCommand(exePath, capSpec)
+	setcapArgs := BuildLinuxSetcapSpecCommand(exePath, strings.ToLower(strings.TrimSpace(capSpec)))
+
+	var pwBuf []byte
+	defer func() {
+		for i := range pwBuf {
+			pwBuf[i] = 0
+		}
+	}()
 
 	var cmd *exec.Cmd
 	if usePkexec {
-		pkexecBin, err := exec.LookPath("pkexec")
+		pkexecBin, err := resolveTrustedSystemBinary("pkexec", "/usr/bin/pkexec", "/bin/pkexec")
 		if err != nil {
 			return "", errors.New("pkexec is not available on this system")
 		}
 		cmd = exec.CommandContext(ctx, pkexecBin, setcapArgs...)
 	} else {
-		sudoBin, err := exec.LookPath("sudo")
+		sudoBin, err := resolveTrustedSystemBinary("sudo", "/usr/bin/sudo", "/bin/sudo")
 		if err != nil {
 			return "", errors.New("sudo is not available on this system")
 		}
 		sudoArgs := append([]string{"-S", "-p", ""}, setcapArgs...)
 		cmd = exec.CommandContext(ctx, sudoBin, sudoArgs...)
-		cmd.Stdin = strings.NewReader(sudoPassword + "\n")
+		pwBuf = make([]byte, len(sudoPassword)+1)
+		copy(pwBuf, sudoPassword)
+		pwBuf[len(sudoPassword)] = '\n'
+		cmd.Stdin = bytes.NewReader(pwBuf)
 	}
 	sysfallback.HideSubprocessWindow(cmd)
 	var outBuf bytes.Buffer

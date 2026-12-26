@@ -12,6 +12,8 @@
 package workbench
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
@@ -173,9 +175,15 @@ func TestPhase62CheckboxFreeMultiSelectModeAndCloudflaredUpdateDeleteGUI(t *test
 	if runtime.GOOS != "windows" {
 		var archivePayload atomic.Value
 		archivePayload.Store(buildTestCloudflaredArchiveTGZ(t, "2026.11.0"))
-		dlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		dlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			payload := archivePayload.Load().([]byte)
+			if strings.HasSuffix(r.URL.Path, ".sha256") {
+				sum := sha256.Sum256(payload)
+				_, _ = fmt.Fprintf(w, "%x  cloudflared.tgz\n", sum)
+				return
+			}
 			w.Header().Set("Content-Type", "application/octet-stream")
-			_, _ = w.Write(archivePayload.Load().([]byte))
+			_, _ = w.Write(payload)
 		}))
 		defer dlSrv.Close()
 

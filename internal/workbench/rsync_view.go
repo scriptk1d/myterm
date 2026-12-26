@@ -387,15 +387,16 @@ func (a *AppState) MountCurrentRsyncEndpointInFiler() error {
 			Path:   opts.RemotePath,
 		}
 		if opts.SSHUser != "" {
-			if opts.SSHPassword != "" {
-				u.User = url.UserPassword(opts.SSHUser, opts.SSHPassword)
-			} else {
-				u.User = url.User(opts.SSHUser)
-			}
+			u.User = url.User(opts.SSHUser)
+		}
+		q := u.Query()
+		if opts.SSHPassword != "" {
+			q.Set("cred_ref", rsync.RegisterEphemeralPassword(opts.SSHPassword))
 		}
 		if opts.SSHKeyPath != "" {
-			q := u.Query()
 			q.Set("key_path", opts.SSHKeyPath)
+		}
+		if len(q) > 0 {
 			u.RawQuery = q.Encode()
 		}
 		rawURI = u.String()

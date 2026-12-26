@@ -129,11 +129,35 @@ func SaveMyDeskServiceConfigFile(path string, cfg ServiceHostFileConfig) error {
 	if err != nil {
 		return err
 	}
-	tmpPath := cleanPath + ".tmp"
-	if err := os.WriteFile(tmpPath, raw, 0o600); err != nil {
+	dir := filepath.Dir(cleanPath)
+	tmpFile, err := os.CreateTemp(dir, ".mydesk_svc_*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmpPath, cleanPath)
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	_ = tmpFile.Chmod(0o600)
+	if _, err := tmpFile.Write(raw); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, cleanPath); err != nil {
+		return err
+	}
+	cleanupTmp = false
+	return nil
 }
 
 // LoadMyDeskServiceConfigFile parses a `ServiceHostFileConfig` JSON file from disk.

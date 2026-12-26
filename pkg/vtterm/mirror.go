@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"myterm/pkg/vtterm/internal/vt"
@@ -590,7 +591,7 @@ func readLine(term *vt.Terminal, rs *vt.RenderState, y int) line {
 		uri := ""
 		if c.Hyperlink {
 			if ref, ok := term.CellAt(x, y); ok {
-				uri = term.Hyperlink(ref)
+				uri = sanitizeMirrorOSCString(term.Hyperlink(ref))
 			}
 		}
 		if uri != link {
@@ -805,7 +806,7 @@ func (m *Mirror) state(out *bytes.Buffer, c vt.Cursor) {
 		out.WriteString(colors)
 		m.colors = colors
 	}
-	if title := term.Title(); title != m.title {
+	if title := sanitizeMirrorOSCString(term.Title()); title != m.title {
 		fmt.Fprintf(out, "\x1b]2;%s\x1b\\", title)
 		m.title = title
 	}
@@ -895,4 +896,19 @@ func (t *Terminal) History() []byte {
 		out.WriteString("\r\n")
 	}
 	return out.Bytes()
+}
+
+func sanitizeMirrorOSCString(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }

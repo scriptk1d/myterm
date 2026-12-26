@@ -11,7 +11,6 @@ package mydesk
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -22,6 +21,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 
 	"myterm/pkg/sysfallback"
 	"myterm/pkg/webshare"
@@ -124,48 +125,16 @@ func formatWTSStateName(st uint32) string {
 
 // IsRunningAsLocalSystem reports whether the current Windows process holds the `NT AUTHORITY\SYSTEM` (`S-1-5-18`) user token.
 func IsRunningAsLocalSystem() bool {
-	curProc, _, _ := procGetCurrentProcess.Call()
-	var tok uintptr
-	r, _, _ := procOpenProcessToken.Call(curProc, winTokenQuery, uintptr(unsafe.Pointer(&tok)))
-	if r == 0 || tok == 0 {
+	tok, err := windows.OpenCurrentProcessToken()
+	if err != nil {
 		return false
 	}
-	defer procCloseHandle.Call(tok)
-
-	var needed uint32
-	procGetTokenInformation.Call(tok, winTokenUserClass, 0, 0, uintptr(unsafe.Pointer(&needed)))
-	if needed < 16 || needed > 1024 {
+	defer tok.Close()
+	tu, err := tok.GetTokenUser()
+	if err != nil || tu == nil || tu.User.Sid == nil {
 		return false
 	}
-	buf := make([]byte, needed)
-	r2, _, _ := procGetTokenInformation.Call(
-		tok,
-		winTokenUserClass,
-		uintptr(unsafe.Pointer(&buf[0])),
-		uintptr(needed),
-		uintptr(unsafe.Pointer(&needed)),
-	)
-	if r2 == 0 {
-		return false
-	}
-	type tokenUser struct {
-		Sid        *byte
-		Attributes uint32
-	}
-	tu := (*tokenUser)(unsafe.Pointer(&buf[0]))
-	if tu.Sid == nil {
-		return false
-	}
-	hdr := unsafe.Slice(tu.Sid, 12)
-	// S-1-5-18: Revision=1, SubAuthorityCount=1, IdentifierAuthority={0,0,0,0,0,5}, SubAuthority[0]=18
-	if hdr[0] != 1 || hdr[1] != 1 {
-		return false
-	}
-	if hdr[2] != 0 || hdr[3] != 0 || hdr[4] != 0 || hdr[5] != 0 || hdr[6] != 0 || hdr[7] != 5 {
-		return false
-	}
-	sub0 := binary.LittleEndian.Uint32(hdr[8:12])
-	return sub0 == 18
+	return tu.User.Sid.IsWellKnown(windows.WinLocalSystemSid)
 }
 
 func currentProcessSessionID() uint32 {
@@ -187,7 +156,7 @@ func queryWTSSessionConnectState(sessionID uint32) (uint32, bool) {
 	if procWTSQuerySessionInfoW.Find() != nil {
 		return 0, false
 	}
-	var ptr uintptr
+	var ptr *uint32
 	var bytesRet uint32
 	r, _, _ := procWTSQuerySessionInfoW.Call(
 		wtsCurrentServerHandle,
@@ -196,14 +165,14 @@ func queryWTSSessionConnectState(sessionID uint32) (uint32, bool) {
 		uintptr(unsafe.Pointer(&ptr)),
 		uintptr(unsafe.Pointer(&bytesRet)),
 	)
-	if r == 0 || ptr == 0 {
+	if r == 0 || ptr == nil {
 		return 0, false
 	}
-	defer procWTSFreeMemory.Call(ptr)
+	defer procWTSFreeMemory.Call(uintptr(unsafe.Pointer(ptr)))
 	if bytesRet < 4 {
 		return 0, false
 	}
-	val := *(*uint32)(unsafe.Pointer(ptr))
+	val := *ptr
 	return val, true
 }
 
@@ -211,7 +180,7 @@ func queryWTSSessionProtocolType(sessionID uint32) (uint16, bool) {
 	if procWTSQuerySessionInfoW.Find() != nil {
 		return 0, false
 	}
-	var ptr uintptr
+	var ptr *uint16
 	var bytesRet uint32
 	r, _, _ := procWTSQuerySessionInfoW.Call(
 		wtsCurrentServerHandle,
@@ -220,14 +189,14 @@ func queryWTSSessionProtocolType(sessionID uint32) (uint16, bool) {
 		uintptr(unsafe.Pointer(&ptr)),
 		uintptr(unsafe.Pointer(&bytesRet)),
 	)
-	if r == 0 || ptr == 0 {
+	if r == 0 || ptr == nil {
 		return 0, false
 	}
-	defer procWTSFreeMemory.Call(ptr)
+	defer procWTSFreeMemory.Call(uintptr(unsafe.Pointer(ptr)))
 	if bytesRet < 2 {
 		return 0, false
 	}
-	val := *(*uint16)(unsafe.Pointer(ptr))
+	val := *ptr
 	return val, true
 }
 
@@ -269,7 +238,7 @@ func findCandidateSessionForConsoleHandoff() uint32 {
 	if procWTSEnumerateSessionsW.Find() != nil {
 		return 0
 	}
-	var pInfo uintptr
+	var pInfo *wtsSessionInfoW
 	var count uint32
 	r, _, _ := procWTSEnumerateSessionsW.Call(
 		wtsCurrentServerHandle,
@@ -278,12 +247,12 @@ func findCandidateSessionForConsoleHandoff() uint32 {
 		uintptr(unsafe.Pointer(&pInfo)),
 		uintptr(unsafe.Pointer(&count)),
 	)
-	if r == 0 || pInfo == 0 || count == 0 {
+	if r == 0 || pInfo == nil || count == 0 {
 		return 0
 	}
-	defer procWTSFreeMemory.Call(pInfo)
+	defer procWTSFreeMemory.Call(uintptr(unsafe.Pointer(pInfo)))
 
-	entries := unsafe.Slice((*wtsSessionInfoW)(unsafe.Pointer(pInfo)), int(count))
+	entries := unsafe.Slice(pInfo, int(count))
 	var activeNonConsole uint32
 	conSID := activeConsoleSessionID()
 	for _, e := range entries {

@@ -69,14 +69,14 @@ func TestKnownHostsPoliciesAndMITM(t *testing.T) {
 	if err := nilStore.TrustAndReplaceKey("h", ""); err == nil {
 		t.Fatalf("expected error on nil store TrustAndReplaceKey")
 	}
-	if err := nilStore.RemoveEntry("h"); err != nil {
-		t.Fatalf("expected nil on nil store RemoveEntry")
+	if err := nilStore.RemoveEntry("h"); err == nil {
+		t.Fatalf("expected error on nil store RemoveEntry")
 	}
 	if list, err := nilStore.List(); err != nil || list != nil {
 		t.Fatalf("expected nil/nil on nil store List")
 	}
-	if err := nilStore.HostKeyCallback()("h:22", nil, nil); err != nil {
-		t.Fatalf("expected nil on nil store HostKeyCallback")
+	if err := nilStore.HostKeyCallback()("h:22", nil, nil); err == nil {
+		t.Fatalf("expected fail-closed error on nil store HostKeyCallback")
 	}
 
 	pub1, _ := mustEd25519Key(t)

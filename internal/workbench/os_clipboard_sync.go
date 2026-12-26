@@ -328,7 +328,9 @@ func (a *AppState) BindDesktopClipboardCallbacks(tab *TabSession, dv *RemoteDesk
 				return
 			}
 			a.PostUI(func() {
+				dv.clipMu.Lock()
 				dv.LastRemoteClip = remoteTxt
+				dv.clipMu.Unlock()
 				dv.ClipText.Set(remoteTxt)
 				a.CopyTextToClipboard(remoteTxt)
 			})
@@ -339,8 +341,10 @@ func (a *AppState) BindDesktopClipboardCallbacks(tab *TabSession, dv *RemoteDesk
 			}
 			_ = a.WriteFilesToHostOSClipboard(topPaths)
 			a.PostUI(func() {
+				dv.clipMu.Lock()
 				dv.LastRemoteBatchSeq = fcs.RemoteClipboardBatchSeq()
 				dv.LastRemoteFilesN = len(fcs.RemoteClipboardFiles())
+				dv.clipMu.Unlock()
 				firstBase := filepath.Base(topPaths[0])
 				a.StatusBanner.Set(fmt.Sprintf(a.TP("clip.remote_to_local_fmt"), len(topPaths), firstBase))
 				if vfs, isVFS := tab.Session().(protocol.VFSSession); isVFS && a.activeVFS == vfs {
@@ -390,15 +394,18 @@ func (a *AppState) SyncLocalOSClipboardToDesktopTab(tab *TabSession, force bool)
 				}
 			}
 
+			dv.clipMu.Lock()
 			if !force && dv.IgnoredPreDropFilesSig != "" {
 				if sig == dv.IgnoredPreDropFilesSig {
+					dv.clipMu.Unlock()
 					return false
 				}
-				// User copied a genuinely different local file batch since the last drag-drop.
 				dv.IgnoredPreDropFilesSig = ""
 			}
+			lastFilesSig := dv.LastPushedLocalFilesSig
+			dv.clipMu.Unlock()
 
-			if !isRemoteEcho && sig != "" && (force || sig != dv.LastPushedLocalFilesSig) {
+			if !isRemoteEcho && sig != "" && (force || sig != lastFilesSig) {
 				if mdSess, isMD := tab.Session().(*mydesk.ClientSession); isMD && mdSess != nil && !mdSess.AllowFiles() {
 					a.RunOnUI(func() {
 						a.StatusBanner.Set(a.TP("mydesk.err_files_disabled"))
@@ -409,24 +416,28 @@ func (a *AppState) SyncLocalOSClipboardToDesktopTab(tab *TabSession, force bool)
 				if !a.IsUIThread() {
 					if cnt, err := fcs.SendClipboardFiles(cleanFiles); err == nil && cnt > 0 {
 						a.RunOnUI(func() {
+							dv.clipMu.Lock()
 							dv.LastPushedLocalFilesSig = sig
 							dv.LastPushedLocalText = curTextSnap
 							dv.IgnoredPreDropText = curTextSnap
 							dv.HasStagedRemoteFiles = true
+							dv.clipMu.Unlock()
 							a.StatusBanner.Set(fmt.Sprintf(a.TP("clip.local_to_remote_fmt"), filepath.Base(cleanFiles[0]), len(cleanFiles)))
 						})
 						return true
 					}
 					return false
 				}
+				dv.clipMu.Lock()
 				prevSig := dv.LastPushedLocalFilesSig
 				dv.LastPushedLocalFilesSig = sig
 				dv.LastPushedLocalText = curTextSnap
 				dv.IgnoredPreDropText = curTextSnap
 				dv.HasStagedRemoteFiles = true
+				dv.clipMu.Unlock()
 				filesCopy := append([]string(nil), cleanFiles...)
 				clipDone := make(chan struct{})
-				go func() {
+				a.SafeGo("sync-clip-files", func(_ context.Context) {
 					defer close(clipDone)
 					if cnt, err := fcs.SendClipboardFiles(filesCopy); err == nil && cnt > 0 {
 						a.PostUI(func() {
@@ -434,12 +445,14 @@ func (a *AppState) SyncLocalOSClipboardToDesktopTab(tab *TabSession, force bool)
 						})
 					} else {
 						a.PostUI(func() {
+							dv.clipMu.Lock()
 							if dv.LastPushedLocalFilesSig == sig {
 								dv.LastPushedLocalFilesSig = prevSig
 							}
+							dv.clipMu.Unlock()
 						})
 					}
-				}()
+				})
 				select {
 				case <-clipDone:
 				case <-time.After(30 * time.Millisecond):
@@ -454,43 +467,53 @@ func (a *AppState) SyncLocalOSClipboardToDesktopTab(tab *TabSession, force bool)
 	if ds, ok := tab.Session().(remotedesk.DesktopSession); ok && ds != nil {
 		localTxt := a.ReadTextFromHostOSClipboard()
 		if localTxt != "" {
-			if !force && dv.HasStagedRemoteFiles && localTxt == dv.IgnoredPreDropText {
+			dv.clipMu.Lock()
+			ignoreStaged := !force && dv.HasStagedRemoteFiles && localTxt == dv.IgnoredPreDropText
+			lastPushedTxt := dv.LastPushedLocalText
+			dv.clipMu.Unlock()
+			if ignoreStaged {
 				return false
 			}
 			a.clipGuard.mu.Lock()
 			isEcho := (localTxt == a.clipGuard.lastRemoteText)
 			a.clipGuard.mu.Unlock()
-			if !isEcho && (force || localTxt != dv.LastPushedLocalText) {
+			if !isEcho && (force || localTxt != lastPushedTxt) {
 				if !a.IsUIThread() {
 					if err := ds.SendClipboard(localTxt); err == nil {
 						a.RunOnUI(func() {
+							dv.clipMu.Lock()
 							dv.LastPushedLocalText = localTxt
 							dv.LastPushedLocalFilesSig = ""
 							dv.IgnoredPreDropFilesSig = ""
 							dv.IgnoredPreDropText = ""
 							dv.HasStagedRemoteFiles = false
+							dv.clipMu.Unlock()
 							dv.ClipText.Set(localTxt)
 						})
 						return true
 					}
 					return false
 				}
+				dv.clipMu.Lock()
 				prevTxt := dv.LastPushedLocalText
 				dv.LastPushedLocalText = localTxt
 				dv.LastPushedLocalFilesSig = ""
 				dv.IgnoredPreDropFilesSig = ""
 				dv.IgnoredPreDropText = ""
 				dv.HasStagedRemoteFiles = false
+				dv.clipMu.Unlock()
 				dv.ClipText.Set(localTxt)
-				go func() {
+				a.SafeGo("sync-clip-text", func(_ context.Context) {
 					if err := ds.SendClipboard(localTxt); err != nil {
 						a.PostUI(func() {
+							dv.clipMu.Lock()
 							if dv.LastPushedLocalText == localTxt {
 								dv.LastPushedLocalText = prevTxt
 							}
+							dv.clipMu.Unlock()
 						})
 					}
-				}()
+				})
 				return true
 			}
 		}

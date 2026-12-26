@@ -333,7 +333,7 @@ func (d *FTPDriver) Schema() ConfigSchema {
 				Label:   "Allow Self-Signed TLS Certificate",
 				Group:   "Security",
 				Type:    FieldBool,
-				Default: true,
+				Default: false,
 				VisibleWhen: &Condition{
 					Field: "tls_mode",
 					In:    []any{"explicit", "implicit"},
@@ -381,9 +381,20 @@ func (d *FTPDriver) Open(ctx context.Context, req OpenRequest) (Session, error) 
 		}),
 	}
 
+	abortRawConns := func() {
+		rawConnsMu.Lock()
+		conns := append([]net.Conn(nil), rawConns...)
+		rawConns = nil
+		rawConnsMu.Unlock()
+		for _, c := range conns {
+			abortNetConnImmediate(c)
+		}
+	}
+
 	tlsCfg := &tls.Config{
 		ServerName:         req.Config.String("host"),
 		InsecureSkipVerify: req.Config.Bool("insecure_skip_verify"),
+		MinVersion:         tls.VersionTLS12,
 	}
 	switch tlsMode {
 	case "explicit":
@@ -394,6 +405,7 @@ func (d *FTPDriver) Open(ctx context.Context, req OpenRequest) (Session, error) 
 
 	conn, err := ftp.Dial(addr, dialOpts...)
 	if err != nil {
+		abortRawConns()
 		return nil, fmt.Errorf("ftp dial %s: %w", addr, err)
 	}
 
@@ -402,6 +414,7 @@ func (d *FTPDriver) Open(ctx context.Context, req OpenRequest) (Session, error) 
 		user = "anonymous"
 	}
 	if err := conn.Login(user, req.Config.String("password")); err != nil {
+		abortRawConns()
 		_ = conn.Quit()
 		return nil, fmt.Errorf("ftp login: %w", err)
 	}
@@ -544,11 +557,33 @@ func (l *lockedReadCloser) Close() error {
 }
 
 func (s *FTPSession) OpenWriter(ctx context.Context, p string, opts WriteOptions) (io.WriteCloser, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-s.closeCh:
+		return nil, net.ErrClosed
+	default:
+	}
 	pr, pw := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			err := ctx.Err()
+			_ = pr.CloseWithError(err)
+			done <- err
+			return
+		case <-s.closeCh:
+			_ = pr.CloseWithError(net.ErrClosed)
+			done <- net.ErrClosed
+			return
+		default:
+		}
 		var err error
 		if opts.Append {
 			err = s.conn.Append(p, pr)
@@ -558,18 +593,55 @@ func (s *FTPSession) OpenWriter(ctx context.Context, p string, opts WriteOptions
 		_ = pr.CloseWithError(err)
 		done <- err
 	}()
-	return &pipeUploadWriter{pw: pw, done: done}, nil
+	return &pipeUploadWriter{pw: pw, pr: pr, done: done, ctx: ctx, closeCh: s.closeCh}, nil
 }
 
 type pipeUploadWriter struct {
-	pw   *io.PipeWriter
-	done <-chan error
+	pw      *io.PipeWriter
+	pr      *io.PipeReader
+	done    <-chan error
+	ctx     context.Context
+	closeCh <-chan struct{}
 }
 
-func (w *pipeUploadWriter) Write(p []byte) (int, error) { return w.pw.Write(p) }
+func (w *pipeUploadWriter) ctxDone() <-chan struct{} {
+	if w.ctx != nil {
+		return w.ctx.Done()
+	}
+	return nil
+}
+
+func (w *pipeUploadWriter) abortReader(err error) {
+	if w.pr != nil {
+		_ = w.pr.CloseWithError(err)
+	}
+}
+
+func (w *pipeUploadWriter) Write(p []byte) (int, error) {
+	select {
+	case <-w.ctxDone():
+		w.abortReader(w.ctx.Err())
+		return 0, w.ctx.Err()
+	case <-w.closeCh:
+		w.abortReader(net.ErrClosed)
+		return 0, net.ErrClosed
+	default:
+	}
+	return w.pw.Write(p)
+}
+
 func (w *pipeUploadWriter) Close() error {
 	_ = w.pw.Close()
-	return <-w.done
+	select {
+	case err := <-w.done:
+		return err
+	case <-w.ctxDone():
+		w.abortReader(w.ctx.Err())
+		return w.ctx.Err()
+	case <-w.closeCh:
+		w.abortReader(net.ErrClosed)
+		return net.ErrClosed
+	}
 }
 
 func (s *FTPSession) Rename(ctx context.Context, oldP, newP string) error {
@@ -769,7 +841,7 @@ func (s *TFTPSession) OpenWriter(ctx context.Context, p string, opts WriteOption
 		_ = pr.CloseWithError(rErr)
 		done <- rErr
 	}()
-	return &pipeUploadWriter{pw: pw, done: done}, nil
+	return &pipeUploadWriter{pw: pw, pr: pr, done: done, ctx: ctx}, nil
 }
 
 func (s *TFTPSession) recordKnown(name string, sz int64) {

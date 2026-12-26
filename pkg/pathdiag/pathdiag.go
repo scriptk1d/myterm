@@ -98,7 +98,9 @@ type SSHCryptoReport struct {
 	HandshakeRTT        time.Duration
 	KexAlgorithms       []string
 	HostKeyAlgorithms   []string
+	CiphersClientServer []string
 	CiphersServerClient []string
+	MACsClientServer    []string
 	MACsServerClient    []string
 	Compression         []string
 	Grade               string // "A+", "A", "B", "C"
@@ -253,10 +255,11 @@ func ScanPorts(
 	ports []int,
 	timeout time.Duration,
 ) []PortProbeResult {
-	cleanHost := strings.Trim(strings.TrimSpace(host), "[]")
-	if h, _, err := net.SplitHostPort(cleanHost); err == nil {
-		cleanHost = h
+	rawHost := strings.TrimSpace(host)
+	if h, _, err := net.SplitHostPort(rawHost); err == nil {
+		rawHost = h
 	}
+	cleanHost := strings.Trim(rawHost, "[]")
 	if len(ports) == 0 || cleanHost == "" {
 		return nil
 	}
@@ -437,10 +440,14 @@ func InspectTLS(
 		for _, ip := range cert.IPAddresses {
 			ips = append(ips, ip.String())
 		}
+		serialHex := ""
+		if cert.SerialNumber != nil {
+			serialHex = strings.ToUpper(cert.SerialNumber.Text(16))
+		}
 		rep.Certificates = append(rep.Certificates, CertSummary{
 			Subject:            cert.Subject.String(),
 			Issuer:             cert.Issuer.String(),
-			SerialHex:          strings.ToUpper(cert.SerialNumber.Text(16)),
+			SerialHex:          serialHex,
 			SignatureAlgorithm: cert.SignatureAlgorithm.String(),
 			PublicKeyAlgorithm: cert.PublicKeyAlgorithm.String(),
 			DNSNames:           append([]string(nil), cert.DNSNames...),
@@ -501,10 +508,29 @@ func AuditSSHCrypto(
 	}
 	_ = conn.SetDeadline(deadline)
 
-	br := bufio.NewReaderSize(conn, 8192)
+	// Cap total SSH pre-KEXINIT identification bytes + KEXINIT packet to 128 KiB (4 KiB max per banner line)
+	br := bufio.NewReaderSize(io.LimitReader(conn, 128*1024), 8192)
+	readBoundedLine := func(maxLine int) (string, error) {
+		var lineBuf []byte
+		for {
+			frag, isPrefix, rErr := br.ReadLine()
+			if len(frag) > 0 {
+				if len(lineBuf)+len(frag) > maxLine {
+					return "", fmt.Errorf("ssh banner line exceeds %d-byte RFC 4253 safety cap", maxLine)
+				}
+				lineBuf = append(lineBuf, frag...)
+			}
+			if rErr != nil {
+				return "", rErr
+			}
+			if !isPrefix {
+				return string(lineBuf), nil
+			}
+		}
+	}
 	var banner string
 	for lineNo := 0; lineNo < 16; lineNo++ {
-		line, lErr := br.ReadString('\n')
+		line, lErr := readBoundedLine(4096)
 		if lErr != nil {
 			return SSHCryptoReport{}, fmt.Errorf("ssh read banner: %w", lErr)
 		}
@@ -571,8 +597,10 @@ func AuditSSHCrypto(
 		HandshakeRTT:        rtt,
 		KexAlgorithms:       lists[0],
 		HostKeyAlgorithms:   lists[1],
-		CiphersServerClient: lists[3], // index 2 is c2s, index 3 is s2c
-		MACsServerClient:    lists[5], // index 4 is c2s, index 5 is s2c
+		CiphersClientServer: lists[2],
+		CiphersServerClient: lists[3],
+		MACsClientServer:    lists[4],
+		MACsServerClient:    lists[5],
 		Compression:         lists[7],
 	}
 	gradeSSHCrypto(&rep)
@@ -617,21 +645,34 @@ func gradeSSHCrypto(rep *SSHCryptoReport) {
 		}
 	}
 
-	hasAEADCipher := false
+	hasAEADCipherS2C := false
 	for _, c := range rep.CiphersServerClient {
 		cl := strings.ToLower(c)
 		if strings.Contains(cl, "chacha20-poly1305") || strings.Contains(cl, "gcm") {
-			hasAEADCipher = true
+			hasAEADCipherS2C = true
 		}
 		if strings.HasSuffix(cl, "-cbc") || strings.Contains(cl, "arcfour") || strings.Contains(cl, "3des") {
 			addWeak("Legacy Block/Stream Cipher", c)
 		}
 	}
+	hasAEADCipherC2S := len(rep.CiphersClientServer) == 0
+	for _, c := range rep.CiphersClientServer {
+		cl := strings.ToLower(c)
+		if strings.Contains(cl, "chacha20-poly1305") || strings.Contains(cl, "gcm") {
+			hasAEADCipherC2S = true
+		}
+		if strings.HasSuffix(cl, "-cbc") || strings.Contains(cl, "arcfour") || strings.Contains(cl, "3des") {
+			addWeak("Legacy Block/Stream Cipher", c)
+		}
+	}
+	hasAEADCipher := hasAEADCipherS2C && hasAEADCipherC2S
 
-	for _, m := range rep.MACsServerClient {
-		ml := strings.ToLower(m)
-		if strings.Contains(ml, "md5") || ml == "hmac-sha1" || ml == "hmac-sha1-96" || strings.Contains(ml, "hmac-sha1-etm") {
-			addWeak("Legacy MD5/SHA-1 MAC", m)
+	for _, macList := range [][]string{rep.MACsServerClient, rep.MACsClientServer} {
+		for _, m := range macList {
+			ml := strings.ToLower(m)
+			if strings.Contains(ml, "md5") || ml == "hmac-sha1" || ml == "hmac-sha1-96" || strings.Contains(ml, "hmac-sha1-etm") {
+				addWeak("Legacy MD5/SHA-1 MAC", m)
+			}
 		}
 	}
 

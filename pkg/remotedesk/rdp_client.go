@@ -10,6 +10,11 @@ package remotedesk
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"crypto/x509"
+	"encoding/hex"
 	"context"
 	"crypto/tls"
 	"encoding/binary"
@@ -87,6 +92,8 @@ type RDPConfig struct {
 	UseTLS             bool
 	EnableNLA          bool
 	InsecureSkipVerify bool
+	CertSHA256         string
+	AllowLegacyCredSSP bool
 	ViewOnly           bool
 	Dial               func(ctx context.Context, network, addr string) (net.Conn, error)
 	OnLog              func(line string)
@@ -533,10 +540,32 @@ func dialAndNegotiateX224(
 
 	conn := rawConn
 	if selectedProto == rdpProtoSSL || selectedProto == rdpProtoHybrid {
+		serverName := cfg.Host
+		if h, _, splitErr := net.SplitHostPort(serverName); splitErr == nil && h != "" {
+			serverName = h
+		}
+		pinnedHex := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(cfg.CertSHA256), ":", ""))
 		tlsCfg := &tls.Config{
-			ServerName:         cfg.Host,
-			InsecureSkipVerify: cfg.InsecureSkipVerify || true, // Self-signed RDP certs are standard on Windows/xrdp
-			MinVersion:         tls.VersionTLS10,
+			ServerName:         serverName,
+			InsecureSkipVerify: cfg.InsecureSkipVerify || pinnedHex != "",
+			MinVersion:         tls.VersionTLS12,
+		}
+		if pinnedHex != "" {
+			wantPin, decErr := hex.DecodeString(pinnedHex)
+			if decErr != nil || len(wantPin) != sha256.Size {
+				_ = rawConn.Close()
+				return nil, 0, fmt.Errorf("rdp invalid cert_sha256 fingerprint %q", cfg.CertSHA256)
+			}
+			tlsCfg.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+				if len(rawCerts) == 0 {
+					return fmt.Errorf("rdp peer presented no TLS certificate")
+				}
+				got := sha256.Sum256(rawCerts[0])
+				if subtle.ConstantTimeCompare(got[:], wantPin) != 1 {
+					return fmt.Errorf("rdp peer certificate SHA-256 fingerprint %x does not match pinned %x", got, wantPin)
+				}
+				return nil
+			}
 		}
 		tlsConn := tls.Client(rawConn, tlsCfg)
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
@@ -550,7 +579,7 @@ func dialAndNegotiateX224(
 		}
 		plog.Logf("TLS: handshake established (version=0x%04X cipher=0x%04X certCN=%q)", st.Version, st.CipherSuite, certCN)
 		if selectedProto == rdpProtoHybrid {
-			if err := performCredSSP(tlsConn, cfg.Domain, cfg.User, cfg.Password, plog); err != nil {
+			if err := performCredSSPWithPolicy(tlsConn, cfg.Domain, cfg.User, cfg.Password, cfg.AllowLegacyCredSSP, plog); err != nil {
 				_ = tlsConn.Close()
 				return nil, 0, err
 			}
@@ -1157,11 +1186,13 @@ func (s *RDPSession) handleLicensingPDU(pdu []byte) {
 
 		var clientRandom [32]byte
 		var preMaster [48]byte
-		for i := range clientRandom {
-			clientRandom[i] = byte(0x11 + i)
+		if _, err := rand.Read(clientRandom[:]); err != nil {
+			s.plog.Logf("Licensing: CSPRNG failure for clientRandom: %v", err)
+			return
 		}
-		for i := range preMaster {
-			preMaster[i] = byte(0x21 + i)
+		if _, err := rand.Read(preMaster[:]); err != nil {
+			s.plog.Logf("Licensing: CSPRNG failure for preMaster: %v", err)
+			return
 		}
 		_ = serverRandom
 
@@ -1428,13 +1459,17 @@ func (s *RDPSession) decodeSurfaceCommands(buf []byte) {
 			codecID := buf[pos+11]
 			bmpW := int(binary.LittleEndian.Uint16(buf[pos+12 : pos+14]))
 			bmpH := int(binary.LittleEndian.Uint16(buf[pos+14 : pos+16]))
-			bmpLen := int(binary.LittleEndian.Uint32(buf[pos+16 : pos+20]))
+			bmpLen64 := uint64(binary.LittleEndian.Uint32(buf[pos+16 : pos+20]))
 			pos += 20
-			if pos+bmpLen > len(buf) {
+			if bmpLen64 > uint64(len(buf)-pos) {
 				return
 			}
+			bmpLen := int(bmpLen64)
 			pixData := buf[pos : pos+bmpLen]
 			pos += bmpLen
+			if validateRDPBitmapDims(bmpW, bmpH) != nil {
+				continue
+			}
 			drawW := min(bmpW, destRight-destLeft)
 			drawH := min(bmpH, destBottom-destTop)
 			if codecID == 0 && bpp >= 16 && drawW > 0 && drawH > 0 {
@@ -1487,7 +1522,7 @@ func (s *RDPSession) decodeBitmapRectangles(buf []byte) {
 
 		drawW := min(bmpW, destRight-destLeft+1)
 		drawH := min(bmpH, destBottom-destTop+1)
-		if drawW <= 0 || drawH <= 0 || bmpW <= 0 || bmpH <= 0 {
+		if drawW <= 0 || drawH <= 0 || validateRDPBitmapDims(bmpW, bmpH) != nil {
 			continue
 		}
 
@@ -1511,7 +1546,13 @@ func (s *RDPSession) decodeBitmapRectangles(buf []byte) {
 }
 
 func (s *RDPSession) blitUncompressedBottomUp(destLeft, destTop, drawW, drawH, bmpW, bmpH, bpp int, pixData []byte) {
+	if validateRDPBitmapDims(bmpW, bmpH) != nil {
+		return
+	}
 	bytesPerPx := max(1, (bpp+7)/8)
+	if bytesPerPx > 4 {
+		return
+	}
 	rowStride := bmpW * bytesPerPx
 	s.fbMu.Lock()
 	defer s.fbMu.Unlock()

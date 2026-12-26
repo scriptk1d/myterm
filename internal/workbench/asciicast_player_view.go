@@ -317,7 +317,9 @@ func (a *AppState) SeekAsciicastPlayer(targetSec float64) {
 		if st.AutoFollow.Peek() {
 			term.ScrollToBottom()
 		}
-		st.ViewportText.Set(term.Text())
+		if !st.Playing.Peek() || targetSec >= rec.Duration {
+			st.ViewportText.Set(term.Text())
+		}
 	} else {
 		st.ViewportText.Set(rec.PlainTextTranscript(targetSec))
 	}

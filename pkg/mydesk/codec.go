@@ -66,9 +66,20 @@ func sharedZstdEncoder() *zstd.Encoder {
 	return zstdEnc
 }
 
+const (
+	maxMyDeskZstdDecodeMemory = 64 << 20
+	maxMyDeskBatchDecodedSize = 64 << 20
+	maxMyDeskJPEGPixels       = 64 << 20
+)
+
 func sharedZstdDecoder() *zstd.Decoder {
 	zstdDecOnce.Do(func() {
-		zstdDec, _ = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+		zstdDec, _ = zstd.NewReader(
+			nil,
+			zstd.WithDecoderConcurrency(1),
+			zstd.WithDecoderMaxMemory(maxMyDeskZstdDecodeMemory),
+			zstd.WithDecoderMaxWindow(maxMyDeskZstdDecodeMemory),
+		)
 	})
 	return zstdDec
 }
@@ -1299,10 +1310,10 @@ func ApplyFramePatchInto(dst, prev *image.RGBA, packet []byte) (*image.RGBA, int
 			return prev, 0, errors.New("mydesk: truncated full-JPEG header")
 		}
 		jLen := int(binary.BigEndian.Uint32(packet[7:11]))
-		if 11+jLen > len(packet) {
+		if jLen < 0 || jLen > len(packet)-11 {
 			return prev, 0, errors.New("mydesk: truncated full-JPEG payload")
 		}
-		img, err := decodeJPEGFromBytes(packet[11 : 11+jLen])
+		img, err := decodeJPEGFromBytesBounded(packet[11:11+jLen], w, h)
 		if err != nil {
 			return prev, 0, err
 		}
@@ -1365,10 +1376,13 @@ func ApplyFramePatchInto(dst, prev *image.RGBA, packet []byte) (*image.RGBA, int
 			}
 			bufPtr := batchDecodePool.Get().(*[]byte)
 			rawBatch, err := dec.DecodeAll(payload, (*bufPtr)[:0])
-			if err != nil {
+			if err != nil || len(rawBatch) > maxMyDeskBatchDecodedSize {
 				if cap(rawBatch) <= 8*1024*1024 {
 					*bufPtr = rawBatch[:0]
 					batchDecodePool.Put(bufPtr)
+				}
+				if err == nil {
+					err = errors.New("decompressed delta batch exceeds 64 MiB limit")
 				}
 				return prev, appliedTiles, fmt.Errorf("mydesk: zstd delta batch decode failed: %w", err)
 			}
@@ -1424,7 +1438,10 @@ func ApplyFramePatchInto(dst, prev *image.RGBA, packet []byte) (*image.RGBA, int
 				*bufPtr = rgb[:0]
 				tileDecodeRGBPool.Put(bufPtr)
 			}
-			if err != nil || len(rgb) < tw*th*3 {
+			if err != nil || len(rgb) < tw*th*3 || len(rgb) > maxMyDeskBatchDecodedSize {
+				if err == nil {
+					err = errors.New("invalid zstd tile RGB length")
+				}
 				return prev, appliedTiles, fmt.Errorf("mydesk: zstd tile decode failed: %w", err)
 			}
 			unpackTileRGB(next, x0, y0, tw, th, rgb)
@@ -1453,7 +1470,7 @@ func ApplyFramePatchInto(dst, prev *image.RGBA, packet []byte) (*image.RGBA, int
 	}
 
 	if jpegCount == 1 {
-		tileImg, err := decodeJPEGFromBytes(firstJPEG.payload)
+		tileImg, err := decodeJPEGFromBytesBounded(firstJPEG.payload, firstJPEG.tw, firstJPEG.th)
 		if err != nil {
 			return prev, appliedTiles, fmt.Errorf("mydesk: jpeg rect decode failed: %w", err)
 		}
@@ -1468,16 +1485,36 @@ func ApplyFramePatchInto(dst, prev *image.RGBA, packet []byte) (*image.RGBA, int
 }
 
 func decodeJPEGFromBytes(payload []byte) (image.Image, error) {
+	return decodeJPEGFromBytesBounded(payload, 16384, 16384)
+}
+
+func decodeJPEGFromBytesBounded(payload []byte, maxW, maxH int) (image.Image, error) {
+	if maxW <= 0 || maxW > 16384 {
+		maxW = 16384
+	}
+	if maxH <= 0 || maxH > 16384 {
+		maxH = 16384
+	}
 	rd := jpegReaderPool.Get().(*bytes.Reader)
+	defer func() {
+		rd.Reset(nil)
+		jpegReaderPool.Put(rd)
+	}()
 	rd.Reset(payload)
-	img, err := jpeg.Decode(rd)
-	rd.Reset(nil)
-	jpegReaderPool.Put(rd)
-	return img, err
+	cfg, err := jpeg.DecodeConfig(rd)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxW || cfg.Height > maxH || uint64(cfg.Width)*uint64(cfg.Height) > maxMyDeskJPEGPixels {
+		return nil, fmt.Errorf("mydesk: jpeg dimensions %dx%d exceed tile bounds %dx%d", cfg.Width, cfg.Height, maxW, maxH)
+	}
+	rd.Reset(payload)
+	return jpeg.Decode(rd)
 }
 
 func decodeJPEGRectsParallel(next *image.RGBA, jobs []jpegDecodeJob) error {
 	jErrs := make([]error, len(jobs))
+	decodedImgs := make([]image.Image, len(jobs))
 	dWorkers := codecWorkerCount(len(jobs))
 	var wg sync.WaitGroup
 	var nextJob int
@@ -1495,12 +1532,12 @@ func decodeJPEGRectsParallel(next *image.RGBA, jobs []jpegDecodeJob) error {
 					return
 				}
 				jb := jobs[ji]
-				tileImg, err := decodeJPEGFromBytes(jb.payload)
+				tileImg, err := decodeJPEGFromBytesBounded(jb.payload, jb.tw, jb.th)
 				if err != nil {
 					jErrs[ji] = err
 					return
 				}
-				draw.Draw(next, image.Rect(jb.x0, jb.y0, jb.x0+jb.tw, jb.y0+jb.th), tileImg, tileImg.Bounds().Min, draw.Src)
+				decodedImgs[ji] = tileImg
 			}
 		}()
 	}
@@ -1508,6 +1545,12 @@ func decodeJPEGRectsParallel(next *image.RGBA, jobs []jpegDecodeJob) error {
 	for _, err := range jErrs {
 		if err != nil {
 			return fmt.Errorf("mydesk: parallel jpeg rect decode failed: %w", err)
+		}
+	}
+	for ji, jb := range jobs {
+		tileImg := decodedImgs[ji]
+		if tileImg != nil {
+			draw.Draw(next, image.Rect(jb.x0, jb.y0, jb.x0+jb.tw, jb.y0+jb.th), tileImg, tileImg.Bounds().Min, draw.Src)
 		}
 	}
 	return nil

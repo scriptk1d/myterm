@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
 	"sort"
@@ -79,6 +80,41 @@ func SafeJoin(root, rel string) (string, error) {
 	relCheck, err := filepath.Rel(absRoot, joined)
 	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
 		return "", ErrPathTraversal
+	}
+
+	// Enforce canonical symlink confinement against the resolved root (blocking both active and dangling symlink escapes).
+	realRoot := absRoot
+	if resolvedRoot, rErr := filepath.EvalSymlinks(absRoot); rErr == nil && resolvedRoot != "" {
+		realRoot = resolvedRoot
+	}
+	withinRealRoot := func(cand string) bool {
+		rc, rErr := filepath.Rel(realRoot, cand)
+		return rErr == nil && rc != ".." && !strings.HasPrefix(rc, ".."+string(filepath.Separator))
+	}
+	probe := joined
+	for {
+		fi, lErr := os.Lstat(probe)
+		if lErr == nil {
+			if fi.Mode()&os.ModeSymlink != 0 {
+				resolved, sErr := filepath.EvalSymlinks(probe)
+				if sErr != nil || !withinRealRoot(resolved) {
+					return "", ErrPathTraversal
+				}
+			} else if resolved, sErr := filepath.EvalSymlinks(probe); sErr == nil {
+				if !withinRealRoot(resolved) {
+					return "", ErrPathTraversal
+				}
+			}
+			break
+		}
+		if probe == absRoot {
+			break
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			break
+		}
+		probe = parent
 	}
 	return joined, nil
 }

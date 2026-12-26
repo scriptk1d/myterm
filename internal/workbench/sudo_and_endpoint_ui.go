@@ -195,19 +195,19 @@ func NewSudoPromptUIState() *SudoPromptUIState {
 		CommandPreview:  ui.NewSignal(""),
 		ErrorBanner:     ui.NewSignal(""),
 		PasswordInput:   ui.NewSignal(""),
-		RememberSession: ui.NewSignal(true),
+		RememberSession: ui.NewSignal(false),
 	}
 }
 
 // CachedSessionSudoPassword returns any in-memory sudo password previously remembered on `tab` during this session.
 func (a *AppState) CachedSessionSudoPassword(tab *TabSession) string {
-	if tab == nil || tab.OpsState == nil || tab.OpsState.SudoPassword == nil {
+	if tab == nil || tab.OpsState == nil {
 		return ""
 	}
-	return tab.OpsState.SudoPassword.Peek()
+	return tab.OpsState.CachedSudoString()
 }
 
-// SetCachedSessionSudoPassword stores or clears `tab`'s in-memory sudo password (never persisted to disk).
+// SetCachedSessionSudoPassword stores or clears `tab`'s in-memory sudo password in a zeroizable byte buffer (never persisted to disk).
 func (a *AppState) SetCachedSessionSudoPassword(tab *TabSession, pw string) {
 	if tab == nil {
 		return
@@ -215,7 +215,7 @@ func (a *AppState) SetCachedSessionSudoPassword(tab *TabSession, pw string) {
 	if tab.OpsState == nil {
 		tab.OpsState = NewOpsManagerState()
 	}
-	tab.OpsState.SudoPassword.Set(pw)
+	tab.OpsState.SetCachedSudoBytes(pw)
 }
 
 // RequestSudoPasswordModal opens the Sudo Password Intercept Modal and invokes `onConfirm(password)` once submitted.

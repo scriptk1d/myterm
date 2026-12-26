@@ -255,12 +255,14 @@ func (a *AppState) ensureRelayLivenessMonitor() {
 	mgr.liveLoopStop = stopCh
 	mgr.probeMu.Unlock()
 
-	go func() {
+	a.SafeGo("mydesk-relay-liveness", func(appCtx context.Context) {
 		ticker := time.NewTicker(3500 * time.Millisecond)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-stopCh:
+				return
+			case <-appCtx.Done():
 				return
 			case <-ticker.C:
 				modalOpen := mgr.ModalOpen.Peek()
@@ -283,7 +285,22 @@ func (a *AppState) ensureRelayLivenessMonitor() {
 				}
 			}
 		}
-	}()
+	})
+}
+
+// CloseRelayLivenessMonitor stops any active MyDesk relay liveness background ticker cleanly.
+func (a *AppState) CloseRelayLivenessMonitor() {
+	if a == nil || a.MyDeskUI == nil || a.MyDeskUI.RelayMgr == nil {
+		return
+	}
+	mgr := a.MyDeskUI.RelayMgr
+	mgr.probeMu.Lock()
+	ch := mgr.liveLoopStop
+	mgr.liveLoopStop = nil
+	mgr.probeMu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
 }
 
 // CloseMyDeskRelayManagerModal closes the dedicated Multi-Relay Server Manager modal dialog.

@@ -34,7 +34,7 @@ type linuxTermios2 struct {
 }
 
 func openAndConfigureUART(req serialOpenParams) (int, error) {
-	fd, err := syscall.Open(req.Path, syscall.O_RDWR|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0)
+	fd, err := openValidatedSerialFD(req.Path)
 	if err != nil {
 		return -1, err
 	}
@@ -92,8 +92,8 @@ func configureOpenUARTFD(fd int, req serialOpenParams) error {
 		t2.Cflag = cflag
 		t2.Ispeed = uint32(req.Baud)
 		t2.Ospeed = uint32(req.Baud)
-		t2.Cc[syscall.VMIN] = 1
-		t2.Cc[syscall.VTIME] = 0
+		t2.Cc[syscall.VMIN] = 0
+		t2.Cc[syscall.VTIME] = 1
 		if _, _, errno2 := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), ioctlTCSETS2, uintptr(unsafe.Pointer(&t2))); errno2 == 0 {
 			return nil
 		}
@@ -112,8 +112,8 @@ func configureOpenUARTFD(fd int, req serialOpenParams) error {
 	cflag &^= cbaudMask
 	cflag |= bconst
 	t1.Cflag = cflag
-	t1.Cc[syscall.VMIN] = 1
-	t1.Cc[syscall.VTIME] = 0
+	t1.Cc[syscall.VMIN] = 0
+	t1.Cc[syscall.VTIME] = 1
 	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), uintptr(syscall.TCSETS), uintptr(unsafe.Pointer(&t1))); errno != 0 {
 		return errno
 	}

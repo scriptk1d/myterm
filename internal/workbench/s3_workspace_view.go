@@ -27,6 +27,7 @@ import (
 
 	"myterm/pkg/protocol"
 	"myterm/pkg/s3vendor"
+	"myterm/pkg/sysfallback"
 )
 
 // S3WorkbenchTabState holds isolated per-tab reactive state for a center S3 / Pure-VFS Explorer tab
@@ -649,7 +650,18 @@ func (a *AppState) DownloadS3WorkbenchFolderToDir(tab *TabSession, remoteDir, lo
 	return count, err
 }
 
+const (
+	maxVFSDownloadEntries   = 50000
+	maxVFSDownloadFileBytes = 2 << 30 // 2 GiB per file in recursive directory download
+)
+
 func downloadVFSDirRecursive(ctx context.Context, app *AppState, vfs protocol.VFSSession, remoteDir, localDir string, count *int, batch *BatchConflictSession) error {
+	if count != nil && *count >= maxVFSDownloadEntries {
+		return fmt.Errorf("recursive VFS download exceeded %d file limit", maxVFSDownloadEntries)
+	}
+	if st, lErr := os.Lstat(localDir); lErr == nil && st.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to extract into symlink directory %q", localDir)
+	}
 	if err := os.MkdirAll(localDir, 0755); err != nil {
 		return err
 	}
@@ -661,7 +673,13 @@ func downloadVFSDirRecursive(ctx context.Context, app *AppState, vfs protocol.VF
 		if ent.Name == "" || ent.Name == "." || ent.Name == ".." {
 			continue
 		}
-		lChild := filepath.Join(localDir, ent.Name)
+		if strings.ContainsAny(ent.Name, "/\\\x00") {
+			return fmt.Errorf("unsafe remote entry name %q", ent.Name)
+		}
+		lChild, confErr := sysfallback.ConfineLocalPathWithSymlinkCheck(localDir, ent.Name, false)
+		if confErr != nil {
+			return confErr
+		}
 		if ent.IsDir {
 			if err := downloadVFSDirRecursive(ctx, app, vfs, ent.Path, lChild, count, batch); err != nil {
 				return err
@@ -683,27 +701,44 @@ func downloadVFSDirRecursive(ctx context.Context, app *AppState, vfs protocol.VF
 			if !res.Proceed {
 				continue
 			}
-			lChild = res.FinalPath
+			relFinal, rErr := filepath.Rel(localDir, res.FinalPath)
+			if rErr != nil {
+				return rErr
+			}
+			safeFinal, fErr := sysfallback.ConfineLocalPathWithSymlinkCheck(localDir, relFinal, false)
+			if fErr != nil {
+				return fErr
+			}
+			lChild = safeFinal
+		}
+		if st, lErr := os.Lstat(lChild); lErr == nil && st.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to overwrite local symlink %q", lChild)
 		}
 		rc, oErr := vfs.OpenReader(ctx, ent.Path, 0)
 		if oErr != nil {
 			return oErr
 		}
-		outF, cErr := os.Create(lChild)
+		outF, cErr := os.OpenFile(lChild, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 		if cErr != nil {
 			_ = rc.Close()
 			return cErr
 		}
-		_, cpErr := io.Copy(outF, rc)
+		nCopied, cpErr := io.Copy(outF, io.LimitReader(rc, maxVFSDownloadFileBytes+1))
 		_ = rc.Close()
 		clErr := outF.Close()
 		if cpErr != nil {
 			return cpErr
 		}
+		if nCopied > maxVFSDownloadFileBytes {
+			_ = os.Remove(lChild)
+			return fmt.Errorf("remote file %q exceeds %d byte recursive download limit", ent.Name, maxVFSDownloadFileBytes)
+		}
 		if clErr != nil {
 			return clErr
 		}
-		*count++
+		if count != nil {
+			*count++
+		}
 	}
 	return nil
 }

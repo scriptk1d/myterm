@@ -28,7 +28,7 @@ import (
 )
 
 // Build-time overridable version (`-ldflags "-X myterm/internal/workbench.AppVersion=2.3.2"`).
-var AppVersion = "2.3.5-beta.1"
+var AppVersion = "2.3.5-beta.2"
 
 const (
 	AppName           = "myterm"
@@ -423,6 +423,7 @@ func (a *AppState) ExecuteInstallAndRestartUpdateWithMode(interactiveSetup bool)
 			SudoPassword:     sudoPw,
 			TargetInstallDir: targetDir,
 			InteractiveSetup: interactiveSetup,
+			AllowDowngrade:   u.Result.Peek().IsChannelRollback,
 			PrivilegedRunner: privOverride,
 		}
 		var (

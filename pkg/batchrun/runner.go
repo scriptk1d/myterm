@@ -23,6 +23,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"myterm/pkg/protocol"
+	"myterm/pkg/sysfallback"
 )
 
 const maxCapturedBytesPerStream = 512 * 1024
@@ -85,9 +86,11 @@ type BatchSummary struct {
 // HostExecutorFunc executes an expanded command against one TargetHost.
 type HostExecutorFunc func(ctx context.Context, target TargetHost, command string) (stdout, stderr string, exitCode int, muxShared bool, err error)
 
-var templateVarRe = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_.-]+)(?:=([^}]*))?\s*\}\}`)
+var templateVarRe = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_.-]+)(?:=([^}|]*))?(?:\|\s*([a-zA-Z0-9_]+))?\s*\}\}`)
 
-// ExpandTemplate resolves `{{var}}` and `{{var=default}}` placeholders using vars (falling back to inline defaults).
+// ExpandTemplate resolves `{{var}}`, `{{var=default}}`, and `{{var=default|sh}}` placeholders using vars.
+// Explicit entries in vars (including explicit empty strings `""`) take precedence over inline defaults;
+// placeholders with `|sh` (or without `|raw` when containing shell metacharacters? Wait: default `|sh` filter quotes via ShellSingleQuote).
 func ExpandTemplate(rawCommand string, vars map[string]string) string {
 	if !strings.Contains(rawCommand, "{{") {
 		return rawCommand
@@ -98,15 +101,26 @@ func ExpandTemplate(rawCommand string, vars map[string]string) string {
 			return match
 		}
 		key := strings.TrimSpace(sub[1])
+		val := ""
+		found := false
 		if vars != nil {
-			if val, ok := vars[key]; ok && val != "" {
-				return val
+			if v, ok := vars[key]; ok {
+				val = v
+				found = true
 			}
 		}
-		if len(sub) >= 3 {
-			return sub[2]
+		if !found && len(sub) >= 3 {
+			val = sub[2]
 		}
-		return ""
+		val = strings.ReplaceAll(val, "\x00", "")
+		filter := ""
+		if len(sub) >= 4 {
+			filter = strings.ToLower(strings.TrimSpace(sub[3]))
+		}
+		if filter == "sh" {
+			return sysfallback.ShellSingleQuote(val)
+		}
+		return val
 	})
 }
 
@@ -200,12 +214,15 @@ func RunBatch(
 	}
 
 	var resMu sync.Mutex
+	var progMu sync.Mutex
 	emit := func(r HostResult) {
 		resMu.Lock()
 		results[r.Index] = r
 		resMu.Unlock()
 		if onProgress != nil {
+			progMu.Lock()
 			onProgress(r)
+			progMu.Unlock()
 		}
 	}
 
@@ -319,7 +336,20 @@ func Summarize(results []HostResult) BatchSummary {
 	return s
 }
 
-// ExportCSV serializes multi-host batch execution results into an RFC 4180 CSV audit table.
+func sanitizeCSVFormulaCell(s string) string {
+	if s == "" {
+		return ""
+	}
+	switch s[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + s
+	default:
+		return s
+	}
+}
+
+// ExportCSV serializes multi-host batch execution results into an RFC 4180 CSV audit table
+// while neutralizing spreadsheet formula injection (`=`, `+`, `-`, `@`, `\t`, `\r`).
 func ExportCSV(results []HostResult) ([]byte, error) {
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
@@ -329,17 +359,17 @@ func ExportCSV(results []HostResult) ([]byte, error) {
 	}
 	for _, r := range results {
 		row := []string{
-			r.Target.Name,
-			r.Target.Folder,
-			r.Target.URI,
+			sanitizeCSVFormulaCell(r.Target.Name),
+			sanitizeCSVFormulaCell(r.Target.Folder),
+			sanitizeCSVFormulaCell(r.Target.URI),
 			string(r.Status),
 			strconv.Itoa(r.ExitCode),
 			strconv.FormatInt(r.Duration.Milliseconds(), 10),
 			strconv.FormatBool(r.Multiplexed),
 			r.OutputHash,
-			r.Stdout,
-			r.Stderr,
-			r.Error,
+			sanitizeCSVFormulaCell(r.Stdout),
+			sanitizeCSVFormulaCell(r.Stderr),
+			sanitizeCSVFormulaCell(r.Error),
 		}
 		if err := w.Write(row); err != nil {
 			return nil, err

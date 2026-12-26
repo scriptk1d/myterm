@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"golang.org/x/crypto/ssh"
 
@@ -24,7 +25,20 @@ import (
 
 // HostKeyUIState manages reactive state for both the SSH MITM Fingerprint Mismatch Alert modal
 // and the `known_hosts` Trusted Host Key Manager dialog.
+type queuedHostKeyAlert struct {
+	tabID         string
+	hostToken     string
+	isUnknown     bool
+	expectedType  string
+	expectedFP    string
+	presentedType string
+	presentedFP   string
+	presentedAuth string
+}
+
 type HostKeyUIState struct {
+	queueMu            sync.Mutex
+	pendingQueue       []queuedHostKeyAlert
 	AlertOpen          *ui.Signal[bool]
 	AlertTabID         string
 	AlertHostToken     *ui.Signal[string]
@@ -97,6 +111,35 @@ func (a *AppState) HostKeyCallbackForConnect() ssh.HostKeyCallback {
 
 // MaybeInterceptHostKeyMismatch inspects a connection error; if it is a `*knownhosts.KeyMismatchError`,
 // pauses auto-reconnect on `tab` and pops the high-visibility Host Key Security Alert modal.
+func (st *HostKeyUIState) presentAlertLocked(item queuedHostKeyAlert) {
+	st.AlertTabID = item.tabID
+	st.AlertHostToken.Set(item.hostToken)
+	st.AlertIsUnknown.Set(item.isUnknown)
+	st.AlertExpectedType.Set(item.expectedType)
+	st.AlertExpectedFP.Set(item.expectedFP)
+	st.AlertPresentedType.Set(item.presentedType)
+	st.AlertPresentedFP.Set(item.presentedFP)
+	st.AlertPresentedAuth = item.presentedAuth
+	st.AlertOpen.Set(true)
+}
+
+func (st *HostKeyUIState) dismissOrAdvanceAlert() {
+	if st == nil {
+		return
+	}
+	st.queueMu.Lock()
+	defer st.queueMu.Unlock()
+	if len(st.pendingQueue) > 0 {
+		next := st.pendingQueue[0]
+		st.pendingQueue = st.pendingQueue[1:]
+		st.presentAlertLocked(next)
+		return
+	}
+	st.AlertTabID = ""
+	st.AlertPresentedAuth = ""
+	st.AlertOpen.Set(false)
+}
+
 func (a *AppState) MaybeInterceptHostKeyMismatch(tab *TabSession, connErr error) bool {
 	if a == nil || a.HostKeyUI == nil || connErr == nil {
 		return false
@@ -105,23 +148,41 @@ func (a *AppState) MaybeInterceptHostKeyMismatch(tab *TabSession, connErr error)
 	if !errors.As(connErr, &hkErr) || hkErr == nil {
 		return false
 	}
+	tabID := ""
+	if tab != nil {
+		tabID = tab.ID
+	}
+	item := queuedHostKeyAlert{
+		tabID:         tabID,
+		hostToken:     hkErr.NormalizedHost,
+		isUnknown:     hkErr.IsUnknownHost,
+		expectedType:  hkErr.ExpectedKeyType,
+		expectedFP:    hkErr.ExpectedFingerprint,
+		presentedType: hkErr.PresentedKeyType,
+		presentedFP:   hkErr.PresentedFingerprint,
+		presentedAuth: hkErr.PresentedAuthorized,
+	}
 	a.PostUI(func() {
 		if tab != nil && tab.AutoReconnectPaused != nil {
 			tab.AutoReconnectPaused.Set(true)
 		}
-		if tab != nil {
-			a.HostKeyUI.AlertTabID = tab.ID
-		} else {
-			a.HostKeyUI.AlertTabID = ""
+		st := a.HostKeyUI
+		st.queueMu.Lock()
+		defer st.queueMu.Unlock()
+		if st.AlertOpen.Peek() {
+			// Deduplicate identical host+key alerts already displayed or queued
+			if st.AlertHostToken.Peek() == item.hostToken && st.AlertPresentedAuth == item.presentedAuth {
+				return
+			}
+			for _, q := range st.pendingQueue {
+				if q.hostToken == item.hostToken && q.presentedAuth == item.presentedAuth {
+					return
+				}
+			}
+			st.pendingQueue = append(st.pendingQueue, item)
+			return
 		}
-		a.HostKeyUI.AlertHostToken.Set(hkErr.NormalizedHost)
-		a.HostKeyUI.AlertIsUnknown.Set(hkErr.IsUnknownHost)
-		a.HostKeyUI.AlertExpectedType.Set(hkErr.ExpectedKeyType)
-		a.HostKeyUI.AlertExpectedFP.Set(hkErr.ExpectedFingerprint)
-		a.HostKeyUI.AlertPresentedType.Set(hkErr.PresentedKeyType)
-		a.HostKeyUI.AlertPresentedFP.Set(hkErr.PresentedFingerprint)
-		a.HostKeyUI.AlertPresentedAuth = hkErr.PresentedAuthorized
-		a.HostKeyUI.AlertOpen.Set(true)
+		st.presentAlertLocked(item)
 	})
 	return true
 }
@@ -133,8 +194,12 @@ func (a *AppState) TrustPendingHostKeyAndReconnect() error {
 		return fmt.Errorf("known_hosts store unavailable")
 	}
 	a.SyncKnownHostsPathWithVault()
-	hostTok := strings.TrimSpace(a.HostKeyUI.AlertHostToken.Peek())
-	authLine := strings.TrimSpace(a.HostKeyUI.AlertPresentedAuth)
+	st := a.HostKeyUI
+	st.queueMu.Lock()
+	hostTok := strings.TrimSpace(st.AlertHostToken.Peek())
+	authLine := strings.TrimSpace(st.AlertPresentedAuth)
+	tabID := st.AlertTabID
+	st.queueMu.Unlock()
 	if hostTok == "" || authLine == "" {
 		return fmt.Errorf("no pending host key fingerprint to trust")
 	}
@@ -142,8 +207,7 @@ func (a *AppState) TrustPendingHostKeyAndReconnect() error {
 		a.StatusBanner.Set("Trust host key failed: " + err.Error())
 		return err
 	}
-	tabID := a.HostKeyUI.AlertTabID
-	a.HostKeyUI.AlertOpen.Set(false)
+	st.dismissOrAdvanceAlert()
 	a.RefreshKnownHostsEntries()
 	a.StatusBanner.Set("Trusted SSH host key for " + hostTok)
 
@@ -224,7 +288,7 @@ func RenderHostKeyAlertDialog(app *AppState) {
 							Style(s.FontSize(15.5), s.FontWeight(s.Bold), s.TextColor(s.Palette.Danger), s.SingleLine(true))
 					})
 					RenderStudioHeaderRightControls(app, "hostkey.alert_mitm_title", 640, 0, app.TP("hostkey.abort_btn"), func() {
-						st.AlertOpen.Set(false)
+						st.dismissOrAdvanceAlert()
 					})
 				})
 
@@ -268,7 +332,7 @@ func RenderHostKeyAlertDialog(app *AppState) {
 
 				ui.Row().Style(s.Justify(s.End), s.Align(s.Center), s.Gap(10), s.Width(s.Fill)).Children(func() {
 					ui.Button(app.T("hostkey.abort_btn")).OnClick(func() {
-						st.AlertOpen.Set(false)
+						st.dismissOrAdvanceAlert()
 					})
 					ui.PrimaryButton(app.T("hostkey.trust_reconnect_btn")).OnClick(func() {
 						_ = app.TrustPendingHostKeyAndReconnect()

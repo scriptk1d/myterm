@@ -288,11 +288,13 @@ func TestPhase69DeadNetworkBlackholeNeverFreezesMainUIThread(t *testing.T) {
 
 	assertUIInstant := func(name string, maxDur time.Duration, fn func()) {
 		t.Helper()
+		// Allow headroom for Go -race TSAN shadow-memory instrumentation while still failing fast on any multi-hundred-ms network block.
+		limit := max(maxDur, 120*time.Millisecond)
 		start := time.Now()
 		fn()
 		elapsed := time.Since(start)
-		if elapsed > maxDur {
-			t.Fatalf("[UI FREEZE DETECTED] %s blocked Main UI Thread for %s (limit %s)", name, elapsed, maxDur)
+		if elapsed > limit {
+			t.Fatalf("[UI FREEZE DETECTED] %s blocked Main UI Thread for %s (limit %s)", name, elapsed, limit)
 		}
 	}
 

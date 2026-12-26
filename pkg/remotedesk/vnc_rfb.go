@@ -789,10 +789,23 @@ func (s *VNCSession) readLoop() {
 	}
 }
 
+func (s *VNCSession) validateFramebufferRect(rw, rh int) error {
+	if rw < 0 || rh < 0 {
+		return fmt.Errorf("vnc negative rectangle dimensions %dx%d", rw, rh)
+	}
+	s.fbMu.RLock()
+	fbW, fbH := s.width, s.height
+	s.fbMu.RUnlock()
+	if rw > fbW || rh > fbH || uint64(rw)*uint64(rh) > 16384*16384 {
+		return fmt.Errorf("vnc rectangle %dx%d exceeds framebuffer %dx%d", rw, rh, fbW, fbH)
+	}
+	return nil
+}
+
 func (s *VNCSession) decodeRectangle(rx, ry, rw, rh int, enc int32) error {
 	switch enc {
 	case rfbEncDesktopSize:
-		if rw > 0 && rw <= 16384 && rh > 0 && rh <= 16384 {
+		if rw > 0 && rw <= 16384 && rh > 0 && rh <= 16384 && uint64(rw)*uint64(rh) <= 8192*8192 {
 			s.fbMu.Lock()
 			next := image.NewRGBA(image.Rect(0, 0, rw, rh))
 			draw.Draw(next, s.fb.Bounds(), s.fb, image.Point{}, draw.Src)
@@ -808,6 +821,10 @@ func (s *VNCSession) decodeRectangle(rx, ry, rw, rh int, enc int32) error {
 		if rw <= 0 || rh <= 0 {
 			return nil
 		}
+		const maxVNCCursorDim = 2048
+		if rw > maxVNCCursorDim || rh > maxVNCCursorDim {
+			return fmt.Errorf("vnc cursor rectangle %dx%d exceeds max %dx%d", rw, rh, maxVNCCursorDim, maxVNCCursorDim)
+		}
 		pixBytes := rw * rh * 4
 		maskBytes := ((rw + 7) / 8) * rh
 		discard := make([]byte, pixBytes+maskBytes)
@@ -816,6 +833,9 @@ func (s *VNCSession) decodeRectangle(rx, ry, rw, rh int, enc int32) error {
 	case rfbEncRaw:
 		if rw <= 0 || rh <= 0 {
 			return nil
+		}
+		if err := s.validateFramebufferRect(rw, rh); err != nil {
+			return err
 		}
 		raw := make([]byte, rw*rh*4)
 		if err := s.readBytes(raw); err != nil {
@@ -831,6 +851,9 @@ func (s *VNCSession) decodeRectangle(rx, ry, rw, rh int, enc int32) error {
 		}
 		if rw <= 0 || rh <= 0 {
 			return nil
+		}
+		if err := s.validateFramebufferRect(rw, rh); err != nil {
+			return err
 		}
 		sx := int(binary.BigEndian.Uint16(srcPt[0:2]))
 		sy := int(binary.BigEndian.Uint16(srcPt[2:4]))
@@ -892,9 +915,18 @@ func (s *VNCSession) decodeRectangle(rx, ry, rw, rh int, enc int32) error {
 		return nil
 
 	case rfbEncHextile:
+		if rw <= 0 || rh <= 0 {
+			return nil
+		}
+		if err := s.validateFramebufferRect(rw, rh); err != nil {
+			return err
+		}
 		return s.decodeHextile(rx, ry, rw, rh)
 
 	case rfbEncZlib:
+		if err := s.validateFramebufferRect(rw, rh); err != nil {
+			return err
+		}
 		var zlenBuf [4]byte
 		if err := s.readBytes(zlenBuf[:]); err != nil {
 			return err
@@ -927,6 +959,9 @@ func (s *VNCSession) decodeRectangle(rx, ry, rw, rh int, enc int32) error {
 		return nil
 
 	case rfbEncZRLE:
+		if err := s.validateFramebufferRect(rw, rh); err != nil {
+			return err
+		}
 		var zlenBuf [4]byte
 		if err := s.readBytes(zlenBuf[:]); err != nil {
 			return err

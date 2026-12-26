@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"math/bits"
 	"sync"
 	"time"
 
@@ -426,8 +427,24 @@ func (s *LengthFieldSplitter) Feed(chunk []byte) [][]byte {
 		lenSlice := s.buf[s.cfg.LengthFieldOffset:minHdr]
 		rawLen := decodeUint(lenSlice, s.cfg.ByteOrder)
 
-		totalLen64 := int64(minHdr) + int64(rawLen) + int64(s.cfg.LengthAdjustment)
-		if totalLen64 <= 0 || totalLen64 > int64(s.cfg.MaxFrameSize) || totalLen64 < int64(s.cfg.InitialBytesToStrip) {
+		totalU, carry := bits.Add64(uint64(minHdr), rawLen, 0)
+		invalidLen := carry != 0
+		if !invalidLen {
+			adj := int64(s.cfg.LengthAdjustment)
+			if adj >= 0 {
+				var carry2 uint64
+				totalU, carry2 = bits.Add64(totalU, uint64(adj), 0)
+				invalidLen = carry2 != 0
+			} else {
+				neg := uint64(-adj)
+				if totalU <= neg {
+					invalidLen = true
+				} else {
+					totalU -= neg
+				}
+			}
+		}
+		if invalidLen || totalU == 0 || totalU > uint64(s.cfg.MaxFrameSize) || totalU < uint64(s.cfg.InitialBytesToStrip) {
 			// Corrupt frame length: advance past magic byte (or clear buffer if no magic header) to recover stream.
 			if mLen > 0 {
 				s.resyncDropped++
@@ -439,7 +456,7 @@ func (s *LengthFieldSplitter) Feed(chunk []byte) [][]byte {
 			break
 		}
 
-		totalLen := int(totalLen64)
+		totalLen := int(totalU)
 		if len(s.buf) < totalLen {
 			break
 		}

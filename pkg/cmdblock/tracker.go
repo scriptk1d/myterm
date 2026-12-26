@@ -628,8 +628,7 @@ func StripANSI(input string) string {
 	if input == "" {
 		return ""
 	}
-	var out strings.Builder
-	out.Grow(len(input))
+	out := make([]byte, 0, len(input))
 
 	const (
 		stNormal = iota
@@ -647,15 +646,13 @@ func StripANSI(input string) string {
 			if c == 0x1b {
 				state = stESC
 			} else if c == '\b' {
-				// Apply destructive backspace if preceded by a non-newline byte
-				cur := out.String()
-				if len(cur) > 0 && cur[len(cur)-1] != '\n' {
-					_, sz := utf8.DecodeLastRuneInString(cur)
-					out.Reset()
-					out.WriteString(cur[:len(cur)-sz])
+				// Apply destructive backspace in O(1) without rebuilding strings
+				if len(out) > 0 && out[len(out)-1] != '\n' {
+					_, sz := utf8.DecodeLastRune(out)
+					out = out[:len(out)-sz]
 				}
 			} else if c >= 0x20 || c == '\n' || c == '\r' || c == '\t' {
-				out.WriteByte(c)
+				out = append(out, c)
 			}
 		case stESC:
 			switch c {
@@ -684,5 +681,5 @@ func StripANSI(input string) string {
 			}
 		}
 	}
-	return out.String()
+	return string(out)
 }

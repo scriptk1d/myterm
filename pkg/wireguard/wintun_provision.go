@@ -13,6 +13,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -24,6 +26,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -48,6 +51,13 @@ const (
 var (
 	wintunHrefRe   = regexp.MustCompile(`(?i)href\s*=\s*["']([^"']*builds/wintun-([0-9]+(?:\.[0-9]+)+)\.zip)["']`)
 	wintunSHA256Re = regexp.MustCompile(`(?i)\b([0-9a-f]{64})\b`)
+
+	// Pinned known official Wintun release archive SHA-256 digests.
+	knownWintunReleaseSHA256 = map[string]string{
+		"0.14.1": DefaultWintunZipSHA256,
+	}
+
+	wintunSkipAuthenticodeForTest atomic.Bool
 )
 
 // WintunReleaseInfo describes a verified Wintun archive release.
@@ -117,7 +127,18 @@ func CheckWintunInstalled() (bool, string) {
 		sys32 = filepath.Join(root, "System32")
 	}
 	for _, p := range WintunSearchPaths(exeDir, sys32) {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Size() >= 64 {
+		st, err := os.Stat(p)
+		if err != nil || st.IsDir() || st.Size() < 128 || st.Size() > maxWintunDLLBytes {
+			continue
+		}
+		f, oErr := os.Open(p)
+		if oErr != nil {
+			continue
+		}
+		hdr := make([]byte, 4096)
+		n, _ := io.ReadFull(f, hdr)
+		_ = f.Close()
+		if n >= 128 && VerifyPEHeaderForArch(hdr[:n], runtime.GOARCH) == nil {
 			return true, p
 		}
 	}
@@ -162,12 +183,26 @@ func ParseWintunReleaseHTML(baseURL, html string) (WintunReleaseInfo, error) {
 		if !isAllowedWintunURL(resolved) {
 			continue
 		}
-		// Inspect the window immediately following the anchor for its published SHA2-256 hash.
-		windowEnd := m[1] + 512
+		if pinned, hasPin := knownWintunReleaseSHA256[ver]; hasPin {
+			return WintunReleaseInfo{
+				Version:      ver,
+				ZipURL:       resolved.String(),
+				SHA256:       pinned,
+				FromFallback: false,
+			}, nil
+		}
+		// Inspect only up to the end of the enclosing list/table item or next anchor (max 384 bytes).
+		windowEnd := m[1] + 384
 		if windowEnd > len(html) {
 			windowEnd = len(html)
 		}
-		shaMatch := wintunSHA256Re.FindStringSubmatch(html[m[1]:windowEnd])
+		window := html[m[1]:windowEnd]
+		for _, stopTag := range []string{"</li>", "</tr>", "<a ", "<A "} {
+			if idx := strings.Index(window, stopTag); idx >= 0 {
+				window = window[:idx]
+			}
+		}
+		shaMatch := wintunSHA256Re.FindStringSubmatch(window)
 		if len(shaMatch) < 2 {
 			continue
 		}
@@ -268,13 +303,49 @@ func parseWintunReleaseHTMLUnrestricted(baseURL, html string) (WintunReleaseInfo
 	}, nil
 }
 
-// VerifyPEHeader checks that data starts with the DOS/PE "MZ" signature and meets minimum length.
+func coffMachineForGOARCH(goarch string) uint16 {
+	switch strings.ToLower(strings.TrimSpace(goarch)) {
+	case "amd64":
+		return 0x8664 // IMAGE_FILE_MACHINE_AMD64
+	case "arm64":
+		return 0xAA64 // IMAGE_FILE_MACHINE_ARM64
+	case "386":
+		return 0x014C // IMAGE_FILE_MACHINE_I386
+	case "arm":
+		return 0x01C4 // IMAGE_FILE_MACHINE_ARMNT
+	default:
+		return 0
+	}
+}
+
+// VerifyPEHeader validates the DOS "MZ" header, PE "PE\0\0" signature, and COFF IMAGE_FILE_DLL flag.
 func VerifyPEHeader(data []byte) error {
-	if len(data) < 64 {
+	return VerifyPEHeaderForArch(data, "")
+}
+
+// VerifyPEHeaderForArch validates the PE/COFF DLL structure and (when goarch != "") COFF target machine architecture.
+func VerifyPEHeaderForArch(data []byte, goarch string) error {
+	if len(data) < 96 {
 		return fmt.Errorf("wintun: dll too small (%d bytes)", len(data))
 	}
 	if data[0] != 'M' || data[1] != 'Z' {
 		return errors.New("wintun: invalid PE/DLL header (missing MZ signature)")
+	}
+	peOff := int(binary.LittleEndian.Uint32(data[0x3c:0x40]))
+	if peOff < 64 || peOff+24 > len(data) {
+		return fmt.Errorf("wintun: invalid PE header offset (%d)", peOff)
+	}
+	if data[peOff] != 'P' || data[peOff+1] != 'E' || data[peOff+2] != 0 || data[peOff+3] != 0 {
+		return errors.New("wintun: missing PE00 signature")
+	}
+	machine := binary.LittleEndian.Uint16(data[peOff+4 : peOff+6])
+	characteristics := binary.LittleEndian.Uint16(data[peOff+22 : peOff+24])
+	const imageFileDLL = 0x2000
+	if characteristics&imageFileDLL == 0 {
+		return errors.New("wintun: PE binary is not marked as a DLL (missing IMAGE_FILE_DLL)")
+	}
+	if wantMachine := coffMachineForGOARCH(goarch); wantMachine != 0 && machine != wantMachine {
+		return fmt.Errorf("wintun: PE COFF machine 0x%04x does not match %s (0x%04x)", machine, goarch, wantMachine)
 	}
 	return nil
 }
@@ -315,7 +386,7 @@ func ExtractWintunDLLFromZip(zipBytes []byte, goarch string) ([]byte, error) {
 			if len(data) > maxWintunDLLBytes {
 				return nil, errors.New("wintun: extracted dll exceeds safety limit")
 			}
-			if err := VerifyPEHeader(data); err != nil {
+			if err := VerifyPEHeaderForArch(data, goarch); err != nil {
 				return nil, err
 			}
 			return data, nil
@@ -343,9 +414,41 @@ func DownloadAndInstallWintun(
 	if len(expectedHash) != 64 {
 		return "", false, errors.New("wintun: invalid expected SHA-256 checksum")
 	}
-	if client == nil {
-		client = &http.Client{Timeout: 90 * time.Second}
+	if _, err := hex.DecodeString(expectedHash); err != nil {
+		return "", false, fmt.Errorf("wintun: invalid expected SHA-256 hex: %w", err)
 	}
+	parsedZipURL, err := url.Parse(strings.TrimSpace(rel.ZipURL))
+	if err != nil {
+		return "", false, fmt.Errorf("wintun: invalid download URL: %w", err)
+	}
+	allowLoopbackTest := client != nil && (parsedZipURL.Hostname() == "127.0.0.1" || parsedZipURL.Hostname() == "::1" || parsedZipURL.Hostname() == "localhost")
+	if !allowLoopbackTest && !isAllowedWintunURL(parsedZipURL) {
+		return "", false, fmt.Errorf("wintun: untrusted download URL %q (only https://www.wintun.net is allowed)", rel.ZipURL)
+	}
+	baseClient := client
+	if baseClient == nil {
+		baseClient = &http.Client{Timeout: 90 * time.Second}
+	}
+	dlClient := *baseClient
+	if dlClient.Timeout <= 0 {
+		dlClient.Timeout = 90 * time.Second
+	}
+	dlClient.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("wintun: too many HTTP redirects")
+		}
+		if r.URL == nil {
+			return errors.New("wintun: nil redirect URL")
+		}
+		if allowLoopbackTest && (r.URL.Hostname() == "127.0.0.1" || r.URL.Hostname() == "::1" || r.URL.Hostname() == "localhost") {
+			return nil
+		}
+		if !isAllowedWintunURL(r.URL) {
+			return fmt.Errorf("wintun: blocked redirect to untrusted URL %q", r.URL.String())
+		}
+		return nil
+	}
+	client = &dlClient
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rel.ZipURL, nil)
 	if err != nil {
 		return "", false, err
@@ -387,7 +490,7 @@ func DownloadAndInstallWintun(
 	}
 
 	gotHash := hex.EncodeToString(hasher.Sum(nil))
-	if gotHash != expectedHash {
+	if subtle.ConstantTimeCompare([]byte(gotHash), []byte(expectedHash)) != 1 {
 		return "", false, fmt.Errorf("wintun: SHA-256 mismatch (expected %s, got %s)", expectedHash, gotHash)
 	}
 
@@ -404,7 +507,22 @@ func InstallLocalWintunFile(srcPath, goarch, destDir string) (installedPath stri
 	if srcPath == "" {
 		return "", false, errors.New("wintun: empty source file path")
 	}
-	raw, err := os.ReadFile(srcPath)
+	st, err := os.Stat(srcPath)
+	if err != nil {
+		return "", false, fmt.Errorf("wintun: stat local file: %w", err)
+	}
+	if st.IsDir() {
+		return "", false, errors.New("wintun: local path is a directory")
+	}
+	if st.Size() > maxWintunZipBytes {
+		return "", false, errors.New("wintun: local file exceeds maximum size limit")
+	}
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return "", false, fmt.Errorf("wintun: open local file: %w", err)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxWintunZipBytes+1))
+	_ = f.Close()
 	if err != nil {
 		return "", false, fmt.Errorf("wintun: read local file: %w", err)
 	}
@@ -418,7 +536,7 @@ func InstallLocalWintunFile(srcPath, goarch, destDir string) (installedPath stri
 			return "", false, err
 		}
 	} else {
-		if err := VerifyPEHeader(raw); err != nil {
+		if err := VerifyPEHeaderForArch(raw, goarch); err != nil {
 			return "", false, err
 		}
 		dllBytes = raw
@@ -429,7 +547,7 @@ func InstallLocalWintunFile(srcPath, goarch, destDir string) (installedPath stri
 func writeWintunBytesWithStaging(dllBytes []byte, destDir string) (string, bool, error) {
 	if strings.TrimSpace(destDir) != "" {
 		targetPath := filepath.Join(destDir, "wintun.dll")
-		if err := atomicWriteFile(targetPath, dllBytes, 0o644); err == nil {
+		if err := atomicWriteFileWithVerify(targetPath, dllBytes, 0o644, true); err == nil {
 			return targetPath, false, nil
 		} else if !isWritePermissionError(err) {
 			return "", false, err
@@ -439,27 +557,103 @@ func writeWintunBytesWithStaging(dllBytes []byte, destDir string) (string, bool,
 	if err != nil {
 		return "", false, err
 	}
-	if err := os.MkdirAll(filepath.Dir(stagedPath), 0o755); err != nil {
+	stageDir := filepath.Dir(stagedPath)
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		return "", false, fmt.Errorf("wintun: create staging dir: %w", err)
 	}
-	if err := atomicWriteFile(stagedPath, dllBytes, 0o644); err != nil {
+	_ = hardenStagingDirACLOS(stageDir)
+	if err := atomicWriteFileWithVerify(stagedPath, dllBytes, 0o600, true); err != nil {
 		return "", false, fmt.Errorf("wintun: write staging dll: %w", err)
 	}
 	return stagedPath, true, nil
 }
 
+// CopyWintunFileElevatedCLI is invoked strictly by `myterm --install-wintun <path> --install-wintun-sha256 <hex>`.
+// It confines <path> to canonical WintunStagingPath(), verifies expectedSHA256 in constant time,
+// validates the PE/COFF architecture and Windows Authenticode signature, atomically installs beside myterm.exe,
+// and deletes the staged file.
+func CopyWintunFileElevatedCLI(stagedPath, expectedSHA256 string) error {
+	stagedPath = strings.TrimSpace(stagedPath)
+	if stagedPath == "" {
+		return errors.New("wintun: missing staged dll path")
+	}
+	canonStage, err := WintunStagingPath()
+	if err != nil {
+		return fmt.Errorf("wintun: resolve canonical staging path: %w", err)
+	}
+	cleanArg := filepath.Clean(stagedPath)
+	cleanCanon := filepath.Clean(canonStage)
+	if runtime.GOOS == "windows" {
+		if !strings.EqualFold(cleanArg, cleanCanon) {
+			return fmt.Errorf("wintun: refusing non-canonical staging path %q", stagedPath)
+		}
+	} else if cleanArg != cleanCanon {
+		return fmt.Errorf("wintun: refusing non-canonical staging path %q", stagedPath)
+	}
+	expectedSHA256 = strings.ToLower(strings.TrimSpace(expectedSHA256))
+	if len(expectedSHA256) != 64 {
+		return errors.New("wintun: missing or invalid --install-wintun-sha256 digest")
+	}
+	if _, err := hex.DecodeString(expectedSHA256); err != nil {
+		return fmt.Errorf("wintun: invalid --install-wintun-sha256 hex: %w", err)
+	}
+	return copyWintunVerifiedInternal(cleanCanon, "", expectedSHA256, runtime.GOARCH, true)
+}
+
 // CopyWintunFileElevated validates stagedPath as a PE DLL and atomically copies it to targetDir/wintun.dll.
-// Intended to be called by the elevated `--install-wintun <staged_dll_path>` CLI helper.
+// When targetDir is empty, it enforces canonical WintunStagingPath() confinement and deletes the staged file.
 func CopyWintunFileElevated(stagedPath, targetDir string) error {
 	stagedPath = strings.TrimSpace(stagedPath)
 	if stagedPath == "" {
 		return errors.New("wintun: missing staged dll path")
 	}
-	data, err := os.ReadFile(stagedPath)
+	removeStaged := false
+	archCheck := ""
+	if strings.TrimSpace(targetDir) == "" {
+		canonStage, err := WintunStagingPath()
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(filepath.Clean(stagedPath), filepath.Clean(canonStage)) {
+			return fmt.Errorf("wintun: refusing non-canonical staging path %q", stagedPath)
+		}
+		removeStaged = true
+		archCheck = runtime.GOARCH
+	}
+	return copyWintunVerifiedInternal(stagedPath, targetDir, "", archCheck, removeStaged)
+}
+
+func copyWintunVerifiedInternal(stagedPath, targetDir, expectedSHA256, goarch string, removeStaged bool) error {
+	lst, err := os.Lstat(stagedPath)
+	if err != nil {
+		return fmt.Errorf("wintun: stat staged dll: %w", err)
+	}
+	if lst.Mode()&os.ModeSymlink != 0 || lst.IsDir() {
+		return errors.New("wintun: staged dll must be a regular file (not symlink or directory)")
+	}
+	if lst.Size() < 96 || lst.Size() > maxWintunDLLBytes {
+		return fmt.Errorf("wintun: staged dll size %d out of bounds", lst.Size())
+	}
+	f, err := os.Open(stagedPath)
+	if err != nil {
+		return fmt.Errorf("wintun: open staged dll: %w", err)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxWintunDLLBytes+1))
+	_ = f.Close()
 	if err != nil {
 		return fmt.Errorf("wintun: read staged dll: %w", err)
 	}
-	if err := VerifyPEHeader(data); err != nil {
+	if len(data) > maxWintunDLLBytes {
+		return errors.New("wintun: staged dll exceeds maximum size")
+	}
+	if expectedSHA256 != "" {
+		sum := sha256.Sum256(data)
+		gotHex := hex.EncodeToString(sum[:])
+		if subtle.ConstantTimeCompare([]byte(gotHex), []byte(expectedSHA256)) != 1 {
+			return fmt.Errorf("wintun: staged dll SHA-256 mismatch (got %s, expected %s)", gotHex, expectedSHA256)
+		}
+	}
+	if err := VerifyPEHeaderForArch(data, goarch); err != nil {
 		return err
 	}
 	if strings.TrimSpace(targetDir) == "" {
@@ -472,10 +666,20 @@ func CopyWintunFileElevated(stagedPath, targetDir string) error {
 		}
 		targetDir = filepath.Dir(exe)
 	}
-	return atomicWriteFile(filepath.Join(targetDir, "wintun.dll"), data, 0o644)
+	if err := atomicWriteFileWithVerify(filepath.Join(targetDir, "wintun.dll"), data, 0o644, true); err != nil {
+		return err
+	}
+	if removeStaged {
+		_ = os.Remove(stagedPath)
+	}
+	return nil
 }
 
 func atomicWriteFile(dstPath string, data []byte, perm os.FileMode) error {
+	return atomicWriteFileWithVerify(dstPath, data, perm, false)
+}
+
+func atomicWriteFileWithVerify(dstPath string, data []byte, perm os.FileMode, checkAuthenticode bool) error {
 	dir := filepath.Dir(dstPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -501,6 +705,11 @@ func atomicWriteFile(dstPath string, data []byte, perm os.FileMode) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	if checkAuthenticode {
+		if err := verifyWintunAuthenticodeOS(tmpName); err != nil {
+			return err
+		}
 	}
 	if err := os.Rename(tmpName, dstPath); err != nil {
 		return err

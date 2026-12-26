@@ -322,6 +322,7 @@ func newInnerStreamCipher(streamID uint32, rawKey []byte) (*innerStreamCipher, e
 		return sc, nil
 	case InnerStreamChaCha20:
 		sum := sha512.Sum512(rawKey)
+		defer clear(sum[:])
 		c, err := chacha20.NewUnauthenticatedCipher(sum[:32], sum[32:44])
 		if err != nil {
 			return nil, err
@@ -363,4 +364,14 @@ func (sc *innerStreamCipher) XOR(data []byte) {
 		data[i] ^= sc.salsaBuf[sc.salsaPos]
 		sc.salsaPos++
 	}
+	clear(state[:])
+}
+
+func (sc *innerStreamCipher) Zeroize() {
+	if sc == nil {
+		return
+	}
+	clear(sc.salsaKey[:])
+	clear(sc.salsaBuf[:])
+	sc.chacha = nil
 }

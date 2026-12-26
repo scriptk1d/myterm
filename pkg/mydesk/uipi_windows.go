@@ -204,9 +204,25 @@ func LaunchElevatedUACAgentProcess(ipcAddr, tokenHex string) error {
 	if err != nil {
 		return err
 	}
-	params := "--mydesk-uac-agent " + ipcAddr + " --mydesk-uac-token " + tokenHex
+	tokFile, err := os.CreateTemp("", "myterm-uac-tok-*.tok")
+	if err != nil {
+		return err
+	}
+	tokFilePath := tokFile.Name()
+	_, wErr := tokFile.WriteString(strings.TrimSpace(tokenHex))
+	cErr := tokFile.Close()
+	if wErr != nil || cErr != nil {
+		_ = os.Remove(tokFilePath)
+		if wErr != nil {
+			return wErr
+		}
+		return cErr
+	}
+	_ = os.Chmod(tokFilePath, 0o600)
+	params := `--mydesk-uac-agent ` + ipcAddr + ` --mydesk-uac-token-file "` + strings.ReplaceAll(tokFilePath, `"`, "") + `"`
 	paramPtr, err := syscall.UTF16PtrFromString(params)
 	if err != nil {
+		_ = os.Remove(tokFilePath)
 		return err
 	}
 
@@ -220,6 +236,7 @@ func LaunchElevatedUACAgentProcess(ipcAddr, tokenHex string) error {
 
 	r, _, callErr := procShellExecuteExW.Call(uintptr(unsafe.Pointer(&sei)))
 	if r == 0 {
+		_ = os.Remove(tokFilePath)
 		if callErr != nil {
 			return callErr
 		}

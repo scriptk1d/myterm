@@ -172,7 +172,7 @@ func BuildRemoteSerialBridgeCommand(devPath string, baud, dataBits int, parity, 
 	}
 
 	return strings.Join([]string{
-		fmt.Sprintf(`if [ ! -e %s ]; then echo "remote serial device not found: %s" >&2; exit 1; fi`, qDev, devPath),
+		fmt.Sprintf(`if [ ! -e %s ]; then printf 'remote serial device not found: %%s\n' %s >&2; exit 1; fi`, qDev, qDev),
 		fmt.Sprintf(`(%sstty -F %s %d %s %s %s raw -echo -echoe -echok -icanon -isig -ixon -ixoff -icrnl -opost 2>/dev/null || %sstty -f %s %d %s %s %s raw -echo 2>/dev/null) || true`,
 			sudoPfx, qDev, baud, csFlag, parFlag, stopFlag, sudoPfx, qDev, baud, csFlag, parFlag, stopFlag),
 		fmt.Sprintf(`%scat %s & RPID=$!; trap "kill $RPID 2>/dev/null" EXIT INT TERM; %scat > %s`, sudoPfx, qDev, sudoPfx, qDev),

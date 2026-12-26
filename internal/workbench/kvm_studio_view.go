@@ -79,6 +79,9 @@ type KVMStudioState struct {
 	NewNICModel     *ui.Signal[string]
 	FwdLocalPort    *ui.Signal[string]
 	FwdGuestPort    *ui.Signal[string]
+	ActiveForwards  *ui.Signal[[]KVMLocalForwardItem]
+	fwdMu           sync.Mutex
+	fwdClosers      map[string]func()
 
 	// Display VNC Password & Snapshots & Raw XML
 	EditVNCPasswd   *ui.Signal[string]
@@ -133,6 +136,8 @@ func NewKVMStudioState(initialURI string) *KVMStudioState {
 		NewNICModel:    ui.NewSignal("virtio"),
 		FwdLocalPort:   ui.NewSignal("18080"),
 		FwdGuestPort:   ui.NewSignal("80"),
+		ActiveForwards: ui.NewSignalFunc([]KVMLocalForwardItem{}, nil),
+		fwdClosers:     make(map[string]func()),
 		EditVNCPasswd:  ui.NewSignal(""),
 		Snapshots:      ui.NewSignalFunc([]libvirt.SnapshotInfo{}, nil),
 		NewSnapName:    ui.NewSignal(""),
@@ -208,10 +213,63 @@ type remoteHostFileEntry struct {
 	Size  string
 }
 
+// KVMLocalForwardItem tracks one active KVM Guest local TCP port forward managed by a KVMStudioState tab.
+type KVMLocalForwardItem struct {
+	ID         string
+	LocalAddr  string
+	TargetAddr string
+}
+
 var (
 	kvmAuxMap   sync.Map // map[*AppState]*KVMAuxUIState
 	kvmTabState sync.Map // map[*TabSession]*KVMStudioState
 )
+
+// CleanupKVMStudioTabState closes all active KVM local port forwards bound to tab and removes tab from kvmTabState.
+func CleanupKVMStudioTabState(tab *TabSession) {
+	if tab == nil {
+		return
+	}
+	v, ok := kvmTabState.LoadAndDelete(tab)
+	if !ok || v == nil {
+		return
+	}
+	st := v.(*KVMStudioState)
+	st.StopAllLocalForwards()
+}
+
+// StopLocalForward closes and removes a single active KVM guest local TCP forward by ID.
+func (st *KVMStudioState) StopLocalForward(id string) {
+	if st == nil || id == "" {
+		return
+	}
+	st.fwdMu.Lock()
+	fn := st.fwdClosers[id]
+	delete(st.fwdClosers, id)
+	st.fwdMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// StopAllLocalForwards stops every active KVM guest local TCP forward on st.
+func (st *KVMStudioState) StopAllLocalForwards() {
+	if st == nil {
+		return
+	}
+	st.fwdMu.Lock()
+	fns := make([]func(), 0, len(st.fwdClosers))
+	for k, fn := range st.fwdClosers {
+		delete(st.fwdClosers, k)
+		if fn != nil {
+			fns = append(fns, fn)
+		}
+	}
+	st.fwdMu.Unlock()
+	for _, fn := range fns {
+		fn()
+	}
+}
 
 func (a *AppState) ensureKVMAux() *KVMAuxUIState {
 	if v, ok := kvmAuxMap.Load(a); ok {
@@ -398,10 +456,11 @@ func (a *AppState) RefreshKVMStudio(studioTab *TabSession, st *KVMStudioState) {
 	targetURI := st.TargetURI.Peek()
 	useSudo := st.UseSudo.Peek()
 	sudoPW := st.SudoPassword.Peek()
+	initSel := st.SelectedVM.Peek()
 	hostTab, boundSSH := a.resolveBoundHostTabForKVM(studioTab, st)
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	a.SafeGo("kvm-studio-refresh", func(appCtx context.Context) {
+		ctx, cancel := context.WithTimeout(appCtx, 12*time.Second)
 		defer cancel()
 
 		handle, err := a.ConnectKVMHypervisor(ctx, targetURI, hostTab, boundSSH, nil, useSudo, sudoPW)
@@ -432,7 +491,7 @@ func (a *AppState) RefreshKVMStudio(studioTab *TabSession, st *KVMStudioState) {
 			netNames = []string{"default"}
 		}
 
-		curSel := st.SelectedVM.Peek()
+		curSel := initSel
 		var selRef *libvirt.DomainRef
 		for i := range doms {
 			if doms[i].Ref.Name == curSel {
@@ -483,7 +542,7 @@ func (a *AppState) RefreshKVMStudio(studioTab *TabSession, st *KVMStudioState) {
 				}
 			}
 		})
-	}()
+	})
 }
 
 func (st *KVMStudioState) syncInspectorFieldsFromSummary(d libvirt.DomainSummary, force bool) {
@@ -1832,7 +1891,7 @@ func renderKVMNetworkInspector(app *AppState, studioTab *TabSession, st *KVMStud
 			})
 		})
 
-		// 1-Click Local Port Forward to Guest IP
+		// 1-Click Local Port Forward to Guest IP + Active Forward Lifecycle Controls
 		if len(d.GuestIPs) > 0 {
 			guestIP := d.GuestIPs[0]
 			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true)).Children(func() {
@@ -1843,17 +1902,50 @@ func renderKVMNetworkInspector(app *AppState, studioTab *TabSession, st *KVMStud
 				ui.PrimaryButton(app.T("kvm.btn_fwd_port")).OnClick(func() {
 					lPort := strings.TrimSpace(st.FwdLocalPort.Peek())
 					gPort := strings.TrimSpace(st.FwdGuestPort.Peek())
-					app.startKVMGuestLocalPortForward(hostURI, hostTab, guestIP, lPort, gPort)
+					app.startKVMGuestLocalPortForward(st, hostURI, hostTab, guestIP, lPort, gPort)
 				})
 			})
 		}
+		ui.Dynamic(func() {
+			fwds := st.ActiveForwards.Get()
+			if len(fwds) == 0 {
+				return
+			}
+			ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+				for _, item := range fwds {
+					fw := item
+					ui.Row().Style(
+						s.Justify(s.SpaceBetween),
+						s.Align(s.Center),
+						s.Padding(4, 8),
+						s.Radius(4),
+						s.Background(s.Palette.Background),
+						s.BorderWidth(1),
+						s.BorderColor(s.Palette.Border),
+						s.Width(s.Fill),
+					).Children(func() {
+						ui.Text(fw.LocalAddr + " -> " + fw.TargetAddr).
+							Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Success), s.SingleLine(true))
+						GhostIconButton(IconClose, app.TP("about.close"), false, func() {
+							st.StopLocalForward(fw.ID)
+						})
+					})
+				}
+			})
+		})
 	})
 }
 
-func (a *AppState) startKVMGuestLocalPortForward(hostURI string, hostTab *TabSession, guestIP, localPort, guestPort string) {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		handle, err := a.ConnectKVMHypervisor(ctx, hostURI, hostTab, nil, nil, false, "")
+func (a *AppState) startKVMGuestLocalPortForward(st *KVMStudioState, hostURI string, hostTab *TabSession, guestIP, localPort, guestPort string) {
+	useSudo := false
+	sudoPW := ""
+	if st != nil {
+		useSudo = st.UseSudo.Peek()
+		sudoPW = st.SudoPassword.Peek()
+	}
+	a.SafeGo("kvm-guest-port-forward-init", func(appCtx context.Context) {
+		ctx, cancel := context.WithTimeout(appCtx, 10*time.Second)
+		handle, err := a.ConnectKVMHypervisor(ctx, hostURI, hostTab, nil, nil, useSudo, sudoPW)
 		cancel()
 		if err != nil {
 			a.PostUI(func() { a.StatusBanner.Set("Port forward failed: " + err.Error()) })
@@ -1868,20 +1960,59 @@ func (a *AppState) startKVMGuestLocalPortForward(hostURI string, hostTab *TabSes
 			a.PostUI(func() { a.StatusBanner.Set("Local bind failed: " + err.Error()) })
 			return
 		}
+		localAddr := ln.Addr().String()
 		targetAddr := net.JoinHostPort(guestIP, guestPort)
-		go func() {
-			defer func() {
+		fwdID := fmt.Sprintf("kvm-fwd-%d", time.Now().UnixNano())
+		var closeOnce sync.Once
+		closeFn := func() {
+			closeOnce.Do(func() {
 				_ = ln.Close()
 				_ = handle.Close()
-			}()
+				if st != nil {
+					st.fwdMu.Lock()
+					delete(st.fwdClosers, fwdID)
+					st.fwdMu.Unlock()
+					a.PostUI(func() {
+						cur := st.ActiveForwards.Peek()
+						next := make([]KVMLocalForwardItem, 0, len(cur))
+						for _, it := range cur {
+							if it.ID != fwdID {
+								next = append(next, it)
+							}
+						}
+						st.ActiveForwards.Set(next)
+					})
+				}
+			})
+		}
+		if st != nil {
+			st.fwdMu.Lock()
+			st.fwdClosers[fwdID] = closeFn
+			st.fwdMu.Unlock()
+			a.PostUI(func() {
+				st.ActiveForwards.Set(append(append([]KVMLocalForwardItem(nil), st.ActiveForwards.Peek()...), KVMLocalForwardItem{
+					ID:         fwdID,
+					LocalAddr:  localAddr,
+					TargetAddr: targetAddr,
+				}))
+			})
+		}
+
+		a.SafeGo("kvm-guest-port-forward-accept", func(acceptCtx context.Context) {
+			defer closeFn()
+			a.SafeGo("kvm-guest-port-forward-ctx", func(wCtx context.Context) {
+				<-wCtx.Done()
+				closeFn()
+			})
 			for {
 				cc, aErr := ln.Accept()
 				if aErr != nil {
 					return
 				}
-				go func(c net.Conn) {
+				a.SafeGo("kvm-guest-port-forward-conn", func(_ context.Context) {
+					c := cc
 					defer c.Close()
-					dCtx, dCancel := context.WithTimeout(context.Background(), 8*time.Second)
+					dCtx, dCancel := context.WithTimeout(acceptCtx, 8*time.Second)
 					rc, dErr := handle.DialHypervisorTCP(dCtx, targetAddr)
 					dCancel()
 					if dErr != nil {
@@ -1892,13 +2023,13 @@ func (a *AppState) startKVMGuestLocalPortForward(hostURI string, hostTab *TabSes
 					go func() { _, _ = io.Copy(rc, c); done <- struct{}{} }()
 					go func() { _, _ = io.Copy(c, rc); done <- struct{}{} }()
 					<-done
-				}(cc)
+				})
 			}
-		}()
+		})
 		a.PostUI(func() {
 			a.StatusBanner.Set(fmt.Sprintf(a.TP("kvm.fwd_started_fmt"), localPort, guestIP, guestPort))
 		})
-	}()
+	})
 }
 
 func renderKVMDisplayInspector(app *AppState, studioTab *TabSession, st *KVMStudioState, hostTab *TabSession, d libvirt.DomainSummary) {
@@ -2457,19 +2588,18 @@ func (a *AppState) submitKVMQuickCreateWizard(aux *KVMAuxUIState) {
 	hostTab := a.findTabByIDPeek(aux.CreateHostTabID.Peek())
 	studio := aux.CreateStudio
 
+	var useSudo bool
+	var sudoPW string
+	if studio != nil {
+		useSudo = studio.UseSudo.Peek()
+		sudoPW = studio.SudoPassword.Peek()
+	}
 	aux.WizBusy.Set(true)
 	aux.WizError.Set("")
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+	a.SafeGo("kvm-wizard-create", func(appCtx context.Context) {
+		ctx, cancel := context.WithTimeout(appCtx, 18*time.Second)
 		defer cancel()
-
-		var useSudo bool
-		var sudoPW string
-		if studio != nil {
-			useSudo = studio.UseSudo.Peek()
-			sudoPW = studio.SudoPassword.Peek()
-		}
 		h, err := a.ConnectKVMHypervisor(ctx, hostURI, hostTab, nil, nil, useSudo, sudoPW)
 		if err != nil {
 			a.PostUI(func() {
@@ -2554,7 +2684,7 @@ func (a *AppState) submitKVMQuickCreateWizard(aux *KVMAuxUIState) {
 				a.OpenKVMDirectVMView(hostURI, hostTab, vmName, "vnc")
 			}
 		})
-	}()
+	})
 }
 
 // ============================================================================

@@ -22,6 +22,9 @@ type Options struct {
 	// UserToken is an optional Windows primary user access token handle; when non-zero on Windows,
 	// ConPTY spawns the shell via CreateProcessAsUser under that logged-in user instead of LocalSystem.
 	UserToken uintptr
+	// AllowTokenFallback explicitly permits falling back to CreateProcess when CreateProcessAsUser fails
+	// (default false: fail closed when UserToken != 0).
+	AllowTokenFallback bool
 }
 
 // ErrClosed is returned by Write after Close.

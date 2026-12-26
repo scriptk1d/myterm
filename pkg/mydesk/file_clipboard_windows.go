@@ -61,10 +61,10 @@ func defaultClipboardStageShareDir() string {
 		if userTmp := EffectiveInteractiveUserTempDir(); userTmp != "" {
 			dir := filepath.Join(userTmp, "myterm-mydesk-share")
 			var mkErr error
-			RunAsInteractiveDesktopUser(func() {
+			impErr := RunAsInteractiveDesktopUser(func() {
 				mkErr = os.MkdirAll(dir, 0o700)
 			})
-			if mkErr == nil {
+			if impErr == nil && mkErr == nil {
 				return dir
 			}
 		}

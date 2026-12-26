@@ -419,18 +419,15 @@ func pingViaNetstack(ctx context.Context, tnet *netstack.Net, targetIP string) (
 		return 0, errors.New("empty ping target")
 	}
 	network := "ping4"
+	echoReqType := byte(8)
 	if addr, err := netip.ParseAddr(ip); err == nil && addr.Is6() {
 		network = "ping6"
+		echoReqType = 128
 	} else if err != nil {
 		network = "ping"
 	}
-	conn, err := tnet.DialContext(ctx, network, ip)
-	if err != nil {
-		return 0, err
-	}
-	defer conn.Close()
 
-	overallDL := time.Now().Add(5 * time.Second)
+	overallDL := time.Now().Add(8 * time.Second)
 	if dl, ok := ctx.Deadline(); ok && dl.Before(overallDL) {
 		overallDL = dl
 	}
@@ -438,31 +435,52 @@ func pingViaNetstack(ctx context.Context, tnet *netstack.Net, targetIP string) (
 	var lastErr error
 	buf := make([]byte, 128)
 	for seq := uint16(1); time.Now().Before(overallDL); seq++ {
+		// Dial a fresh in-memory PingConn per attempt: wireguard-go's netstack.PingConn.ReadFrom
+		// registers its gVisor waiter.EventIn entry without pre-draining pc.ep, so an ultra-fast
+		// sub-millisecond Echo Reply that arrives before EventRegister misses the empty->non-empty
+		// edge transition and permanently wedges that PingConn across retries.
+		conn, err := tnet.DialContext(ctx, network, ip)
+		if err != nil {
+			return 0, err
+		}
+
 		req := []byte{
-			8, 0, 0, 0, 0x12, 0x34, byte(seq >> 8), byte(seq),
+			echoReqType, 0, 0, 0, 0x12, 0x34, byte(seq >> 8), byte(seq),
 			'm', 'y', 't', 'e', 'r', 'm', 'p', 'g',
 		}
-		sum := internetChecksum(req)
-		req[2] = byte(sum >> 8)
-		req[3] = byte(sum)
+		if echoReqType == 8 {
+			sum := internetChecksum(req)
+			req[2] = byte(sum >> 8)
+			req[3] = byte(sum)
+		}
 
-		attemptDL := time.Now().Add(600 * time.Millisecond)
+		waitDur := 250 * time.Millisecond
+		if seq > 2 {
+			waitDur = 600 * time.Millisecond
+		}
+		attemptDL := time.Now().Add(waitDur)
 		if overallDL.Before(attemptDL) {
 			attemptDL = overallDL
 		}
 		_ = conn.SetDeadline(attemptDL)
 		start := time.Now()
-		if _, err := conn.Write(req); err != nil {
-			return 0, fmt.Errorf("icmp write: %w", err)
+		if _, wErr := conn.Write(req); wErr != nil {
+			_ = conn.Close()
+			return 0, fmt.Errorf("icmp write: %w", wErr)
 		}
-		n, err := conn.Read(buf)
-		if err == nil {
+		n, rErr := conn.Read(buf)
+		_ = conn.Close()
+		if rErr == nil {
 			if n < 8 {
 				return 0, fmt.Errorf("short icmp reply (%d bytes)", n)
 			}
-			return time.Since(start), nil
+			if (echoReqType == 8 && buf[0] == 0) || (echoReqType == 128 && buf[0] == 129) {
+				return time.Since(start), nil
+			}
+			lastErr = fmt.Errorf("unexpected icmp type %d", buf[0])
+		} else {
+			lastErr = rErr
 		}
-		lastErr = err
 		if ctx.Err() != nil {
 			break
 		}

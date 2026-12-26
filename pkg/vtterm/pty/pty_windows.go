@@ -3,6 +3,7 @@ package pty
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -115,8 +116,7 @@ func (p *PTY) spawn(o Options) error {
 	const flags = extendedStartupInfoPresent | createUnicodeEnvironment
 	if o.UserToken != 0 {
 		err = syscall.CreateProcessAsUser(syscall.Token(o.UserToken), nil, cmdline, nil, nil, false, flags, env, dir, &si.StartupInfo, &pi)
-		if err != nil {
-			// Fall back to current process token if CreateProcessAsUser is unavailable (e.g. pre-login Winlogon)
+		if err != nil && o.AllowTokenFallback {
 			err = syscall.CreateProcess(nil, cmdline, nil, nil, false, flags, env, dir, &si.StartupInfo, &pi)
 		}
 	} else {
@@ -233,8 +233,14 @@ func (p *PTY) Close() error {
 	// before 11 24H2: Read keeps reading meanwhile, until the end of the
 	// output, then the pipe goes.
 	go func() {
+		drainDone := make(chan struct{})
+		go func() {
+			defer close(drainDone)
+			_, _ = io.Copy(io.Discard, p.out)
+		}()
 		procClosePseudoConsole.Call(console)
-		p.out.Close()
+		_ = p.out.Close()
+		<-drainDone
 	}()
 	return nil
 }

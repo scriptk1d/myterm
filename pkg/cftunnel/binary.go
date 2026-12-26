@@ -11,17 +11,162 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
 )
+
+const maxCloudflaredDownloadBytes = int64(256 << 20)
+
+var reHex64 = regexp.MustCompile(`(?i)\b([0-9a-f]{64})\b`)
+
+func isAllowedDownloadURL(u *url.URL, allowLoopbackHTTP bool) error {
+	if u == nil {
+		return errors.New("cftunnel: empty download URL")
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme == "https" {
+		return nil
+	}
+	if scheme == "http" && allowLoopbackHTTP {
+		host := strings.TrimSpace(u.Hostname())
+		if strings.EqualFold(host, "localhost") {
+			return nil
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return nil
+		}
+	}
+	return fmt.Errorf("cftunnel: insecure non-HTTPS download URL rejected (%s)", u.Scheme)
+}
+
+func parseExpectedSHA256FromSidecar(body, assetBase string) (string, bool) {
+	wantBase := strings.ToLower(strings.TrimSpace(assetBase))
+	for _, rawLine := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 1 && len(fields[0]) == 64 {
+			if _, err := hex.DecodeString(fields[0]); err == nil {
+				return strings.ToLower(fields[0]), true
+			}
+		}
+		if len(fields) >= 2 && len(fields[0]) == 64 {
+			if _, err := hex.DecodeString(fields[0]); err == nil {
+				cand := strings.ToLower(filepath.Base(strings.TrimLeft(fields[1], "*")))
+				if wantBase == "" || cand == wantBase {
+					return strings.ToLower(fields[0]), true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+func resolveCloudflaredExpectedSHA256(ctx context.Context, cli *http.Client, u *url.URL) (string, error) {
+	if u.Fragment != "" {
+		if q, err := url.ParseQuery(u.Fragment); err == nil {
+			if h := strings.ToLower(strings.TrimSpace(q.Get("sha256"))); len(h) == 64 {
+				if _, dErr := hex.DecodeString(h); dErr == nil {
+					return h, nil
+				}
+			}
+		}
+	}
+	cleanU := *u
+	cleanU.Fragment = ""
+	assetBase := path.Base(cleanU.Path)
+
+	fetchText := func(target string) (string, int, error) {
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(cctx, http.MethodGet, target, nil)
+		if err != nil {
+			return "", 0, err
+		}
+		req.Header.Set("User-Agent", "myterm-cftunnel-installer/2.3.5")
+		resp, err := cli.Do(req)
+		if err != nil {
+			return "", 0, err
+		}
+		defer resp.Body.Close()
+		b, rErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if rErr != nil {
+			return "", resp.StatusCode, rErr
+		}
+		return string(b), resp.StatusCode, nil
+	}
+
+	// 1. Direct <url>.sha256 sidecar
+	if body, code, err := fetchText(cleanU.String() + ".sha256"); err == nil && code == http.StatusOK {
+		if h, ok := parseExpectedSHA256FromSidecar(body, assetBase); ok {
+			return h, nil
+		}
+	}
+
+	// 2. Directory SHA256SUMS / SHA256SUMS.txt manifest
+	dirU := cleanU
+	dirU.Path = path.Dir(cleanU.Path)
+	baseDirURL := strings.TrimRight(dirU.String(), "/")
+	for _, sumName := range []string{"SHA256SUMS", "SHA256SUMS.txt"} {
+		if body, code, err := fetchText(baseDirURL + "/" + sumName); err == nil && code == http.StatusOK {
+			if h, ok := parseExpectedSHA256FromSidecar(body, assetBase); ok {
+				return h, nil
+			}
+		}
+	}
+
+	// 3. Official GitHub Releases metadata (`assets[].digest` or release notes SHA256 table)
+	if strings.EqualFold(cleanU.Hostname(), "github.com") && strings.HasPrefix(cleanU.Path, "/cloudflare/cloudflared/releases/") {
+		if body, code, err := fetchText("https://api.github.com/repos/cloudflare/cloudflared/releases/latest"); err == nil && code == http.StatusOK {
+			var rel struct {
+				Body   string `json:"body"`
+				Assets []struct {
+					Name   string `json:"name"`
+					Digest string `json:"digest"`
+				} `json:"assets"`
+			}
+			if json.Unmarshal([]byte(body), &rel) == nil {
+				for _, a := range rel.Assets {
+					if strings.EqualFold(a.Name, assetBase) {
+						d := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(a.Digest)), "sha256:")
+						if len(d) == 64 {
+							if _, hErr := hex.DecodeString(d); hErr == nil {
+								return d, nil
+							}
+						}
+					}
+				}
+				for _, line := range strings.Split(rel.Body, "\n") {
+					if strings.Contains(strings.ToLower(line), strings.ToLower(assetBase)) {
+						if m := reHex64.FindStringSubmatch(line); len(m) == 2 {
+							return strings.ToLower(m[1]), nil
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return "", fmt.Errorf("cftunnel: missing or invalid SHA-256 checksum manifest for %s", assetBase)
+}
 
 // BinaryInfo describes a discovered or installed local `cloudflared` executable and whether it is managed by `myterm`.
 type BinaryInfo struct {
@@ -246,20 +391,45 @@ func InstallBinary(
 		}
 	}
 
+	parsedURL, err := url.Parse(dlURL)
+	if err != nil {
+		return "", fmt.Errorf("cftunnel: invalid download URL: %w", err)
+	}
+	allowLoopback := strings.EqualFold(parsedURL.Scheme, "http")
+	if err := isAllowedDownloadURL(parsedURL, true); err != nil {
+		return "", err
+	}
+
 	if strings.TrimSpace(destDir) == "" {
 		destDir = DefaultInstallDir()
 	}
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
+	if err := os.MkdirAll(destDir, 0o700); err != nil {
 		return "", err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
+	cli := &http.Client{
+		Timeout: 5 * time.Minute,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("cftunnel: too many redirects")
+			}
+			return isAllowedDownloadURL(req.URL, allowLoopback)
+		},
+	}
+
+	expectedSHA256, err := resolveCloudflaredExpectedSHA256(ctx, cli, parsedURL)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "myterm-cftunnel-installer/2.1.0")
 
-	cli := &http.Client{Timeout: 5 * time.Minute}
+	fetchURL := *parsedURL
+	fetchURL.Fragment = ""
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL.String(), nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "myterm-cftunnel-installer/2.3.5")
+
 	resp, err := cli.Do(req)
 	if err != nil {
 		return "", err
@@ -267,41 +437,76 @@ func InstallBinary(
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("cftunnel: download failed with HTTP %d from %s", resp.StatusCode, dlURL)
+		return "", fmt.Errorf("cftunnel: download failed with HTTP %d from %s", resp.StatusCode, fetchURL.Redacted())
 	}
 
 	finalPath := ManagedBinaryPath(goos, destDir)
-	tmpPath := fmt.Sprintf("%s.part.%d", finalPath, time.Now().UnixNano())
+	rawPartFile, err := os.CreateTemp(destDir, ".cloudflared-dl-*.part")
+	if err != nil {
+		return "", err
+	}
+	rawPartPath := rawPartFile.Name()
+	defer func() { _ = os.Remove(rawPartPath) }()
+	_ = rawPartFile.Chmod(0o600)
+
+	pr := &progressReader{
+		r:          io.LimitReader(resp.Body, maxCloudflaredDownloadBytes+1),
+		total:      resp.ContentLength,
+		onProgress: onProgress,
+	}
+	hasher := sha256.New()
+	written, copyErr := io.Copy(io.MultiWriter(rawPartFile, hasher), pr)
+	_ = rawPartFile.Sync()
+	rawCloseErr := rawPartFile.Close()
+	if copyErr != nil {
+		return "", copyErr
+	}
+	if rawCloseErr != nil {
+		return "", rawCloseErr
+	}
+	if written > maxCloudflaredDownloadBytes {
+		return "", fmt.Errorf("cftunnel: download exceeded %d bytes cap", maxCloudflaredDownloadBytes)
+	}
+
+	gotSHA256 := hex.EncodeToString(hasher.Sum(nil))
+	if subtle.ConstantTimeCompare([]byte(gotSHA256), []byte(expectedSHA256)) != 1 {
+		return "", fmt.Errorf("cftunnel: SHA-256 checksum mismatch (expected %s, got %s)", expectedSHA256[:12], gotSHA256[:12])
+	}
+
+	var tmpPath string
 	cleanupTmp := true
 	defer func() {
-		if cleanupTmp {
+		if cleanupTmp && tmpPath != "" {
 			_ = os.Remove(tmpPath)
 		}
 	}()
 
-	pr := &progressReader{
-		r:          resp.Body,
-		total:      resp.ContentLength,
-		onProgress: onProgress,
-	}
-
-	outFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-	if err != nil {
-		return "", err
-	}
-
 	if kind == "tgz" {
-		err = extractCloudflaredFromTGZ(pr, outFile)
+		srcArchive, oErr := os.Open(rawPartPath)
+		if oErr != nil {
+			return "", oErr
+		}
+		outFile, cErr := os.CreateTemp(destDir, ".cloudflared-bin-*.part")
+		if cErr != nil {
+			_ = srcArchive.Close()
+			return "", cErr
+		}
+		tmpPath = outFile.Name()
+		_ = outFile.Chmod(0o600)
+		err = extractCloudflaredFromTGZ(srcArchive, outFile)
+		_ = srcArchive.Close()
+		_ = outFile.Sync()
+		closeErr := outFile.Close()
+		if err != nil {
+			return "", err
+		}
+		if closeErr != nil {
+			return "", closeErr
+		}
 	} else {
-		_, err = io.Copy(outFile, pr)
+		tmpPath = rawPartPath
 	}
-	closeErr := outFile.Close()
-	if err != nil {
-		return "", err
-	}
-	if closeErr != nil {
-		return "", closeErr
-	}
+
 	if err := os.Chmod(tmpPath, 0o755); err != nil && goos != "windows" {
 		return "", err
 	}

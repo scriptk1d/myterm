@@ -372,7 +372,13 @@ type SnippetIOModalState struct {
 
 // NewSnippetIOModalState constructs reactive state for Quick Command Import/Export & Remote URL Subscriptions.
 func NewSnippetIOModalState() *SnippetIOModalState {
-	defExp := filepath.Join(os.TempDir(), "myterm-quick-commands.json")
+	baseDir, err := os.UserConfigDir()
+	if err != nil || strings.TrimSpace(baseDir) == "" {
+		baseDir = os.TempDir()
+	} else {
+		baseDir = filepath.Join(baseDir, "myterm", "exports")
+	}
+	defExp := filepath.Join(baseDir, fmt.Sprintf("myterm-quick-commands-%s.json", time.Now().Format("20060102-150405")))
 	return &SnippetIOModalState{
 		Open:         ui.NewSignal(false),
 		ActiveTab:    ui.NewSignal("file"),
@@ -946,17 +952,27 @@ func RenderSnippetImportExportAndSubModal(app *AppState) {
 											Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 									})
 									GhostPillButton(app.T("snippet.sub_refresh"), sub.URL, false, func() {
-										go func() {
-											ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+										if ioState.Busy.Peek() {
+											return
+										}
+										ioState.Busy.Set(true)
+										subSnap := sub
+										app.SafeGo("snippet-sub-refresh", func(appCtx context.Context) {
+											ctx, cancel := context.WithTimeout(appCtx, 12*time.Second)
 											defer cancel()
-											rep, err := app.SubscribeQuickCommandsFromURL(ctx, sub.Name, sub.URL, sub.TargetFolder, sub.AllowHTTP)
+											rep, err := app.SubscribeQuickCommandsFromURL(ctx, subSnap.Name, subSnap.URL, subSnap.TargetFolder, subSnap.AllowHTTP)
 											app.PostUI(func() {
+												ioState.Busy.Set(false)
 												if err == nil {
 													ioState.AuditOK.Set(true)
 													ioState.AuditBanner.Set(formatSnippetAuditSummary(rep))
+												} else {
+													ioState.AuditOK.Set(false)
+													ioState.AuditBanner.Set(err.Error())
+													app.StatusBanner.Set("Subscription refresh failed: " + err.Error())
 												}
 											})
-										}()
+										})
 									})
 									GhostIconButton(IconTrash, app.TP("filer.delete"), false, func() {
 										app.DeleteSnippetSubscription(sub.ID)

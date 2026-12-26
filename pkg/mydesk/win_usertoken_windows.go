@@ -14,6 +14,7 @@ package mydesk
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -135,36 +136,38 @@ func queryProfileDirFromToken(tok uintptr) string {
 	return ""
 }
 
-func parseUTF16EnvironmentBlock(envBlockPtr uintptr) []string {
-	if envBlockPtr == 0 {
+func parseUTF16EnvironmentBlock(envBlockPtr unsafe.Pointer) []string {
+	if envBlockPtr == nil {
 		return nil
 	}
 	const maxUTF16Units = 256 * 1024
-	u16 := unsafe.Slice((*uint16)(unsafe.Pointer(envBlockPtr)), maxUTF16Units)
 	var out []string
-	start := 0
-	for i := 0; i < len(u16); i++ {
-		if u16[i] == 0 {
-			if i == start {
+	var cur []uint16
+	for i := 0; i < maxUTF16Units; i++ {
+		ch := *(*uint16)(unsafe.Add(envBlockPtr, uintptr(i)*2))
+		if ch == 0 {
+			if len(cur) == 0 {
 				break // Double NUL terminates environment block
 			}
-			entry := syscall.UTF16ToString(u16[start:i])
+			entry := syscall.UTF16ToString(cur)
 			if entry != "" && strings.IndexByte(entry, '=') > 0 {
 				out = append(out, entry)
 			}
-			start = i + 1
+			cur = cur[:0]
+			continue
 		}
+		cur = append(cur, ch)
 	}
 	return out
 }
 
 func buildUserEnvironmentSlice(userTok uintptr, homeDir string) []string {
 	if userTok != 0 && procCreateEnvironmentBlock.Find() == nil && procDestroyEnvironmentBlock.Find() == nil {
-		var envPtr uintptr
+		var envPtr unsafe.Pointer
 		r, _, _ := procCreateEnvironmentBlock.Call(uintptr(unsafe.Pointer(&envPtr)), userTok, 0)
-		if r != 0 && envPtr != 0 {
+		if r != 0 && envPtr != nil {
 			parsed := parseUTF16EnvironmentBlock(envPtr)
-			procDestroyEnvironmentBlock.Call(envPtr)
+			procDestroyEnvironmentBlock.Call(uintptr(envPtr))
 			if len(parsed) > 0 {
 				return parsed
 			}
@@ -269,35 +272,39 @@ func EffectiveInteractiveUserTempDir() string {
 // RunAsInteractiveDesktopUser executes `fn` while impersonating the active interactive Windows desktop user
 // (`ImpersonateLoggedOnUser` -> `RevertToSelf` on a locked OS thread) whenever the current process is running as
 // `NT AUTHORITY\SYSTEM`, dropping file operations from `SYSTEM` down to the logged-in user's permissions and ownership.
-func RunAsInteractiveDesktopUser(fn func()) {
+func RunAsInteractiveDesktopUser(fn func()) error {
 	if fn == nil {
-		return
+		return nil
 	}
 	if !IsRunningAsLocalSystem() {
 		fn()
-		return
+		return nil
 	}
 	rawTok, ok := queryInteractiveUserRawToken()
 	if !ok {
-		fn()
-		return
+		return fmt.Errorf("mydesk: interactive desktop user token unavailable while running as LocalSystem")
 	}
 	impTok, okDup := duplicateUserToken(rawTok, tokenTypeImpersonation)
 	procCloseHandle.Call(rawTok)
 	if !okDup {
-		fn()
-		return
+		return fmt.Errorf("mydesk: failed to duplicate interactive user impersonation token")
 	}
 
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer procCloseHandle.Call(impTok)
 
-	r, _, _ := procImpersonateLoggedOnUser.Call(impTok)
-	if r != 0 {
-		defer procRevertToSelf.Call()
+	r, _, impErr := procImpersonateLoggedOnUser.Call(impTok)
+	if r == 0 {
+		return fmt.Errorf("mydesk: ImpersonateLoggedOnUser failed: %w", impErr)
 	}
+	defer func() {
+		if rev, _, _ := procRevertToSelf.Call(); rev == 0 {
+			panic("mydesk: RevertToSelf failed on locked OS thread")
+		}
+	}()
 	fn()
+	return nil
 }
 
 // PrepareInteractiveUserShellOptions prepares de-elevated user credentials (`UserToken`, `Env`, `Dir`, `closeFn`)

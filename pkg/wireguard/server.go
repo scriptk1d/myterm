@@ -128,10 +128,7 @@ func (s *Server) Start() error {
 	fallbackReason := FallbackReasonNone
 
 	if s.cfg.EnableSystemTUN {
-		name := strings.TrimSpace(s.cfg.TUNName)
-		if name == "" {
-			name = "wg-myterm0"
-		}
+		name := SanitizeTUNName(s.cfg.TUNName, "wg-myterm0")
 		osTun, osErr := tun.CreateTUN(name, s.cfg.MTU)
 		if osErr == nil {
 			subnetRoute := prefix.Masked().String()
@@ -574,11 +571,11 @@ func (m *meshSwitchTUN) pumpBase() {
 	}
 }
 
-func (m *meshSwitchTUN) File() *os.File             { return m.base.File() }
-func (m *meshSwitchTUN) Events() <-chan tun.Event   { return m.base.Events() }
-func (m *meshSwitchTUN) MTU() (int, error)          { return m.base.MTU() }
-func (m *meshSwitchTUN) Name() (string, error)      { return m.base.Name() }
-func (m *meshSwitchTUN) BatchSize() int             { return 1 }
+func (m *meshSwitchTUN) File() *os.File           { return m.base.File() }
+func (m *meshSwitchTUN) Events() <-chan tun.Event { return m.base.Events() }
+func (m *meshSwitchTUN) MTU() (int, error)        { return m.base.MTU() }
+func (m *meshSwitchTUN) Name() (string, error)    { return m.base.Name() }
+func (m *meshSwitchTUN) BatchSize() int           { return 1 }
 
 func (m *meshSwitchTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 	select {

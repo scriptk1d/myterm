@@ -17,8 +17,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -31,10 +33,58 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"myterm/pkg/sysfallback"
 )
+
+const maxPortableExtractBytes = int64(512 << 20) // 512 MiB cap against decompression bombs
+
+var (
+	releaseSigMu        sync.RWMutex
+	releaseEd25519PubHex string
+)
+
+// SetReleaseSigningPublicKeyHex configures an optional hex-encoded 32-byte Ed25519 public key used to enforce
+// detached cryptographic signature verification (`SHA256SUMS.txt.sig`) on downloaded update manifests.
+func SetReleaseSigningPublicKeyHex(pubHex string) error {
+	trimmed := strings.TrimSpace(pubHex)
+	if trimmed != "" {
+		raw, err := hex.DecodeString(trimmed)
+		if err != nil || len(raw) != ed25519.PublicKeySize {
+			return errors.New("updater: invalid Ed25519 release signing public key hex")
+		}
+	}
+	releaseSigMu.Lock()
+	releaseEd25519PubHex = trimmed
+	releaseSigMu.Unlock()
+	return nil
+}
+
+// VerifyManifestEd25519 verifies a detached raw, hex-encoded, or base64-encoded Ed25519 signature over manifestBytes.
+func VerifyManifestEd25519(manifestBytes, sigPayload []byte, pubKeyHex string) error {
+	pubRaw, err := hex.DecodeString(strings.TrimSpace(pubKeyHex))
+	if err != nil || len(pubRaw) != ed25519.PublicKeySize {
+		return errors.New("updater: invalid Ed25519 public key")
+	}
+	sig := sigPayload
+	if len(sig) != ed25519.SignatureSize {
+		trimmed := strings.TrimSpace(string(sigPayload))
+		if fields := strings.Fields(trimmed); len(fields) > 0 {
+			trimmed = fields[0]
+		}
+		if decHex, hErr := hex.DecodeString(trimmed); hErr == nil && len(decHex) == ed25519.SignatureSize {
+			sig = decHex
+		} else if decB64, bErr := base64.StdEncoding.DecodeString(trimmed); bErr == nil && len(decB64) == ed25519.SignatureSize {
+			sig = decB64
+		}
+	}
+	if len(sig) != ed25519.SignatureSize || !ed25519.Verify(ed25519.PublicKey(pubRaw), manifestBytes, sig) {
+		return errors.New("updater: Ed25519 manifest signature verification failed")
+	}
+	return nil
+}
 
 // ErrElevationRequired indicates that installing a system package (.rpm/.deb) requires administrator authentication.
 var ErrElevationRequired = errors.New("administrator privilege (pkexec or sudo password) is required to install system package")
@@ -68,6 +118,10 @@ type ApplyOptions struct {
 	// InteractiveSetup launches the Windows NSIS/MSI installer UI interactively (without /S, pre-filled with
 	// TargetInstallDir via unquoted /D=) so the user can choose or browse for any target directory in the wizard.
 	InteractiveSetup bool
+	// AllowDowngrade explicitly permits package-manager version downgrades (e.g. user-requested Prerelease -> Stable rollback).
+	AllowDowngrade bool
+	// AllowUnsignedRPM explicitly permits installing unsigned RPMs on zypper systems (disabled by default).
+	AllowUnsignedRPM bool
 	// PrivilegedRunner overrides root/pkexec/sudo execution in unit tests.
 	PrivilegedRunner func(ctx context.Context, script string, sudoPassword string) (string, error)
 }
@@ -191,25 +245,31 @@ func DownloadAndVerifyAsset(
 		httpClient = &http.Client{Timeout: 30 * time.Minute}
 	}
 
-	// Stage inside a 0755 directory under os.TempDir() (with UserCacheDir fallback) so Linux `_apt` / `rpm` / `pkexec`
-	// can always traverse to the verified package file without 0700 home-directory EACCES errors.
-	stageRoot := filepath.Join(os.TempDir(), "myterm-updates", "v"+NormalizeVersion(version))
-	if err := os.MkdirAll(stageRoot, 0o755); err != nil {
-		if cacheDir, cErr := os.UserCacheDir(); cErr == nil && cacheDir != "" {
-			stageRoot = filepath.Join(cacheDir, "myterm", "updates", "v"+NormalizeVersion(version))
-			if err2 := os.MkdirAll(stageRoot, 0o755); err2 != nil {
-				return dl, fmt.Errorf("create update staging dir: %w", err2)
-			}
-		} else {
-			return dl, fmt.Errorf("create update staging dir: %w", err)
+	cleanSumsURL := strings.TrimSpace(checksumsURL)
+	if cleanSumsURL == "" {
+		return dl, errors.New("refusing unverified update download: missing SHA256SUMS manifest URL")
+	}
+
+	// Stage inside a private 0700 randomized temporary directory with O_EXCL (0600) to prevent /tmp symlink & TOCTOU races.
+	stageRoot, err := os.MkdirTemp("", "myterm-update-*")
+	if err != nil {
+		if cacheDir, cErr := os.UserCacheDir(); cErr == nil && cacheDir != "" && os.MkdirAll(cacheDir, 0o700) == nil {
+			stageRoot, err = os.MkdirTemp(cacheDir, "myterm-update-*")
+		}
+		if err != nil {
+			return dl, fmt.Errorf("create private update staging dir: %w", err)
 		}
 	}
-	_ = os.Chmod(filepath.Dir(stageRoot), 0o755)
-	_ = os.Chmod(stageRoot, 0o755)
+	_ = os.Chmod(stageRoot, 0o700)
+	keepStage := false
+	defer func() {
+		if !keepStage {
+			_ = os.RemoveAll(stageRoot)
+		}
+	}()
 
 	partPath := filepath.Join(stageRoot, safeName+".part")
 	finalPath := filepath.Join(stageRoot, safeName)
-	_ = os.Remove(partPath)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
 	if err != nil {
@@ -232,7 +292,7 @@ func DownloadAndVerifyAsset(
 		total = cand.Asset.Size
 	}
 
-	outFile, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	outFile, err := os.OpenFile(partPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return dl, err
 	}
@@ -302,44 +362,78 @@ func DownloadAndVerifyAsset(
 	}
 
 	gotHash := hex.EncodeToString(hasher.Sum(nil))
-	verified := false
 
-	if strings.TrimSpace(checksumsURL) != "" {
-		if onProgress != nil {
-			onProgress(DownloadProgress{
-				Downloaded: downloaded,
-				Total:      max(total, downloaded),
-				Percent:    100,
-				Verifying:  true,
-			})
-		}
-		sumCtx, sumCancel := context.WithTimeout(ctx, 15*time.Second)
-		sumReq, sReqErr := http.NewRequestWithContext(sumCtx, http.MethodGet, strings.TrimSpace(checksumsURL), nil)
-		if sReqErr == nil {
-			sumReq.Header.Set("User-Agent", "myterm-updater/"+NormalizeVersion(version))
-			if sumResp, sErr := httpClient.Do(sumReq); sErr == nil {
-				sumBytes, _ := io.ReadAll(io.LimitReader(sumResp.Body, 512*1024))
-				_ = sumResp.Body.Close()
-				if sumResp.StatusCode == http.StatusOK {
-					if expectedHash, ok := ParseSHA256Sums(string(sumBytes), cand.Asset.Name); ok {
-						if subtle.ConstantTimeCompare([]byte(gotHash), []byte(expectedHash)) != 1 {
-							sumCancel()
-							_ = os.Remove(partPath)
-							return dl, fmt.Errorf("SHA-256 checksum mismatch for %s (expected %s, got %s)", cand.Asset.Name, expectedHash[:12], gotHash[:12])
-						}
-						verified = true
-					}
-				}
-			}
-		}
-		sumCancel()
+	if onProgress != nil {
+		onProgress(DownloadProgress{
+			Downloaded: downloaded,
+			Total:      max(total, downloaded),
+			Percent:    100,
+			Verifying:  true,
+		})
+	}
+	sumCtx, sumCancel := context.WithTimeout(ctx, 15*time.Second)
+	defer sumCancel()
+	sumReq, err := http.NewRequestWithContext(sumCtx, http.MethodGet, cleanSumsURL, nil)
+	if err != nil {
+		_ = os.Remove(partPath)
+		return dl, fmt.Errorf("build SHA256SUMS request: %w", err)
+	}
+	sumReq.Header.Set("User-Agent", "myterm-updater/"+NormalizeVersion(version))
+	sumResp, err := httpClient.Do(sumReq)
+	if err != nil {
+		_ = os.Remove(partPath)
+		return dl, fmt.Errorf("fetch SHA256SUMS manifest failed: %w", err)
+	}
+	sumBytes, rSumErr := io.ReadAll(io.LimitReader(sumResp.Body, 512*1024))
+	_ = sumResp.Body.Close()
+	if rSumErr != nil || sumResp.StatusCode != http.StatusOK {
+		_ = os.Remove(partPath)
+		return dl, fmt.Errorf("SHA256SUMS manifest returned HTTP %d", sumResp.StatusCode)
 	}
 
-	_ = os.Remove(finalPath)
+	releaseSigMu.RLock()
+	pinnedPubHex := releaseEd25519PubHex
+	releaseSigMu.RUnlock()
+	if pinnedPubHex != "" {
+		sigReq, sigReqErr := http.NewRequestWithContext(sumCtx, http.MethodGet, cleanSumsURL+".sig", nil)
+		if sigReqErr != nil {
+			_ = os.Remove(partPath)
+			return dl, fmt.Errorf("build SHA256SUMS.sig request: %w", sigReqErr)
+		}
+		sigReq.Header.Set("User-Agent", "myterm-updater/"+NormalizeVersion(version))
+		sigResp, sigErr := httpClient.Do(sigReq)
+		if sigErr != nil {
+			_ = os.Remove(partPath)
+			return dl, fmt.Errorf("fetch SHA256SUMS.sig failed: %w", sigErr)
+		}
+		sigBytes, _ := io.ReadAll(io.LimitReader(sigResp.Body, 8192))
+		_ = sigResp.Body.Close()
+		if sigResp.StatusCode != http.StatusOK {
+			_ = os.Remove(partPath)
+			return dl, fmt.Errorf("SHA256SUMS.sig returned HTTP %d", sigResp.StatusCode)
+		}
+		if vErr := VerifyManifestEd25519(sumBytes, sigBytes, pinnedPubHex); vErr != nil {
+			_ = os.Remove(partPath)
+			return dl, vErr
+		}
+	}
+
+	expectedHash, ok := ParseSHA256Sums(string(sumBytes), cand.Asset.Name)
+	if !ok {
+		_ = os.Remove(partPath)
+		return dl, fmt.Errorf("SHA256SUMS manifest has no entry for %s", cand.Asset.Name)
+	}
+	if subtle.ConstantTimeCompare([]byte(gotHash), []byte(expectedHash)) != 1 {
+		_ = os.Remove(partPath)
+		return dl, fmt.Errorf("SHA-256 checksum mismatch for %s (expected %s, got %s)", cand.Asset.Name, expectedHash[:12], gotHash[:12])
+	}
+	verified := true
+
 	if err := os.Rename(partPath, finalPath); err != nil {
 		return dl, err
 	}
-	_ = os.Chmod(finalPath, 0o644)
+	_ = os.Chmod(finalPath, 0o600)
+	keepStage = true
 
 	return DownloadedUpdate{
 		Version:        NormalizeVersion(version),
@@ -393,12 +487,26 @@ func ApplyUpdate(ctx context.Context, dl DownloadedUpdate, opts ApplyOptions) (A
 
 func applyLinuxRPM(ctx context.Context, dl DownloadedUpdate, opts ApplyOptions) (ApplyResult, error) {
 	qPkg := sysfallback.ShellSingleQuote(dl.LocalPath)
+	dnfTail := ""
+	zypperFlags := ""
+	yumTail := ""
+	rpmOldFlag := ""
+	if opts.AllowDowngrade {
+		dnfTail = ` || dnf downgrade -y "$TMP_PKG"`
+		zypperFlags += " --oldpackage"
+		yumTail = ` || yum downgrade -y "$TMP_PKG"`
+		rpmOldFlag = " --oldpackage"
+	}
+	if opts.AllowUnsignedRPM {
+		zypperFlags += " --allow-unsigned-rpm"
+	}
 	script := fmt.Sprintf(
-		`if command -v dnf >/dev/null 2>&1; then dnf upgrade -y %s || dnf install -y %s || dnf downgrade -y %s; `+
-			`elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive install --allow-unsigned-rpm --oldpackage %s; `+
-			`elif command -v yum >/dev/null 2>&1; then yum localinstall -y %s || yum downgrade -y %s; `+
-			`else rpm -Uvh --oldpackage --replacepkgs %s; fi`,
-		qPkg, qPkg, qPkg, qPkg, qPkg, qPkg, qPkg,
+		`TMP_PKG=$(mktemp /tmp/myterm-root-pkg.XXXXXXXX.rpm) && trap 'rm -f "$TMP_PKG"' EXIT && cp -f -- %s "$TMP_PKG" && chmod 0644 "$TMP_PKG" && `+
+			`if command -v dnf >/dev/null 2>&1; then dnf upgrade -y "$TMP_PKG" || dnf install -y "$TMP_PKG"%s; `+
+			`elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive install%s "$TMP_PKG"; `+
+			`elif command -v yum >/dev/null 2>&1; then yum localinstall -y "$TMP_PKG"%s; `+
+			`else rpm -Uvh%s --replacepkgs "$TMP_PKG"; fi`,
+		qPkg, dnfTail, zypperFlags, yumTail, rpmOldFlag,
 	)
 	if out, err := runLinuxPrivilegedScript(ctx, script, opts); err != nil {
 		return ApplyResult{}, formatInstallErr("RPM upgrade", out, err)
@@ -411,13 +519,17 @@ func applyLinuxRPM(ctx context.Context, dl DownloadedUpdate, opts ApplyOptions) 
 }
 
 func applyLinuxDEB(ctx context.Context, dl DownloadedUpdate, opts ApplyOptions) (ApplyResult, error) {
-	_ = os.Chmod(dl.LocalPath, 0o644)
 	qPkg := sysfallback.ShellSingleQuote(dl.LocalPath)
+	aptFlags := ""
+	if opts.AllowDowngrade {
+		aptFlags = " --allow-downgrades"
+	}
 	script := fmt.Sprintf(
 		`export DEBIAN_FRONTEND=noninteractive; `+
-			`if command -v apt-get >/dev/null 2>&1; then apt-get install -y --allow-downgrades %s; `+
-			`else dpkg -i %s || (apt-get install -f -y && dpkg -i %s); fi`,
-		qPkg, qPkg, qPkg,
+			`TMP_PKG=$(mktemp /tmp/myterm-root-pkg.XXXXXXXX.deb) && trap 'rm -f "$TMP_PKG"' EXIT && cp -f -- %s "$TMP_PKG" && chmod 0644 "$TMP_PKG" && `+
+			`if command -v apt-get >/dev/null 2>&1; then apt-get install -y%s "$TMP_PKG"; `+
+			`else dpkg -i "$TMP_PKG" || (apt-get install -f -y && dpkg -i "$TMP_PKG"); fi`,
+		qPkg, aptFlags,
 	)
 	if out, err := runLinuxPrivilegedScript(ctx, script, opts); err != nil {
 		return ApplyResult{}, formatInstallErr("DEB upgrade", out, err)
@@ -609,15 +721,21 @@ func applyPortableTarGz(dl DownloadedUpdate, opts ApplyOptions) (ApplyResult, er
 		if hdr.Size < 1024 {
 			continue
 		}
+		if hdr.Size > maxPortableExtractBytes {
+			return ApplyResult{}, fmt.Errorf("portable binary entry exceeds %d bytes limit", maxPortableExtractBytes)
+		}
 		out, cErr := os.OpenFile(tmpNew, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 		if cErr != nil {
 			return ApplyResult{}, fmt.Errorf("stage portable binary in %s: %w", targetDir, cErr)
 		}
-		n, cpErr := io.Copy(out, tr)
+		n, cpErr := io.Copy(out, io.LimitReader(tr, maxPortableExtractBytes+1))
 		sErr := out.Sync()
 		clErr := out.Close()
-		if cpErr != nil || sErr != nil || clErr != nil || n == 0 {
+		if cpErr != nil || sErr != nil || clErr != nil || n == 0 || n > maxPortableExtractBytes {
 			_ = os.Remove(tmpNew)
+			if n > maxPortableExtractBytes {
+				return ApplyResult{}, fmt.Errorf("extracted portable binary exceeded %d bytes limit", maxPortableExtractBytes)
+			}
 			return ApplyResult{}, fmt.Errorf("write extracted binary failed (bytes=%d err=%v)", n, cpErr)
 		}
 		found = true
@@ -662,6 +780,9 @@ func applyPortableZip(dl DownloadedUpdate, opts ApplyOptions) (ApplyResult, erro
 		if !wantNames[base] || zf.UncompressedSize64 < 1024 {
 			continue
 		}
+		if zf.UncompressedSize64 > uint64(maxPortableExtractBytes) {
+			return ApplyResult{}, fmt.Errorf("portable zip binary entry exceeds %d bytes limit", maxPortableExtractBytes)
+		}
 		rc, oErr := zf.Open()
 		if oErr != nil {
 			return ApplyResult{}, oErr
@@ -671,12 +792,15 @@ func applyPortableZip(dl DownloadedUpdate, opts ApplyOptions) (ApplyResult, erro
 			_ = rc.Close()
 			return ApplyResult{}, fmt.Errorf("stage portable binary in %s: %w", targetDir, cErr)
 		}
-		n, cpErr := io.Copy(out, rc)
+		n, cpErr := io.Copy(out, io.LimitReader(rc, maxPortableExtractBytes+1))
 		_ = rc.Close()
 		_ = out.Sync()
 		_ = out.Close()
-		if cpErr != nil || n == 0 {
+		if cpErr != nil || n == 0 || n > maxPortableExtractBytes {
 			_ = os.Remove(tmpNew)
+			if n > maxPortableExtractBytes {
+				return ApplyResult{}, fmt.Errorf("extracted portable zip binary exceeded %d bytes limit", maxPortableExtractBytes)
+			}
 			return ApplyResult{}, fmt.Errorf("extract portable zip binary: %w", cpErr)
 		}
 		found = true

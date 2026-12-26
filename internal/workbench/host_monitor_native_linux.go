@@ -178,7 +178,11 @@ func collectLocalLinuxHostTelemetryNative(delta *HostDeltaState, now time.Time) 
 			switch fsType {
 			case "proc", "sysfs", "tmpfs", "devtmpfs", "devpts", "cgroup", "cgroup2", "pstore",
 				"securityfs", "debugfs", "tracefs", "hugetlbfs", "mqueue", "configfs", "fusectl",
-				"bpf", "efivarfs", "autofs", "nsfs", "binfmt_misc", "rpc_pipefs", "squashfs", "ramfs":
+				"bpf", "efivarfs", "autofs", "nsfs", "binfmt_misc", "rpc_pipefs", "squashfs", "ramfs",
+				"nfs", "nfs4", "cifs", "smbfs", "smb3", "sshfs", "fuse", "overlay", "glusterfs", "ceph", "9p", "afs":
+				continue
+			}
+			if strings.HasPrefix(fsType, "fuse.") {
 				continue
 			}
 			if shouldSkipPseudoFilesystem(dev, mnt) || seenMounts[mnt] {

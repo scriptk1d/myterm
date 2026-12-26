@@ -56,7 +56,15 @@ type portTunnelRegResp struct {
 	Error        string `json:"error,omitempty"`
 }
 
+const (
+	maxRelayActiveUDPPeers = 2048
+	relayUDPPeerTTL        = 60 * time.Second
+	maxClientTunUDPPeers   = 256
+)
+
 type relayPortTunnelEntry struct {
+	peersMu        sync.Mutex
+	activeUDPPeers map[string]int64
 	id           string
 	name         string
 	proto        string
@@ -258,14 +266,18 @@ func (rs *RelayServer) servePortTunnelRegistration(conn net.Conn, clientID strin
 				return
 			}
 			dLen := int(binary.BigEndian.Uint16(dLenBuf[:]))
+			if dLen > maxTunUDPDatagramSize {
+				return
+			}
 			payload := make([]byte, dLen)
 			if dLen > 0 {
 				if _, err := io.ReadFull(conn, payload); err != nil {
 					return
 				}
 			}
-			if entry.udpConn != nil {
-				if dstAddr, rErr := net.ResolveUDPAddr("udp", string(addrBuf)); rErr == nil {
+			peerStr := string(addrBuf)
+			if entry.udpConn != nil && entry.isAllowedUDPPeer(peerStr, time.Now().UnixNano()) {
+				if dstAddr, rErr := net.ResolveUDPAddr("udp", peerStr); rErr == nil {
 					n, _ := entry.udpConn.WriteTo(payload, dstAddr)
 					if n > 0 {
 						entry.bytesRelayed.Add(uint64(n))
@@ -372,6 +384,7 @@ func (rs *RelayServer) forwardPublicUDPToTunnel(entry *relayPortTunnelEntry) {
 		if len(addrStr) == 0 || len(addrStr) > 128 {
 			continue
 		}
+		entry.recordActiveUDPPeer(addrStr, time.Now().UnixNano())
 		frame := make([]byte, 1+1+len(addrStr)+2+n)
 		frame[0] = portTunCtrlUDPData
 		frame[1] = byte(len(addrStr))
@@ -766,6 +779,23 @@ func dispatchTunnelUDPDatagramToLocal(
 	udpMu.Lock()
 	sess := udpPeers[peerKey]
 	if sess == nil {
+		if len(udpPeers) >= maxClientTunUDPPeers {
+			var oldestKey string
+			var oldestTS int64
+			for k, existing := range udpPeers {
+				ts := existing.lastActive.Load()
+				if oldestKey == "" || ts < oldestTS {
+					oldestKey = k
+					oldestTS = ts
+				}
+			}
+			if oldestKey != "" {
+				if victim := udpPeers[oldestKey]; victim != nil {
+					delete(udpPeers, oldestKey)
+					_ = victim.conn.Close()
+				}
+			}
+		}
 		raddr, err := net.ResolveUDPAddr("udp", tun.spec.LocalTarget)
 		if err != nil {
 			udpMu.Unlock()
@@ -928,4 +958,49 @@ func (m *PortTunnelManager) StopAll() {
 			_ = cc.Close()
 		}
 	}
+}
+
+func (e *relayPortTunnelEntry) recordActiveUDPPeer(addrStr string, nowNano int64) {
+	e.peersMu.Lock()
+	defer e.peersMu.Unlock()
+	if e.activeUDPPeers == nil {
+		e.activeUDPPeers = make(map[string]int64)
+	}
+	if _, exists := e.activeUDPPeers[addrStr]; !exists && len(e.activeUDPPeers) >= maxRelayActiveUDPPeers {
+		cutoff := nowNano - int64(relayUDPPeerTTL)
+		var oldestKey string
+		var oldestTS int64
+		for k, ts := range e.activeUDPPeers {
+			if ts < cutoff {
+				delete(e.activeUDPPeers, k)
+				continue
+			}
+			if oldestKey == "" || ts < oldestTS {
+				oldestKey = k
+				oldestTS = ts
+			}
+		}
+		if len(e.activeUDPPeers) >= maxRelayActiveUDPPeers && oldestKey != "" {
+			delete(e.activeUDPPeers, oldestKey)
+		}
+	}
+	e.activeUDPPeers[addrStr] = nowNano
+}
+
+func (e *relayPortTunnelEntry) isAllowedUDPPeer(addrStr string, nowNano int64) bool {
+	e.peersMu.Lock()
+	defer e.peersMu.Unlock()
+	if len(e.activeUDPPeers) == 0 {
+		return false
+	}
+	ts, ok := e.activeUDPPeers[addrStr]
+	if !ok {
+		return false
+	}
+	if nowNano-ts > int64(relayUDPPeerTTL) {
+		delete(e.activeUDPPeers, addrStr)
+		return false
+	}
+	e.activeUDPPeers[addrStr] = nowNano
+	return true
 }

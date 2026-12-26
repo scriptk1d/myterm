@@ -274,13 +274,22 @@ func (a *AppState) InspectTabK8sPod(tab *TabSession, pod opsprobe.K8sPod) {
 	if ns == "" {
 		ns = "default"
 	}
-	cmd := fmt.Sprintf("kubectl get pod %s -n %s -o json", shellQuoteArg(pod.Name), shellQuoteArg(ns))
-	title := fmt.Sprintf("Pod · %s/%s", ns, pod.Name)
-	inspTab := a.OpenOrUpdateOpsInspectorTab(tab, a.TP("insp.tab_prefix")+" · "+pod.Name, title, "K8S · "+a.CompactTabLabel(tab), "inspect", "Inspecting "+pod.Name+" …", true, func(_ int) {
+	podName := strings.TrimSpace(pod.Name)
+	if err := opsprobe.ValidateK8sIdentifier(podName); err != nil {
+		a.StatusBanner.Set("Invalid Kubernetes pod name: " + err.Error())
+		return
+	}
+	if err := opsprobe.ValidateK8sIdentifier(ns); err != nil {
+		a.StatusBanner.Set("Invalid Kubernetes namespace: " + err.Error())
+		return
+	}
+	cmd := fmt.Sprintf("kubectl get pod %s -n %s -o json", shellQuoteArg(podName), shellQuoteArg(ns))
+	title := fmt.Sprintf("Pod · %s/%s", ns, podName)
+	inspTab := a.OpenOrUpdateOpsInspectorTab(tab, a.TP("insp.tab_prefix")+" · "+podName, title, "K8S · "+a.CompactTabLabel(tab), "inspect", "Inspecting "+podName+" …", true, func(_ int) {
 		a.InspectTabK8sPod(tab, pod)
 	})
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	a.SafeGo("k8s-inspect-pod", func(appCtx context.Context) {
+		ctx, cancel := context.WithTimeout(appCtx, 12*time.Second)
 		defer cancel()
 		out, err := a.execOpsCommandOnTab(ctx, tab, cmd)
 		clean := strings.TrimSpace(out)
@@ -294,7 +303,7 @@ func (a *AppState) InspectTabK8sPod(tab *TabSession, pod opsprobe.K8sPod) {
 				inspTab.InspectorState.SetContent(clean, true)
 			}
 		})
-	}()
+	})
 }
 
 // OpenTabK8sPodShell opens a dedicated interactive terminal tab attached to `kubectl exec -it` inside pod.

@@ -162,13 +162,16 @@ func (d *NewConnDialogState) ToggleWireGuardRoute(idOrName string) {
 	d.SetWireGuardRoute(clean)
 }
 
-// HumanRouteSummary formats a friendly label for the active route (e.g. "peer-2 (wg://wgc-477303)").
+// HumanRouteSummary formats a credential-redacted friendly label for the active route (e.g. "peer-2 (wg://wgc-477303)").
 func (d *NewConnDialogState) HumanRouteSummary() string {
+	if d != nil && d.App != nil {
+		_ = WireGuardState(d.App).Revision.Get()
+	}
 	raw := d.BuildUnifiedProxyURL()
 	if raw == "" {
 		return ""
 	}
-	if strings.HasPrefix(strings.ToLower(raw), "wg://") && !strings.Contains(raw, ",") {
+	if strings.HasPrefix(strings.ToLower(raw), "wg://") && !strings.ContainsAny(raw, ",|") {
 		wgID := strings.TrimSpace(raw[len("wg://"):])
 		for _, p := range wireguard.DefaultManager.Profiles() {
 			if strings.EqualFold(p.ID, wgID) || strings.EqualFold(p.Name, wgID) {
@@ -179,7 +182,7 @@ func (d *NewConnDialogState) HumanRouteSummary() string {
 			}
 		}
 	}
-	return raw
+	return protocol.RedactProxyChainSecrets(raw)
 }
 
 // BuildUnifiedProxyURL synthesizes the canonical proxy_url string (including optional secondary hop)
@@ -378,25 +381,38 @@ func (d *NewConnDialogState) ParseRouteFromConfig(cfg protocol.ConfigMap) {
 
 	rawProxy := strings.TrimSpace(cfg.String("proxy_url"))
 	if rawProxy != "" {
-		parts := strings.Split(rawProxy, ",")
-		first := strings.TrimSpace(parts[0])
-		d.parseSinglePrimaryRoute(first)
-		if len(parts) > 1 {
-			second := strings.TrimSpace(parts[1])
-			if second != "" {
-				d.RouteSecondaryOpen.Set(true)
-				low := strings.ToLower(second)
-				if strings.HasPrefix(low, "ssh-bm://") {
-					d.RouteSecondaryMode.Set("ssh_bm")
-					d.RouteSecondarySpec.Set(strings.TrimPrefix(second, "ssh-bm://"))
-				} else if strings.HasPrefix(low, "socks5://") || strings.HasPrefix(low, "http://") {
-					d.RouteSecondaryMode.Set("proxy")
-					d.RouteSecondarySpec.Set(second)
+		parts := splitUnifiedRouteChain(rawProxy)
+		if len(parts) == 0 {
+			return
+		}
+		d.parseSinglePrimaryRoute(parts[0])
+		if len(parts) == 2 {
+			second := parts[1]
+			d.RouteSecondaryOpen.Set(true)
+			low := strings.ToLower(second)
+			if strings.HasPrefix(low, "ssh-bm://") {
+				d.RouteSecondaryMode.Set("ssh_bm")
+				d.RouteSecondarySpec.Set(strings.TrimPrefix(second, "ssh-bm://"))
+			} else if strings.HasPrefix(low, "socks5://") || strings.HasPrefix(low, "http://") {
+				d.RouteSecondaryMode.Set("proxy")
+				d.RouteSecondarySpec.Set(second)
+			} else {
+				d.RouteSecondaryMode.Set("ssh_jump")
+				d.RouteSecondarySpec.Set(second)
+			}
+		} else if len(parts) > 2 {
+			// Preserve all downstream hops 2..N verbatim without truncation (#29.16).
+			normalizedTail := make([]string, 0, len(parts)-1)
+			for _, p := range parts[1:] {
+				if strings.Contains(p, "://") {
+					normalizedTail = append(normalizedTail, p)
 				} else {
-					d.RouteSecondaryMode.Set("ssh_jump")
-					d.RouteSecondarySpec.Set(second)
+					normalizedTail = append(normalizedTail, "ssh://"+p)
 				}
 			}
+			d.RouteSecondaryOpen.Set(true)
+			d.RouteSecondaryMode.Set("ssh_jump")
+			d.RouteSecondarySpec.Set(strings.Join(normalizedTail, ","))
 		}
 		return
 	}
@@ -478,17 +494,82 @@ func RegisterWorkbenchProxyMiddlewares(app *AppState) {
 	if app == nil {
 		return
 	}
+	var resolveSSHBM func(bmID string, depth int) (protocol.TransportMiddleware, error)
+	resolveSSHBM = func(bmID string, depth int) (protocol.TransportMiddleware, error) {
+		if depth > 8 {
+			return nil, fmt.Errorf("ssh-bm cyclic bookmark jump chain detected at %q", bmID)
+		}
+		for _, bm := range app.Bookmarks.Peek() {
+			if bm.ID == bmID || strings.EqualFold(bm.Name, bmID) {
+				var upstreamMws []protocol.TransportMiddleware
+				hopURI := bm.URI
+				if sc, bmCfg, pErr := protocol.ParseURI(bm.URI); pErr == nil && strings.EqualFold(sc, "ssh") {
+					upstreamSpec := strings.TrimSpace(bmCfg.String("proxy_url"))
+					if upstreamSpec == "" {
+						upstreamSpec = strings.TrimSpace(bmCfg.String("jump_host"))
+						if upstreamSpec != "" && !strings.Contains(upstreamSpec, "://") {
+							upstreamSpec = "ssh://" + upstreamSpec
+						}
+					}
+					if upstreamSpec != "" && !strings.EqualFold(upstreamSpec, "direct") && !strings.EqualFold(upstreamSpec, "none") {
+						for _, upHop := range splitUnifiedRouteChain(upstreamSpec) {
+							if strings.HasPrefix(strings.ToLower(upHop), "ssh-bm://") {
+								subID := strings.TrimSpace(upHop[len("ssh-bm://"):])
+								subMW, subErr := resolveSSHBM(subID, depth+1)
+								if subErr != nil {
+									return nil, subErr
+								}
+								if subMW != nil {
+									upstreamMws = append(upstreamMws, subMW)
+								}
+							} else {
+								subMW, subErr := protocol.ProxyURIMiddleware(upHop)
+								if subErr != nil {
+									return nil, subErr
+								}
+								if subMW != nil {
+									upstreamMws = append(upstreamMws, subMW)
+								}
+							}
+						}
+					}
+					// Strip proxy_url/jump_host from the hop URI itself so sshProxyTransport only receives clean SSH hop config.
+					if uHop, uErr := url.Parse(hopURI); uErr == nil {
+						q := uHop.Query()
+						q.Del("proxy_url")
+						q.Del("jump_host")
+						uHop.RawQuery = q.Encode()
+						hopURI = uHop.String()
+					}
+				}
+				selfMW, sErr := protocol.ProxyURIMiddleware(hopURI)
+				if sErr != nil {
+					return nil, sErr
+				}
+				if len(upstreamMws) == 0 {
+					return selfMW, nil
+				}
+				return func(base protocol.TransportDialer) protocol.TransportDialer {
+					cur := base
+					for _, mw := range upstreamMws {
+						cur = mw(cur)
+					}
+					if selfMW != nil {
+						cur = selfMW(cur)
+					}
+					return cur
+				}, nil
+			}
+		}
+		return nil, fmt.Errorf("ssh-bm bookmark %q not found", bmID)
+	}
+
 	protocol.RegisterCustomProxyMiddleware("ssh-bm", func(rawURI string) (protocol.TransportMiddleware, error) {
 		bmID := strings.TrimSpace(strings.TrimPrefix(rawURI, "ssh-bm://"))
 		if bmID == "" {
 			return nil, fmt.Errorf("ssh-bm proxy URI missing bookmark id")
 		}
-		for _, bm := range app.Bookmarks.Peek() {
-			if bm.ID == bmID || strings.EqualFold(bm.Name, bmID) {
-				return protocol.ProxyURIMiddleware(bm.URI)
-			}
-		}
-		return nil, fmt.Errorf("ssh-bm bookmark %q not found", bmID)
+		return resolveSSHBM(bmID, 0)
 	})
 	protocol.RegisterCustomProxyMiddleware("chain", func(rawURI string) (protocol.TransportMiddleware, error) {
 		chainID := strings.TrimSpace(strings.TrimPrefix(rawURI, "chain://"))
@@ -519,12 +600,38 @@ func RegisterWorkbenchProxyMiddlewares(app *AppState) {
 
 
 // ShortRouteBadge returns a concise name for tab badges (e.g. "peer-2", "SOCKS5", "SSH").
+func splitUnifiedRouteChain(raw string) []string {
+	var out []string
+	var cur strings.Builder
+	for _, r := range raw {
+		if r == ',' || r == '|' {
+			if tok := strings.TrimSpace(cur.String()); tok != "" {
+				out = append(out, tok)
+			}
+			cur.Reset()
+			continue
+		}
+		cur.WriteRune(r)
+	}
+	if tok := strings.TrimSpace(cur.String()); tok != "" {
+		out = append(out, tok)
+	}
+	return out
+}
+
 func (d *NewConnDialogState) ShortRouteBadge() string {
+	if d != nil && d.App != nil {
+		_ = WireGuardState(d.App).Revision.Get()
+	}
 	raw := d.BuildUnifiedProxyURL()
 	if raw == "" {
 		return ""
 	}
-	first := strings.TrimSpace(strings.Split(raw, ",")[0])
+	parts := splitUnifiedRouteChain(raw)
+	if len(parts) == 0 {
+		return ""
+	}
+	first := parts[0]
 	low := strings.ToLower(first)
 	switch {
 	case strings.HasPrefix(low, "wg://"):
@@ -556,6 +663,7 @@ func RenderPinnedActiveRouteBanner(app *AppState, d *NewConnDialogState) {
 	}
 	ui.Dynamic(func() {
 		_ = app.Locale.Get()
+		_ = WireGuardState(app).Revision.Get()
 		caps := d.activeCapabilities()
 		if !schemeSupportsNetworkRoute(caps.Scheme) {
 			return

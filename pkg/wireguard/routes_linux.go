@@ -60,17 +60,23 @@ func configureOSTUN(ctx context.Context, tunName, addrList string, mtu int, allo
 		mtu = DefaultMTU
 	}
 
-	// Detect default gateway before installing any tunnel routes.
-	gw, _ := detectDefaultGatewayLinux()
+	// Detect IPv4 and IPv6 default gateways before installing any tunnel routes.
+	gw4, _ := detectDefaultGatewayLinuxFamily(syscall.AF_INET)
+	gw6, _ := detectDefaultGatewayLinuxFamily(syscall.AF_INET6)
 
 	state := &appliedTUNState{tunName: tunName}
-	plan := PlanTUNRoutes(allowedIPs, endpoint, gw)
+	plan := PlanTUNRoutesDual(allowedIPs, endpoint, gw4, gw6)
 
 	// Prefer pure-Go rtnetlink so setcap cap_net_admin+ep binaries work without invoking sudo/ip.
 	if ifIdx, err := configureOSTUNNetlink(tunName, addrList, mtu, plan, state); err == nil {
 		state.ifIndex = ifIdx
 		state.viaCLI = false
 		return state, nil
+	}
+	// Roll back any partially added netlink routes before falling back to ip CLI.
+	if len(state.routes) > 0 {
+		state.viaCLI = false
+		removeOSTUNRoutes(context.Background(), state)
 	}
 
 	// Fallback to ip CLI (also works when called under sudo or restricted seccomp profiles).
@@ -167,7 +173,9 @@ func removeOSTUNRoutes(ctx context.Context, state *appliedTUNState) {
 		} else if state.tunName != "" {
 			args = append(args, "dev", state.tunName)
 		}
-		cmd := exec.CommandContext(ctx, "ip", args...)
+		ipBin, _ := resolveTrustedSystemBinary("ip", "/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip")
+		if ipBin == "" { ipBin = "ip" }
+		cmd := exec.CommandContext(ctx, ipBin, args...)
 		sysfallback.HideSubprocessWindow(cmd)
 		_ = cmd.Run()
 	}
@@ -175,13 +183,17 @@ func removeOSTUNRoutes(ctx context.Context, state *appliedTUNState) {
 
 func configureOSTUNLinuxCLI(ctx context.Context, tunName, addrList string, mtu int, plan RoutePlan, state *appliedTUNState) error {
 	for _, raw := range parsePrefixList(addrList) {
-		cmd := exec.CommandContext(ctx, "ip", "addr", "replace", raw, "dev", tunName)
+		ipBin, _ := resolveTrustedSystemBinary("ip", "/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip")
+		if ipBin == "" { ipBin = "ip" }
+		cmd := exec.CommandContext(ctx, ipBin, "addr", "replace", raw, "dev", tunName)
 		sysfallback.HideSubprocessWindow(cmd)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 		}
 	}
-	upCmd := exec.CommandContext(ctx, "ip", "link", "set", "dev", tunName, "mtu", fmt.Sprintf("%d", mtu), "up")
+	ipBinUp, _ := resolveTrustedSystemBinary("ip", "/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip")
+	if ipBinUp == "" { ipBinUp = "ip" }
+	upCmd := exec.CommandContext(ctx, ipBinUp, "link", "set", "dev", tunName, "mtu", fmt.Sprintf("%d", mtu), "up")
 	sysfallback.HideSubprocessWindow(upCmd)
 	if out, err := upCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
@@ -196,7 +208,9 @@ func configureOSTUNLinuxCLI(ctx context.Context, tunName, addrList string, mtu i
 		} else {
 			args = append(args, "dev", tunName)
 		}
-		cmd := exec.CommandContext(ctx, "ip", args...)
+		ipBin, _ := resolveTrustedSystemBinary("ip", "/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip")
+		if ipBin == "" { ipBin = "ip" }
+		cmd := exec.CommandContext(ctx, ipBin, args...)
 		sysfallback.HideSubprocessWindow(cmd)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			if !r.Bypass {
@@ -317,26 +331,45 @@ func nlRoute(fd int, seq uint32, msgType uint16, extraFlags uint16, r RouteEntry
 }
 
 func nlSendAndAck(fd int, req []byte) error {
+	if len(req) < 16 {
+		return errors.New("short netlink request")
+	}
+	wantSeq := binary.LittleEndian.Uint32(req[8:12])
+	_ = syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 3})
 	if err := syscall.Sendto(fd, req, 0, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
 		return err
 	}
-	resp := make([]byte, 4096)
-	n, _, err := syscall.Recvfrom(fd, resp, 0)
-	if err != nil {
-		return err
-	}
-	if n < 20 {
-		return fmt.Errorf("short netlink response (%d bytes)", n)
-	}
-	mType := binary.LittleEndian.Uint16(resp[4:6])
-	if mType == nlMsgErr {
-		errnoVal := int32(binary.LittleEndian.Uint32(resp[16:20]))
-		if errnoVal == 0 {
-			return nil
+	resp := make([]byte, 8192)
+	for attempts := 0; attempts < 16; attempts++ {
+		n, _, err := syscall.Recvfrom(fd, resp, 0)
+		if err != nil {
+			return err
 		}
-		return syscall.Errno(-errnoVal)
+		off := 0
+		for off+16 <= n {
+			mLen := int(binary.LittleEndian.Uint32(resp[off : off+4]))
+			if mLen < 16 || off+mLen > n {
+				break
+			}
+			mType := binary.LittleEndian.Uint16(resp[off+4 : off+6])
+			rSeq := binary.LittleEndian.Uint32(resp[off+8 : off+12])
+			if rSeq == wantSeq {
+				if mType == nlMsgErr {
+					if off+20 > n {
+						return fmt.Errorf("short netlink error frame (%d bytes)", n-off)
+					}
+					errnoVal := int32(binary.LittleEndian.Uint32(resp[off+16 : off+20]))
+					if errnoVal == 0 {
+						return nil
+					}
+					return syscall.Errno(-errnoVal)
+				}
+				return nil
+			}
+			off += nlAlign(mLen)
+		}
 	}
-	return nil
+	return errors.New("netlink ack sequence mismatch / timeout")
 }
 
 func nlAlign(n int) int {
@@ -344,6 +377,10 @@ func nlAlign(n int) int {
 }
 
 func detectDefaultGatewayLinux() (*DefaultGatewayInfo, error) {
+	return detectDefaultGatewayLinuxFamily(syscall.AF_INET)
+}
+
+func detectDefaultGatewayLinuxFamily(family uint8) (*DefaultGatewayInfo, error) {
 	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, syscall.NETLINK_ROUTE)
 	if err != nil {
 		return nil, err
@@ -358,7 +395,7 @@ func detectDefaultGatewayLinux() (*DefaultGatewayInfo, error) {
 	binary.LittleEndian.PutUint16(req[4:6], rtmGetRoute)
 	binary.LittleEndian.PutUint16(req[6:8], syscall.NLM_F_REQUEST|rtmFRoot|rtmFMatch)
 	binary.LittleEndian.PutUint32(req[8:12], 1)
-	req[16] = syscall.AF_INET
+	req[16] = family
 
 	if err := syscall.Sendto(fd, req, 0, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
 		return nil, err
@@ -396,6 +433,10 @@ func detectDefaultGatewayLinux() (*DefaultGatewayInfo, error) {
 						payload := buf[aOff+4 : aOff+aLen]
 						if aType == rtaGateway && len(payload) == 4 {
 							gw = netip.AddrFrom4([4]byte{payload[0], payload[1], payload[2], payload[3]})
+						} else if aType == rtaGateway && len(payload) == 16 {
+							var b16 [16]byte
+							copy(b16[:], payload)
+							gw = netip.AddrFrom16(b16)
 						} else if aType == rtaOIF && len(payload) == 4 {
 							oif = int(binary.LittleEndian.Uint32(payload))
 						}

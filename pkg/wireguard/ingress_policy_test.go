@@ -38,7 +38,7 @@ func TestParseIngressRules_AllFormsAndValidation(t *testing.T) {
 		t.Fatalf("rule[4] LAN host:port remap mismatch: %+v", rules[4])
 	}
 
-	for _, bad := range []string{"0", "70000", "22/icmp", "8080->", "8080->badhost"} {
+	for _, bad := range []string{"0", "70000", "22/icmp", "8080->", "8080->badhost", "80->169.254.169.254:80", "80->0.0.0.0:80"} {
 		if _, err := ParseIngressRules(bad); err == nil {
 			t.Fatalf("expected ParseIngressRules(%q) to fail", bad)
 		}
@@ -158,9 +158,15 @@ func TestUserspaceIngressPolicies_LiveHotSwitchIsolationAndPortRemap(t *testing.
 	if err != nil || gotRemap != "REMAPPED-WEB-3000-OK" {
 		t.Fatalf("expected custom L4 remap 18080->%d to succeed, got %q err=%v", webBackendPort, gotRemap, err)
 	}
-	// Built-in MyDesk port remains automatically reachable in Custom mode too.
+	// Strict Custom mode isolates unlisted built-in ports unless "+builtin" / "builtin" is included in rules.
+	if _, err := dialBannerOverTunnel(tunA, fmt.Sprintf("%s:%d", nodeBIP, mydeskPort), 500*time.Millisecond); err == nil {
+		t.Fatalf("expected unlisted built-in port %d to be isolated in strict custom mode", mydeskPort)
+	}
+	if err := tunB.UpdateIngressPolicy(IngressModeCustom, "builtin, "+ruleSpec); err != nil {
+		t.Fatalf("UpdateIngressPolicy(custom+builtin): %v", err)
+	}
 	if gotMD, err := dialBannerOverTunnel(tunA, fmt.Sprintf("%s:%d", nodeBIP, mydeskPort), 3*time.Second); err != nil || gotMD != "MYDESK-BUILTIN-OK" {
-		t.Fatalf("expected built-in MyDesk port to stay reachable in custom mode, got %q err=%v", gotMD, err)
+		t.Fatalf("expected built-in MyDesk port to be reachable when 'builtin' token is included, got %q err=%v", gotMD, err)
 	}
 
 	// 3. Hot-switch node-b to Off (Outbound Bastion Only): inbound TCP is blocked, ICMP Ping & outbound still work!

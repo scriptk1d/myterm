@@ -248,6 +248,29 @@ static void test_live_host_session(void) {
     assert(strstr((char *)rp, "}}") == NULL);
     free(rp);
 
+    /* VFS: symlink & dangling-symlink escape regression check (#12.2) */
+    {
+        char sym_out[512];
+        char sym_dangling[512];
+        snprintf(sym_out, sizeof(sym_out), "%s/sub/escape_link", root_dir);
+        snprintf(sym_dangling, sizeof(sym_dangling), "%s/sub/dangling_link", root_dir);
+        assert(symlink("/etc/hosts", sym_out) == 0);
+        assert(symlink("/tmp/mydesk_nonexistent_outside_target_999999", sym_dangling) == 0);
+
+        const char *req_sym = "{\"req_id\":56,\"op\":\"read\",\"path\":\"sub/escape_link\",\"offset\":0,\"length\":16}";
+        assert(md_encconn_write_msg(&ec, MD_MSG_VFS_REQ, (const uint8_t *)req_sym, (uint32_t)strlen(req_sym)) == 0);
+        WAIT_FOR(MD_MSG_VFS_RESP, &rp, &rl);
+        assert(strstr((char *)rp, "\"err\":\"access denied\"") != NULL);
+        free(rp);
+
+        const char *req_dang = "{\"req_id\":57,\"op\":\"write\",\"path\":\"sub/dangling_link\",\"truncate\":true,\"data\":\"ZGF0YQ==\"}";
+        assert(md_encconn_write_msg(&ec, MD_MSG_VFS_REQ, (const uint8_t *)req_dang, (uint32_t)strlen(req_dang)) == 0);
+        WAIT_FOR(MD_MSG_VFS_RESP, &rp, &rl);
+        assert(strstr((char *)rp, "\"err\":\"access denied\"") != NULL);
+        free(rp);
+        printf("  VFS symlink & dangling-symlink escape blocked OK\n");
+    }
+
     /* Shell Exec: echo hello */
     const char *req_exec = "{\"req_id\":6,\"command\":\"echo hello\"}";
     assert(md_encconn_write_msg(&ec, MD_MSG_SHELL_EXEC_REQ, (const uint8_t *)req_exec, (uint32_t)strlen(req_exec)) == 0);
@@ -293,6 +316,13 @@ static void test_live_host_session(void) {
     uint8_t sclose[4];
     md_be32_write(sclose, 42);
     md_encconn_write_msg(&ec, MD_MSG_SHELL_CLOSE, sclose, 4);
+
+    /* Open second PTY and immediately drop viewer socket to exercise joinable session teardown (#12.1) */
+    const char *req_open2 = "{\"chan_id\":43,\"cols\":80,\"rows\":24}";
+    assert(md_encconn_write_msg(&ec, MD_MSG_SHELL_OPEN, (const uint8_t *)req_open2, (uint32_t)strlen(req_open2)) == 0);
+    WAIT_FOR(MD_MSG_SHELL_OPEN, &rp, &rl);
+    assert(rl == 4U && md_be32_read(rp) == 43U);
+    free(rp);
 
     md_encconn_close(&ec);
     md_host_free(&host);

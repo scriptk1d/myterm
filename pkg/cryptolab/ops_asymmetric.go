@@ -649,21 +649,23 @@ func verifyJWTSignature(alg string, signingInput, sig []byte, secretOrKey string
 		if err != nil {
 			return false, err
 		}
+		if pub.Curve != elliptic.P256() {
+			return false, errors.New("JWT ES256 requires a P-256 (secp256r1) ECDSA public key")
+		}
 		sum := sha256.Sum256(signingInput)
-		// JWT ES256 signatures are raw R||S (64 bytes), fallback to ASN.1 DER if different length.
+		// JWT ES256 signatures are raw R||S (64 bytes), fallback to strict trailing-free ASN.1 DER if different length.
 		if len(sig) == 64 {
 			r := new(big.Int).SetBytes(sig[:32])
 			s := new(big.Int).SetBytes(sig[32:])
 			return ecdsa.Verify(pub, sum[:], r, s), nil
 		}
-		// ASN.1 DER verification fallback.
 		var es struct {
 			R, S *big.Int
 		}
-		if _, err := asn1.Unmarshal(sig, &es); err == nil {
+		if rest, err := asn1.Unmarshal(sig, &es); err == nil && len(rest) == 0 && es.R != nil && es.S != nil {
 			return ecdsa.Verify(pub, sum[:], es.R, es.S), nil
 		}
-		return ecdsa.VerifyASN1(pub, sum[:], sig), nil
+		return false, nil
 	case "EdDSA":
 		pub, err := parseEd25519PublicKey(secretOrKey)
 		if err != nil {

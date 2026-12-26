@@ -412,8 +412,13 @@ func ExtractLocalTarGzToRemote(ctx context.Context, localTarGz string, vfs proto
 	}
 	defer gr.Close()
 
+	const (
+		maxArchiveEntries    = 50_000
+		maxArchiveTotalBytes = int64(2 << 30) // 2 GiB cumulative extraction cap
+	)
 	tr := tar.NewReader(gr)
 	filesExtracted := 0
+	entriesSeen := 0
 	var bytesExtracted int64
 
 	for {
@@ -426,6 +431,10 @@ func ExtractLocalTarGzToRemote(ctx context.Context, localTarGz string, vfs proto
 		}
 		if err != nil {
 			return filesExtracted, bytesExtracted, err
+		}
+		entriesSeen++
+		if entriesSeen > maxArchiveEntries {
+			return filesExtracted, bytesExtracted, fmt.Errorf("vfsops: archive exceeds %d maximum entries limit", maxArchiveEntries)
 		}
 		relClean, err := cleanSafeRelPath(hdr.Name)
 		if err != nil || relClean == "" || relClean == "." {
@@ -450,6 +459,11 @@ func ExtractLocalTarGzToRemote(ctx context.Context, localTarGz string, vfs proto
 			if perm == 0 {
 				perm = 0o644
 			}
+			if hdr.Size < 0 || hdr.Size > maxArchiveTotalBytes-bytesExtracted {
+				return filesExtracted, bytesExtracted, fmt.Errorf("vfsops: archive cumulative extracted bytes exceed %d MiB limit", maxArchiveTotalBytes>>20)
+			}
+			remBudget := maxArchiveTotalBytes - bytesExtracted
+			readCap := min(max(hdr.Size, 0), remBudget)
 			wc, err := vfs.OpenWriter(ctx, destPath, protocol.WriteOptions{
 				Perm:      perm,
 				Overwrite: true,
@@ -458,13 +472,16 @@ func ExtractLocalTarGzToRemote(ctx context.Context, localTarGz string, vfs proto
 			if err != nil {
 				return filesExtracted, bytesExtracted, err
 			}
-			n, cErr := io.Copy(wc, io.LimitReader(tr, max(hdr.Size, 0)+1))
+			n, cErr := io.Copy(wc, io.LimitReader(tr, readCap+1))
 			closeErr := wc.Close()
 			if cErr != nil {
 				return filesExtracted, bytesExtracted, cErr
 			}
 			if closeErr != nil {
 				return filesExtracted, bytesExtracted, closeErr
+			}
+			if n > readCap {
+				return filesExtracted, bytesExtracted, fmt.Errorf("vfsops: archive entry %q exceeded declared/remaining size budget", relClean)
 			}
 			filesExtracted++
 			bytesExtracted += n

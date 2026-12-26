@@ -532,7 +532,7 @@ func writeEntryXML(buf *bytes.Buffer, indent string, e *Entry, innerStream *inne
 			raw := []byte(sf.Value)
 			innerStream.XOR(raw)
 			enc := base64.StdEncoding.EncodeToString(raw)
-			buf.WriteString(indent + `\t\t<Value Protected="True">` + enc + "</Value>\n")
+			buf.WriteString(indent + "\t\t<Value Protected=\"True\">" + enc + "</Value>\n")
 		} else {
 			writeTag(buf, indent+"\t\t", "Value", sf.Value)
 		}
@@ -579,12 +579,20 @@ func writeTag(buf *bytes.Buffer, indent, tag, val string) {
 }
 
 func gzipDecompress(data []byte) ([]byte, error) {
+	const maxDecompressedBytes = 256 << 20 // 256 MiB decompression bomb guard
 	r, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
 	defer r.Close()
-	return io.ReadAll(r)
+	out, err := io.ReadAll(io.LimitReader(r, maxDecompressedBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > maxDecompressedBytes {
+		return nil, fmt.Errorf("keepass: decompressed gzip payload exceeds %d MiB limit", maxDecompressedBytes>>20)
+	}
+	return out, nil
 }
 
 func gzipCompress(data []byte) ([]byte, error) {

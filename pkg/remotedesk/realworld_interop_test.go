@@ -835,8 +835,9 @@ func TestRDPCredSSPNTLMv2AndRLEPlanarBitmaps(t *testing.T) {
 		Width:      64,
 		Height:     64,
 		ColorDepth: 32,
-		UseTLS:     true,
-		EnableNLA:  true,
+		UseTLS:             true,
+		EnableNLA:          true,
+		InsecureSkipVerify: true,
 	})
 	if err != nil {
 		t.Fatalf("DialRDP with NLA/CredSSP v6 failed: %v", err)

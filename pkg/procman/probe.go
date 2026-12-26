@@ -104,9 +104,10 @@ if [ "$_ps_ok" = "0" ] && [ -d /proc ]; then
         VmRSS) set -- $_v; _rss="${1:-0}" ;;
       esac
     done < "$_pd/status"
+    _name=$(printf '%s' "$_name" | tr '\t\r\n' '   ')
     _cmd=""
     if [ -r "$_pd/cmdline" ]; then
-      _cmd=$(tr '\000' ' ' < "$_pd/cmdline" 2>/dev/null)
+      _cmd=$(tr '\000\t\r\n' '    ' < "$_pd/cmdline" 2>/dev/null)
     fi
     if [ -z "$_cmd" ]; then _cmd="[$_name]"; fi
     _mpct="0.0"
@@ -140,12 +141,13 @@ if [ -r /proc/net/tcp ] || [ -r /proc/net/udp ]; then
     [ -d "$_pd/fd" ] || continue
     _pid="${_pd#/proc/}"
     _comm=""
-    [ -r "$_pd/comm" ] && read -r _comm < "$_pd/comm"
+    [ -r "$_pd/comm" ] && IFS= read -r _comm < "$_pd/comm"
+    _comm=$(printf '%s' "$_comm" | tr '\t\r\n' '   ')
     _exe=""
     if command -v readlink >/dev/null 2>&1; then
-      _exe=$(readlink "$_pd/exe" 2>/dev/null)
+      _exe=$(readlink "$_pd/exe" 2>/dev/null | tr '\t\r\n' '   ')
     elif [ -L "$_pd/exe" ]; then
-      _ls_exe=$(ls -l "$_pd/exe" 2>/dev/null)
+      _ls_exe=$(ls -l "$_pd/exe" 2>/dev/null | tr '\t\r\n' '   ')
       _exe="${_ls_exe#* -> }"
     fi
     printf 'EXE\t%s\t%s\t%s\n' "$_pid" "$_comm" "$_exe"
@@ -384,22 +386,51 @@ func parsePSLine(line string) (ProcessEntry, bool) {
 	}, true
 }
 
+func isValidBusyBoxStatField(s string) bool {
+	if s == "" || len(s) > 6 {
+		return false
+	}
+	switch s[0] {
+	case 'R', 'S', 'D', 'Z', 'T', 't', 'W', 'X', 'I':
+		return true
+	default:
+		return false
+	}
+}
+
 func parsePSEFLine(line string) (ProcessEntry, bool) {
 	if strings.HasPrefix(line, "UID ") || strings.HasPrefix(line, "PID ") {
 		return ProcessEntry{}, false
 	}
 	fields := strings.Fields(line)
-	// BusyBox `ps` (`PID USER VSZ STAT COMMAND`) or SysV `ps -ef` (`UID PID PPID C STIME TTY TIME CMD`)
-	if len(fields) >= 5 {
-		if pid, err := strconv.Atoi(fields[0]); err == nil && pid > 0 {
-			rssKB, _ := strconv.ParseInt(strings.TrimRight(fields[2], "kmKM"), 10, 64)
+	// Check SysV `ps -ef` (`UID PID PPID C STIME TTY TIME CMD`) BEFORE BusyBox `ps` (`PID USER VSZ STAT COMMAND`)
+	// so numeric UIDs (e.g. `1000 1234 1 0 12:00 ? 00:00:01 /usr/bin/app`) are never mistaken for PID!
+	if len(fields) >= 8 {
+		pid, err1 := strconv.Atoi(fields[1])
+		ppid, err2 := strconv.Atoi(fields[2])
+		_, errC := strconv.Atoi(fields[3])
+		if err1 == nil && pid > 0 && err2 == nil && ppid >= 0 && (errC == nil || strings.Contains(fields[6], ":")) && !isValidBusyBoxStatField(fields[3]) {
 			return ProcessEntry{
 				PID:     pid,
-				User:    fields[1],
-				RSSKB:   rssKB,
-				State:   fields[3],
-				Command: strings.Join(fields[4:], " "),
+				User:    fields[0],
+				State:   "S",
+				Command: strings.Join(fields[7:], " "),
 			}, true
+		}
+	}
+	if len(fields) >= 5 {
+		if pid, err := strconv.Atoi(fields[0]); err == nil && pid > 0 {
+			// Ensure fields[1] is not a numeric PID when fields[3] isn't a BusyBox process state flag
+			if _, secondErr := strconv.Atoi(fields[1]); secondErr != nil || isValidBusyBoxStatField(fields[3]) {
+				rssKB, _ := strconv.ParseInt(strings.TrimRight(fields[2], "kmKM"), 10, 64)
+				return ProcessEntry{
+					PID:     pid,
+					User:    fields[1],
+					RSSKB:   rssKB,
+					State:   fields[3],
+					Command: strings.Join(fields[4:], " "),
+				}, true
+			}
 		}
 	}
 	if len(fields) >= 8 {

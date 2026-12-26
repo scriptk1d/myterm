@@ -11,6 +11,7 @@ import (
 	"crypto/subtle"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/pbkdf2"
@@ -36,8 +37,9 @@ type SessionLockState struct {
 	CooldownUntilUnix    *ui.Signal[int64]
 	ClockText            *ui.Signal[string]
 
-	salt []byte
-	hash []byte // 32-byte PBKDF2-HMAC-SHA256 digest of dedicated session lock password
+	lockMu sync.Mutex
+	salt   []byte
+	hash   []byte // 32-byte PBKDF2-HMAC-SHA256 digest of dedicated session lock password
 }
 
 func NewSessionLockState() *SessionLockState {
@@ -177,6 +179,20 @@ func (a *AppState) LockWorkspaceNow() {
 		a.SudoUI.PasswordInput.Set("")
 		a.SudoUI.Open.Set(false)
 	}
+	if a.SSHAuthUI != nil {
+		a.CancelSSHAuthPrompt()
+	}
+	if a.HTTPFileShareUI != nil && !a.HTTPFileShareUI.Running.Peek() {
+		a.HTTPFileShareUI.AccessPIN.Set("")
+	}
+	if a.MyDeskUI != nil && a.MyDeskUI.RelayMgr != nil {
+		a.MyDeskUI.RelayMgr.DraftToken.Set("")
+		a.MyDeskUI.RelayMgr.ModalOpen.Set(false)
+	}
+	if a.PortTunnelUI != nil {
+		a.PortTunnelUI.RelayToken.Set("")
+	}
+	DismissAndScrubElevationModals(a)
 	if a.RsyncUI != nil {
 		a.RsyncUI.Open.Set(false)
 	}
@@ -187,10 +203,11 @@ func (a *AppState) LockWorkspaceNow() {
 		a.NetDiag.SudoPass.Set("")
 	}
 	for _, t := range a.Tabs.Peek() {
-		if t != nil && t.OpsState != nil && t.OpsState.SudoPassword != nil {
-			t.OpsState.SudoPassword.Set("")
+		if t != nil && t.OpsState != nil {
+			t.OpsState.WipeSudoSecrets()
 		}
 	}
+	ClearS3WorkbenchTabSecrets()
 	a.PurgeBuiltinSSHAgent()
 	a.DisconnectLocalAgentSocketClients()
 	if a.S3UI != nil {
@@ -205,7 +222,9 @@ func (a *AppState) LockWorkspaceNow() {
 
 	a.LockState.QuitBlockedPrompt.Set(false)
 	if a.HasLockCredential() {
-		_ = a.SealWorkspaceMemoryOnLock()
+		if sealErr := a.SealWorkspaceMemoryOnLock(); sealErr != nil {
+			a.StatusBanner.Set("Lock RAM seal notice: " + sealErr.Error())
+		}
 		a.LockState.Stage.Set("locked")
 		a.LockState.WorkspaceLockEngaged.Set(true)
 	} else {
@@ -225,8 +244,11 @@ func (a *AppState) AttemptUnlockWorkspace(candidatePw string) bool {
 	if a.LockState == nil {
 		a.LockState = NewSessionLockState()
 	}
+	a.LockState.lockMu.Lock()
 	nowUnix := time.Now().Unix()
-	if until := a.LockState.CooldownUntilUnix.Peek(); until > nowUnix {
+	until := a.LockState.CooldownUntilUnix.Peek()
+	a.LockState.lockMu.Unlock()
+	if until > nowUnix {
 		rem := until - nowUnix
 		a.LockError.Set(fmt.Sprintf("%s (%ds)", a.TP("lock.cooldown_err"), rem))
 		return false
@@ -288,11 +310,13 @@ func (a *AppState) AttemptUnlockWorkspace(candidatePw string) bool {
 func (a *AppState) resetLockSuccess() {
 	a.LockPinInput.Set("")
 	if a.LockState != nil {
+		a.LockState.lockMu.Lock()
+		a.LockState.FailedAttempts.Set(0)
+		a.LockState.CooldownUntilUnix.Set(0)
+		a.LockState.lockMu.Unlock()
 		a.LockState.WorkspaceLockEngaged.Set(false)
 		a.LockState.QuitBlockedPrompt.Set(false)
 		a.LockState.ConfirmInput.Set("")
-		a.LockState.FailedAttempts.Set(0)
-		a.LockState.CooldownUntilUnix.Set(0)
 		a.LockState.RevealPassword.Set(false)
 	}
 	a.LockError.Set("")
@@ -305,12 +329,12 @@ func (a *AppState) recordFailedUnlockAttempt() {
 	if a.LockState == nil {
 		a.LockState = NewSessionLockState()
 	}
+	a.LockState.lockMu.Lock()
 	fails := a.LockState.FailedAttempts.Peek() + 1
 	a.LockState.FailedAttempts.Set(fails)
-	a.LockPinInput.Set("")
-
+	var cooldownSec int64
 	if fails >= 3 {
-		var cooldownSec int64 = 5
+		cooldownSec = 5
 		if fails >= 5 {
 			cooldownSec = 15
 		}
@@ -318,6 +342,11 @@ func (a *AppState) recordFailedUnlockAttempt() {
 			cooldownSec = 30
 		}
 		a.LockState.CooldownUntilUnix.Set(time.Now().Unix() + cooldownSec)
+	}
+	a.LockState.lockMu.Unlock()
+	a.LockPinInput.Set("")
+
+	if cooldownSec > 0 {
 		a.LockError.Set(fmt.Sprintf("%s (%ds)", a.TP("lock.cooldown_err"), cooldownSec))
 		return
 	}
@@ -495,9 +524,14 @@ func RenderWorkspaceLockScreen(app *AppState) {
 											return
 										}
 										if ls.AlsoEncryptVault.Peek() && !app.VaultEncrypted.Peek() {
-											_ = app.SetOrRotateMasterPassword("", pw1)
+											if err := app.SetOrRotateMasterPassword("", pw1); err != nil {
+												app.LockError.Set(err.Error())
+												return
+											}
 										}
-										_ = app.SealWorkspaceMemoryOnLock()
+										if sealErr := app.SealWorkspaceMemoryOnLock(); sealErr != nil {
+											app.StatusBanner.Set("Lock RAM seal notice: " + sealErr.Error())
+										}
 										app.LockPinInput.Set("")
 										ls.ConfirmInput.Set("")
 										app.LockError.Set("")

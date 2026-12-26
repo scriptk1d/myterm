@@ -11,11 +11,13 @@ package appicon
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
-	"unsafe"
+	"syscall"
 
 	"github.com/ebitengine/purego"
 	"github.com/egoist/mygo"
@@ -27,8 +29,9 @@ const (
 )
 
 var (
-	gtkIconOnce sync.Once
-	seededTheme string
+	gtkIconOnce   sync.Once
+	seededThemeMu sync.RWMutex
+	seededTheme   string
 
 	fnGdkDisplayGetDefault      func() uintptr
 	fnGtkIconThemeGetForDisplay func(display uintptr) uintptr
@@ -37,10 +40,47 @@ var (
 	fnGtkWindowSetIconName      func(win uintptr, name *byte)
 )
 
-func cStr(s string) *byte {
+func cStrBytes(s string) []byte {
 	b := make([]byte, len(s)+1)
 	copy(b, s)
-	return &b[0]
+	return b
+}
+
+func sanitizeDesktopSingleLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == 0 || (r < 0x20 && r != '\t') {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func quoteDesktopExecPath(execPath string) string {
+	clean := sanitizeDesktopSingleLine(strings.TrimSpace(execPath))
+	if clean == "" {
+		return linuxAppSlug
+	}
+	pct := strings.ReplaceAll(clean, "%", "%%")
+	const reserved = " \t\"'\\><~|&;$*?#()`"
+	if !strings.ContainsAny(clean, reserved) {
+		return pct
+	}
+	escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "`", "\\`", `$`, `\$`).Replace(pct)
+	return `"` + escaped + `"`
+}
+
+func ensureOwnedTempXDGDir() (string, error) {
+	uid := os.Getuid()
+	cand := filepath.Join(os.TempDir(), fmt.Sprintf("myterm-xdg-data-%d", uid))
+	if err := os.MkdirAll(cand, 0o700); err == nil {
+		if st, lErr := os.Lstat(cand); lErr == nil && st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
+			if sysSt, ok := st.Sys().(*syscall.Stat_t); ok && int(sysSt.Uid) == uid {
+				_ = os.Chmod(cand, 0o700)
+				return cand, nil
+			}
+		}
+	}
+	return os.MkdirTemp("", fmt.Sprintf("myterm-xdg-data-%d-*", uid))
 }
 
 func resolveXDGDataHome() string {
@@ -86,13 +126,13 @@ func SeedXDGIconAndDesktopEntry(dataHome, execPath string) (iconsRoot string, er
 
 	wmClass := linuxAppSlug
 	quotedExec := linuxAppSlug
-	if strings.TrimSpace(execPath) != "" {
-		wmClass = filepath.Base(execPath)
-		if strings.ContainsAny(execPath, " \t\"") {
-			quotedExec = `"` + strings.ReplaceAll(execPath, `"`, `\"`) + `"`
-		} else {
-			quotedExec = execPath
+	cleanExec := sanitizeDesktopSingleLine(strings.TrimSpace(execPath))
+	if cleanExec != "" {
+		base := sanitizeDesktopSingleLine(filepath.Base(cleanExec))
+		if base != "" && base != "." && base != "/" && !strings.ContainsAny(base, " \t\"'\\") {
+			wmClass = base
 		}
+		quotedExec = quoteDesktopExecPath(cleanExec)
 	}
 	// If the binary was invoked under another filename (e.g. myterm-linux-amd64), seed a matching icon name too!
 	if wmClass != "" && wmClass != linuxAppSlug && wmClass != linuxAppReverseID && !strings.HasSuffix(wmClass, ".test") {
@@ -144,31 +184,36 @@ func ensureGTK4IconBindings() {
 
 func bootstrapPlatformAppIcon() {
 	exe, _ := os.Executable()
+	resolvedRoot := ""
 	if root, err := SeedXDGIconAndDesktopEntry(resolveXDGDataHome(), exe); err == nil && root != "" {
-		seededTheme = root
-	} else {
-		// Fallback to /tmp/myterm-icons-<uid> when $HOME is read-only
-		tmpIcons := filepath.Join(os.TempDir(), "myterm-xdg-data")
+		resolvedRoot = root
+	} else if tmpIcons, tErr := ensureOwnedTempXDGDir(); tErr == nil && tmpIcons != "" {
 		if root2, err2 := SeedXDGIconAndDesktopEntry(tmpIcons, exe); err2 == nil {
-			seededTheme = root2
+			resolvedRoot = root2
 		}
 	}
+	seededThemeMu.Lock()
+	seededTheme = resolvedRoot
+	seededThemeMu.Unlock()
 
 	mygo.RunOnMain(func() {
 		ensureGTK4IconBindings()
-		if seededTheme != "" && fnGdkDisplayGetDefault != nil && fnGtkIconThemeGetForDisplay != nil && fnGtkIconThemeAddSearchPath != nil {
+		seededThemeMu.RLock()
+		themeDir := seededTheme
+		seededThemeMu.RUnlock()
+		if themeDir != "" && fnGdkDisplayGetDefault != nil && fnGtkIconThemeGetForDisplay != nil && fnGtkIconThemeAddSearchPath != nil {
 			if disp := fnGdkDisplayGetDefault(); disp != 0 {
 				if theme := fnGtkIconThemeGetForDisplay(disp); theme != 0 {
-					p := cStr(seededTheme)
-					fnGtkIconThemeAddSearchPath(theme, p)
-					_ = unsafe.Pointer(p)
+					pBuf := cStrBytes(themeDir)
+					fnGtkIconThemeAddSearchPath(theme, &pBuf[0])
+					runtime.KeepAlive(pBuf)
 				}
 			}
 		}
 		if fnGtkWindowSetDefaultIcon != nil {
-			name := cStr(linuxAppSlug)
-			fnGtkWindowSetDefaultIcon(name)
-			_ = unsafe.Pointer(name)
+			nameBuf := cStrBytes(linuxAppSlug)
+			fnGtkWindowSetDefaultIcon(&nameBuf[0])
+			runtime.KeepAlive(nameBuf)
 		}
 	})
 }
@@ -181,9 +226,9 @@ func applyPlatformWindowIcon(win *mygo.Window) {
 		ensureGTK4IconBindings()
 		h := win.NativeHandle()
 		if h != 0 && fnGtkWindowSetIconName != nil {
-			name := cStr(linuxAppSlug)
-			fnGtkWindowSetIconName(h, name)
-			_ = unsafe.Pointer(name)
+			nameBuf := cStrBytes(linuxAppSlug)
+			fnGtkWindowSetIconName(h, &nameBuf[0])
+			runtime.KeepAlive(nameBuf)
 		}
 	})
 }

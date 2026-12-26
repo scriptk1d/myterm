@@ -6,6 +6,7 @@
 package workbench
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -136,6 +137,8 @@ func (a *AppState) SaveExpectRuleFromDraft() error {
 	delayMs, _ := strconv.Atoi(strings.TrimSpace(st.DraftDelayStr.Peek()))
 	if delayMs < 0 {
 		delayMs = 0
+	} else if delayMs > 30000 {
+		delayMs = 30000
 	}
 
 	id := strings.TrimSpace(st.DraftID.Peek())
@@ -230,9 +233,29 @@ func (f *TerminalStreamFilter) evaluateExpectTriggersOnChunk(chunk []byte) {
 	actions := f.tab.ExpectMatcher.Feed(chunk, rules)
 	for _, actItem := range actions {
 		act := actItem
-		go func() {
-			if act.DelayMs > 0 {
-				time.Sleep(time.Duration(act.DelayMs) * time.Millisecond)
+		delayMs := min(max(0, act.DelayMs), 30000)
+		if f.expectSem != nil {
+			select {
+			case f.expectSem <- struct{}{}:
+			default:
+				continue
+			}
+		}
+		f.app.SafeGo("expect-trigger-send", func(appCtx context.Context) {
+			if f.expectSem != nil {
+				defer func() { <-f.expectSem }()
+			}
+			if delayMs > 0 {
+				tmr := time.NewTimer(time.Duration(delayMs) * time.Millisecond)
+				select {
+				case <-f.stopCh:
+					tmr.Stop()
+					return
+				case <-appCtx.Done():
+					tmr.Stop()
+					return
+				case <-tmr.C:
+				}
 			}
 			if f.closed.Load() || f.zActive.Load() {
 				return
@@ -246,7 +269,7 @@ func (f *TerminalStreamFilter) evaluateExpectTriggersOnChunk(chunk []byte) {
 				}
 				f.app.appendOutline(f.tab, "Expect: "+act.RuleName, detail, 0, 0)
 			})
-		}()
+		})
 	}
 }
 

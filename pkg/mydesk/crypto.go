@@ -371,6 +371,25 @@ func PerformServerHandshakeWithPolicyV2(
 	_ = conn.SetDeadline(time.Now().Add(12 * time.Second))
 	defer func() { _ = conn.SetDeadline(time.Time{}) }()
 
+	// Early per-IP anti-brute-force rate limit gate BEFORE X25519 keygen, ServerBanner disclosure, or 8 KiB ClientBanner allocation!
+	if policy.IsRateLimited != nil && policy.IsRateLimited() {
+		var dummyHello [6 + 32 + 32 + 2]byte
+		copy(dummyHello[0:6], mrdpWireMagic)
+		dummyHello[6] = 9 // canonical X25519 basepoint u=9
+		if err := writeFull(conn, dummyHello[:]); err != nil {
+			return nil, out, ClassifyProtocolError(err, "handshake", "", false)
+		}
+		var cliHdr [32 + 32 + 32 + 2]byte
+		if _, err := io.ReadFull(conn, cliHdr[:]); err == nil {
+			cbLen := int(binary.BigEndian.Uint16(cliHdr[96:98]))
+			if cbLen > 0 && cbLen <= 8192 {
+				_, _ = io.CopyN(io.Discard, conn, int64(cbLen))
+			}
+		}
+		_ = writeFull(conn, []byte{wireStatusRateLimited})
+		return nil, out, NewProtocolError(StatusRateLimited, "auth", "", ErrRateLimited.Error(), ErrRateLimited)
+	}
+
 	curve := ecdh.X25519()
 	srvPriv, err := curve.GenerateKey(rand.Reader)
 	if err != nil {
@@ -788,13 +807,55 @@ func (rl *authRateLimiter) isBlocked(remoteIP string) bool {
 	return len(kept) >= 6
 }
 
+const (
+	maxAuthRateLimitedIPs     = 2048
+	maxAuthFailureHistPerIP   = 8
+	authRateLimitWindowPeriod = 30 * time.Second
+)
+
 func (rl *authRateLimiter) recordFailure(remoteIP string) {
 	if rl == nil || remoteIP == "" {
 		return
 	}
+	now := time.Now()
+	cutoff := now.Add(-authRateLimitWindowPeriod)
 	rl.mu.Lock()
-	rl.failures[remoteIP] = append(rl.failures[remoteIP], time.Now())
-	rl.mu.Unlock()
+	defer rl.mu.Unlock()
+	if _, exists := rl.failures[remoteIP]; !exists && len(rl.failures) >= maxAuthRateLimitedIPs {
+		var oldestKey string
+		var oldestTS time.Time
+		for k, hist := range rl.failures {
+			kept := hist[:0]
+			for _, ts := range hist {
+				if ts.After(cutoff) {
+					kept = append(kept, ts)
+				}
+			}
+			if len(kept) == 0 {
+				delete(rl.failures, k)
+				continue
+			}
+			rl.failures[k] = kept
+			if oldestKey == "" || kept[0].Before(oldestTS) {
+				oldestKey = k
+				oldestTS = kept[0]
+			}
+		}
+		if len(rl.failures) >= maxAuthRateLimitedIPs && oldestKey != "" {
+			delete(rl.failures, oldestKey)
+		}
+	}
+	hist := rl.failures[remoteIP]
+	kept := hist[:0]
+	for _, ts := range hist {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= maxAuthFailureHistPerIP {
+		kept = kept[len(kept)-(maxAuthFailureHistPerIP-1):]
+	}
+	rl.failures[remoteIP] = append(kept, now)
 }
 
 func (rl *authRateLimiter) reset(remoteIP string) {

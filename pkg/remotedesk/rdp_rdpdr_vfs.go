@@ -18,6 +18,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"myterm/pkg/sysfallback"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -436,23 +438,18 @@ func (s *RDPSession) handleRdpdrIORequest(body []byte) {
 }
 
 func resolveSafeSubpath(rootDir, rel string) (string, error) {
-	absRoot, err := filepath.Abs(rootDir)
-	if err != nil {
-		return "", err
-	}
 	cleaned := strings.TrimLeft(strings.ReplaceAll(rel, `\`, "/"), "/")
 	if cleaned == "" || cleaned == "." {
+		absRoot, err := filepath.Abs(rootDir)
+		if err != nil {
+			return "", err
+		}
+		if evalRoot, evalErr := filepath.EvalSymlinks(absRoot); evalErr == nil {
+			return evalRoot, nil
+		}
 		return absRoot, nil
 	}
-	target, err := filepath.Abs(filepath.Join(absRoot, filepath.FromSlash(cleaned)))
-	if err != nil {
-		return "", err
-	}
-	relCheck, err := filepath.Rel(absRoot, target)
-	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("path escapes shared root")
-	}
-	return target, nil
+	return sysfallback.ConfineLocalPathWithSymlinkCheck(rootDir, cleaned, false)
 }
 
 func (s *RDPSession) irpDriveCreate(devID, compID uint32, payload []byte) {

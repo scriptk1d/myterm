@@ -182,14 +182,46 @@ func LookupVendor(id string) VendorSpec {
 	return Vendors()[len(Vendors())-1]
 }
 
+func isValidCloudDNSLabel(s string) bool {
+	if s == "" || len(s) > 63 || s[0] == '-' || s[len(s)-1] == '-' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiToLower(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
 // ResolveEndpoint derives the canonical S3 endpoint hostname (without inline `:port`), signing region, and path-style flag for a vendor.
 func ResolveEndpoint(vendorID, region, accountID, customHost string) (host string, resolvedRegion string, pathStyle bool) {
 	v := LookupVendor(vendorID)
 	reg := strings.TrimSpace(region)
+	if reg != "" && !isValidCloudDNSLabel(reg) {
+		reg = ""
+	}
 	if reg == "" {
 		reg = v.DefaultRegion
 	}
 	acc := strings.TrimSpace(accountID)
+	if acc != "" && !isValidCloudDNSLabel(acc) {
+		acc = ""
+	}
 	ch, _ := splitCleanHostAndPort(customHost)
 	ps := v.DefaultPathStyle
 
@@ -423,8 +455,8 @@ func NormalizeEndpointInput(in EndpointInput) NormalizedEndpoint {
 		useTLS = vSpec.DefaultTLS
 	}
 
-	// 3. Extract embedded bucket prefix, region, or R2 account_id from console-copied hostnames
-	lowerHost := strings.ToLower(cleanHost)
+	// 3. Extract embedded bucket prefix, region, or R2 account_id using byte-length-preserving ASCII lowercasing
+	lowerHost := asciiToLower(cleanHost)
 	switch {
 	case strings.HasSuffix(lowerHost, ".r2.cloudflarestorage.com"):
 		prefix := strings.TrimSuffix(cleanHost, cleanHost[len(cleanHost)-len(".r2.cloudflarestorage.com"):])
@@ -448,7 +480,7 @@ func NormalizeEndpointInput(in EndpointInput) NormalizedEndpoint {
 
 	case strings.HasSuffix(lowerHost, ".aliyuncs.com"):
 		base := cleanHost[:len(cleanHost)-len(".aliyuncs.com")]
-		lowerBase := strings.ToLower(base)
+		lowerBase := asciiToLower(base)
 		if idx := strings.Index(lowerBase, ".oss-"); idx > 0 {
 			bktPart := base[:idx]
 			ossPart := base[idx+1:]
@@ -456,7 +488,7 @@ func NormalizeEndpointInput(in EndpointInput) NormalizedEndpoint {
 				bucket = bktPart
 			}
 			cleanHost = ossPart + ".aliyuncs.com"
-			lowerBase = strings.ToLower(ossPart)
+			lowerBase = asciiToLower(ossPart)
 		}
 		if strings.HasPrefix(lowerBase, "oss-") {
 			extractedReg := strings.TrimSuffix(lowerBase[len("oss-"):], "-internal")
@@ -467,7 +499,7 @@ func NormalizeEndpointInput(in EndpointInput) NormalizedEndpoint {
 
 	case strings.HasSuffix(lowerHost, ".myqcloud.com"):
 		base := cleanHost[:len(cleanHost)-len(".myqcloud.com")]
-		lowerBase := strings.ToLower(base)
+		lowerBase := asciiToLower(base)
 		if idx := strings.Index(lowerBase, ".cos."); idx > 0 {
 			bktPart := base[:idx]
 			cosPart := base[idx+1:]
@@ -475,7 +507,7 @@ func NormalizeEndpointInput(in EndpointInput) NormalizedEndpoint {
 				bucket = bktPart
 			}
 			cleanHost = cosPart + ".myqcloud.com"
-			lowerBase = strings.ToLower(cosPart)
+			lowerBase = asciiToLower(cosPart)
 		}
 		if strings.HasPrefix(lowerBase, "cos.") {
 			extractedReg := lowerBase[len("cos."):]
@@ -517,27 +549,27 @@ func NormalizeEndpointInput(in EndpointInput) NormalizedEndpoint {
 		}
 
 	case strings.HasSuffix(lowerHost, ".backblazeb2.com"):
-		base := strings.ToLower(cleanHost[:len(cleanHost)-len(".backblazeb2.com")])
+		base := asciiToLower(cleanHost[:len(cleanHost)-len(".backblazeb2.com")])
 		if strings.HasPrefix(base, "s3.") {
 			if extractedReg := base[3:]; extractedReg != "" && (region == "" || region == "us-east-1" || region == "auto") {
 				region = extractedReg
 			}
 		}
 
-	case strings.Contains(lowerHost, ".amazonaws.com"):
+	case strings.HasSuffix(lowerHost, ".amazonaws.com") || strings.HasSuffix(lowerHost, ".amazonaws.com.cn"):
 		awsSuffix := ".amazonaws.com"
 		if strings.HasSuffix(lowerHost, ".amazonaws.com.cn") {
 			awsSuffix = ".amazonaws.com.cn"
 		}
 		base := cleanHost[:len(cleanHost)-len(awsSuffix)]
-		lowerBase := strings.ToLower(base)
+		lowerBase := asciiToLower(base)
 		if idx := strings.Index(lowerBase, ".s3."); idx > 0 {
 			if bucket == "" {
 				bucket = base[:idx]
 			}
 			s3Part := base[idx+1:]
 			cleanHost = s3Part + awsSuffix
-			lowerBase = strings.ToLower(s3Part)
+			lowerBase = asciiToLower(s3Part)
 		} else if strings.HasSuffix(lowerBase, ".s3") {
 			if bucket == "" {
 				bucket = base[:len(base)-3]
@@ -567,7 +599,7 @@ func NormalizeEndpointInput(in EndpointInput) NormalizedEndpoint {
 	if region == "" {
 		region = vSpec.DefaultRegion
 	}
-	if vendorID == "r2" && accID != "" && (cleanHost == "" || strings.EqualFold(cleanHost, "r2.cloudflarestorage.com") || strings.HasPrefix(cleanHost, "<")) {
+	if vendorID == "r2" && isValidCloudDNSLabel(accID) && (cleanHost == "" || strings.EqualFold(cleanHost, "r2.cloudflarestorage.com") || strings.HasPrefix(cleanHost, "<")) {
 		cleanHost = accID + ".r2.cloudflarestorage.com"
 	}
 
@@ -615,6 +647,8 @@ func NormalizeEndpointInput(in EndpointInput) NormalizedEndpoint {
 		hp := cleanHost
 		if port > 0 && port != defPort {
 			hp = net.JoinHostPort(cleanHost, strconv.Itoa(port))
+		} else if strings.Contains(cleanHost, ":") && !strings.HasPrefix(cleanHost, "[") {
+			hp = "[" + cleanHost + "]"
 		}
 		baseEndpoint = schemeStr + "://" + hp
 	}
@@ -861,8 +895,10 @@ func DeleteBucketWithOptions(ctx context.Context, cli *s3.Client, bucketName str
 		return errors.New("s3: bucket name is required")
 	}
 	if forceEmpty {
+		const maxDeletePages = 10_000
 		var contToken *string
-		for {
+		seenTokens := make(map[string]bool)
+		for pageNum := 0; pageNum < maxDeletePages; pageNum++ {
 			page, err := cli.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
 				Bucket:            aws.String(bkt),
 				ContinuationToken: contToken,
@@ -882,10 +918,61 @@ func DeleteBucketWithOptions(ctx context.Context, cli *s3.Client, bucketName str
 					return dErr
 				}
 			}
-			if page.IsTruncated == nil || !*page.IsTruncated || page.NextContinuationToken == nil || aws.ToString(page.NextContinuationToken) == "" {
+			nextTok := aws.ToString(page.NextContinuationToken)
+			if page.IsTruncated == nil || !*page.IsTruncated || nextTok == "" || seenTokens[nextTok] {
 				break
 			}
+			seenTokens[nextTok] = true
 			contToken = page.NextContinuationToken
+		}
+
+		// Also purge versioned objects & delete markers when bucket versioning is enabled (ignore NotImplemented on non-versioned stores).
+		var keyMarker, verIdMarker *string
+		seenVerMarkers := make(map[string]bool)
+		for pageNum := 0; pageNum < maxDeletePages; pageNum++ {
+			vPage, vErr := cli.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{
+				Bucket:          aws.String(bkt),
+				KeyMarker:       keyMarker,
+				VersionIdMarker: verIdMarker,
+			})
+			if vErr != nil {
+				break
+			}
+			for _, ver := range vPage.Versions {
+				k := aws.ToString(ver.Key)
+				if k == "" {
+					continue
+				}
+				if _, dErr := cli.DeleteObject(ctx, &s3.DeleteObjectInput{
+					Bucket:    aws.String(bkt),
+					Key:       aws.String(k),
+					VersionId: ver.VersionId,
+				}); dErr != nil {
+					return dErr
+				}
+			}
+			for _, dm := range vPage.DeleteMarkers {
+				k := aws.ToString(dm.Key)
+				if k == "" {
+					continue
+				}
+				if _, dErr := cli.DeleteObject(ctx, &s3.DeleteObjectInput{
+					Bucket:    aws.String(bkt),
+					Key:       aws.String(k),
+					VersionId: dm.VersionId,
+				}); dErr != nil {
+					return dErr
+				}
+			}
+			nextKM := aws.ToString(vPage.NextKeyMarker)
+			nextVM := aws.ToString(vPage.NextVersionIdMarker)
+			composite := nextKM + "\x00" + nextVM
+			if vPage.IsTruncated == nil || !*vPage.IsTruncated || (nextKM == "" && nextVM == "") || seenVerMarkers[composite] {
+				break
+			}
+			seenVerMarkers[composite] = true
+			keyMarker = vPage.NextKeyMarker
+			verIdMarker = vPage.NextVersionIdMarker
 		}
 	}
 	_, err := cli.DeleteBucket(ctx, &s3.DeleteBucketInput{
@@ -904,8 +991,11 @@ func PresignDownloadURL(ctx context.Context, cli *s3.Client, bucketName, objectK
 	if bkt == "" || key == "" {
 		return "", errors.New("s3 presign: both bucket name and object key are required")
 	}
+	const maxSigV4PresignExpiry = 7 * 24 * time.Hour
 	if expiry <= 0 {
 		expiry = time.Hour
+	} else if expiry > maxSigV4PresignExpiry {
+		expiry = maxSigV4PresignExpiry
 	}
 	ps := s3.NewPresignClient(cli)
 	req, err := ps.PresignGetObject(ctx, &s3.GetObjectInput{
@@ -928,8 +1018,11 @@ func PresignUploadURL(ctx context.Context, cli *s3.Client, bucketName, objectKey
 	if bkt == "" || key == "" {
 		return "", errors.New("s3 presign upload: both bucket name and object key are required")
 	}
+	const maxSigV4PresignExpiry = 7 * 24 * time.Hour
 	if expiry <= 0 {
 		expiry = time.Hour
+	} else if expiry > maxSigV4PresignExpiry {
+		expiry = maxSigV4PresignExpiry
 	}
 	ps := s3.NewPresignClient(cli)
 	req, err := ps.PresignPutObject(ctx, &s3.PutObjectInput{

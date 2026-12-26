@@ -216,7 +216,7 @@ func (a *AppState) ToggleFilerFollowTerminal() {
 			}
 		}
 	}
-	_ = a.SaveVault()
+	a.SaveVaultOrWarn()
 }
 
 // OpenFilerRenameModal pops the Rename dialog for item.

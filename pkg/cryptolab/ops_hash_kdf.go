@@ -307,10 +307,35 @@ func registerHashAndKDFOps() {
 		if err != nil {
 			return nil, fmt.Errorf("invalid salt: %w", err)
 		}
-		n, _ := paramInt(p, "n", 32768)
-		r, _ := paramInt(p, "r", 8)
-		pv, _ := paramInt(p, "p", 1)
-		klen, _ := paramInt(p, "key_len", 32)
+		n, err := paramInt(p, "n", 32768)
+		if err != nil {
+			return nil, fmt.Errorf("invalid scrypt N: %w", err)
+		}
+		r, err := paramInt(p, "r", 8)
+		if err != nil {
+			return nil, fmt.Errorf("invalid scrypt r: %w", err)
+		}
+		pv, err := paramInt(p, "p", 1)
+		if err != nil {
+			return nil, fmt.Errorf("invalid scrypt p: %w", err)
+		}
+		klen, err := paramInt(p, "key_len", 32)
+		if err != nil {
+			return nil, fmt.Errorf("invalid scrypt key_len: %w", err)
+		}
+		if n < 2 || n > (1<<20) || (n&(n-1)) != 0 {
+			return nil, errors.New("scrypt N must be a power of 2 between 2 and 1048576")
+		}
+		if r < 1 || r > 64 {
+			return nil, errors.New("scrypt r must be between 1 and 64")
+		}
+		if pv < 1 || pv > 16 {
+			return nil, errors.New("scrypt p must be between 1 and 16")
+		}
+		const maxScryptBytes = int64(512 << 20) // 512 MiB memory budget
+		if int64(128)*int64(n)*int64(r) > maxScryptBytes || int64(128)*int64(pv)*int64(r) > maxScryptBytes {
+			return nil, errors.New("scrypt memory cost (128 * N * r) exceeds 512 MiB safety limit")
+		}
 		if klen < 1 || klen > 1024 {
 			return nil, errors.New("key_len must be between 1 and 1024")
 		}

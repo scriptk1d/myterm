@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -22,12 +23,37 @@ import (
 	"testing"
 )
 
-func buildFakePE(tag string) []byte {
-	buf := make([]byte, 128)
+func buildFakePEForArch(tag, goarch string) []byte {
+	buf := make([]byte, 160)
 	buf[0] = 'M'
 	buf[1] = 'Z'
-	copy(buf[64:], tag)
+	binary.LittleEndian.PutUint32(buf[0x3c:0x40], 64)
+	buf[64] = 'P'
+	buf[65] = 'E'
+	buf[66] = 0
+	buf[67] = 0
+	mach := coffMachineForGOARCH(goarch)
+	if mach == 0 {
+		mach = 0x8664
+	}
+	binary.LittleEndian.PutUint16(buf[68:70], mach)
+	binary.LittleEndian.PutUint16(buf[86:88], 0x2000) // IMAGE_FILE_DLL
+	copy(buf[96:], tag)
 	return buf
+}
+
+func buildFakePE(tag string) []byte {
+	low := strings.ToLower(tag)
+	switch {
+	case strings.Contains(low, "arm64"):
+		return buildFakePEForArch(tag, "arm64")
+	case strings.Contains(low, "x86") || strings.Contains(low, "386"):
+		return buildFakePEForArch(tag, "386")
+	case strings.Contains(low, "arm"):
+		return buildFakePEForArch(tag, "arm")
+	default:
+		return buildFakePEForArch(tag, "amd64")
+	}
 }
 
 func buildTestZip(t *testing.T, entries map[string][]byte) []byte {

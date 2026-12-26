@@ -27,6 +27,7 @@ import (
 
 	"github.com/pkg/sftp"
 
+	"myterm/pkg/knownhosts"
 	"myterm/pkg/remoteagent"
 	"myterm/pkg/sshagent"
 	"myterm/pkg/totp"
@@ -36,6 +37,29 @@ import (
 
 // SSHDriver implements SSH v2 interactive PTY shells, multiplexed SFTP VFS (for Filer),
 // chainable Jump-Host TransportDialer (TunnelSession), and Local/Remote/Dynamic SOCKS5 port forwarding.
+var (
+	defaultSSHHostKeyMu sync.RWMutex
+	defaultSSHHostKeyCB ssh.HostKeyCallback
+)
+
+// SetDefaultHostKeyCallback binds the process-wide SSH host-key verifier (e.g. AppState.KnownHosts).
+func SetDefaultHostKeyCallback(cb ssh.HostKeyCallback) {
+	defaultSSHHostKeyMu.Lock()
+	defaultSSHHostKeyCB = cb
+	defaultSSHHostKeyMu.Unlock()
+}
+
+// DefaultHostKeyCallback returns the active SSH host-key verifier, defaulting to knownhosts.DefaultStore().HostKeyCallback().
+func DefaultHostKeyCallback() ssh.HostKeyCallback {
+	defaultSSHHostKeyMu.RLock()
+	cb := defaultSSHHostKeyCB
+	defaultSSHHostKeyMu.RUnlock()
+	if cb != nil {
+		return cb
+	}
+	return knownhosts.DefaultStore().HostKeyCallback()
+}
+
 type SSHDriver struct{}
 
 func NewSSHDriver() *SSHDriver { return &SSHDriver{} }
@@ -555,10 +579,15 @@ func buildSSHClientConfigWithAgentCloser(ctx context.Context, targetLabel string
 		return nil, nil, errors.New("ssh: no usable authentication credentials configured (provide password, private key, TOTP, or active SSH agent)")
 	}
 
+	hkCB := DefaultHostKeyCallback()
+	hkPolicy := strings.ToLower(strings.TrimSpace(cfg.String("host_key_policy")))
+	if cfg.Bool("insecure_ignore_host_key") || hkPolicy == "insecure" || hkPolicy == "accept-any" {
+		hkCB = ssh.InsecureIgnoreHostKey()
+	}
 	return &ssh.ClientConfig{
 		User:            user,
 		Auth:            methods,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		HostKeyCallback: hkCB,
 		Timeout:         cfg.Duration("connect_timeout"),
 	}, agentCloser, nil
 }

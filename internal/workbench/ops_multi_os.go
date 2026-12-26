@@ -264,13 +264,28 @@ func (a *AppState) RunTabWSLAction(tab *TabSession, distroName, action string) {
 	}()
 }
 
+func isValidWSLDistroIdentifier(s string) bool {
+	if len(s) == 0 || len(s) > 64 || s[0] == '-' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // OpenTabWSLShell opens a dedicated interactive terminal tab attached directly to `wsl.exe -d <distro>`.
 func (a *AppState) OpenTabWSLShell(srcTab *TabSession, distroName string) *TabSession {
 	if a == nil || srcTab == nil {
 		return nil
 	}
 	d := strings.TrimSpace(distroName)
-	if d == "" {
+	if !isValidWSLDistroIdentifier(d) {
+		a.StatusBanner.Set("Invalid WSL distribution identifier")
 		return nil
 	}
 	execCmd := fmt.Sprintf("wsl.exe -d %s", d)
@@ -279,12 +294,21 @@ func (a *AppState) OpenTabWSLShell(srcTab *TabSession, distroName string) *TabSe
 		nt := a.OpenLocalShellTab(title, "#a855f7")
 		if nt != nil {
 			a.SetTabTargetOS(nt, "linux")
-			if nt.Term != nil {
-				go func() {
-					time.Sleep(180 * time.Millisecond)
-					nt.Term.Paste(execCmd + "\r\n")
-				}()
-			}
+			tabCtx := nt.LifecycleContext()
+			a.SafeGo("wsl-local-paste", func(_ context.Context) {
+				tmr := time.NewTimer(180 * time.Millisecond)
+				defer tmr.Stop()
+				select {
+				case <-tabCtx.Done():
+					return
+				case <-tmr.C:
+				}
+				a.PostUI(func() {
+					if !nt.userClosing.Load() && nt.Term != nil {
+						nt.Term.Paste(execCmd + "\r\n")
+					}
+				})
+			})
 		}
 		return nt
 	}

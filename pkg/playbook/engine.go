@@ -19,7 +19,10 @@ import (
 	"strings"
 	"time"
 
+	"strconv"
+
 	"myterm/pkg/protocol"
+	"myterm/pkg/sysfallback"
 )
 
 // StepKind identifies the action performed by a single step in a Playbook.
@@ -106,9 +109,64 @@ type TargetEnv struct {
 	DialTCP func(ctx context.Context, addr string) error
 }
 
-var pbVarRe = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_.-]+)(?:=([^}]*))?\s*\}\}`)
+var (
+	pbVarRe           = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_.-]+)(?:=([^}|]*))?(?:\|\s*([a-zA-Z0-9_]+))?\s*\}\}`)
+	reSafeServiceUnit = regexp.MustCompile(`^[a-zA-Z0-9_.@-]{1,128}$`)
+)
 
-// ExpandVars resolves `{{key}}` and `{{key=default}}` templates against merged playbook and runtime variables.
+func validatePlaybookLocalPath(rawTemplate, expanded string, forWrite bool) (string, error) {
+	if strings.ContainsRune(expanded, 0) || strings.ContainsAny(expanded, "\r\n") {
+		return "", errors.New("playbook: invalid control characters in local_path")
+	}
+	if strings.HasPrefix(expanded, "-") {
+		return "", errors.New("playbook: local_path must not start with '-'")
+	}
+	for _, src := range []string{rawTemplate, expanded} {
+		for _, seg := range strings.Split(strings.ReplaceAll(src, "\\", "/"), "/") {
+			if seg == ".." {
+				return "", errors.New("playbook: parent directory '..' traversal in local_path is rejected")
+			}
+		}
+	}
+	cleaned := filepath.Clean(expanded)
+	if st, err := os.Lstat(cleaned); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("playbook: refusing symlink local_path %q", cleaned)
+		}
+		if st.IsDir() {
+			return "", fmt.Errorf("playbook: local_path %q is a directory", cleaned)
+		}
+		if !forWrite && !st.Mode().IsRegular() {
+			return "", fmt.Errorf("playbook: refusing non-regular local_path %q", cleaned)
+		}
+	}
+	return cleaned, nil
+}
+
+func validateBuiltInVars(spec Spec, vars map[string]string) error {
+	if !spec.BuiltIn {
+		return nil
+	}
+	if c, ok := vars["container"]; ok && strings.TrimSpace(c) != "" {
+		if !reSafeServiceUnit.MatchString(strings.TrimSpace(c)) {
+			return fmt.Errorf("playbook: invalid container identifier %q", c)
+		}
+	}
+	if svc, ok := vars["service"]; ok && strings.TrimSpace(svc) != "" {
+		if !reSafeServiceUnit.MatchString(strings.TrimSpace(svc)) {
+			return fmt.Errorf("playbook: invalid service unit identifier %q", svc)
+		}
+	}
+	if rd, ok := vars["retain_days"]; ok && strings.TrimSpace(rd) != "" {
+		days, err := strconv.Atoi(strings.TrimSpace(rd))
+		if err != nil || days < 1 || days > 3650 {
+			return fmt.Errorf("playbook: invalid retain_days %q (must be 1..3650)", rd)
+		}
+	}
+	return nil
+}
+
+// ExpandVars resolves `{{key}}`, `{{key=default}}`, and `{{key=default|sh}}` templates against merged playbook and runtime variables.
 func ExpandVars(input string, vars map[string]string) string {
 	if !strings.Contains(input, "{{") {
 		return input
@@ -119,15 +177,26 @@ func ExpandVars(input string, vars map[string]string) string {
 			return m
 		}
 		k := strings.TrimSpace(sub[1])
+		val := ""
+		hasVal := false
 		if vars != nil {
 			if v, ok := vars[k]; ok && v != "" {
-				return v
+				val = v
+				hasVal = true
 			}
 		}
-		if len(sub) >= 3 {
-			return sub[2]
+		if !hasVal && len(sub) >= 3 {
+			val = sub[2]
 		}
-		return ""
+		filter := ""
+		if len(sub) >= 4 {
+			filter = strings.ToLower(strings.TrimSpace(sub[3]))
+		}
+		val = strings.ReplaceAll(val, "\x00", "")
+		if filter == "sh" {
+			return sysfallback.ShellSingleQuote(val)
+		}
+		return val
 	})
 }
 
@@ -219,8 +288,23 @@ func Run(
 
 	allOK := true
 	aborted := false
+	builtInErr := validateBuiltInVars(spec, mergedVars)
+	if builtInErr != nil {
+		aborted = true
+		allOK = false
+	}
 
 	for i, st := range spec.Steps {
+		if builtInErr != nil && i == 0 {
+			emit(StepResult{
+				Index:  0,
+				Name:   st.Name,
+				Kind:   st.Kind,
+				Status: StatusFailed,
+				Error:  builtInErr.Error(),
+			})
+			continue
+		}
 		if aborted || ctx.Err() != nil {
 			emit(StepResult{
 				Index:  i,
@@ -350,7 +434,11 @@ func executeSingleStep(ctx context.Context, st Step, vars map[string]string, env
 		if localP == "" || remoteP == "" {
 			return "", -1, errors.New("playbook: upload requires local_path and remote_path")
 		}
-		f, err := os.Open(localP)
+		safeLocalP, vErr := validatePlaybookLocalPath(st.LocalPath, localP, false)
+		if vErr != nil {
+			return "", -1, vErr
+		}
+		f, err := os.Open(safeLocalP)
 		if err != nil {
 			return "", -1, err
 		}
@@ -384,7 +472,11 @@ func executeSingleStep(ctx context.Context, st Step, vars map[string]string, env
 		if remoteP == "" || localP == "" {
 			return "", -1, errors.New("playbook: download requires remote_path and local_path")
 		}
-		if err := os.MkdirAll(filepath.Dir(localP), 0o755); err != nil {
+		safeLocalP, vErr := validatePlaybookLocalPath(st.LocalPath, localP, true)
+		if vErr != nil {
+			return "", -1, vErr
+		}
+		if err := os.MkdirAll(filepath.Dir(safeLocalP), 0o755); err != nil {
 			return "", -1, err
 		}
 		rc, err := env.VFS.OpenReader(ctx, remoteP, 0)
@@ -392,7 +484,7 @@ func executeSingleStep(ctx context.Context, st Step, vars map[string]string, env
 			return "", -1, err
 		}
 		defer rc.Close()
-		outF, err := os.Create(localP)
+		outF, err := os.OpenFile(safeLocalP, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
 			return "", -1, err
 		}
@@ -472,9 +564,9 @@ func BuiltInPlaybooks() []Spec {
 			BuiltIn:     true,
 			Vars:        map[string]string{"container": "app"},
 			Steps: []Step{
-				{Name: "Restart container", Kind: StepExec, Command: "docker restart {{container=app}}", TimeoutMS: 30000},
+				{Name: "Restart container", Kind: StepExec, Command: "docker restart {{container=app|sh}}", TimeoutMS: 30000},
 				{Name: "Wait 1.5s for startup", Kind: StepSleep, DurationMS: 1500},
-				{Name: "Verify running state", Kind: StepExec, Command: "docker inspect -f '{{.State.Status}}' {{container=app}}", AssertContains: "running", RetryCount: 2, TimeoutMS: 15000},
+				{Name: "Verify running state", Kind: StepExec, Command: "docker inspect -f '{{.State.Status}}' {{container=app|sh}}", AssertContains: "running", RetryCount: 2, TimeoutMS: 15000},
 			},
 		},
 		{
@@ -485,7 +577,7 @@ func BuiltInPlaybooks() []Spec {
 			Vars:        map[string]string{"retain_days": "7"},
 			Steps: []Step{
 				{Name: "Disk usage before", Kind: StepExec, Command: "df -h / /var", TimeoutMS: 15000},
-				{Name: "Vacuum old journal logs", Kind: StepExec, Command: "sudo journalctl --vacuum-time={{retain_days=7}}d", TimeoutMS: 30000, OnError: PolicyContinue},
+				{Name: "Vacuum old journal logs", Kind: StepExec, Command: "sudo journalctl --vacuum-time={{retain_days=7|sh}}d", TimeoutMS: 30000, OnError: PolicyContinue},
 				{Name: "Disk usage after", Kind: StepExec, Command: "df -h / /var", TimeoutMS: 15000},
 			},
 		},
@@ -496,9 +588,9 @@ func BuiltInPlaybooks() []Spec {
 			BuiltIn:     true,
 			Steps: []Step{
 				{Name: "Upload release binary to staging", Kind: StepUpload, LocalPath: "{{local_bin=./dist/app}}", RemotePath: "/tmp/{{service=myapp}}.new"},
-				{Name: "Install binary & restart systemd service", Kind: StepExec, Command: "chmod 0755 /tmp/{{service=myapp}}.new && sudo mv /tmp/{{service=myapp}}.new /usr/local/bin/{{service=myapp}} && sudo systemctl restart {{service=myapp}}.service"},
+				{Name: "Install binary & restart systemd service", Kind: StepExec, Command: "chmod 0755 /tmp/{{service=myapp|sh}}.new && sudo mv /tmp/{{service=myapp|sh}}.new /usr/local/bin/{{service=myapp|sh}} && sudo systemctl restart {{service=myapp|sh}}.service"},
 				{Name: "Settle grace window", Kind: StepSleep, DurationMS: 800},
-				{Name: "Verify service active", Kind: StepExec, Command: "systemctl is-active {{service=myapp}}.service"},
+				{Name: "Verify service active", Kind: StepExec, Command: "systemctl is-active {{service=myapp|sh}}.service"},
 			},
 		},
 		{

@@ -37,11 +37,20 @@ import (
 )
 
 const (
-	bridgeNICID         tcpip.NICID = 1
-	bridgeTCPProbeDelay             = 30 * time.Millisecond
-	bridgeUDPIdleTTL                = 60 * time.Second
-	bridgeMaxTCPFlows               = 1024
+	bridgeNICID          tcpip.NICID = 1
+	bridgeTCPDialDelay               = 1200 * time.Millisecond
+	bridgeUDPIdleTTL                 = 60 * time.Second
+	bridgeMaxTCPFlows                = 1024
+	bridgeMaxUDPFlows                = 512
+	bridgeMaxOutUDPPorts             = 2048
 )
+
+var udpBridgeBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 65535)
+		return &b
+	},
+}
 
 type flowTarget uint8
 
@@ -79,11 +88,16 @@ type localServiceBridge struct {
 
 	flowMu           sync.Mutex
 	tcpFlows         map[flowKey]flowTarget
-	pendingTCP       map[flowKey]net.Conn
 	udpFlows         map[flowKey]flowTarget
 	nsOutUDPPorts    map[uint16]time.Time
 	reservedTCPPorts map[uint16]struct{}
 	reservedUDPPorts map[uint16]struct{}
+
+	activeTCPCount atomic.Int32
+	activeUDPCount atomic.Int32
+
+	connMu      sync.Mutex
+	activeConns map[io.Closer]struct{}
 
 	outCh   chan []byte
 	ctx     context.Context
@@ -92,7 +106,6 @@ type localServiceBridge struct {
 	closeMu sync.RWMutex
 	closed  bool
 	pumpWG  sync.WaitGroup
-	bufPool sync.Pool
 }
 
 func newLocalServiceBridge(base tun.Device, localIPs []netip.Addr, mtu int, enabled bool) (*localServiceBridge, error) {
@@ -136,7 +149,7 @@ func newLocalServiceBridge(base tun.Device, localIPs []netip.Addr, mtu int, enab
 	st.AddRoute(tcpip.Route{Destination: header.IPv6EmptySubnet, NIC: bridgeNICID})
 
 	ctx, cancel := context.WithCancel(context.Background())
-	initMode := IngressModeAllLocal
+	initMode := IngressModeBuiltin
 	if !enabled {
 		initMode = IngressModeOff
 	}
@@ -148,11 +161,11 @@ func newLocalServiceBridge(base tun.Device, localIPs []netip.Addr, mtu int, enab
 		fwdEP:            ep,
 		fwdStack:         st,
 		tcpFlows:         make(map[flowKey]flowTarget),
-		pendingTCP:       make(map[flowKey]net.Conn),
 		udpFlows:         make(map[flowKey]flowTarget),
 		nsOutUDPPorts:    make(map[uint16]time.Time),
 		reservedTCPPorts: make(map[uint16]struct{}),
 		reservedUDPPorts: make(map[uint16]struct{}),
+		activeConns:      make(map[io.Closer]struct{}),
 		outCh:            make(chan []byte, 1024),
 		ctx:              ctx,
 		cancel:           cancel,
@@ -165,10 +178,44 @@ func newLocalServiceBridge(base tun.Device, localIPs []netip.Addr, mtu int, enab
 	udpFwd := udp.NewForwarder(st, b.handleUDPForward)
 	st.SetTransportProtocolHandler(udp.ProtocolNumber, udpFwd.HandlePacket)
 
-	b.pumpWG.Add(1)
+	b.pumpWG.Add(2)
 	go b.pumpBase()
 	go b.pumpFwd()
 	return b, nil
+}
+
+func (b *localServiceBridge) trackActiveConn(c io.Closer) {
+	if b == nil || c == nil {
+		return
+	}
+	b.connMu.Lock()
+	b.activeConns[c] = struct{}{}
+	b.connMu.Unlock()
+}
+
+func (b *localServiceBridge) untrackActiveConn(c io.Closer) {
+	if b == nil || c == nil {
+		return
+	}
+	b.connMu.Lock()
+	delete(b.activeConns, c)
+	b.connMu.Unlock()
+}
+
+func (b *localServiceBridge) closeAllActiveConns() {
+	if b == nil {
+		return
+	}
+	b.connMu.Lock()
+	conns := make([]io.Closer, 0, len(b.activeConns))
+	for c := range b.activeConns {
+		conns = append(conns, c)
+	}
+	clear(b.activeConns)
+	b.connMu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
 }
 
 // SetEnabled dynamically toggles whether inbound mesh connections are bridged to host loopback.
@@ -179,13 +226,16 @@ func (b *localServiceBridge) SetEnabled(enabled bool) {
 	b.policyMu.Lock()
 	if enabled {
 		if b.ingressMode == "" || b.ingressMode == IngressModeOff {
-			b.ingressMode = IngressModeAllLocal
+			b.ingressMode = IngressModeBuiltin
 		}
 	} else {
 		b.ingressMode = IngressModeOff
 	}
 	b.policyMu.Unlock()
 	b.enabled.Store(enabled)
+	if !enabled {
+		b.closeAllActiveConns()
+	}
 }
 
 // SetPolicy atomically updates the userspace inbound exposure mode and custom port/forward rules.
@@ -203,6 +253,7 @@ func (b *localServiceBridge) SetPolicy(mode string, rulesSpec string) error {
 		}
 	}
 	b.policyMu.Lock()
+	prevMode := b.ingressMode
 	b.ingressMode = norm
 	b.ingressRules = parsed
 	b.policyMu.Unlock()
@@ -213,6 +264,11 @@ func (b *localServiceBridge) SetPolicy(mode string, rulesSpec string) error {
 	clear(b.tcpFlows)
 	clear(b.udpFlows)
 	b.flowMu.Unlock()
+
+	// Terminate active bridged connections when tightening policy so revoked ports disconnect immediately.
+	if norm == IngressModeOff || norm != prevMode || norm == IngressModeCustom {
+		b.closeAllActiveConns()
+	}
 	return nil
 }
 
@@ -232,12 +288,17 @@ func (b *localServiceBridge) resolveForwardTarget(packetProto string, dstIP neti
 		}
 		return "", false
 	case IngressModeCustom:
+		includeBuiltin := false
 		for _, r := range rules {
+			if r.IncludeBuiltin {
+				includeBuiltin = true
+				continue
+			}
 			if r.ListenPort == dstPort && protoMatches(r.Proto, packetProto) {
 				return r.ResolveRuleTarget(dstIP), true
 			}
 		}
-		if IsBuiltinServicePortAllowed(packetProto, dstPort) {
+		if includeBuiltin && IsBuiltinServicePortAllowed(packetProto, dstPort) {
 			return loopbackAddrForPort(dstIP, dstPort), true
 		}
 		return "", false
@@ -273,7 +334,31 @@ func (b *localServiceBridge) isLocalIP(ip netip.Addr) bool {
 	return ok
 }
 
+func (b *localServiceBridge) recordOutboundUDPPort(srcPort uint16) {
+	if srcPort == 0 {
+		return
+	}
+	now := time.Now()
+	b.flowMu.Lock()
+	if len(b.nsOutUDPPorts) >= bridgeMaxOutUDPPorts {
+		for p, ts := range b.nsOutUDPPorts {
+			if now.Sub(ts) >= 2*time.Minute {
+				delete(b.nsOutUDPPorts, p)
+			}
+		}
+		if len(b.nsOutUDPPorts) >= bridgeMaxOutUDPPorts {
+			for p := range b.nsOutUDPPorts {
+				delete(b.nsOutUDPPorts, p)
+				break
+			}
+		}
+	}
+	b.nsOutUDPPorts[srcPort] = now
+	b.flowMu.Unlock()
+}
+
 func (b *localServiceBridge) pumpBase() {
+	defer b.pumpWG.Done()
 	const bufOff = 16
 	bufSize := b.mtu + bufOff + 64
 	if bufSize < 2048+bufOff {
@@ -296,9 +381,7 @@ func (b *localServiceBridge) pumpBase() {
 			copy(pkt, bufs[i][bufOff:bufOff+sz])
 			// Record outbound UDP source ports emitted by base netstack so replies (e.g. DNS) route back to base.
 			if info, ok := parseL3L4(pkt); ok && info.proto == uint8(header.UDPProtocolNumber) && info.srcPort != 0 {
-				b.flowMu.Lock()
-				b.nsOutUDPPorts[info.srcPort] = time.Now()
-				b.flowMu.Unlock()
+				b.recordOutboundUDPPort(info.srcPort)
 			}
 			select {
 			case b.outCh <- pkt:
@@ -414,6 +497,9 @@ func (b *localServiceBridge) tryRouteInbound(pkt []byte) bool {
 	}
 }
 
+// classifyTCP makes a zero-blocking fast-path routing decision on the packet-processing goroutine.
+// Target TCP dialing runs asynchronously inside handleTCPForward so slow or unreachable targets
+// never block tunnel packet forwarding (head-of-line blocking eliminated).
 func (b *localServiceBridge) classifyTCP(fk flowKey, flags uint8) flowTarget {
 	const (
 		tcpFIN = 0x01
@@ -435,35 +521,21 @@ func (b *localServiceBridge) classifyTCP(fk flowKey, flags uint8) flowTarget {
 	}
 	b.flowMu.Unlock()
 
-	// Only probe target on fresh TCP SYNs (not mid-flow packets).
 	if flags&tcpSYN == 0 || flags&tcpACK != 0 {
 		return flowTargetBase
 	}
-
-	targetAddr, allowed := b.resolveForwardTarget("tcp", fk.dstIP, fk.dstPort)
-	if !allowed {
+	if b.activeTCPCount.Load() >= bridgeMaxTCPFlows {
 		return flowTargetBase
 	}
-
-	probeTimeout := bridgeTCPProbeDelay
-	if !strings.HasPrefix(targetAddr, "127.0.0.1:") && !strings.HasPrefix(targetAddr, "[::1]:") {
-		probeTimeout = 1200 * time.Millisecond
-	}
-	d := net.Dialer{Timeout: probeTimeout}
-	conn, err := d.DialContext(b.ctx, "tcp", targetAddr)
-	if err != nil {
-		b.flowMu.Lock()
-		b.tcpFlows[fk] = flowTargetBase
-		b.flowMu.Unlock()
+	if _, allowed := b.resolveForwardTarget("tcp", fk.dstIP, fk.dstPort); !allowed {
 		return flowTargetBase
 	}
 
 	b.flowMu.Lock()
-	if len(b.tcpFlows) > 4096 {
+	if len(b.tcpFlows) >= bridgeMaxTCPFlows*2 {
 		clear(b.tcpFlows)
 	}
 	b.tcpFlows[fk] = flowTargetForward
-	b.pendingTCP[fk] = conn
 	b.flowMu.Unlock()
 	return flowTargetForward
 }
@@ -487,12 +559,15 @@ func (b *localServiceBridge) classifyUDP(fk flowKey) flowTarget {
 	}
 	b.flowMu.Unlock()
 
+	if b.activeUDPCount.Load() >= bridgeMaxUDPFlows {
+		return flowTargetBase
+	}
 	if _, allowed := b.resolveForwardTarget("udp", fk.dstIP, fk.dstPort); !allowed {
 		return flowTargetBase
 	}
 
 	b.flowMu.Lock()
-	if len(b.udpFlows) > 4096 {
+	if len(b.udpFlows) >= bridgeMaxUDPFlows*2 {
 		clear(b.udpFlows)
 	}
 	b.udpFlows[fk] = flowTargetForward
@@ -526,50 +601,63 @@ func (b *localServiceBridge) handleTCPForward(r *tcp.ForwarderRequest) {
 		dstPort: id.LocalPort,
 	}
 
-	b.flowMu.Lock()
-	hostConn := b.pendingTCP[fk]
-	delete(b.pendingTCP, fk)
-	b.flowMu.Unlock()
-
-	if hostConn == nil {
-		targetAddr, allowed := b.resolveForwardTarget("tcp", dstIP, id.LocalPort)
-		if !allowed {
-			b.flowMu.Lock()
-			delete(b.tcpFlows, fk)
-			b.flowMu.Unlock()
-			r.Complete(true)
-			return
-		}
-		var err error
-		hostConn, err = (&net.Dialer{Timeout: 3 * time.Second}).DialContext(b.ctx, "tcp", targetAddr)
-		if err != nil {
-			b.flowMu.Lock()
-			delete(b.tcpFlows, fk)
-			b.flowMu.Unlock()
-			r.Complete(true)
-			return
-		}
-	}
-
-	var wq waiter.Queue
-	ep, err := r.CreateEndpoint(&wq)
-	if err != nil {
-		_ = hostConn.Close()
+	if b.activeTCPCount.Add(1) > bridgeMaxTCPFlows {
+		b.activeTCPCount.Add(-1)
 		b.flowMu.Lock()
 		delete(b.tcpFlows, fk)
 		b.flowMu.Unlock()
 		r.Complete(true)
 		return
 	}
-	r.Complete(false)
 
+	// Dial target asynchronously so gVisor stack packet dispatch never stalls on slow connect().
 	go func() {
+		releaseSlot := true
 		defer func() {
+			if releaseSlot {
+				b.activeTCPCount.Add(-1)
+				b.flowMu.Lock()
+				delete(b.tcpFlows, fk)
+				b.flowMu.Unlock()
+			}
+		}()
+
+		targetAddr, allowed := b.resolveForwardTarget("tcp", dstIP, id.LocalPort)
+		if !allowed {
+			r.Complete(true)
+			return
+		}
+		dialTimeout := 250 * time.Millisecond
+		if !strings.HasPrefix(targetAddr, "127.0.0.1:") && !strings.HasPrefix(targetAddr, "[::1]:") {
+			dialTimeout = bridgeTCPDialDelay
+		}
+		hostConn, err := (&net.Dialer{Timeout: dialTimeout}).DialContext(b.ctx, "tcp", targetAddr)
+		if err != nil {
+			r.Complete(true)
+			return
+		}
+
+		var wq waiter.Queue
+		ep, cErr := r.CreateEndpoint(&wq)
+		if cErr != nil {
+			_ = hostConn.Close()
+			r.Complete(true)
+			return
+		}
+		r.Complete(false)
+
+		wgConn := gonet.NewTCPConn(&wq, ep)
+		b.trackActiveConn(wgConn)
+		b.trackActiveConn(hostConn)
+		releaseSlot = false
+		defer func() {
+			b.untrackActiveConn(wgConn)
+			b.untrackActiveConn(hostConn)
+			b.activeTCPCount.Add(-1)
 			b.flowMu.Lock()
 			delete(b.tcpFlows, fk)
 			b.flowMu.Unlock()
 		}()
-		wgConn := gonet.NewTCPConn(&wq, ep)
 		bridgeBidirectional(b.ctx, wgConn, hostConn)
 	}()
 }
@@ -586,8 +674,17 @@ func (b *localServiceBridge) handleUDPForward(r *udp.ForwarderRequest) {
 		dstPort: id.LocalPort,
 	}
 
+	if b.activeUDPCount.Add(1) > bridgeMaxUDPFlows {
+		b.activeUDPCount.Add(-1)
+		b.flowMu.Lock()
+		delete(b.udpFlows, fk)
+		b.flowMu.Unlock()
+		return
+	}
+
 	targetAddr, allowed := b.resolveForwardTarget("udp", dstIP, id.LocalPort)
 	if !allowed {
+		b.activeUDPCount.Add(-1)
 		b.flowMu.Lock()
 		delete(b.udpFlows, fk)
 		b.flowMu.Unlock()
@@ -596,6 +693,7 @@ func (b *localServiceBridge) handleUDPForward(r *udp.ForwarderRequest) {
 
 	uAddr, uErr := net.ResolveUDPAddr("udp", targetAddr)
 	if uErr != nil {
+		b.activeUDPCount.Add(-1)
 		b.flowMu.Lock()
 		delete(b.udpFlows, fk)
 		b.flowMu.Unlock()
@@ -607,6 +705,7 @@ func (b *localServiceBridge) handleUDPForward(r *udp.ForwarderRequest) {
 	}
 	hostConn, err := net.DialUDP(network, nil, uAddr)
 	if err != nil {
+		b.activeUDPCount.Add(-1)
 		b.flowMu.Lock()
 		delete(b.udpFlows, fk)
 		b.flowMu.Unlock()
@@ -617,6 +716,7 @@ func (b *localServiceBridge) handleUDPForward(r *udp.ForwarderRequest) {
 	ep, tcErr := r.CreateEndpoint(&wq)
 	if tcErr != nil {
 		_ = hostConn.Close()
+		b.activeUDPCount.Add(-1)
 		b.flowMu.Lock()
 		delete(b.udpFlows, fk)
 		b.flowMu.Unlock()
@@ -624,12 +724,17 @@ func (b *localServiceBridge) handleUDPForward(r *udp.ForwarderRequest) {
 	}
 
 	go func() {
+		wgConn := gonet.NewUDPConn(&wq, ep)
+		b.trackActiveConn(wgConn)
+		b.trackActiveConn(hostConn)
 		defer func() {
+			b.untrackActiveConn(wgConn)
+			b.untrackActiveConn(hostConn)
+			b.activeUDPCount.Add(-1)
 			b.flowMu.Lock()
 			delete(b.udpFlows, fk)
 			b.flowMu.Unlock()
 		}()
-		wgConn := gonet.NewUDPConn(&wq, ep)
 		bridgeUDP(b.ctx, wgConn, hostConn)
 	}()
 }
@@ -687,7 +792,9 @@ func bridgeUDP(ctx context.Context, wgConn net.Conn, hostConn *net.UDPConn) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		buf := make([]byte, 65535)
+		bufPtr := udpBridgeBufPool.Get().(*[]byte)
+		defer udpBridgeBufPool.Put(bufPtr)
+		buf := *bufPtr
 		for {
 			_ = wgConn.SetReadDeadline(time.Now().Add(bridgeUDPIdleTTL))
 			n, err := wgConn.Read(buf)
@@ -701,7 +808,9 @@ func bridgeUDP(ctx context.Context, wgConn net.Conn, hostConn *net.UDPConn) {
 	}()
 	go func() {
 		defer wg.Done()
-		buf := make([]byte, 65535)
+		bufPtr := udpBridgeBufPool.Get().(*[]byte)
+		defer udpBridgeBufPool.Put(bufPtr)
+		buf := *bufPtr
 		for {
 			_ = hostConn.SetReadDeadline(time.Now().Add(bridgeUDPIdleTTL))
 			n, err := hostConn.Read(buf)
@@ -724,17 +833,11 @@ func (b *localServiceBridge) Close() error {
 		b.closed = true
 		b.closeMu.Unlock()
 
-		b.pumpWG.Wait()
-
-		b.flowMu.Lock()
-		for k, c := range b.pendingTCP {
-			_ = c.Close()
-			delete(b.pendingTCP, k)
-		}
-		b.flowMu.Unlock()
+		b.closeAllActiveConns()
 		b.fwdEP.Close()
 		b.fwdStack.Close()
 		err = b.base.Close()
+		b.pumpWG.Wait()
 	})
 	return err
 }
@@ -764,6 +867,54 @@ type l3l4Info struct {
 	tcpFlags  uint8
 }
 
+// skipIPv6ExtHeaders walks RFC 8200 IPv6 extension headers (Hop-by-Hop=0, Routing=43,
+// initial Fragment=44, ESP/AH=51, Destination Options=60) up to 8 headers deep.
+// Non-initial fragments (fragment offset != 0) carry no L4 port header and return ok=false.
+func skipIPv6ExtHeaders(pkt []byte) (proto uint8, l4Off int, ok bool) {
+	if len(pkt) < 40 {
+		return 0, 0, false
+	}
+	next := pkt[6]
+	off := 40
+	for depth := 0; depth < 8; depth++ {
+		switch next {
+		case 0, 43, 60: // Hop-by-Hop, Routing, Destination Options
+			if len(pkt) < off+8 {
+				return 0, 0, false
+			}
+			hdrLen := (int(pkt[off+1]) + 1) * 8
+			if len(pkt) < off+hdrLen {
+				return 0, 0, false
+			}
+			next = pkt[off]
+			off += hdrLen
+		case 44: // Fragment Header (fixed 8 bytes)
+			if len(pkt) < off+8 {
+				return 0, 0, false
+			}
+			fragOff := binary.BigEndian.Uint16(pkt[off+2:off+4]) & 0xfff8
+			if fragOff != 0 {
+				return 0, 0, false
+			}
+			next = pkt[off]
+			off += 8
+		case 51: // Authentication Header (AH): length in 32-bit words minus 2
+			if len(pkt) < off+8 {
+				return 0, 0, false
+			}
+			hdrLen := (int(pkt[off+1]) + 2) * 4
+			if hdrLen < 8 || len(pkt) < off+hdrLen {
+				return 0, 0, false
+			}
+			next = pkt[off]
+			off += hdrLen
+		default:
+			return next, off, true
+		}
+	}
+	return 0, 0, false
+}
+
 func parseL3L4(pkt []byte) (l3l4Info, bool) {
 	if len(pkt) < 20 {
 		return l3l4Info{}, false
@@ -783,16 +934,17 @@ func parseL3L4(pkt []byte) (l3l4Info, bool) {
 		info.dstIP = netip.AddrFrom4([4]byte{pkt[16], pkt[17], pkt[18], pkt[19]})
 		l4Off = ihl
 	case 6:
-		if len(pkt) < 40 {
+		proto, off, ok := skipIPv6ExtHeaders(pkt)
+		if !ok {
 			return l3l4Info{}, false
 		}
-		info.proto = pkt[6]
+		info.proto = proto
 		var src, dst [16]byte
 		copy(src[:], pkt[8:24])
 		copy(dst[:], pkt[24:40])
 		info.srcIP = netip.AddrFrom16(src)
 		info.dstIP = netip.AddrFrom16(dst)
-		l4Off = 40
+		l4Off = off
 	default:
 		return l3l4Info{}, false
 	}

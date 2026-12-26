@@ -10,6 +10,8 @@ package mydesk
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -111,6 +113,7 @@ type HostConfig struct {
 	CustomUIPIProbe           func() (blocked bool, fgTitle string)
 	CustomUACLauncher         func(ipcAddr, tokenHex string) error
 	CustomSessionProbe        func() DesktopSessionState
+	AllowRemoteAdminActions   bool // Explicit policy opt-in for remote handoff_console / install_service when AllowShell is false
 	CustomConsoleHandoff      func(sessionID uint32) error
 	CustomServiceInstaller    func() error
 }
@@ -197,7 +200,26 @@ type hostViewer struct {
 	nextClipReqID    atomic.Uint64
 	clipPullMu       sync.Mutex
 	clipPullPending  map[uint64]chan ClipFilePullResp
+	workerSem        chan struct{}
 	closed           atomic.Bool
+}
+
+func (v *hostViewer) dispatchBoundedTask(ctx context.Context, fn func()) {
+	if v == nil || fn == nil || v.closed.Load() {
+		return
+	}
+	if v.workerSem == nil {
+		go fn()
+		return
+	}
+	select {
+	case v.workerSem <- struct{}{}:
+		go func() {
+			defer func() { <-v.workerSem }()
+			fn()
+		}()
+	case <-ctx.Done():
+	}
 }
 
 func (v *hostViewer) closeAllShells() {
@@ -235,10 +257,14 @@ type HostServer struct {
 	ownInput bool
 	limiter  *authRateLimiter
 
-	uacProxyMu     sync.RWMutex
-	uacProxy       *UACHelperProxy
-	lastUACReqUnix atomic.Int64
-	lastUIPIBlock  atomic.Bool
+	hostSignPriv          ed25519.PrivateKey
+	uacProxyMu            sync.RWMutex
+	uacProxy              *UACHelperProxy
+	lastUACReqUnix        atomic.Int64
+	lastHandoffReqUnix    atomic.Int64
+	lastSvcInstallReqUnix atomic.Int64
+	elevActionBusy        atomic.Bool
+	lastUIPIBlock         atomic.Bool
 
 	hostClipMu            sync.RWMutex
 	nextHostClipSeq       atomic.Uint64
@@ -295,8 +321,10 @@ func NewHostServer() *HostServer {
 	if strings.TrimSpace(host) == "" {
 		host = "myterm-host"
 	}
+	_, hostPriv, _ := ed25519.GenerateKey(rand.Reader)
 	hs := &HostServer{
 		hostname:      host,
+		hostSignPriv:  hostPriv,
 		wakeCaptureCh: make(chan struct{}, 1),
 		capturer: webshare.NewHostScreenCapturer(),
 		limiter:   newAuthRateLimiter(),
@@ -502,11 +530,13 @@ func (s *HostServer) restartRelayLoopLocked() {
 	rCtx, rCancel := context.WithCancel(parentCtx)
 	s.relayCancel = rCancel
 
+	hostPriv := s.hostSignPriv
 	go runHostRelayControlLoop(
 		rCtx,
 		relayAddr,
 		relayTok,
 		devID,
+		hostPriv,
 		disableUDP,
 		func(connected bool, errMsg string) {
 			s.mu.RLock()
@@ -1618,8 +1648,12 @@ func (s *HostServer) serveConnWithTransport(ctx context.Context, rawConn net.Con
 		}
 	}
 	remoteIP := "relay-global"
-	if !viaRelay {
-		remoteIP = extractRemoteIP(rawConn.RemoteAddr())
+	if trc, ok := rawConn.(*taggedRelayConn); ok && trc.peerBucket != "" {
+		remoteIP = trc.peerBucket
+	} else if !viaRelay || transportMode == TransportUDPP2P {
+		if ip := extractRemoteIP(rawConn.RemoteAddr()); ip != "" {
+			remoteIP = ip
+		}
 	}
 	s.mu.RLock()
 	cfg := s.cfg
@@ -1808,6 +1842,7 @@ func (s *HostServer) serveConnWithTransport(ctx context.Context, rawConn net.Con
 		txCursorCh:       make(chan outboundCursorPacket, 16),
 		allowOOBCursor:   (outcome.ClientBanner.ProtoCaps & ProtoCapOOBCursor) != 0,
 		sentCursorShapes: make(map[uint64]struct{}, 16),
+		workerSem:        make(chan struct{}, 16),
 	}
 	viewer.viewOnly.Store(outcome.ClientBanner.ViewOnly)
 	if hasApprovalDecision && !outcome.ClientBanner.ViewOnly {
@@ -2020,10 +2055,12 @@ func (s *HostServer) viewerReadLoop(ctx context.Context, v *hostViewer) {
 			}
 
 		case MsgVFSReq:
-			go s.handleVFSRequest(v, payload)
+			cp := append([]byte(nil), payload...)
+			v.dispatchBoundedTask(ctx, func() { s.handleVFSRequest(v, cp) })
 
 		case MsgShellOpen:
-			go s.handleShellOpen(v, payload)
+			cp := append([]byte(nil), payload...)
+			v.dispatchBoundedTask(ctx, func() { s.handleShellOpen(v, cp) })
 
 		case MsgShellData:
 			s.handleShellData(v, payload)
@@ -2035,13 +2072,16 @@ func (s *HostServer) viewerReadLoop(ctx context.Context, v *hostViewer) {
 			s.handleShellClose(v, payload)
 
 		case MsgShellExecReq:
-			s.handleShellExec(v, payload)
+			cp := append([]byte(nil), payload...)
+			v.dispatchBoundedTask(ctx, func() { s.handleShellExec(v, cp) })
 
 		case MsgClipFilesOffer:
-			go s.handleViewerClipFilesOffer(ctx, v, payload)
+			cp := append([]byte(nil), payload...)
+			v.dispatchBoundedTask(ctx, func() { s.handleViewerClipFilesOffer(ctx, v, cp) })
 
 		case MsgClipFilePullReq:
-			go s.handleViewerClipPullReq(v, payload)
+			cp := append([]byte(nil), payload...)
+			v.dispatchBoundedTask(ctx, func() { s.handleViewerClipPullReq(v, cp) })
 
 		case MsgClipFilePullResp:
 			s.deliverViewerClipPullResp(v, payload)
@@ -2921,16 +2961,44 @@ func (s *HostServer) handleViewerElevationReq(v *hostViewer, payload []byte) {
 		}()
 
 	case "handoff_console":
+		s.mu.RLock()
+		allowHandoff := s.cfg.AllowRemoteAdminActions || s.cfg.CustomConsoleHandoff != nil
+		s.mu.RUnlock()
+		if !s.viewerCanShell(v) && !s.autoConsoleHandoff.Load() && !allowHandoff {
+			return
+		}
+		now := time.Now().Unix()
+		last := s.lastHandoffReqUnix.Load()
+		if now-last < 8 || !s.lastHandoffReqUnix.CompareAndSwap(last, now) {
+			return
+		}
+		if !s.elevActionBusy.CompareAndSwap(false, true) {
+			return
+		}
 		go func() {
+			defer s.elevActionBusy.Store(false)
 			_ = s.AttemptConsoleSessionHandoff()
 			s.broadcastHostStatus("")
 		}()
 
 	case "install_service":
+		s.mu.RLock()
+		customInst := s.cfg.CustomServiceInstaller
+		allowAdmin := s.cfg.AllowRemoteAdminActions
+		s.mu.RUnlock()
+		if !s.viewerCanShell(v) && !allowAdmin && customInst == nil {
+			return
+		}
+		now := time.Now().Unix()
+		last := s.lastSvcInstallReqUnix.Load()
+		if now-last < 8 || !s.lastSvcInstallReqUnix.CompareAndSwap(last, now) {
+			return
+		}
+		if !s.elevActionBusy.CompareAndSwap(false, true) {
+			return
+		}
 		go func() {
-			s.mu.RLock()
-			customInst := s.cfg.CustomServiceInstaller
-			s.mu.RUnlock()
+			defer s.elevActionBusy.Store(false)
 			if customInst != nil {
 				_ = customInst()
 			} else {

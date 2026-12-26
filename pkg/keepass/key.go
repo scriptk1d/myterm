@@ -205,9 +205,16 @@ func decodeVariantDictionary(data []byte) (VariantDictionary, error) {
 		if t == 0 {
 			break
 		}
+		const (
+			maxVDKeyBytes = 4096
+			maxVDValBytes = 16 << 20
+		)
 		var keyLen uint32
 		if err := binary.Read(r, binary.LittleEndian, &keyLen); err != nil {
 			return nil, fmt.Errorf("keepass: read variant dictionary key length: %w", err)
+		}
+		if keyLen > maxVDKeyBytes {
+			return nil, fmt.Errorf("keepass: variant dictionary key length %d exceeds %d bytes", keyLen, maxVDKeyBytes)
 		}
 		keyBytes := make([]byte, keyLen)
 		if _, err := io.ReadFull(r, keyBytes); err != nil {
@@ -216,6 +223,9 @@ func decodeVariantDictionary(data []byte) (VariantDictionary, error) {
 		var valLen uint32
 		if err := binary.Read(r, binary.LittleEndian, &valLen); err != nil {
 			return nil, fmt.Errorf("keepass: read variant dictionary value length: %w", err)
+		}
+		if valLen > maxVDValBytes {
+			return nil, fmt.Errorf("keepass: variant dictionary value length %d exceeds %d bytes", valLen, maxVDValBytes)
 		}
 		valBytes := make([]byte, valLen)
 		if _, err := io.ReadFull(r, valBytes); err != nil {
@@ -348,16 +358,21 @@ func DeriveTransformedKey(compositeKey [32]byte, params VariantDictionary) ([32]
 		if !ok || len(salt) == 0 {
 			return [32]byte{}, errors.New("keepass: missing Argon2 salt parameter S")
 		}
+		const (
+			maxArgon2MemoryBytes = uint64(1 << 30) // 1 GiB upper bound
+			maxArgon2Iterations  = uint64(100)
+			maxAESKDFRounds      = uint64(100_000_000)
+		)
 		memBytes, ok := asUint64(params["M"])
-		if !ok || memBytes < 1024 {
-			return [32]byte{}, errors.New("keepass: missing or invalid Argon2 memory parameter M")
+		if !ok || memBytes < 1024 || memBytes > maxArgon2MemoryBytes || (memBytes/1024) > uint64(^uint32(0)) {
+			return [32]byte{}, errors.New("keepass: missing or out-of-bounds Argon2 memory parameter M")
 		}
 		iters, ok := asUint64(params["I"])
-		if !ok || iters == 0 {
-			return [32]byte{}, errors.New("keepass: missing or invalid Argon2 iterations parameter I")
+		if !ok || iters == 0 || iters > maxArgon2Iterations || iters > uint64(^uint32(0)) {
+			return [32]byte{}, errors.New("keepass: missing or out-of-bounds Argon2 iterations parameter I")
 		}
 		par, ok := asUint32(params["P"])
-		if !ok || par == 0 || par > 255 {
+		if !ok || par == 0 || par > 64 {
 			return [32]byte{}, errors.New("keepass: missing or invalid Argon2 parallelism parameter P")
 		}
 		ver := argon2Version13
@@ -382,16 +397,18 @@ func DeriveTransformedKey(compositeKey [32]byte, params VariantDictionary) ([32]
 		}
 		var out [32]byte
 		copy(out[:], raw)
+		clear(raw)
 		return out, nil
 
 	case KDFUUIDAES:
+		const maxAESKDFRounds = uint64(100_000_000)
 		seed, ok := params["S"].([]byte)
 		if !ok || len(seed) != 32 {
 			return [32]byte{}, errors.New("keepass: missing or invalid AES-KDF seed parameter S")
 		}
 		rounds, ok := asUint64(params["R"])
-		if !ok || rounds == 0 {
-			return [32]byte{}, errors.New("keepass: missing or invalid AES-KDF rounds parameter R")
+		if !ok || rounds == 0 || rounds > maxAESKDFRounds {
+			return [32]byte{}, errors.New("keepass: missing or out-of-bounds AES-KDF rounds parameter R")
 		}
 		return deriveAESKDF(compositeKey, seed, rounds)
 
@@ -405,6 +422,9 @@ func DeriveTransformedKey(compositeKey [32]byte, params VariantDictionary) ([32]
 func deriveAESKDF(compositeKey [32]byte, seed []byte, rounds uint64) ([32]byte, error) {
 	if len(seed) != 32 {
 		return [32]byte{}, errors.New("keepass: AES-KDF seed must be 32 bytes")
+	}
+	if rounds == 0 || rounds > 100_000_000 {
+		return [32]byte{}, errors.New("keepass: AES-KDF rounds out of bounds")
 	}
 	blk, err := aes.NewCipher(seed)
 	if err != nil {

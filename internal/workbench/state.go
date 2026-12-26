@@ -286,6 +286,7 @@ type TabSession struct {
 	AutoReconnectStatus *ui.Signal[string]
 	autoReconnAttempts  atomic.Int32
 	autoReconnTimerGen  atomic.Uint64
+	disconnectedGen     atomic.Uint64
 	userClosing         atomic.Bool
 	savedFwdMu          sync.Mutex
 	savedForwardSpecs   []vault.StoredPortForwardSpec
@@ -1527,6 +1528,19 @@ func (a *AppState) buildVaultPayload() vault.Payload {
 	return a.BuildVaultPayloadSnapshot()
 }
 
+// SaveVaultOrWarn persists the vault asynchronously and surfaces any disk/encryption failure on StatusBanner.
+func (a *AppState) SaveVaultOrWarn() {
+	if a == nil {
+		return
+	}
+	if err := a.SaveVault(); err != nil {
+		msg := "Vault save failed: " + err.Error()
+		a.RunOnUI(func() {
+			a.StatusBanner.Set(msg)
+		})
+	}
+}
+
 // ShutdownAll cleanly stops all active sessions, background relays, TFTP, LAN sync host, and embedded VNC services
 // without blocking the Main UI Thread on unresponsive remote TCP sockets.
 func (a *AppState) ShutdownAll() {
@@ -1544,10 +1558,12 @@ func (a *AppState) ShutdownAll() {
 	a.StopRsyncExecution()
 	a.StopRsyncDaemonServer()
 	a.StopAllWireGuardServices()
+	a.StopLocalAgentSocketServer()
 	a.CloseAsciicastPlayerTerminal()
 	if a.FileConflictUI != nil {
 		a.FileConflictUI.deliverDecision(FileConflictDecision{Action: ConflictActionCancel})
 	}
+	a.CloseRelayLivenessMonitor()
 	if a.MyDeskUI != nil {
 		a.MyDeskUI.stopPollLoop()
 		a.RunOnUI(func() {
@@ -1657,6 +1673,7 @@ func (a *AppState) ShutdownAll() {
 		case <-time.After(150 * time.Millisecond):
 		}
 	}
+	CleanupAppScopedRegistries(a)
 }
 
 func (a *AppState) BindFilerToVFS(vfs protocol.VFSSession, dir string) {
@@ -2628,15 +2645,23 @@ func (t *TabSession) Shutdown() {
 	if t == nil {
 		return
 	}
-	if t.OpsState != nil && t.OpsState.SudoPassword != nil {
-		if t.App != nil {
-			t.App.RunOnUI(func() {
+	if t.OpsState != nil {
+		t.OpsState.sudoCacheMu.Lock()
+		memguard.WipeBytes(t.OpsState.sudoCachedBuf)
+		t.OpsState.sudoCachedBuf = nil
+		t.OpsState.sudoCacheMu.Unlock()
+		if t.OpsState.SudoPassword != nil {
+			if t.App != nil {
+				t.App.RunOnUI(func() {
+					t.OpsState.SudoPassword.Set("")
+				})
+			} else {
 				t.OpsState.SudoPassword.Set("")
-			})
-		} else {
-			t.OpsState.SudoPassword.Set("")
+			}
 		}
 	}
+	CleanupTabTransferProgress(t)
+	CleanupKVMStudioTabState(t)
 	t.userClosing.Store(true)
 	t.cancelLifecycle()
 	t.autoReconnTimerGen.Add(1)
@@ -2786,13 +2811,28 @@ func (a *AppState) onSessionFrame(tab *TabSession, f protocol.Frame) {
 		Raw:        f.Payload,
 	}
 
+	maxPending := 1024
+	if a.Settings != nil {
+		maxPending = max(256, a.Settings.ResolvedMaxFrames())
+	}
 	tab.batchMu.Lock()
 	tab.pendingRows = append(tab.pendingRows, row)
+	if len(tab.pendingRows) > maxPending {
+		dropN := len(tab.pendingRows) - maxPending
+		tab.pendingRows = append([]FrameRow(nil), tab.pendingRows[dropN:]...)
+	}
 	tab.batchMu.Unlock()
 
 	if tab.flushPending.CompareAndSwap(false, true) {
-		go func() {
-			time.Sleep(33 * time.Millisecond)
+		tab.SafeGo(a, "flush-frame-rows", func(ctx context.Context) {
+			tmr := time.NewTimer(33 * time.Millisecond)
+			defer tmr.Stop()
+			select {
+			case <-ctx.Done():
+				tab.flushPending.Store(false)
+				return
+			case <-tmr.C:
+			}
 			tab.flushPending.Store(false)
 
 			tab.batchMu.Lock()
@@ -2867,7 +2907,7 @@ func (a *AppState) onSessionFrame(tab *TabSession, f protocol.Frame) {
 					}
 				}
 			})
-		}()
+		})
 	}
 }
 
@@ -3336,16 +3376,21 @@ func (a *AppState) TogglePeriodicSender(tab *TabSession) {
 	}
 	stopCh := make(chan struct{})
 	tab.timerMu.Lock()
+	if tab.timerStopCh != nil {
+		close(tab.timerStopCh)
+	}
 	tab.timerStopCh = stopCh
 	tab.timerMu.Unlock()
 	tab.TimerRunning.Set(true)
 
-	go func() {
+	tab.SafeGo(a, "periodic-packet-sender", func(ctx context.Context) {
 		ticker := time.NewTicker(time.Duration(ms) * time.Millisecond)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-stopCh:
+				return
+			case <-ctx.Done():
 				return
 			case <-ticker.C:
 				a.RunOnUI(func() {
@@ -3355,7 +3400,7 @@ func (a *AppState) TogglePeriodicSender(tab *TabSession) {
 				})
 			}
 		}
-	}()
+	})
 }
 
 func (t *TabSession) StopPeriodicSender() {

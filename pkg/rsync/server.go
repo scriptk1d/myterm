@@ -126,10 +126,25 @@ func (s *Server) startNative(ctx context.Context, bin, addr string) (string, err
 	if err != nil {
 		return "", err
 	}
+	if strings.ContainsAny(host, "\r\n\x00") || strings.ContainsAny(port, "\r\n\x00") {
+		return "", errors.New("rsync: invalid control character in bind address")
+	}
 	var conf strings.Builder
 	fmt.Fprintf(&conf, "address = %s\nport = %s\nuse chroot = no\n", host, port)
 	s.mu.RLock()
 	for _, m := range s.cfg.Modules {
+		if strings.TrimSpace(m.Name) == "" || strings.ContainsAny(m.Name, "\r\n\x00[]") {
+			s.mu.RUnlock()
+			return "", fmt.Errorf("rsync: invalid module name %q", m.Name)
+		}
+		if strings.TrimSpace(m.Path) == "" || strings.ContainsAny(m.Path, "\r\n\x00") {
+			s.mu.RUnlock()
+			return "", fmt.Errorf("rsync: invalid module path for %q", m.Name)
+		}
+		if strings.ContainsAny(m.Comment, "\r\n\x00") {
+			s.mu.RUnlock()
+			return "", fmt.Errorf("rsync: invalid control character in module comment for %q", m.Name)
+		}
 		ro := "yes"
 		if m.Writable {
 			ro = "no"
@@ -755,14 +770,31 @@ func readSignaturesWire(r io.Reader) (SumHead, []BlockSig, error) {
 	if err != nil {
 		return SumHead{}, nil, err
 	}
+	const (
+		maxSignatureBlocks = 1 << 20 // 1,048,576 blocks max
+		maxBlockLenBytes   = 16 << 20
+	)
+	if count < 0 || count > maxSignatureBlocks {
+		return SumHead{}, nil, fmt.Errorf("rsync: signature block count %d out of bounds", count)
+	}
+	if bl < 0 || bl > maxBlockLenBytes || rem < 0 || rem > maxBlockLenBytes {
+		return SumHead{}, nil, fmt.Errorf("rsync: signature block length (%d / %d) out of bounds", bl, rem)
+	}
 	head := SumHead{Count: count, BlockLen: bl, SumLen: sumLen, Remainder: rem}
-	if count <= 0 {
+	if count == 0 {
 		return head, nil, nil
+	}
+	if bl == 0 && rem == 0 {
+		return SumHead{}, nil, errors.New("rsync: zero signature block length with positive count")
 	}
 	if sumLen <= 0 || sumLen > 32 {
 		return SumHead{}, nil, errors.New("rsync: invalid strong checksum length")
 	}
-	sigs := make([]BlockSig, 0, count)
+	prealloc := int(count)
+	if prealloc > 4096 {
+		prealloc = 4096
+	}
+	sigs := make([]BlockSig, 0, prealloc)
 	var offset int64
 	for i := int32(0); i < count; i++ {
 		wk, err := ReadInt32(r)

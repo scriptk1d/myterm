@@ -114,6 +114,8 @@ func TestLinuxConfigureOSTUNCLIFallbackAndRollback(t *testing.T) {
 
 	origPath := os.Getenv("PATH")
 	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+origPath)
+	testSystemBinDir = shimDir
+	defer func() { testSystemBinDir = "" }()
 
 	// 1. Successful fallback to ip CLI when interface wg-nonexistent0 is absent in netlink,
 	//    covering 0.0.0.0/0 split routes + endpoint bypass + teardown.
@@ -221,11 +223,18 @@ func TestGrantLinuxCapabilitiesMockSudoAndPkexec(t *testing.T) {
 
 	origPath := os.Getenv("PATH")
 	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+origPath)
+	testSystemBinDir = shimDir
+	defer func() { testSystemBinDir = "" }()
 	t.Setenv("APPIMAGE", "")
 
 	targetBin := filepath.Join(shimDir, "myterm-bin")
 	if err := os.WriteFile(targetBin, []byte("ELF"), 0o755); err != nil {
 		t.Fatalf("write target bin: %v", err)
+	}
+
+	// Disallowed capability spec must be rejected by allowlist.
+	if _, err := GrantLinuxCapabilities(context.Background(), targetBin, "cap_sys_admin+ep", "correct-secret", false); err == nil {
+		t.Fatal("expected disallowed cap_sys_admin+ep to fail")
 	}
 
 	// Wrong sudo password fails cleanly with captured stderr.

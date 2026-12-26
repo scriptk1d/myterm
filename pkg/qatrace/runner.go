@@ -17,15 +17,30 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"myterm/pkg/sysfallback"
 )
+
+var reSafeStageID = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
+
+func sanitizeStageID(id string, idx int) (string, error) {
+	clean := strings.TrimSpace(id)
+	if clean == "" {
+		return fmt.Sprintf("stage_%02d", idx), nil
+	}
+	if clean == "." || clean == ".." || !reSafeStageID.MatchString(clean) {
+		return "", fmt.Errorf("qatrace: unsafe stage ID %q (must match ^[a-zA-Z0-9._-]+$)", id)
+	}
+	return clean, nil
+}
 
 // Status classifies the exact verifiable outcome of a test case or QA stage.
 type Status string
@@ -139,10 +154,14 @@ func (o *Orchestrator) Run(rootCtx context.Context) (FullReport, error) {
 	}
 	outDir := strings.TrimSpace(o.OutDir)
 	if outDir == "" {
-		outDir = filepath.Join(os.TempDir(), "myterm-qa-artifacts")
+		tmpOut, err := os.MkdirTemp("", fmt.Sprintf("myterm-qa-artifacts-%d-*", os.Getuid()))
+		if err != nil {
+			return FullReport{}, err
+		}
+		outDir = tmpOut
 	}
 	logsDir := filepath.Join(outDir, "logs")
-	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
 		return FullReport{}, err
 	}
 
@@ -178,8 +197,26 @@ func (o *Orchestrator) Run(rootCtx context.Context) (FullReport, error) {
 		}
 
 		stageStart := time.Now()
-		logRel := filepath.ToSlash(filepath.Join("logs", spec.ID+".log"))
-		logAbs := filepath.Join(outDir, "logs", spec.ID+".log")
+		safeID, idErr := sanitizeStageID(spec.ID, idx)
+		if idErr != nil {
+			sr := StageReport{
+				ID:     spec.ID,
+				Title:  spec.Title,
+				Status: StatusError,
+				Reason: idErr.Error(),
+			}
+			sr.Counts.Add(StatusError)
+			rep.StageCounts.Add(StatusError)
+			rep.CaseCounts.Add(StatusError)
+			rep.Stages = append(rep.Stages, sr)
+			o.finalizeAndWriteReport(&rep, started, outDir, false)
+			continue
+		}
+		logRel := filepath.ToSlash(filepath.Join("logs", safeID+".log"))
+		logAbs, confErr := sysfallback.ConfineLocalPathWithSymlinkCheck(logsDir, safeID+".log", false)
+		if confErr != nil {
+			return FullReport{}, confErr
+		}
 
 		if spec.Prerequisite != nil {
 			ok, skipWhy := spec.Prerequisite()
@@ -187,7 +224,7 @@ func (o *Orchestrator) Run(rootCtx context.Context) (FullReport, error) {
 				if strings.TrimSpace(skipWhy) == "" {
 					skipWhy = "prerequisite unavailable"
 				}
-				_ = os.WriteFile(logAbs, []byte("SKIPPED: "+skipWhy+"\n"), 0o644)
+				_ = os.WriteFile(logAbs, []byte("SKIPPED: "+skipWhy+"\n"), 0o600)
 				cRec := CaseRecord{
 					StageID: spec.ID,
 					Name:    spec.Title,
@@ -260,7 +297,7 @@ func (o *Orchestrator) Run(rootCtx context.Context) (FullReport, error) {
 			}
 		}
 
-		_ = os.WriteFile(logAbs, logBuf.Bytes(), 0o644)
+		_ = os.WriteFile(logAbs, logBuf.Bytes(), 0o600)
 
 		sr := StageReport{
 			ID:         spec.ID,
@@ -301,10 +338,10 @@ func (o *Orchestrator) Run(rootCtx context.Context) (FullReport, error) {
 		rep.Stages = append(rep.Stages, sr)
 
 		// Flush incremental checkpoint after every stage so even an uncatchable SIGKILL preserves completed stages!
-		o.finalizeAndWriteReport(&rep, started, outDir)
+		o.finalizeAndWriteReport(&rep, started, outDir, false)
 	}
 
-	o.finalizeAndWriteReport(&rep, started, outDir)
+	o.finalizeAndWriteReport(&rep, started, outDir, true)
 	return rep, nil
 }
 
@@ -325,7 +362,7 @@ func deriveWorstStatus(explicit Status, counts StatusCounts) Status {
 	}
 }
 
-func (o *Orchestrator) finalizeAndWriteReport(rep *FullReport, started time.Time, outDir string) {
+func (o *Orchestrator) finalizeAndWriteReport(rep *FullReport, started time.Time, outDir string, writeStepSummary bool) {
 	now := time.Now().UTC()
 	rep.CompletedAt = now.Format(time.RFC3339)
 	rep.TotalDurationMs = now.Sub(started).Milliseconds()
@@ -348,11 +385,13 @@ func (o *Orchestrator) finalizeAndWriteReport(rep *FullReport, started time.Time
 	}
 	md := RenderMarkdownReport(*rep)
 	_ = os.WriteFile(filepath.Join(outDir, "qa-report.md"), []byte(md), 0o644)
-	if stepSum := strings.TrimSpace(os.Getenv("GITHUB_STEP_SUMMARY")); stepSum != "" {
-		f, err := os.OpenFile(stepSum, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-		if err == nil {
-			_, _ = f.WriteString(md)
-			_ = f.Close()
+	if writeStepSummary {
+		if stepSum := strings.TrimSpace(os.Getenv("GITHUB_STEP_SUMMARY")); stepSum != "" {
+			f, err := os.OpenFile(stepSum, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+			if err == nil {
+				_, _ = f.WriteString("\n" + md)
+				_ = f.Close()
+			}
 		}
 	}
 }
@@ -444,11 +483,15 @@ func RunGoTestJSON(ctx context.Context, workDir string, env []string, extraArgs 
 		cmd.Env = env
 	}
 	sysfallback.HideSubprocessWindow(cmd)
+	configureProcessGroupCancel(cmd)
 
+	const maxPipeCaptureBytes = 128 << 20 // 128 MiB stream cap
 	var stdoutPipe, stderrPipe bytes.Buffer
 	var outMu sync.Mutex
-	cmd.Stdout = &lockedBufferWriter{mu: &outMu, dst: &stdoutPipe}
-	cmd.Stderr = &lockedBufferWriter{mu: &outMu, dst: &stderrPipe}
+	stdoutWriter := &lockedBufferWriter{mu: &outMu, dst: &stdoutPipe, maxBytes: maxPipeCaptureBytes}
+	stderrWriter := &lockedBufferWriter{mu: &outMu, dst: &stderrPipe, maxBytes: maxPipeCaptureBytes}
+	cmd.Stdout = stdoutWriter
+	cmd.Stderr = stderrWriter
 
 	runErr := cmd.Run()
 
@@ -473,10 +516,16 @@ func RunGoTestJSON(ctx context.Context, workDir string, env []string, extraArgs 
 	pkgFailed := make(map[string]bool)
 	pkgHasTests := make(map[string]bool)
 
-	sc := bufio.NewScanner(bytes.NewReader(rawOut))
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		line := sc.Bytes()
+	br := bufio.NewReaderSize(bytes.NewReader(rawOut), 64*1024)
+	var streamReadErr error
+	for {
+		line, rErr := br.ReadBytes('\n')
+		if len(line) == 0 && rErr != nil {
+			if rErr != io.EOF {
+				streamReadErr = rErr
+			}
+			break
+		}
 		var ev GoTestJSONEvent
 		if err := json.Unmarshal(line, &ev); err != nil || ev.Package == "" {
 			continue
@@ -527,6 +576,17 @@ func RunGoTestJSON(ctx context.Context, workDir string, env []string, extraArgs 
 	}
 
 	var cases []CaseRecord
+	if streamReadErr != nil || stdoutWriter.overflowed {
+		why := "go test -json output stream exceeded buffer limit or failed to decode completely"
+		if streamReadErr != nil {
+			why = streamReadErr.Error()
+		}
+		cases = append(cases, CaseRecord{
+			Name:   "go_test_json_stream",
+			Status: StatusError,
+			Reason: why,
+		})
+	}
 	for _, k := range order {
 		acc := byKey[k]
 		reason := ""
@@ -618,12 +678,27 @@ func summarizeTestOutputSnippet(out string) string {
 }
 
 type lockedBufferWriter struct {
-	mu  *sync.Mutex
-	dst *bytes.Buffer
+	mu         *sync.Mutex
+	dst        *bytes.Buffer
+	maxBytes   int
+	overflowed bool
 }
 
 func (w *lockedBufferWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.dst.Write(p)
+	origLen := len(p)
+	if w.maxBytes > 0 {
+		rem := w.maxBytes - w.dst.Len()
+		if rem <= 0 {
+			w.overflowed = true
+			return origLen, nil
+		}
+		if len(p) > rem {
+			p = p[:rem]
+			w.overflowed = true
+		}
+	}
+	_, _ = w.dst.Write(p)
+	return origLen, nil
 }

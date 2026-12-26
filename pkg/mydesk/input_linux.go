@@ -19,6 +19,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
+
+	"myterm/pkg/sysfallback"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -551,7 +553,9 @@ func (inj *linuxInputInjector) fallbackKeyLocked(keysym uint32, down bool) error
 	ctx, cancel := context.WithTimeout(context.Background(), 900*time.Millisecond)
 	defer cancel()
 	if p, err := exec.LookPath("wtype"); err == nil && keysym >= 0x20 && keysym <= 0x7e {
-		return exec.CommandContext(ctx, p, string(rune(keysym))).Run()
+		cmd := exec.CommandContext(ctx, p, "--", string(rune(keysym)))
+		sysfallback.HideSubprocessWindow(cmd)
+		return cmd.Run()
 	}
 	return nil
 }

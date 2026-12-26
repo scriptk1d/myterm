@@ -54,12 +54,12 @@ func (n *nativeMyGoTrayAdapter) Destroy() {
 
 // CloseGuardUIState holds reactive signals and system tray state for the active-connection close confirmation modal.
 type CloseGuardUIState struct {
-	Open             *ui.Signal[bool]
-	ActiveCount      *ui.Signal[int]
-	SummaryItems     *ui.Signal[[]string]
-	HasMyDeskHost    *ui.Signal[bool]
-	HasMyDeskWinSvc  *ui.Signal[bool]
-	InTray           *ui.Signal[bool]
+	Open            *ui.Signal[bool]
+	ActiveCount     *ui.Signal[int]
+	SummaryItems    *ui.Signal[[]string]
+	HasMyDeskHost   *ui.Signal[bool]
+	HasMyDeskWinSvc *ui.Signal[bool]
+	InTray          *ui.Signal[bool]
 }
 
 // NewCloseGuardUIState initializes close-confirmation and background-tray UI state.
@@ -489,6 +489,7 @@ func (a *AppState) ShutdownAllRemoteServicesAndSessions() {
 	}
 	a.shutdownOnce.Do(func() {
 		_ = a.SaveVault()
+		a.CloseRelayLivenessMonitor()
 		a.StopAllTabBridges()
 		if a.MyDeskUI != nil {
 			a.MyDeskUI.stopPollLoop()
@@ -542,9 +543,13 @@ func (a *AppState) ShutdownAllRemoteServicesAndSessions() {
 		mdHost := a.MyDeskHost
 		mdRelay := a.MyDeskRelay
 		cfMgr := a.CFTunnelMgr
-		a.StopRsyncDaemonServer()
-		a.StopAllWireGuardServices()
+		if a.OnQuitConfirmedHook == nil {
+			a.cancelLifecycle()
+		}
 		stopServices := func() {
+			a.StopLocalAgentSocketServer()
+			a.StopRsyncDaemonServer()
+			a.StopAllWireGuardServices()
 			if wsCap != nil {
 				wsCap.Close()
 			}
@@ -576,9 +581,15 @@ func (a *AppState) ShutdownAllRemoteServicesAndSessions() {
 				vncSrv.Stop()
 			}
 		}
-		waitCap := 150 * time.Millisecond
+		cleanRegs := a.OnQuitConfirmedHook == nil
 		if a.IsUIThread() {
-			waitCap = 60 * time.Millisecond
+			go func() {
+				stopServices()
+				if cleanRegs {
+					CleanupAppScopedRegistries(a)
+				}
+			}()
+			return
 		}
 		done := make(chan struct{})
 		var doneOnce sync.Once
@@ -588,7 +599,10 @@ func (a *AppState) ShutdownAllRemoteServicesAndSessions() {
 		}()
 		select {
 		case <-done:
-		case <-time.After(waitCap):
+		case <-time.After(150 * time.Millisecond):
+		}
+		if cleanRegs {
+			CleanupAppScopedRegistries(a)
 		}
 	})
 }
@@ -802,43 +816,71 @@ func RenderCloseGuardDialog(app *AppState) {
 					})
 
 				ui.Row().Style(s.Align(s.Center), s.Justify(s.End), s.Wrap(false), s.Gap(8), s.Shrink(0)).Children(func() {
-				ui.ButtonBase().
-					Label("Disconnect All and Quit").
-					OnClick(func() {
-						app.ConfirmDisconnectAndQuit()
-					}).
-					Style(
-						s.Height(28),
-						s.Padding(0, 12),
-						s.Radius(5),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Background(s.Hex("#dc2626")),
-						s.TextColor(s.RGB(255, 255, 255)),
-						s.Hover(s.Background(s.Hex("#b91c1c"))),
-						s.Cursor(s.CursorPointer),
-					).
-					Children(func() {
-						ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
-							ui.Icon(IconClose).Style(s.Width(11.5), s.Height(11.5))
-							ui.Text(func() string {
-								if cg.HasMyDeskWinSvc.Get() || cg.HasMyDeskHost.Get() {
-									return app.T("close.btn_stop_svc_quit")
-								}
-								return app.T("close.btn_disconnect_quit")
-							}).Style(
-								s.FontSize(11.5),
-								s.FontWeight(s.Semibold),
-								s.SingleLine(true),
-							)
+					ui.ButtonBase().
+						Label("Disconnect All and Quit").
+						OnClick(func() {
+							app.ConfirmDisconnectAndQuit()
+						}).
+						Style(
+							s.Height(28),
+							s.Padding(0, 12),
+							s.Radius(5),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Background(s.Hex("#dc2626")),
+							s.TextColor(s.RGB(255, 255, 255)),
+							s.Hover(s.Background(s.Hex("#b91c1c"))),
+							s.Cursor(s.CursorPointer),
+						).
+						Children(func() {
+							ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
+								ui.Icon(IconClose).Style(s.Width(11.5), s.Height(11.5))
+								ui.Text(func() string {
+									if cg.HasMyDeskWinSvc.Get() || cg.HasMyDeskHost.Get() {
+										return app.T("close.btn_stop_svc_quit")
+									}
+									return app.T("close.btn_disconnect_quit")
+								}).Style(
+									s.FontSize(11.5),
+									s.FontWeight(s.Semibold),
+									s.SingleLine(true),
+								)
+							})
 						})
+
+					ui.Show(func() bool { return cg.HasMyDeskWinSvc.Get() }, func() {
+						ui.ButtonBase().
+							Label("Keep Service Running and Quit").
+							OnClick(func() {
+								app.ConfirmKeepServiceRunningAndQuit()
+							}).
+							Style(
+								s.Height(28),
+								s.Padding(0, 14),
+								s.Radius(5),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Background(s.Palette.Success),
+								s.TextColor(s.RGB(255, 255, 255)),
+								s.Hover(s.Opacity(0.92)),
+								s.Cursor(s.CursorPointer),
+							).
+							Children(func() {
+								ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
+									ui.Icon(IconShield).Style(s.Width(11.5), s.Height(11.5))
+									ui.Text(func() string { return app.T("close.btn_keep_svc_quit") }).Style(
+										s.FontSize(11.5),
+										s.FontWeight(s.Semibold),
+										s.SingleLine(true),
+									)
+								})
+							})
 					})
 
-				ui.Show(func() bool { return cg.HasMyDeskWinSvc.Get() }, func() {
 					ui.ButtonBase().
-						Label("Keep Service Running and Quit").
+						Label("Run in System Tray").
 						OnClick(func() {
-							app.ConfirmKeepServiceRunningAndQuit()
+							app.MinimizeToSystemTray()
 						}).
 						Style(
 							s.Height(28),
@@ -846,54 +888,26 @@ func RenderCloseGuardDialog(app *AppState) {
 							s.Radius(5),
 							s.Align(s.Center),
 							s.Justify(s.Center),
-							s.Background(s.Palette.Success),
+							s.Background(s.Palette.Accent),
 							s.TextColor(s.RGB(255, 255, 255)),
 							s.Hover(s.Opacity(0.92)),
 							s.Cursor(s.CursorPointer),
 						).
 						Children(func() {
 							ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
-								ui.Icon(IconShield).Style(s.Width(11.5), s.Height(11.5))
-								ui.Text(func() string { return app.T("close.btn_keep_svc_quit") }).Style(
+								ui.Icon(IconWinMinimize).Style(s.Width(11.5), s.Height(11.5))
+								ui.Text(func() string {
+									if cg.HasMyDeskHost.Get() && !cg.HasMyDeskWinSvc.Get() {
+										return app.T("close.btn_keep_in_tray")
+									}
+									return app.T("close.btn_tray")
+								}).Style(
 									s.FontSize(11.5),
 									s.FontWeight(s.Semibold),
 									s.SingleLine(true),
 								)
 							})
 						})
-				})
-
-				ui.ButtonBase().
-					Label("Run in System Tray").
-					OnClick(func() {
-						app.MinimizeToSystemTray()
-					}).
-					Style(
-						s.Height(28),
-						s.Padding(0, 14),
-						s.Radius(5),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Background(s.Palette.Accent),
-						s.TextColor(s.RGB(255, 255, 255)),
-						s.Hover(s.Opacity(0.92)),
-						s.Cursor(s.CursorPointer),
-					).
-					Children(func() {
-						ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
-							ui.Icon(IconWinMinimize).Style(s.Width(11.5), s.Height(11.5))
-							ui.Text(func() string {
-								if cg.HasMyDeskHost.Get() && !cg.HasMyDeskWinSvc.Get() {
-									return app.T("close.btn_keep_in_tray")
-								}
-								return app.T("close.btn_tray")
-							}).Style(
-								s.FontSize(11.5),
-								s.FontWeight(s.Semibold),
-								s.SingleLine(true),
-							)
-						})
-					})
 				})
 			})
 		})

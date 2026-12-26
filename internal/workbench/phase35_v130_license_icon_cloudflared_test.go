@@ -17,6 +17,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"image/png"
 	"net/http"
@@ -175,7 +177,14 @@ sleep 30
 		_ = tw.Close()
 		_ = gzw.Close()
 
-		dlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		tgzSum := sha256.Sum256(tgzBuf.Bytes())
+		tgzSumHex := hex.EncodeToString(tgzSum[:])
+		dlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, ".sha256") {
+				w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+				_, _ = w.Write([]byte(tgzSumHex + "  cloudflared.tgz\n"))
+				return
+			}
 			w.Header().Set("Content-Type", "application/octet-stream")
 			_, _ = w.Write(tgzBuf.Bytes())
 		}))

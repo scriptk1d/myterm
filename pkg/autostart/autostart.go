@@ -11,8 +11,10 @@
 package autostart
 
 import (
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -133,8 +135,7 @@ func IsEnabledWithConfig(cfg Config) (bool, error) {
 		if rErr != nil {
 			return false, rErr
 		}
-		txt := string(b)
-		return strings.Contains(txt, "<key>RunAtLoad</key>") && strings.Contains(txt, "<true/>"), nil
+		return parsePlistRunAtLoadEnabled(b), nil
 
 	default:
 		p, err := EntryLocation(cfg)
@@ -148,11 +149,7 @@ func IsEnabledWithConfig(cfg Config) (bool, error) {
 		if rErr != nil {
 			return false, rErr
 		}
-		low := strings.ToLower(string(b))
-		if strings.Contains(low, "hidden=true") || strings.Contains(low, "x-gnome-autostart-enabled=false") {
-			return false, nil
-		}
-		return strings.Contains(low, "[desktop entry]") && strings.Contains(low, "exec="), nil
+		return parseDesktopEntryAutostartEnabled(string(b)), nil
 	}
 }
 
@@ -166,6 +163,11 @@ func SetEnabledWithConfig(enable bool, cfg Config) error {
 	goos, exe, args, err := resolveConfig(cfg)
 	if err != nil {
 		return err
+	}
+	if enable {
+		if err := validateAutostartInputs(exe, args); err != nil {
+			return err
+		}
 	}
 
 	switch goos {
@@ -237,46 +239,191 @@ func resolveMacLaunchAgentsDir(baseOverride string) (string, error) {
 	return filepath.Join(home, "Library", "LaunchAgents"), nil
 }
 
+func hasIllegalXML10ControlChar(s string) bool {
+	for _, r := range s {
+		if r == 0x09 || r == 0x0A || r == 0x0D {
+			continue
+		}
+		if (r >= 0x00 && r <= 0x1F) || r == 0xFFFE || r == 0xFFFF {
+			return true
+		}
+	}
+	return false
+}
+
+func validateAutostartInputs(exePath string, args []string) error {
+	if strings.TrimSpace(exePath) == "" {
+		return errors.New("autostart: executable path cannot be empty")
+	}
+	if strings.ContainsAny(exePath, "\r\n\x00") || hasIllegalXML10ControlChar(exePath) {
+		return errors.New("autostart: executable path contains illegal control characters")
+	}
+	for _, a := range args {
+		if strings.ContainsAny(a, "\r\n\x00") || hasIllegalXML10ControlChar(a) {
+			return errors.New("autostart: argument contains illegal control characters")
+		}
+	}
+	return nil
+}
+
+func stripControlChars(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == 0 || (r < 0x20 && r != '\t') || r == 0xFFFE || r == 0xFFFF {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func parsePlistRunAtLoadEnabled(data []byte) bool {
+	dec := xml.NewDecoder(strings.NewReader(string(data)))
+	expectVal := false
+	inKey := false
+	var keyBuf strings.Builder
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return false
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if t.Name.Local == "key" {
+				inKey = true
+				keyBuf.Reset()
+				expectVal = false
+			} else if expectVal {
+				return t.Name.Local == "true"
+			}
+		case xml.CharData:
+			if inKey {
+				keyBuf.Write(t)
+			}
+		case xml.EndElement:
+			if t.Name.Local == "key" {
+				inKey = false
+				expectVal = strings.TrimSpace(keyBuf.String()) == "RunAtLoad"
+			}
+		}
+	}
+	return false
+}
+
+func parseDesktopEntryAutostartEnabled(content string) bool {
+	inDesktopEntry := false
+	hasExec := false
+	for _, rawLine := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			inDesktopEntry = strings.EqualFold(line, "[Desktop Entry]")
+			continue
+		}
+		if !inDesktopEntry {
+			continue
+		}
+		eq := strings.IndexByte(line, '=')
+		if eq <= 0 {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(line[:eq]))
+		v := strings.ToLower(strings.TrimSpace(line[eq+1:]))
+		switch k {
+		case "hidden":
+			if v == "true" {
+				return false
+			}
+		case "x-gnome-autostart-enabled":
+			if v == "false" {
+				return false
+			}
+		case "exec":
+			if v != "" {
+				hasExec = true
+			}
+		}
+	}
+	return hasExec
+}
+
+// quoteWindowsArgv quotes one argument following Windows CommandLineToArgvW backslash-doubling rules.
+func quoteWindowsArgv(s string, forceQuote bool) string {
+	s = stripControlChars(s)
+	if !forceQuote && s != "" && !strings.ContainsAny(s, " \t\"") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	b.WriteByte('"')
+	backslashes := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\\' {
+			backslashes++
+			continue
+		}
+		if c == '"' {
+			for k := 0; k < backslashes*2+1; k++ {
+				b.WriteByte('\\')
+			}
+			b.WriteByte('"')
+			backslashes = 0
+			continue
+		}
+		for k := 0; k < backslashes; k++ {
+			b.WriteByte('\\')
+		}
+		backslashes = 0
+		b.WriteByte(c)
+	}
+	for k := 0; k < backslashes*2; k++ {
+		b.WriteByte('\\')
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
 // FormatWindowsRunCommand quotes exePath and arguments for `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 func FormatWindowsRunCommand(exePath string, args []string) string {
-	quotedExe := `"` + strings.ReplaceAll(strings.TrimSpace(exePath), `"`, `\"`) + `"`
+	quotedExe := quoteWindowsArgv(strings.TrimSpace(exePath), true)
 	if len(args) == 0 {
 		return quotedExe
 	}
 	parts := make([]string, 0, 1+len(args))
 	parts = append(parts, quotedExe)
 	for _, a := range args {
-		a = strings.TrimSpace(a)
+		a = strings.TrimSpace(stripControlChars(a))
 		if a == "" {
 			continue
 		}
-		if strings.ContainsAny(a, " \t\"") {
-			parts = append(parts, `"`+strings.ReplaceAll(a, `"`, `\"`)+`"`)
-		} else {
-			parts = append(parts, a)
-		}
+		parts = append(parts, quoteWindowsArgv(a, false))
 	}
 	return strings.Join(parts, " ")
 }
 
 // BuildLinuxDesktopEntry generates a freedesktop.org XDG Autostart `.desktop` file.
 func BuildLinuxDesktopEntry(exePath string, args []string) string {
-	escapeDesktopArg := func(s string) string {
-		// Quote per Desktop Entry Specification for paths containing spaces or special characters
-		escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "`", "\\`", `$`, `\$`).Replace(s)
+	const desktopReservedChars = " \t\n\"'\\><~|&;$*?#()`"
+	escapeDesktopToken := func(s string, forceQuote bool) string {
+		clean := stripControlChars(s)
+		pctEscaped := strings.ReplaceAll(clean, "%", "%%")
+		if !forceQuote && !strings.ContainsAny(clean, desktopReservedChars) {
+			return pctEscaped
+		}
+		escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "`", "\\`", `$`, `\$`).Replace(pctEscaped)
 		return `"` + escaped + `"`
 	}
-	execParts := []string{escapeDesktopArg(exePath)}
+	execParts := []string{escapeDesktopToken(strings.TrimSpace(exePath), true)}
 	for _, a := range args {
-		a = strings.TrimSpace(a)
+		a = strings.TrimSpace(stripControlChars(a))
 		if a == "" {
 			continue
 		}
-		if strings.ContainsAny(a, " \t\"\\`$") {
-			execParts = append(execParts, escapeDesktopArg(a))
-		} else {
-			execParts = append(execParts, a)
-		}
+		execParts = append(execParts, escapeDesktopToken(a, false))
 	}
 	return strings.Join([]string{
 		"[Desktop Entry]",
@@ -305,9 +452,9 @@ func BuildMacOSLaunchAgentPlist(exePath string, args []string) string {
 		"'", "&apos;",
 	)
 	var progArgs strings.Builder
-	fmt.Fprintf(&progArgs, "        <string>%s</string>\n", xmlEsc.Replace(exePath))
+	fmt.Fprintf(&progArgs, "        <string>%s</string>\n", xmlEsc.Replace(stripControlChars(exePath)))
 	for _, a := range args {
-		a = strings.TrimSpace(a)
+		a = strings.TrimSpace(stripControlChars(a))
 		if a != "" {
 			fmt.Fprintf(&progArgs, "        <string>%s</string>\n", xmlEsc.Replace(a))
 		}

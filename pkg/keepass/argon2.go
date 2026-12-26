@@ -53,6 +53,9 @@ func deriveArgon2Key(
 	if mode != argon2d && mode != argon2i && mode != argon2id {
 		return nil, errors.New("keepass: unsupported argon2 mode")
 	}
+	if memoryKiB > (1<<20) || timeCost == 0 || timeCost > 100 || threads == 0 || threads > 64 {
+		return nil, errors.New("keepass: argon2 resource parameters exceed safety bounds")
+	}
 
 	// RFC 9106 Section 3.1: adjust memory to be at least 8*p and a multiple of 4*p blocks.
 	lanes := uint32(threads)
@@ -70,7 +73,9 @@ func deriveArgon2Key(
 	// multiple of 4*lanes (at least 8*lanes).
 	h0 := argon2InitHash(password, salt, secret, aad, timeCost, memoryKiB, lanes, keyLen, mode, version)
 	blocks := make([]argon2Block, memBlocks)
+	defer clear(blocks)
 	argon2InitBlocks(&h0, blocks, lanes, laneLen)
+	clear(h0[:])
 	argon2ProcessBlocks(blocks, timeCost, lanes, laneLen, segLen, mode, version)
 	return argon2ExtractHash(blocks, lanes, laneLen, keyLen), nil
 }

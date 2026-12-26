@@ -577,7 +577,7 @@ func (s *Server) checkAuthorized(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 
-	// 1. Check query parameter `?pin=` (sets session cookie for browser convenience)
+	// 1. Check query parameter `?pin=` (sets HttpOnly session cookie; strips `?pin=` via 303 redirect for HTML browser navigations)
 	if qPin := strings.TrimSpace(r.URL.Query().Get("pin")); qPin != "" {
 		if subtle.ConstantTimeCompare([]byte(qPin), []byte(pin)) == 1 {
 			s.clearPINFailures(r.RemoteAddr)
@@ -586,8 +586,19 @@ func (s *Server) checkAuthorized(w http.ResponseWriter, r *http.Request) bool {
 				Value:    s.signPINCookie(pin),
 				Path:     "/",
 				HttpOnly: true,
+				Secure:   r.TLS != nil,
 				SameSite: http.SameSiteLaxMode,
 			})
+			if r.Method == http.MethodGet && strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html") {
+				cleanQ := r.URL.Query()
+				cleanQ.Del("pin")
+				cleanTarget := sanitizeLocalRedirectTarget(r.URL.Path)
+				if enc := cleanQ.Encode(); enc != "" {
+					cleanTarget += "?" + enc
+				}
+				http.Redirect(w, r, cleanTarget, http.StatusSeeOther)
+				return false
+			}
 			return true
 		}
 		s.recordPINFailure(r.RemoteAddr)
@@ -629,12 +640,16 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	_ = r.ParseForm()
-	candidate := strings.TrimSpace(r.FormValue("pin"))
 	if s.isIPRateLimited(r.RemoteAddr) {
 		http.Error(w, "429 Too Many Failed PIN Attempts — try again in 60 seconds", http.StatusTooManyRequests)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "413 Login Form Payload Too Large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	candidate := strings.TrimSpace(r.FormValue("pin"))
 	next := sanitizeLocalRedirectTarget(r.FormValue("next"))
 
 	s.mu.RLock()
@@ -649,6 +664,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 				Value:    s.signPINCookie(pin),
 				Path:     "/",
 				HttpOnly: true,
+				Secure:   r.TLS != nil,
 				SameSite: http.SameSiteLaxMode,
 			})
 		}

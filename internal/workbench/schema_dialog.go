@@ -682,6 +682,7 @@ func RenderNewConnectionDialog(app *AppState) {
 				if !caps.AllowFraming && !allowRoute {
 					return
 				}
+				_ = WireGuardState(app).Revision.Get()
 				badge := d.ShortRouteBadge()
 				ui.Row().Style(
 					s.Gap(4),

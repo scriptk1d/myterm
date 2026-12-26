@@ -285,10 +285,10 @@ func (a *AppState) ExportClusterBatchReport(format, explicitPath string) (string
 	if dest == "" {
 		dest = filepath.Join(a.defaultExportDir(), fmt.Sprintf("myterm-batch-%s%s", time.Now().Format("20060102-150405"), ext))
 	}
-	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(dest, raw, 0644); err != nil {
+	if err := os.WriteFile(dest, raw, 0600); err != nil {
 		return "", err
 	}
 	a.BatchUI.StatusText.Set("Exported batch report -> " + dest)

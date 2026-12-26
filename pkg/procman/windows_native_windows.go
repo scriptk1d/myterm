@@ -43,7 +43,8 @@ var (
 	procGetExtendedTcpTable   = winProcIphlpapi.NewProc("GetExtendedTcpTable")
 	procGetExtendedUdpTable   = winProcIphlpapi.NewProc("GetExtendedUdpTable")
 
-	winProcCPUMu    sync.Mutex
+	winProcCPUMu       sync.Mutex
+	winProcBootstrapMu sync.Mutex
 	prevWinCPUTicks map[int]uint64
 	prevWinCPUAt    time.Time
 )
@@ -146,7 +147,8 @@ func sampleWinProcessTicksOnly() (map[int]uint64, time.Time) {
 func CollectLocalWindowsNativeSnapshot() (Snapshot, error) {
 	var snap Snapshot
 
-	// Bootstrap an 80ms baseline sample on cold start (or after >30s idle) so CPU% is real-time 0..100% immediately.
+	// Serialize cold-start 80ms CPU delta bootstrap under winProcBootstrapMu so concurrent callers do not duplicate sleeps.
+	winProcBootstrapMu.Lock()
 	winProcCPUMu.Lock()
 	needBootstrap := len(prevWinCPUTicks) == 0 || prevWinCPUAt.IsZero() || time.Since(prevWinCPUAt) > 30*time.Second
 	winProcCPUMu.Unlock()
@@ -158,6 +160,7 @@ func CollectLocalWindowsNativeSnapshot() (Snapshot, error) {
 		winProcCPUMu.Unlock()
 		time.Sleep(80 * time.Millisecond)
 	}
+	winProcBootstrapMu.Unlock()
 
 	var memSt winMemoryStatusEx
 	memSt.dwLength = uint32(unsafe.Sizeof(memSt))
@@ -192,6 +195,31 @@ func CollectLocalWindowsNativeSnapshot() (Snapshot, error) {
 		return snap, fmt.Errorf("procman: Process32First: %w", err)
 	}
 
+	// Hoist DLL export lookup outside the per-process loop
+	var resolvedMemProc *syscall.LazyProc
+	if procK32GetProcessMemInfo.Find() == nil {
+		resolvedMemProc = procK32GetProcessMemInfo
+	} else if procPsapiGetProcessMemInf.Find() == nil {
+		resolvedMemProc = procPsapiGetProcessMemInf
+	}
+
+	resolveProcessOwner := func(hProc windows.Handle) string {
+		var hTok windows.Token
+		if err := windows.OpenProcessToken(hProc, windows.TOKEN_QUERY, &hTok); err != nil {
+			return ""
+		}
+		defer hTok.Close()
+		tu, err := hTok.GetTokenUser()
+		if err != nil || tu == nil || tu.User.Sid == nil {
+			return ""
+		}
+		acct, _, _, lErr := tu.User.Sid.LookupAccount("")
+		if lErr == nil && acct != "" {
+			return acct
+		}
+		return ""
+	}
+
 	var pathBuf [1024]uint16
 	for {
 		pid := int(pe.ProcessID)
@@ -202,6 +230,7 @@ func CollectLocalWindowsNativeSnapshot() (Snapshot, error) {
 				shortName = exeBase
 			}
 			fullPath := ""
+			ownerName := ""
 			var rssKB int64
 			var cpuPct float64
 
@@ -211,14 +240,11 @@ func CollectLocalWindowsNativeSnapshot() (Snapshot, error) {
 				if qErr := windows.QueryFullProcessImageName(hProc, 0, &pathBuf[0], &sz); qErr == nil && sz > 0 {
 					fullPath = windows.UTF16ToString(pathBuf[:sz])
 				}
-				var pmc winProcessMemoryCounters
-				pmc.cb = uint32(unsafe.Sizeof(pmc))
-				memProc := procK32GetProcessMemInfo
-				if memProc.Find() != nil {
-					memProc = procPsapiGetProcessMemInf
-				}
-				if memProc.Find() == nil {
-					if okR, _, _ := memProc.Call(uintptr(hProc), uintptr(unsafe.Pointer(&pmc)), uintptr(pmc.cb)); okR != 0 {
+				ownerName = resolveProcessOwner(hProc)
+				if resolvedMemProc != nil {
+					var pmc winProcessMemoryCounters
+					pmc.cb = uint32(unsafe.Sizeof(pmc))
+					if okR, _, _ := resolvedMemProc.Call(uintptr(hProc), uintptr(unsafe.Pointer(&pmc)), uintptr(pmc.cb)); okR != 0 {
 						rssKB = int64(pmc.WorkingSetSize / 1024)
 					}
 				}
@@ -254,9 +280,12 @@ func CollectLocalWindowsNativeSnapshot() (Snapshot, error) {
 			if fullPath != "" {
 				pidExes[pid] = fullPath
 			}
+			if ownerName == "" {
+				ownerName = shortName
+			}
 			snap.Processes = append(snap.Processes, ProcessEntry{
 				PID:     pid,
-				User:    shortName,
+				User:    ownerName,
 				CPUPct:  cpuPct,
 				MemPct:  memPct,
 				RSSKB:   rssKB,

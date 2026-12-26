@@ -6,6 +6,7 @@
 package workbench
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	terminal "myterm/pkg/vtterm"
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -741,20 +743,38 @@ func (a *AppState) RemoveMasterPasswordEncryption(currentPw string) error {
 	return nil
 }
 
-// WipeSystemClipboard immediately clears sensitive data from the system clipboard.
+// WipeSystemClipboard immediately clears sensitive data from the system clipboard and in-memory echo guards.
 func (a *AppState) WipeSystemClipboard() {
+	if a == nil {
+		return
+	}
+	a.clipGuard.mu.Lock()
+	a.clipGuard.lastRemoteText = ""
+	a.clipGuard.lastRemoteFilesSig = ""
+	a.clipGuard.mu.Unlock()
+
+	wipedAny := false
+	if mygo.App.IsReady() {
+		mygo.Clipboard.WriteText("")
+		wipedAny = true
+	}
 	a.postMu.RLock()
 	c := a.uiCtx
 	a.postMu.RUnlock()
 	if c != nil {
 		c.WriteClipboard("")
+		wipedAny = true
 	}
-	a.StatusBanner.Set("System clipboard wiped")
+	if wipedAny {
+		a.StatusBanner.Set("System clipboard wiped")
+	} else {
+		a.StatusBanner.Set("Clipboard wipe skipped: native clipboard backend not bound")
+	}
 }
 
 // ScheduleClipboardAutoClear schedules an automatic clipboard wipe when ClipboardClearStr > 0.
 func (a *AppState) ScheduleClipboardAutoClear() {
-	if a.Settings == nil {
+	if a == nil || a.Settings == nil {
 		return
 	}
 	sec, err := strconv.Atoi(a.Settings.ClipboardClearStr.Peek())
@@ -762,14 +782,20 @@ func (a *AppState) ScheduleClipboardAutoClear() {
 		return
 	}
 	gen := a.Settings.clipClearGen.Add(1)
-	go func() {
-		time.Sleep(time.Duration(sec) * time.Second)
+	a.SafeGo("clipboard-auto-clear", func(ctx context.Context) {
+		tmr := time.NewTimer(time.Duration(sec) * time.Second)
+		defer tmr.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-tmr.C:
+		}
 		if a.Settings.clipClearGen.Load() == gen {
 			a.PostUI(func() {
 				a.WipeSystemClipboard()
 			})
 		}
-	}()
+	})
 }
 
 // RecordUserActivity updates the idle watchdog timestamp used by Auto-Lock.

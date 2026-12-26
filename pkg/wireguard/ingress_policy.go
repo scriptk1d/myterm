@@ -46,13 +46,16 @@ type BuiltinServiceEntry struct {
 
 // IngressRule describes one user-configured inbound port allowlist or L4 remap rule.
 type IngressRule struct {
-	Proto      string `json:"proto"` // "both", "tcp", or "udp"
-	ListenPort uint16 `json:"listen_port"`
-	TargetHost string `json:"target_host"` // empty means local loopback (127.0.0.1 / ::1)
-	TargetPort uint16 `json:"target_port"`
+	Proto          string `json:"proto"` // "both", "tcp", or "udp"
+	ListenPort     uint16 `json:"listen_port"`
+	TargetHost     string `json:"target_host"` // empty means local loopback (127.0.0.1 / ::1)
+	TargetPort     uint16 `json:"target_port"`
+	IncludeBuiltin bool   `json:"include_builtin,omitempty"`
 }
 
 // NormalizeIngressMode resolves an effective IngressMode from explicit mode and legacy ExposeLocalServices.
+// When mode is unset and exposeLocal is nil, it defaults safely to IngressModeBuiltin (exposing only
+// active myterm built-in services and isolating third-party localhost services).
 func NormalizeIngressMode(mode string, exposeLocal *bool) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case IngressModeAllLocal:
@@ -64,10 +67,13 @@ func NormalizeIngressMode(mode string, exposeLocal *bool) string {
 	case IngressModeOff:
 		return IngressModeOff
 	}
-	if exposeLocal != nil && !*exposeLocal {
+	if exposeLocal != nil {
+		if *exposeLocal {
+			return IngressModeAllLocal
+		}
 		return IngressModeOff
 	}
-	return IngressModeAllLocal
+	return IngressModeBuiltin
 }
 
 // ParseIngressRules parses a comma-, space-, or semicolon-separated list of inbound port rules.
@@ -97,7 +103,44 @@ func ParseIngressRules(spec string) ([]IngressRule, error) {
 	return out, nil
 }
 
+func validateIngressTargetHost(host string) error {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return fmt.Errorf("empty target host")
+	}
+	for i := 0; i < len(h); i++ {
+		if h[i] <= 0x20 || h[i] == 0x7f {
+			return fmt.Errorf("invalid control character in target host %q", h)
+		}
+	}
+	if ip, err := netip.ParseAddr(strings.Trim(h, "[]")); err == nil {
+		u := ip.Unmap()
+		if u.IsUnspecified() {
+			return fmt.Errorf("unspecified target address %q is not allowed", h)
+		}
+		if u.IsMulticast() {
+			return fmt.Errorf("multicast target address %q is not allowed", h)
+		}
+		if u.IsLinkLocalUnicast() || u.IsLinkLocalMulticast() {
+			return fmt.Errorf("link-local / cloud metadata target address %q is blocked", h)
+		}
+		if u.Is4() && u == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+			return fmt.Errorf("broadcast target address %q is not allowed", h)
+		}
+		return nil
+	}
+	low := strings.ToLower(h)
+	if low == "metadata.google.internal" || low == "instance-data" || strings.HasSuffix(low, ".internal.cloudapp.net") {
+		return fmt.Errorf("cloud metadata hostname %q is blocked", h)
+	}
+	return nil
+}
+
 func parseSingleIngressRule(tok string) (IngressRule, error) {
+	lowTok := strings.ToLower(strings.TrimSpace(tok))
+	if lowTok == "builtin" || lowTok == "+builtin" {
+		return IngressRule{IncludeBuiltin: true}, nil
+	}
 	lhs := tok
 	rhs := ""
 	if idx := strings.Index(tok, "->"); idx >= 0 {
@@ -149,6 +192,9 @@ func parseSingleIngressRule(tok string) (IngressRule, error) {
 	host, tPortStr, sErr := net.SplitHostPort(rhs)
 	if sErr != nil || strings.TrimSpace(host) == "" {
 		return IngressRule{}, fmt.Errorf("invalid target %q in rule %q (expected port or host:port)", rhs, tok)
+	}
+	if err := validateIngressTargetHost(host); err != nil {
+		return IngressRule{}, fmt.Errorf("invalid target host in %q: %w", tok, err)
 	}
 	tPort, pErr := parsePortUint16(tPortStr)
 	if pErr != nil {

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -526,9 +527,16 @@ func openEnvelope(raw []byte, password string) (Payload, diskEnvelope, error) {
 		if err != nil {
 			return Payload{}, env, err
 		}
+		const (
+			minVaultKDFIterations = 10_000
+			maxVaultKDFIterations = 10_000_000
+		)
 		iters := env.KDFIters
-		if iters <= 0 {
+		if iters == 0 {
 			iters = KDFStandardIterations
+		}
+		if iters < minVaultKDFIterations || iters > maxVaultKDFIterations {
+			return Payload{}, env, fmt.Errorf("vault: kdf_iters %d outside safe bounds [%d, %d]", iters, minVaultKDFIterations, maxVaultKDFIterations)
 		}
 		kdfName := env.KDF
 		if kdfName == "" {
@@ -571,18 +579,62 @@ func Save(path, masterPassword string, data Payload) error {
 
 // SaveWithOptions atomically writes payload to path with explicit PBKDF2-SHA256 iterations and 0600 permissions.
 func SaveWithOptions(path, masterPassword string, kdfIters int, data Payload) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
+	}
+	if st, err := os.Lstat(path); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 || st.IsDir() {
+			return fmt.Errorf("vault: refusing to overwrite symlink or directory %q", path)
+		}
+	}
+	if kdfIters > 0 && kdfIters < 10_000 {
+		kdfIters = 10_000
+	} else if kdfIters > 10_000_000 {
+		kdfIters = 10_000_000
 	}
 	envBytes, err := sealEnvelope(data, masterPassword, kdfIters, "", false)
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, envBytes, 0600); err != nil {
+	tmpFile, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmpName := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmpFile.Chmod(0600); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if _, err := tmpFile.Write(envBytes); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		if runtime.GOOS == "windows" {
+			_ = os.Remove(path)
+			if err2 := os.Rename(tmpName, path); err2 == nil {
+				cleanup = false
+				return nil
+			}
+		}
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 var ErrPasswordRequired = errors.New("vault: master password required or incorrect")
@@ -654,6 +706,34 @@ func SanitizePayloadForShare(data Payload) Payload {
 	cp.KeyringEntries = nil
 	cp.MountedKDBXPaths = nil
 	cp.CryptoRecipes = nil
+	if data.Settings != nil {
+		stCopy := *data.Settings
+		stCopy.SyncPeerToken = ""
+		stCopy.SyncPassphrase = ""
+		stCopy.SyncOSSAccessKey = ""
+		stCopy.SyncOSSSecretKey = ""
+		if len(data.Settings.CustomKeybindings) > 0 {
+			kbCopy := make(map[string]string, len(data.Settings.CustomKeybindings))
+			for k, v := range data.Settings.CustomKeybindings {
+				kbCopy[k] = v
+			}
+			stCopy.CustomKeybindings = kbCopy
+		}
+		cp.Settings = &stCopy
+	}
+	if len(data.StandaloneNotes) > 0 {
+		notes := make([]StoredStandaloneNote, len(data.StandaloneNotes))
+		for i, n := range data.StandaloneNotes {
+			if n.Title != "" {
+				n.Title = string(dataprotect.RedactSensitiveBytes([]byte(n.Title)))
+			}
+			if n.Content != "" {
+				n.Content = string(dataprotect.RedactSensitiveBytes([]byte(n.Content)))
+			}
+			notes[i] = n
+		}
+		cp.StandaloneNotes = notes
+	}
 	if data.MyDesk != nil {
 		mdCopy := *data.MyDesk
 		mdCopy.AccessPassword = ""

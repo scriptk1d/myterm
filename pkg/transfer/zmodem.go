@@ -271,8 +271,16 @@ func ReceiveZModem(
 			if fname == "" {
 				fname = fmt.Sprintf("zmodem_%d.bin", time.Now().Unix())
 			}
-			targetPath := resolveSafeDestPath(destDir, fname, overwrite)
-			f, oErr := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+			targetPath, pErr := resolveSafeDestPath(destDir, fname, overwrite)
+			if pErr != nil {
+				_ = writeZHexHeader(rw, zHeaderWithOffset(zSKIP, 0))
+				return savedPaths, pErr
+			}
+			openFlags := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+			if !overwrite {
+				openFlags = os.O_CREATE | os.O_EXCL | os.O_WRONLY
+			}
+			f, oErr := os.OpenFile(targetPath, openFlags, 0600)
 			if oErr != nil {
 				_ = writeZHexHeader(rw, zHeaderWithOffset(zSKIP, 0))
 				return savedPaths, fmt.Errorf("zmodem create %s: %w", targetPath, oErr)
@@ -1061,28 +1069,38 @@ func parseZFileMeta(meta []byte) (filename string, size int64) {
 	return filename, size
 }
 
-func resolveSafeDestPath(destDir, baseName string, overwrite bool) string {
-	fallback := fmt.Sprintf("zmodem_%d.bin", time.Now().Unix())
+func resolveSafeDestPath(destDir, baseName string, overwrite bool) (string, error) {
+	fallback := fmt.Sprintf("zmodem_%d.bin", time.Now().UnixNano())
 	clean := sysfallback.CoerceSafeSingleFileName(baseName, fallback)
 	candidate, cErr := sysfallback.ConfineLocalPathWithSymlinkCheck(destDir, clean, false)
 	if cErr != nil {
-		candidate = filepath.Join(destDir, fallback)
+		candidate, cErr = sysfallback.ConfineLocalPathWithSymlinkCheck(destDir, fallback, false)
+		if cErr != nil {
+			return "", fmt.Errorf("zmodem: unsafe destination path in %q: %w", destDir, cErr)
+		}
 	}
 	if overwrite {
-		return candidate
+		if st, lErr := os.Lstat(candidate); lErr == nil && st.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("zmodem: refusing to overwrite symlink %q", candidate)
+		}
+		return candidate, nil
 	}
-	if _, err := os.Stat(candidate); os.IsNotExist(err) {
-		return candidate
+	if _, err := os.Lstat(candidate); os.IsNotExist(err) {
+		return candidate, nil
 	}
 	ext := filepath.Ext(clean)
 	stem := strings.TrimSuffix(clean, ext)
 	for i := 1; i < 1000; i++ {
-		alt := filepath.Join(destDir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
-		if _, err := os.Stat(alt); os.IsNotExist(err) {
-			return alt
+		altName := fmt.Sprintf("%s (%d)%s", stem, i, ext)
+		alt, aErr := sysfallback.ConfineLocalPathWithSymlinkCheck(destDir, altName, false)
+		if aErr != nil {
+			continue
+		}
+		if _, err := os.Lstat(alt); os.IsNotExist(err) {
+			return alt, nil
 		}
 	}
-	return candidate
+	return "", fmt.Errorf("zmodem: refusing to overwrite %q after exhausting 999 duplicate suffixes", candidate)
 }
 
 func maxInt64(a, b int64) int64 {

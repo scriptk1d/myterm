@@ -13,7 +13,7 @@ import (
 const darwinIOSSIOSPEED uintptr = 0x80085402
 
 func openAndConfigureUART(req serialOpenParams) (int, error) {
-	fd, err := syscall.Open(req.Path, syscall.O_RDWR|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0)
+	fd, err := openValidatedSerialFD(req.Path)
 	if err != nil {
 		return -1, err
 	}
@@ -65,8 +65,8 @@ func configureOpenUARTFD(fd int, req serialOpenParams) error {
 	t.Cflag = cflag
 	t.Ispeed = 115200
 	t.Ospeed = 115200
-	t.Cc[syscall.VMIN] = 1
-	t.Cc[syscall.VTIME] = 0
+	t.Cc[syscall.VMIN] = 0
+	t.Cc[syscall.VTIME] = 1
 	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), uintptr(syscall.TIOCSETA), uintptr(unsafe.Pointer(&t))); errno != 0 {
 		return errno
 	}

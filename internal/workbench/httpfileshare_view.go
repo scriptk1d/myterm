@@ -8,6 +8,7 @@ package workbench
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,7 +48,7 @@ func NewHTTPFileShareUIState(defaultDir string) *HTTPFileShareUIState {
 		}
 	}
 	return &HTTPFileShareUIState{
-		BindAddr:    ui.NewSignal("0.0.0.0:8799"),
+		BindAddr:    ui.NewSignal("127.0.0.1:8799"),
 		AccessPIN:   ui.NewSignal(""),
 		RootDir:     ui.NewSignal(dir),
 		AllowUpload: ui.NewSignal(true),
@@ -96,7 +97,7 @@ func (a *AppState) StartHTTPFileShare() error {
 	}
 	bind := strings.TrimSpace(uiState.BindAddr.Peek())
 	if bind == "" {
-		bind = "0.0.0.0:8799"
+		bind = "127.0.0.1:8799"
 		uiState.BindAddr.Set(bind)
 	}
 	pin := strings.TrimSpace(uiState.AccessPIN.Peek())
@@ -118,6 +119,15 @@ func (a *AppState) StartHTTPFileShare() error {
 	}
 
 	uiState.Running.Set(true)
+	if pin == "" {
+		if hostPart, _, spErr := net.SplitHostPort(bind); spErr == nil {
+			h := strings.TrimSpace(hostPart)
+			ip := net.ParseIP(h)
+			if !strings.EqualFold(h, "localhost") && (ip == nil || !ip.IsLoopback()) {
+				a.StatusBanner.Set("Warning: HTTP File Share exposed on non-loopback address without an Access PIN")
+			}
+		}
+	}
 	uiState.ShareURL.Set(shareURL)
 	a.syncHTTPFileShareStats()
 	a.CopyTextToClipboard(shareURL)
@@ -500,7 +510,7 @@ func RenderHTTPFileShareCard(app *AppState) {
 										pin := strings.TrimSpace(uiState.AccessPIN.Peek())
 										authFlag := ""
 										if pin != "" {
-											authFlag = "-u :" + pin + " "
+											authFlag = `-u :"$MYTERM_PIN" `
 										}
 										cmd := fmt.Sprintf("curl %s-T ./file.bin %s/file.bin", authFlag, u)
 										app.CopyTextToClipboard(cmd)

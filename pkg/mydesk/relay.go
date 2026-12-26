@@ -11,11 +11,13 @@ package mydesk
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -43,6 +45,7 @@ const (
 	relayCtrlPong    uint8 = 0x11
 	relayCtrlWake    uint8 = 0x12 // [16-byte sessionNonce] (legacy TCP-only wake)
 	relayCtrlWakeP2P uint8 = 0x14 // [16-byte sessionNonce || uint16(offerLen) || offerJSON]
+	relayCtrlWakeV2  uint8 = 0x16 // [16-byte sessionNonce || 8-byte opaque peer IP HMAC bucket]
 
 	relayStatusOK           uint8 = 0x01
 	relayStatusUnauthorized uint8 = 0x02
@@ -74,6 +77,12 @@ func emitRelayStage(onStage RelayStageCallback, stage int, code, message string)
 
 type p2pCandidateBundle struct {
 	UDPAddrs []string `json:"udp_addrs"`
+	PeerTag  string   `json:"peer_tag,omitempty"`
+}
+
+type taggedRelayConn struct {
+	net.Conn
+	peerBucket string
 }
 
 // RelaySnapshot reports live telemetry of an active Public Relay Hub (`RelayServer`).
@@ -90,14 +99,27 @@ type RelaySnapshot struct {
 }
 
 type registeredRelayHost struct {
-	deviceID string
-	conn     net.Conn
-	writeMu  sync.Mutex
+	deviceID       string
+	conn           net.Conn
+	pubKey         ed25519.PublicKey
+	supportsWakeV2 bool
+	lastSeenNano   atomic.Int64
+	writeMu        sync.Mutex
 }
 
-func (h *registeredRelayHost) sendWake(sessionID [16]byte) error {
+func (h *registeredRelayHost) sendWake(sessionID [16]byte, peerTag [8]byte) error {
 	h.writeMu.Lock()
 	defer h.writeMu.Unlock()
+	if h.supportsWakeV2 {
+		var pkt [25]byte
+		pkt[0] = relayCtrlWakeV2
+		copy(pkt[1:17], sessionID[:])
+		copy(pkt[17:25], peerTag[:])
+		_ = h.conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+		err := writeFull(h.conn, pkt[:])
+		_ = h.conn.SetWriteDeadline(time.Time{})
+		return err
+	}
 	var pkt [17]byte
 	pkt[0] = relayCtrlWake
 	copy(pkt[1:17], sessionID[:])
@@ -135,15 +157,26 @@ func (h *registeredRelayHost) sendPong() error {
 
 // RelayServer multiplexes Host Device-ID registrations (`hbbs`), UDP STUN + P2P hole-punch coordination,
 // zero-trust E2EE TCP stream splicing (`hbbr`), and public raw TCP/UDP port penetration on a single port (`default :21118`).
+type stunRateBucket struct {
+	windowSec int64
+	count     int
+}
+
 type RelayServer struct {
-	mu           sync.Mutex
-	ln           net.Listener
-	udpConn      net.PacketConn
-	listenAddr   string
-	relayToken   string
-	hosts        map[string]*registeredRelayHost
-	pendingSess  map[[16]byte]chan net.Conn
-	portMappings map[string]*relayPortTunnelEntry
+	mu            sync.Mutex
+	ln            net.Listener
+	udpConn       net.PacketConn
+	listenAddr    string
+	relayToken    string
+	allowOpenMode bool
+	peerBucketKey [32]byte
+	hosts         map[string]*registeredRelayHost
+	hostOwners    map[string]ed25519.PublicKey
+	pendingSess   map[[16]byte]chan net.Conn
+	portMappings  map[string]*relayPortTunnelEntry
+
+	stunMu     sync.Mutex
+	stunRateIP map[string]stunRateBucket
 
 	activeSessions atomic.Int64
 	totalSessions  atomic.Uint64
@@ -151,17 +184,58 @@ type RelayServer struct {
 	bytesRelayed   atomic.Uint64
 }
 
+// GenerateRelayAuthToken generates a random 24-hex-character relay authentication token.
+func GenerateRelayAuthToken() string {
+	var b [12]byte
+	if _, err := io.ReadFull(rand.Reader, b[:]); err != nil {
+		return "mrly-fallback-tok-2026"
+	}
+	return hex.EncodeToString(b[:])
+}
+
 // NewRelayServer constructs a zero-trust MyDesk Public Relay & Port Penetration Hub.
 func NewRelayServer() *RelayServer {
-	return &RelayServer{
+	rs := &RelayServer{
 		hosts:        make(map[string]*registeredRelayHost),
+		hostOwners:   make(map[string]ed25519.PublicKey),
 		pendingSess:  make(map[[16]byte]chan net.Conn),
 		portMappings: make(map[string]*relayPortTunnelEntry),
+		stunRateIP:   make(map[string]stunRateBucket),
 	}
+	_, _ = io.ReadFull(rand.Reader, rs.peerBucketKey[:])
+	return rs
+}
+
+// SetAllowUnauthenticatedMode explicitly opts into unauthenticated open relay mode (disabled by default).
+func (rs *RelayServer) SetAllowUnauthenticatedMode(allow bool) {
+	if rs == nil {
+		return
+	}
+	rs.mu.Lock()
+	rs.allowOpenMode = allow
+	rs.mu.Unlock()
+}
+
+func (rs *RelayServer) computePeerIPBucketTag(addr net.Addr) [8]byte {
+	ipStr := extractRemoteIP(addr)
+	mac := hmac.New(sha256.New, rs.peerBucketKey[:])
+	mac.Write([]byte("MRLY-PEER-BUCKET:"))
+	mac.Write([]byte(ipStr))
+	sum := mac.Sum(nil)
+	var tag [8]byte
+	copy(tag[:], sum[:8])
+	return tag
 }
 
 // Start begins listening on `bindAddr` (both TCP and UDP on the assigned port, e.g. `0.0.0.0:21118`).
 func (rs *RelayServer) Start(bindAddr, relayToken string) (string, error) {
+	cleanTok := strings.TrimSpace(relayToken)
+	rs.mu.Lock()
+	openOK := rs.allowOpenMode
+	rs.mu.Unlock()
+	if cleanTok == "" && !openOK {
+		return "", errors.New("mydesk relay: non-empty relay authentication token is required")
+	}
 	rs.Stop()
 	addr := strings.TrimSpace(bindAddr)
 	if addr == "" {
@@ -191,6 +265,39 @@ func (rs *RelayServer) Start(bindAddr, relayToken string) (string, error) {
 	return actual, nil
 }
 
+func (rs *RelayServer) allowSTUNFrom(sender net.Addr) bool {
+	ip := extractRemoteIP(sender)
+	if ip == "" {
+		return false
+	}
+	nowSec := time.Now().Unix()
+	rs.stunMu.Lock()
+	defer rs.stunMu.Unlock()
+	if len(rs.stunRateIP) >= 1024 {
+		for k, b := range rs.stunRateIP {
+			if b.windowSec != nowSec {
+				delete(rs.stunRateIP, k)
+			}
+		}
+		if len(rs.stunRateIP) >= 1024 {
+			if _, exists := rs.stunRateIP[ip]; !exists {
+				return false
+			}
+		}
+	}
+	b := rs.stunRateIP[ip]
+	if b.windowSec != nowSec {
+		rs.stunRateIP[ip] = stunRateBucket{windowSec: nowSec, count: 1}
+		return true
+	}
+	if b.count >= 32 {
+		return false
+	}
+	b.count++
+	rs.stunRateIP[ip] = b
+	return true
+}
+
 func (rs *RelayServer) udpSTUNLoop(pconn net.PacketConn) {
 	buf := make([]byte, 512)
 	for {
@@ -198,7 +305,7 @@ func (rs *RelayServer) udpSTUNLoop(pconn net.PacketConn) {
 		if err != nil {
 			return
 		}
-		if n > 0 {
+		if n > 0 && rs.allowSTUNFrom(sender) {
 			HandleRelayUDPSTUNPacket(pconn, buf[:n], sender)
 		}
 	}
@@ -214,6 +321,7 @@ func (rs *RelayServer) Stop() {
 	rs.listenAddr = ""
 	hosts := rs.hosts
 	rs.hosts = make(map[string]*registeredRelayHost)
+	rs.hostOwners = make(map[string]ed25519.PublicKey)
 	rs.pendingSess = make(map[[16]byte]chan net.Conn)
 	mappings := rs.portMappings
 	rs.portMappings = make(map[string]*relayPortTunnelEntry)
@@ -246,8 +354,11 @@ func (rs *RelayServer) SetRelayToken(token string) {
 	if rs == nil {
 		return
 	}
+	clean := strings.TrimSpace(token)
 	rs.mu.Lock()
-	rs.relayToken = strings.TrimSpace(token)
+	if clean != "" || rs.allowOpenMode {
+		rs.relayToken = clean
+	}
 	rs.mu.Unlock()
 }
 
@@ -351,17 +462,26 @@ func (rs *RelayServer) handleConn(conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
+	if role == relayRoleRegisterHost {
+		copy(chal[0:4], "MHK1")
+	}
 	if err := writeFull(conn, chal[:]); err != nil {
 		_ = conn.Close()
 		return
 	}
 
 	var idLenBuf [1]byte
-	if _, err := io.ReadFull(conn, idLenBuf[:]); err != nil || idLenBuf[0] == 0 || idLenBuf[0] > 64 {
+	if _, err := io.ReadFull(conn, idLenBuf[:]); err != nil {
 		_ = conn.Close()
 		return
 	}
-	idRaw := make([]byte, int(idLenBuf[0]))
+	hasHostKeyBind := (role == relayRoleRegisterHost) && ((idLenBuf[0] & 0x80) != 0)
+	actualIDLen := int(idLenBuf[0] & 0x7F)
+	if actualIDLen == 0 || actualIDLen > 64 {
+		_ = conn.Close()
+		return
+	}
+	idRaw := make([]byte, actualIDLen)
 	if _, err := io.ReadFull(conn, idRaw); err != nil {
 		_ = conn.Close()
 		return
@@ -371,11 +491,28 @@ func (rs *RelayServer) handleConn(conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
+	var hostPub ed25519.PublicKey
+	var hostSig []byte
+	if hasHostKeyBind {
+		var keyBindBuf [ed25519.PublicKeySize + ed25519.SignatureSize]byte
+		if _, err := io.ReadFull(conn, keyBindBuf[:]); err != nil {
+			_ = conn.Close()
+			return
+		}
+		hostPub = append(ed25519.PublicKey(nil), keyBindBuf[:ed25519.PublicKeySize]...)
+		hostSig = append([]byte(nil), keyBindBuf[ed25519.PublicKeySize:]...)
+	}
 
 	rs.mu.Lock()
 	reqToken := rs.relayToken
+	openOK := rs.allowOpenMode
 	rs.mu.Unlock()
 
+	if reqToken == "" && !openOK {
+		_ = writeFull(conn, []byte{relayStatusUnauthorized})
+		_ = conn.Close()
+		return
+	}
 	if reqToken != "" {
 		wantMAC := computeRelayTokenMAC(reqToken, chal, role, string(idRaw))
 		if !hmac.Equal(gotMAC[:], wantMAC[:]) {
@@ -388,7 +525,16 @@ func (rs *RelayServer) handleConn(conn net.Conn) {
 
 	switch role {
 	case relayRoleRegisterHost:
-		rs.serveRegisteredHost(conn, NormalizeDeviceID(string(idRaw)))
+		normDevID := NormalizeDeviceID(string(idRaw))
+		if hasHostKeyBind {
+			msg := buildHostKeyBindMessage(chal, normDevID)
+			if len(hostPub) != ed25519.PublicKeySize || !ed25519.Verify(hostPub, msg, hostSig) {
+				_ = writeFull(conn, []byte{relayStatusUnauthorized})
+				_ = conn.Close()
+				return
+			}
+		}
+		rs.serveRegisteredHost(conn, normDevID, hostPub, hasHostKeyBind)
 	case relayRoleAcceptSession, relayRoleAcceptP2P, relayRoleAcceptPortStream:
 		rs.serveHostAcceptedSession(conn, string(idRaw))
 	case relayRoleConnectClient:
@@ -447,15 +593,49 @@ func (rs *RelayServer) serveQueryDevices(conn net.Conn, rawID string) {
 	})
 }
 
-func (rs *RelayServer) serveRegisteredHost(conn net.Conn, deviceID string) {
+func buildHostKeyBindMessage(chal [16]byte, normDeviceID string) []byte {
+	msg := make([]byte, 0, 16+16+len(normDeviceID))
+	msg = append(msg, "MRLY-HOST-BIND:"...)
+	msg = append(msg, chal[:]...)
+	msg = append(msg, normDeviceID...)
+	return msg
+}
+
+func (rs *RelayServer) serveRegisteredHost(conn net.Conn, deviceID string, hostPub ed25519.PublicKey, hasKeyBind bool) {
 	if deviceID == "" {
 		_ = conn.Close()
 		return
 	}
-	entry := &registeredRelayHost{deviceID: deviceID, conn: conn}
+	entry := &registeredRelayHost{
+		deviceID:       deviceID,
+		conn:           conn,
+		pubKey:         hostPub,
+		supportsWakeV2: hasKeyBind,
+	}
+	entry.lastSeenNano.Store(time.Now().UnixNano())
 
 	rs.mu.Lock()
+	pinnedPub := rs.hostOwners[deviceID]
 	old := rs.hosts[deviceID]
+	if len(pinnedPub) == ed25519.PublicKeySize {
+		if !hasKeyBind || !hmac.Equal(pinnedPub, hostPub) {
+			rs.mu.Unlock()
+			_ = writeFull(conn, []byte{relayStatusUnauthorized})
+			_ = conn.Close()
+			return
+		}
+	} else if old != nil {
+		// Legacy unpinned host currently active -> prevent hijacking while its control heartbeat is alive.
+		if time.Since(time.Unix(0, old.lastSeenNano.Load())) < 10*time.Second {
+			rs.mu.Unlock()
+			_ = writeFull(conn, []byte{relayStatusUnauthorized})
+			_ = conn.Close()
+			return
+		}
+	}
+	if hasKeyBind && len(pinnedPub) == 0 {
+		rs.hostOwners[deviceID] = append(ed25519.PublicKey(nil), hostPub...)
+	}
 	rs.hosts[deviceID] = entry
 	rs.mu.Unlock()
 	if old != nil {
@@ -481,6 +661,7 @@ func (rs *RelayServer) serveRegisteredHost(conn net.Conn, deviceID string) {
 		if _, err := io.ReadFull(conn, cmd[:]); err != nil {
 			return
 		}
+		entry.lastSeenNano.Store(time.Now().UnixNano())
 		if cmd[0] == relayCtrlPing {
 			if err := entry.sendPong(); err != nil {
 				return
@@ -541,7 +722,8 @@ func (rs *RelayServer) serveClientRendezvous(clientConn net.Conn, targetDeviceID
 	rs.pendingSess[sid] = waitCh
 	rs.mu.Unlock()
 
-	if err := hostEntry.sendWake(sid); err != nil {
+	peerTag := rs.computePeerIPBucketTag(clientConn.RemoteAddr())
+	if err := hostEntry.sendWake(sid, peerTag); err != nil {
 		rs.mu.Lock()
 		delete(rs.pendingSess, sid)
 		rs.mu.Unlock()
@@ -612,7 +794,16 @@ func (rs *RelayServer) serveClientP2PRendezvous(clientConn net.Conn, targetDevic
 	rs.pendingSess[sid] = waitCh
 	rs.mu.Unlock()
 
-	if err := hostEntry.sendWakeP2P(sid, offerRaw); err != nil {
+	peerTag := rs.computePeerIPBucketTag(clientConn.RemoteAddr())
+	offerWithTag := offerRaw
+	var parsedOffer p2pCandidateBundle
+	if jsonUnmarshalRelay(offerRaw, &parsedOffer) == nil {
+		parsedOffer.PeerTag = hex.EncodeToString(peerTag[:])
+		if aug, mErr := jsonMarshalRelay(parsedOffer); mErr == nil && len(aug) <= 32768 {
+			offerWithTag = aug
+		}
+	}
+	if err := hostEntry.sendWakeP2P(sid, offerWithTag); err != nil {
 		rs.mu.Lock()
 		delete(rs.pendingSess, sid)
 		rs.mu.Unlock()
@@ -728,6 +919,18 @@ func performRelayHandshake(
 	role uint8,
 	idPayload string,
 ) (net.Conn, error) {
+	return performRelayHandshakeWithHostKey(ctx, dialFn, relayAddr, relayToken, role, idPayload, nil)
+}
+
+func performRelayHandshakeWithHostKey(
+	ctx context.Context,
+	dialFn func(context.Context, string, string) (net.Conn, error),
+	relayAddr string,
+	relayToken string,
+	role uint8,
+	idPayload string,
+	hostPriv ed25519.PrivateKey,
+) (net.Conn, error) {
 	if dialFn == nil {
 		var d net.Dialer
 		d.Timeout = 8 * time.Second
@@ -764,10 +967,25 @@ func performRelayHandshake(
 		_ = conn.Close()
 		return nil, errors.New("mydesk relay: invalid device/session identifier length")
 	}
-	req := make([]byte, 1+len(idBytes)+32)
+	sendKeyBind := role == relayRoleRegisterHost && len(hostPriv) == ed25519.PrivateKeySize && string(chal[0:4]) == "MHK1"
+	extraBytes := 0
+	if sendKeyBind {
+		extraBytes = ed25519.PublicKeySize + ed25519.SignatureSize
+	}
+	req := make([]byte, 1+len(idBytes)+32+extraBytes)
 	req[0] = uint8(len(idBytes))
+	if sendKeyBind {
+		req[0] |= 0x80
+	}
 	copy(req[1:1+len(idBytes)], idBytes)
-	copy(req[1+len(idBytes):], mac[:])
+	copy(req[1+len(idBytes):1+len(idBytes)+32], mac[:])
+	if sendKeyBind {
+		pub := hostPriv.Public().(ed25519.PublicKey)
+		sig := ed25519.Sign(hostPriv, buildHostKeyBindMessage(chal, NormalizeDeviceID(idPayload)))
+		off := 1 + len(idBytes) + 32
+		copy(req[off:off+ed25519.PublicKeySize], pub)
+		copy(req[off+ed25519.PublicKeySize:], sig)
+	}
 	if err := writeFull(conn, req); err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -944,6 +1162,7 @@ func runHostRelayControlLoop(
 	relayAddr string,
 	relayToken string,
 	deviceID string,
+	hostPriv ed25519.PrivateKey,
 	disableUDPP2P bool,
 	onConnectedChange func(bool, string),
 	onAcceptedTunnel func(conn net.Conn, viaRelay bool, transportMode string),
@@ -953,12 +1172,16 @@ func runHostRelayControlLoop(
 	if normID == "" || relayAddr == "" {
 		return
 	}
+	if len(hostPriv) != ed25519.PrivateKeySize {
+		_, genPriv, _ := ed25519.GenerateKey(rand.Reader)
+		hostPriv = genPriv
+	}
 
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		ctrlConn, err := performRelayHandshake(ctx, nil, relayAddr, relayToken, relayRoleRegisterHost, normID)
+		ctrlConn, err := performRelayHandshakeWithHostKey(ctx, nil, relayAddr, relayToken, relayRoleRegisterHost, normID, hostPriv)
 		if err != nil {
 			if onConnectedChange != nil {
 				onConnectedChange(false, err.Error())
@@ -1018,22 +1241,34 @@ func runHostRelayControlLoop(
 				ctrlWriteMu.Unlock()
 				continue
 
-			case relayCtrlWake:
+			case relayCtrlWake, relayCtrlWakeV2:
 				var sid [16]byte
 				if _, sErr := io.ReadFull(ctrlConn, sid[:]); sErr != nil {
 					break
 				}
+				peerBucket := ""
+				if tag[0] == relayCtrlWakeV2 {
+					var pTag [8]byte
+					if _, pErr := io.ReadFull(ctrlConn, pTag[:]); pErr != nil {
+						break
+					}
+					peerBucket = "relay-ip:" + hex.EncodeToString(pTag[:])
+				}
 				sessHex := hex.EncodeToString(sid[:])
-				go func(sh string) {
+				go func(sh, pb string) {
 					tCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 					defer cancel()
 					dataConn, dErr := performRelayHandshake(tCtx, nil, relayAddr, relayToken, relayRoleAcceptSession, sh)
 					if dErr == nil && onAcceptedTunnel != nil {
-						onAcceptedTunnel(dataConn, true, TransportTCPRelay)
+						wrapped := dataConn
+						if pb != "" {
+							wrapped = &taggedRelayConn{Conn: dataConn, peerBucket: pb}
+						}
+						onAcceptedTunnel(wrapped, true, TransportTCPRelay)
 					} else if dataConn != nil {
 						_ = dataConn.Close()
 					}
-				}(sessHex)
+				}(sessHex, peerBucket)
 
 			case relayCtrlWakeP2P:
 				var sid [16]byte
@@ -1190,8 +1425,20 @@ func handleHostWakeP2P(
 		}
 	}
 	if onAcceptedTunnel != nil {
-		onAcceptedTunnel(dataConn, true, TransportTCPRelay)
+		wrappedFallback := dataConn
+	if clientOffer.PeerTag != "" {
+		wrappedFallback = &taggedRelayConn{Conn: dataConn, peerBucket: "relay-ip:" + clientOffer.PeerTag}
+	}
+	onAcceptedTunnel(wrappedFallback, true, TransportTCPRelay)
 	} else {
 		_ = dataConn.Close()
 	}
+}
+
+func jsonUnmarshalRelay(data []byte, v any) error {
+	return json.Unmarshal(data, v)
+}
+
+func jsonMarshalRelay(v any) ([]byte, error) {
+	return json.Marshal(v)
 }

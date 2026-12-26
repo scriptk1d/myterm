@@ -490,10 +490,71 @@ func FormatURI(scheme string, cfg ConfigMap, includeSecrets bool, schema *Config
 	q := url.Values{}
 	for _, k := range keys {
 		val := cfg.String(k)
-		if val != "" {
-			q.Set(k, val)
+		if val == "" {
+			continue
 		}
+		if !includeSecrets && (k == "proxy_url" || k == "jump_host") {
+			val = RedactProxyChainSecrets(val)
+		}
+		q.Set(k, val)
 	}
 	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+// RedactProxyChainSecrets strips embedded passwords from comma- or pipe-separated proxy/tunnel hop URIs.
+func RedactProxyChainSecrets(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	var out strings.Builder
+	var tok strings.Builder
+	flush := func() {
+		part := strings.TrimSpace(tok.String())
+		tok.Reset()
+		if part == "" {
+			return
+		}
+		out.WriteString(redactSingleProxyHopSecret(part))
+	}
+	for _, r := range trimmed {
+		if r == ',' || r == '|' {
+			flush()
+			out.WriteRune(r)
+			continue
+		}
+		tok.WriteRune(r)
+	}
+	flush()
+	return out.String()
+}
+
+func redactSingleProxyHopSecret(hop string) string {
+	hasScheme := strings.Contains(hop, "://")
+	probe := hop
+	if !hasScheme {
+		if !strings.Contains(hop, "@") {
+			return hop
+		}
+		probe = "ssh://" + hop
+	}
+	u, err := url.Parse(probe)
+	if err != nil || u.User == nil {
+		return hop
+	}
+	if _, hasPw := u.User.Password(); !hasPw {
+		return hop
+	}
+	un := u.User.Username()
+	if un != "" {
+		u.User = url.User(un)
+	} else {
+		u.User = nil
+	}
+	res := u.String()
+	if !hasScheme {
+		res = strings.TrimPrefix(res, "ssh://")
+	}
+	return res
 }

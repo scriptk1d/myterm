@@ -104,7 +104,9 @@ type SSHSyncOptions struct {
 	DeleteExtraneous bool
 	Excludes         []string
 	SSHClient        *ssh.Client // Optional pre-connected SSH client (skips dialing when non-nil)
-	DialContext      func(ctx context.Context, network, addr string) (net.Conn, error)
+	DialContext           func(ctx context.Context, network, addr string) (net.Conn, error)
+	HostKeyCallback       ssh.HostKeyCallback
+	InsecureIgnoreHostKey bool
 	OnLine           func(line string)
 	OnProgress       func(doneFiles, totalFiles int, currentFile string, bytesTransferred, literalBytes int64)
 }
@@ -198,7 +200,15 @@ func dialPureGoSSHClient(ctx context.Context, opts SSHSyncOptions) (*ssh.Client,
 	var rawConn net.Conn
 	var err error
 	if opts.DialContext != nil {
-		rawConn, err = opts.DialContext(ctx, "tcp", addr)
+		dialCtx := ctx
+		var dialCancel context.CancelFunc
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			dialCtx, dialCancel = context.WithTimeout(ctx, 15*time.Second)
+		}
+		rawConn, err = opts.DialContext(dialCtx, "tcp", addr)
+		if dialCancel != nil {
+			dialCancel()
+		}
 	} else {
 		var d net.Dialer
 		d.Timeout = 15 * time.Second
@@ -211,10 +221,18 @@ func dialPureGoSSHClient(ctx context.Context, opts SSHSyncOptions) (*ssh.Client,
 		return nil, nil, err
 	}
 
+	hkCB := opts.HostKeyCallback
+	if hkCB == nil {
+		if opts.InsecureIgnoreHostKey {
+			hkCB = ssh.InsecureIgnoreHostKey()
+		} else {
+			hkCB = protocol.DefaultHostKeyCallback()
+		}
+	}
 	cfg := &ssh.ClientConfig{
 		User:            user,
 		Auth:            auths,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		HostKeyCallback: hkCB,
 		Timeout:         15 * time.Second,
 	}
 	cConn, chans, reqs, err := ssh.NewClientConn(rawConn, addr, cfg)

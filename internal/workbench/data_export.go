@@ -148,8 +148,12 @@ func FormatFramesAsHexDump(rows []FrameRow, sessionURI string, redact bool) []by
 		time.Now().Format(time.RFC3339), len(rows), redact))
 	for _, r := range rows {
 		rawOut, _, _ := prepareExportPayload(r.Raw, redact)
+		peerStr := r.PeerAddr
+		if redact {
+			peerStr = dataprotect.RedactURI(dataprotect.RedactSensitiveText(peerStr))
+		}
 		sb.WriteString(fmt.Sprintf("=== Frame #%d | %s (%s) | %s | Peer: %s | %d B",
-			r.Seq, r.TimeText, r.DeltaText, r.Direction, r.PeerAddr, len(rawOut)))
+			r.Seq, r.TimeText, r.DeltaText, r.Direction, peerStr, len(rawOut)))
 		if r.CRCDetail != "" {
 			sb.WriteString(" | " + r.CRCDetail)
 		}

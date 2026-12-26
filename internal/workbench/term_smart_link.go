@@ -236,7 +236,7 @@ func (a *AppState) OpenPathAtLineInBuiltInEditor(vfs protocol.VFSSession, target
 	}
 
 	connTimeout := a.Settings.ResolvedConnectTimeout()
-	go func() {
+	a.SafeGo("smart-link-open-editor", func(appCtx context.Context) {
 		const maxEditBytes = 4 * 1024 * 1024
 		var content []byte
 		var err error
@@ -251,13 +251,22 @@ func (a *AppState) OpenPathAtLineInBuiltInEditor(vfs protocol.VFSSession, target
 					a.StatusBanner.Set("Opened directory in Filer: " + targetPath)
 				})
 				return
+			} else if !fi.Mode().IsRegular() {
+				err = fmt.Errorf("refusing to open non-regular file %q in built-in editor", targetPath)
 			} else if fi.Size() > maxEditBytes {
 				err = fmt.Errorf("file exceeds 4 MB built-in editor safety limit")
+			} else if f, oErr := os.Open(targetPath); oErr != nil {
+				err = oErr
 			} else {
-				content, err = os.ReadFile(targetPath)
+				content, err = io.ReadAll(io.LimitReader(f, maxEditBytes+1))
+				_ = f.Close()
+				if err == nil && len(content) > maxEditBytes {
+					content = nil
+					err = fmt.Errorf("file exceeds 4 MB built-in editor safety limit")
+				}
 			}
 		} else {
-			ctx, cancel := context.WithTimeout(context.Background(), connTimeout)
+			ctx, cancel := context.WithTimeout(appCtx, connTimeout)
 			defer cancel()
 			if st, sErr := vfs.Stat(ctx, targetPath); sErr == nil {
 				if st.IsDir {
@@ -324,7 +333,7 @@ func (a *AppState) OpenPathAtLineInBuiltInEditor(vfs protocol.VFSSession, target
 			a.mountTab(edTab)
 			a.StatusBanner.Set(formatEditorJumpStatus(targetPath, line1, col1))
 		})
-	}()
+	})
 }
 
 func positionEditorAtLineCol(st *editor.State, line1, col1 int) {

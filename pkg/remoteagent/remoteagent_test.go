@@ -192,3 +192,39 @@ func TestAllThreeFilelessLoadersAndZeroForkTelemetry(t *testing.T) {
 		_ = cli.Close()
 	}
 }
+
+
+func TestFilelessTmpfsLoaderUsesUmaskAndMktempAndAgentRejectsUnsafePathsAndMalformedJSON(t *testing.T) {
+	probe, err := remoteagent.ParseTargetProbeOutput("__MYAG_PROBE__|Linux|x86_64|6.6.0|" + makeELF20(2, 1, 62) + "|,gzip,head\n")
+	if err != nil {
+		t.Fatalf("ParseTargetProbeOutput: %v", err)
+	}
+	cmd, err := remoteagent.BuildFilelessBootstrapCommand(probe, 1024, false)
+	if err != nil {
+		t.Fatalf("BuildFilelessBootstrapCommand: %v", err)
+	}
+	if !strings.Contains(cmd, "umask 077") || !strings.Contains(cmd, "mktemp -d") {
+		t.Fatalf("expected umask 077 and mktemp -d in tmpfs bootstrap command, got: %s", cmd)
+	}
+
+	if runtime.GOOS != "linux" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	bridge := &localShellExecBridge{forceCaps: ",gzip,head"}
+	cli, err := remoteagent.Bootstrap(ctx, bridge, remoteagent.BootstrapOptions{})
+	if err != nil {
+		t.Fatalf("Bootstrap: %v", err)
+	}
+	defer func() { _ = cli.Close() }()
+
+	// Attempt to open /etc/hosts via serial RPC -> must be rejected by /dev allowlist without crashing agent
+	if _, err := cli.OpenSerialStream(ctx, remoteagent.SerialOpenParams{Path: "/etc/hosts", Baud: 115200}); err == nil {
+		t.Fatalf("expected /etc/hosts serial open to be rejected by device allowlist")
+	}
+	if err := cli.Ping(ctx); err != nil {
+		t.Fatalf("agent crashed or failed Ping after rejected path: %v", err)
+	}
+}

@@ -726,6 +726,12 @@ func (s *Streamer) isShareIPRateLimited(remoteAddr string) bool {
 	return len(kept) >= 8
 }
 
+const (
+	maxWebShareTrackedPINIPs  = 1024
+	maxWebSharePINFailHistory = 8
+	maxWebShareMJPEGViewers   = 32
+)
+
 func (s *Streamer) recordSharePINFailure(remoteAddr string) {
 	host := strings.TrimSpace(remoteAddr)
 	if h, _, err := net.SplitHostPort(host); err == nil && h != "" {
@@ -734,12 +740,48 @@ func (s *Streamer) recordSharePINFailure(remoteAddr string) {
 	if host == "" {
 		return
 	}
+	now := time.Now()
+	cutoff := now.Add(-60 * time.Second)
 	s.pinGuardMu.Lock()
+	defer s.pinGuardMu.Unlock()
 	if s.pinFails == nil {
 		s.pinFails = make(map[string][]time.Time)
 	}
-	s.pinFails[host] = append(s.pinFails[host], time.Now())
-	s.pinGuardMu.Unlock()
+	if _, exists := s.pinFails[host]; !exists && len(s.pinFails) >= maxWebShareTrackedPINIPs {
+		var oldestHost string
+		var oldestTS time.Time
+		for k, hist := range s.pinFails {
+			kept := hist[:0]
+			for _, ts := range hist {
+				if ts.After(cutoff) {
+					kept = append(kept, ts)
+				}
+			}
+			if len(kept) == 0 {
+				delete(s.pinFails, k)
+				continue
+			}
+			s.pinFails[k] = kept
+			if oldestHost == "" || kept[0].Before(oldestTS) {
+				oldestHost = k
+				oldestTS = kept[0]
+			}
+		}
+		if len(s.pinFails) >= maxWebShareTrackedPINIPs && oldestHost != "" {
+			delete(s.pinFails, oldestHost)
+		}
+	}
+	hist := s.pinFails[host]
+	kept := hist[:0]
+	for _, ts := range hist {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= maxWebSharePINFailHistory {
+		kept = kept[len(kept)-(maxWebSharePINFailHistory-1):]
+	}
+	s.pinFails[host] = append(kept, now)
 }
 
 func (s *Streamer) clearSharePINFailures(remoteAddr string) {
@@ -752,49 +794,52 @@ func (s *Streamer) clearSharePINFailures(remoteAddr string) {
 	s.pinGuardMu.Unlock()
 }
 
-func (s *Streamer) checkPINAuthorized(w http.ResponseWriter, r *http.Request, expectedPIN string) bool {
+func (s *Streamer) checkPINAuthorized(w http.ResponseWriter, r *http.Request, expectedPIN, cookieScopePath string) bool {
 	if expectedPIN == "" {
 		return true
 	}
 	if s.isShareIPRateLimited(r.RemoteAddr) {
 		return false
 	}
-	signedVal := s.signSharePINCookie(expectedPIN)
-	if qPin := strings.TrimSpace(r.URL.Query().Get("pin")); qPin != "" {
-		if subtle.ConstantTimeCompare([]byte(qPin), []byte(expectedPIN)) == 1 {
-			s.clearSharePINFailures(r.RemoteAddr)
-			http.SetCookie(w, &http.Cookie{
-				Name:     "myterm_share_pin",
-				Value:    signedVal,
-				Path:     "/",
-				HttpOnly: true,
-				SameSite: http.SameSiteLaxMode,
-			})
-			return true
-		}
-		s.recordSharePINFailure(r.RemoteAddr)
+	if cookieScopePath == "" {
+		cookieScopePath = "/"
 	}
-	if r.Method == http.MethodPost {
-		_ = r.ParseForm()
-		if fPin := strings.TrimSpace(r.FormValue("pin")); fPin != "" {
-			if subtle.ConstantTimeCompare([]byte(fPin), []byte(expectedPIN)) == 1 {
-				s.clearSharePINFailures(r.RemoteAddr)
-				http.SetCookie(w, &http.Cookie{
-					Name:     "myterm_share_pin",
-					Value:    signedVal,
-					Path:     "/",
-					HttpOnly: true,
-					SameSite: http.SameSiteLaxMode,
-				})
-				return true
-			}
-			s.recordSharePINFailure(r.RemoteAddr)
-		}
+	signedVal := s.signSharePINCookie(expectedPIN)
+	setPinCookie := func() {
+		http.SetCookie(w, &http.Cookie{
+			Name:     "myterm_share_pin",
+			Value:    signedVal,
+			Path:     cookieScopePath,
+			HttpOnly: true,
+			Secure:   r.TLS != nil,
+			SameSite: http.SameSiteLaxMode,
+		})
 	}
 	if c, err := r.Cookie("myterm_share_pin"); err == nil && c != nil {
 		if subtle.ConstantTimeCompare([]byte(c.Value), []byte(signedVal)) == 1 {
 			return true
 		}
+	}
+	if r.Method == http.MethodPost {
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		if err := r.ParseForm(); err == nil {
+			if fPin := strings.TrimSpace(r.PostFormValue("pin")); fPin != "" {
+				if subtle.ConstantTimeCompare([]byte(fPin), []byte(expectedPIN)) == 1 {
+					s.clearSharePINFailures(r.RemoteAddr)
+					setPinCookie()
+					return true
+				}
+				s.recordSharePINFailure(r.RemoteAddr)
+			}
+		}
+	}
+	if qPin := strings.TrimSpace(r.URL.Query().Get("pin")); qPin != "" {
+		if subtle.ConstantTimeCompare([]byte(qPin), []byte(expectedPIN)) == 1 {
+			s.clearSharePINFailures(r.RemoteAddr)
+			setPinCookie()
+			return true
+		}
+		s.recordSharePINFailure(r.RemoteAddr)
 	}
 	return false
 }
@@ -817,18 +862,22 @@ func (s *Streamer) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	title := s.title
 	s.mu.RUnlock()
 
-	prefix := "/s/" + curToken
-	if !strings.HasPrefix(r.URL.Path, prefix) {
+	if curToken == "" || !strings.HasPrefix(r.URL.Path, "/s/") {
 		http.Error(w, "404 Share Link Invalid or Expired", http.StatusNotFound)
 		return
 	}
-	subPath := strings.TrimPrefix(r.URL.Path, prefix)
-	if subPath != "" && !strings.HasPrefix(subPath, "/") {
+	reqTok, tail, hasSlash := strings.Cut(r.URL.Path[3:], "/")
+	if subtle.ConstantTimeCompare([]byte(reqTok), []byte(curToken)) != 1 {
 		http.Error(w, "404 Share Link Invalid or Expired", http.StatusNotFound)
 		return
+	}
+	prefix := "/s/" + curToken
+	subPath := ""
+	if hasSlash {
+		subPath = "/" + tail
 	}
 
-	if !s.checkPINAuthorized(w, r, pin) {
+	if !s.checkPINAuthorized(w, r, pin, prefix) {
 		if subPath == "" || subPath == "/" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusUnauthorized)
@@ -896,6 +945,11 @@ func (s *Streamer) serveMJPEGStream(w http.ResponseWriter, r *http.Request) {
 
 	ch := make(chan []byte, 2)
 	s.subMu.Lock()
+	if len(s.subscribers) >= maxWebShareMJPEGViewers {
+		s.subMu.Unlock()
+		http.Error(w, "503 Too Many Concurrent Viewers", http.StatusServiceUnavailable)
+		return
+	}
 	s.nextSubID++
 	subID := s.nextSubID
 	s.subscribers[subID] = ch
@@ -913,10 +967,12 @@ func (s *Streamer) serveMJPEGStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 
+	rc := http.NewResponseController(w)
 	writeFrame := func(jpg []byte) error {
 		if len(jpg) == 0 {
 			return nil
 		}
+		_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		hdr := fmt.Sprintf("--mytermframe\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", len(jpg))
 		if _, err := io.WriteString(w, hdr); err != nil {
 			return err

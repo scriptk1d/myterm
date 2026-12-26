@@ -100,44 +100,98 @@ type rawHostBlock struct {
 	forwards []ForwardSpec
 }
 
-// ParseFile parses an OpenSSH config file (expanding top-level/in-block `Include` directives up to depth 4)
-// and resolves concrete Host entries using OpenSSH first-match-wins inheritance across matching blocks.
+const (
+	maxSSHConfigIncludeDepth = 4
+	maxSSHConfigOpenFiles    = 32
+	maxSSHConfigFileBytes    = 2 << 20 // 2 MiB per config file
+)
+
+type sshConfigIncludeState struct {
+	allowInclude bool
+	openedFiles  int
+	ancestors    map[string]bool
+}
+
+// ParseFile parses an OpenSSH config file (expanding top-level/in-block `Include` directives up to depth 4
+// with cycle detection, regular-file checks, and a 32-file total open budget) and resolves concrete Host entries.
 func ParseFile(configPath string) ([]HostEntry, error) {
 	if strings.TrimSpace(configPath) == "" {
 		configPath = DefaultConfigPath()
 	}
-	blocks, err := loadBlocksRecursive(expandHome(configPath), 0)
+	st := &sshConfigIncludeState{
+		allowInclude: true,
+		ancestors:    make(map[string]bool),
+	}
+	blocks, err := loadBlocksRecursive(expandHome(configPath), 0, []string{"*"}, st)
 	if err != nil {
 		return nil, err
 	}
 	return resolveBlocks(blocks), nil
 }
 
-// ParseString parses OpenSSH configuration content from a string (useful for tests & pasted configs).
+// ParseString parses OpenSSH configuration content from an in-memory string (pasted configs & tests).
+// Local filesystem `Include` directives are disabled in ParseString so untrusted pasted snippets cannot probe local files.
 func ParseString(content string, baseDir string) ([]HostEntry, error) {
-	blocks, err := parseBlocksFromScanner(bufio.NewScanner(strings.NewReader(content)), baseDir, 0)
+	st := &sshConfigIncludeState{
+		allowInclude: false,
+		ancestors:    make(map[string]bool),
+	}
+	blocks, err := parseBlocksFromScanner(bufio.NewScanner(strings.NewReader(content)), baseDir, 0, []string{"*"}, st)
 	if err != nil {
 		return nil, err
 	}
 	return resolveBlocks(blocks), nil
 }
 
-func loadBlocksRecursive(filePath string, depth int) ([]rawHostBlock, error) {
-	if depth > 4 {
+func loadBlocksRecursive(filePath string, depth int, initialPatterns []string, st *sshConfigIncludeState) ([]rawHostBlock, error) {
+	if depth > maxSSHConfigIncludeDepth || st == nil {
 		return nil, nil
 	}
-	f, err := os.Open(filePath)
+	if st.openedFiles >= maxSSHConfigOpenFiles {
+		return nil, fmt.Errorf("sshconfig: exceeded maximum included config file limit (%d)", maxSSHConfigOpenFiles)
+	}
+	canonical := filepath.Clean(filePath)
+	if resolved, err := filepath.EvalSymlinks(filePath); err == nil && resolved != "" {
+		canonical = resolved
+	}
+	if abs, err := filepath.Abs(canonical); err == nil {
+		canonical = abs
+	}
+	if st.ancestors[canonical] {
+		return nil, nil
+	}
+	fi, err := os.Stat(canonical)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("sshconfig: refusing non-regular config file %q", filePath)
+	}
+	if fi.Size() > maxSSHConfigFileBytes {
+		return nil, fmt.Errorf("sshconfig: config file %q exceeds %d bytes", filePath, maxSSHConfigFileBytes)
+	}
+
+	f, err := os.Open(canonical)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	return parseBlocksFromScanner(bufio.NewScanner(f), filepath.Dir(filePath), depth)
+
+	st.openedFiles++
+	st.ancestors[canonical] = true
+	defer delete(st.ancestors, canonical)
+
+	return parseBlocksFromScanner(bufio.NewScanner(f), filepath.Dir(canonical), depth, initialPatterns, st)
 }
 
-func parseBlocksFromScanner(sc *bufio.Scanner, baseDir string, depth int) ([]rawHostBlock, error) {
+func parseBlocksFromScanner(sc *bufio.Scanner, baseDir string, depth int, initialPatterns []string, st *sshConfigIncludeState) ([]rawHostBlock, error) {
 	var blocks []rawHostBlock
+	initPats := append([]string(nil), initialPatterns...)
+	if len(initPats) == 0 {
+		initPats = []string{"*"}
+	}
 	cur := rawHostBlock{
-		patterns: []string{"*"},
+		patterns: initPats,
 		opts:     make(map[string]string),
 	}
 	flush := func() {
@@ -158,6 +212,11 @@ func parseBlocksFromScanner(sc *bufio.Scanner, baseDir string, depth int) ([]raw
 		kl := strings.ToLower(key)
 		switch kl {
 		case "include":
+			// Skip Include when disabled (ParseString) or inside an inactive/skipped Match block.
+			if st == nil || !st.allowInclude || len(cur.patterns) == 0 {
+				continue
+			}
+			enclosingPatterns := append([]string(nil), cur.patterns...)
 			for _, tok := range splitConfigTokens(val) {
 				globPat := expandHome(tok)
 				if !filepath.IsAbs(globPat) && baseDir != "" {
@@ -168,12 +227,16 @@ func parseBlocksFromScanner(sc *bufio.Scanner, baseDir string, depth int) ([]raw
 					continue
 				}
 				for _, m := range matches {
-					sub, sErr := loadBlocksRecursive(m, depth+1)
+					if st.openedFiles >= maxSSHConfigOpenFiles {
+						break
+					}
+					// Inherit enclosing Host patterns for top-of-included-file directives so in-Host Includes do not leak globally.
+					sub, sErr := loadBlocksRecursive(m, depth+1, enclosingPatterns, st)
 					if sErr == nil {
 						flush()
 						blocks = append(blocks, sub...)
 						cur = rawHostBlock{
-							patterns: append([]string(nil), cur.patterns...),
+							patterns: append([]string(nil), enclosingPatterns...),
 							opts:     make(map[string]string),
 						}
 					}
@@ -385,7 +448,7 @@ func stripInlineComment(line string) string {
 		c := line[i]
 		if c == '"' {
 			inQuote = !inQuote
-		} else if c == '#' && !inQuote {
+		} else if c == '#' && !inQuote && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
 			return line[:i]
 		}
 	}

@@ -11,12 +11,15 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"embed"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -187,7 +190,7 @@ func (s *Supplier) Resolve(ctx context.Context, target AgentTarget) (PayloadResu
 
 	// Tier 4: Remote Release / Intranet Mirror Fetch (`MYTERM_AGENT_MIRROR` or GitHub Releases)
 	if !disableNet && releaseURL != "" {
-		gzData, err := fetchRemoteAgentPayload(ctx, releaseURL+"/"+target.ArtifactName())
+		gzData, err := fetchRemoteAgentPayload(ctx, releaseURL, target.ArtifactName())
 		if err == nil {
 			_ = writeCacheFileAtomic(cacheDir, cacheFile, gzData)
 			res := makePayloadResult(target, gzData, "remote-mirror")
@@ -223,11 +226,26 @@ func makePayloadResult(target AgentTarget, gzData []byte, origin string) Payload
 }
 
 func writeCacheFileAtomic(dir, targetPath string, data []byte) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp := fmt.Sprintf("%s.tmp.%d", targetPath, time.Now().UnixNano())
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	f, err := os.CreateTemp(dir, ".agent-cache-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, targetPath); err != nil {
@@ -353,15 +371,38 @@ func (s *Supplier) synthesizeWithGo(ctx context.Context, goBin string, target Ag
 	return gzBuf.Bytes(), nil
 }
 
-var remoteAgentHTTPClient = &http.Client{
-	Timeout: 25 * time.Second,
+func validateHTTPSAgentURL(rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return fmt.Errorf("invalid agent download URL: %w", err)
+	}
+	if !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
+		return fmt.Errorf("refusing non-HTTPS agent download URL %q", rawURL)
+	}
+	return nil
 }
 
-func fetchRemoteAgentPayload(ctx context.Context, url string) ([]byte, error) {
+var remoteAgentHTTPClient = &http.Client{
+	Timeout: 25 * time.Second,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") {
+			return errors.New("refusing redirect to non-HTTPS agent mirror URL")
+		}
+		return nil
+	},
+}
+
+func fetchHTTPSBytes(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
+	if err := validateHTTPSAgentURL(rawURL); err != nil {
+		return nil, err
+	}
 	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -374,11 +415,74 @@ func fetchRemoteAgentPayload(ctx context.Context, url string) ([]byte, error) {
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, url)
+		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, rawURL)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("response from %s exceeds %d bytes", rawURL, maxBytes)
+	}
+	return data, nil
+}
+
+func parseExpectedAgentSHA256(manifest []byte, artifactName string) (string, error) {
+	for _, line := range strings.Split(string(manifest), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		hashTok := strings.ToLower(strings.TrimSpace(fields[0]))
+		nameTok := strings.TrimPrefix(strings.TrimSpace(fields[1]), "*")
+		nameTok = filepath.Base(nameTok)
+		if nameTok == artifactName {
+			if len(hashTok) != 64 {
+				return "", fmt.Errorf("invalid SHA-256 digest length for %s", artifactName)
+			}
+			if _, err := hex.DecodeString(hashTok); err != nil {
+				return "", fmt.Errorf("invalid SHA-256 hex digest for %s: %w", artifactName, err)
+			}
+			return hashTok, nil
+		}
+	}
+	return "", fmt.Errorf("artifact %s missing from SHA-256 manifest", artifactName)
+}
+
+func fetchRemoteAgentPayload(ctx context.Context, baseURL, artifactName string) ([]byte, error) {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if err := validateHTTPSAgentURL(baseURL + "/" + artifactName); err != nil {
+		return nil, err
+	}
+
+	var manifest []byte
+	var mErr error
+	for _, sumName := range []string{"myterm-agent-SHA256SUMS.txt", "SHA256SUMS.txt"} {
+		manifest, mErr = fetchHTTPSBytes(ctx, baseURL+"/"+sumName, 1<<20)
+		if mErr == nil && len(manifest) > 0 {
+			break
+		}
+	}
+	if len(manifest) == 0 {
+		return nil, fmt.Errorf("failed to fetch mandatory SHA-256 manifest for %s: %v", artifactName, mErr)
+	}
+	wantHex, err := parseExpectedAgentSHA256(manifest, artifactName)
+	if err != nil {
+		return nil, err
+	}
+
+	data, err := fetchHTTPSBytes(ctx, baseURL+"/"+artifactName, 16<<20)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(data)
+	gotHex := strings.ToLower(hex.EncodeToString(sum[:]))
+	if subtle.ConstantTimeCompare([]byte(gotHex), []byte(wantHex)) != 1 {
+		return nil, fmt.Errorf("SHA-256 mismatch for %s: got %s, expected %s", artifactName, gotHex, wantHex)
 	}
 	if err := verifyCompressedExecutable(data); err != nil {
 		return nil, err

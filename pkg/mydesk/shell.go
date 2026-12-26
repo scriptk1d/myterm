@@ -8,6 +8,7 @@
 package mydesk
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -219,7 +220,7 @@ func (s *HostServer) handleShellExec(v *hostViewer, payload []byte) {
 		return
 	}
 
-	go func() {
+	func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 		var cmd *exec.Cmd
@@ -241,11 +242,15 @@ func (s *HostServer) handleShellExec(v *hostViewer, payload []byte) {
 		if len(userEnv) > 0 {
 			cmd.Env = userEnv
 		}
-		out, err := cmd.CombinedOutput()
+		outBuf := &cappedShellOutputBuffer{limit: 4 << 20}
+		cmd.Stdout = outBuf
+		cmd.Stderr = outBuf
+		err := cmd.Run()
 		errStr := ""
 		if err != nil {
 			errStr = err.Error()
 		}
+		out := outBuf.Bytes()
 		outStr := string(out)
 		if runtime.GOOS == "windows" {
 			outStr = sysfallback.NormalizeWindowsCommandOutput(out)
@@ -628,4 +633,40 @@ func (c *ClientSession) deliverShellExecResp(payload []byte) {
 		default:
 		}
 	}
+}
+
+type cappedShellOutputBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (c *cappedShellOutputBuffer) Write(p []byte) (int, error) {
+	origLen := len(p)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rem := c.limit - c.buf.Len()
+	if rem <= 0 {
+		c.truncated = true
+		return origLen, nil
+	}
+	if len(p) > rem {
+		p = p[:rem]
+		c.truncated = true
+	}
+	_, _ = c.buf.Write(p)
+	return origLen, nil
+}
+
+func (c *cappedShellOutputBuffer) Bytes() []byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.truncated {
+		out := make([]byte, 0, c.buf.Len()+48)
+		out = append(out, c.buf.Bytes()...)
+		out = append(out, "\n[output truncated at 4 MiB limit]\n"...)
+		return out
+	}
+	return append([]byte(nil), c.buf.Bytes()...)
 }

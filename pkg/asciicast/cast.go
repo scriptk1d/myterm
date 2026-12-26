@@ -189,6 +189,13 @@ type Recording struct {
 	Duration float64
 }
 
+const (
+	MaxCastFileBytes = 64 << 20 // 64 MiB maximum .cast stream size
+	MaxCastEvents    = 500000   // 500k maximum NDJSON events
+	MaxCastCols      = 500
+	MaxCastRows      = 200
+)
+
 // LoadFile reads and parses an Asciicast v2 `.cast` file from disk.
 func LoadFile(path string) (*Recording, error) {
 	f, err := os.Open(path)
@@ -196,12 +203,16 @@ func LoadFile(path string) (*Recording, error) {
 		return nil, err
 	}
 	defer f.Close()
+	if fi, sErr := f.Stat(); sErr == nil && fi.Size() > MaxCastFileBytes {
+		return nil, fmt.Errorf("asciicast: file size %d exceeds %d byte safety limit", fi.Size(), MaxCastFileBytes)
+	}
 	return Parse(f)
 }
 
 // Parse decodes an Asciicast v2 NDJSON stream from `rd`.
 func Parse(rd io.Reader) (*Recording, error) {
-	sc := bufio.NewScanner(rd)
+	limited := &io.LimitedReader{R: rd, N: MaxCastFileBytes + 1}
+	sc := bufio.NewScanner(limited)
 	buf := make([]byte, 0, 64*1024)
 	sc.Buffer(buf, 8*1024*1024)
 
@@ -224,12 +235,22 @@ func Parse(rd io.Reader) (*Recording, error) {
 			}
 			if hdr.Width <= 0 {
 				hdr.Width = 120
+			} else if hdr.Width > MaxCastCols {
+				hdr.Width = MaxCastCols
 			}
 			if hdr.Height <= 0 {
 				hdr.Height = 32
+			} else if hdr.Height > MaxCastRows {
+				hdr.Height = MaxCastRows
 			}
 			gotHeader = true
 			continue
+		}
+		if limited.N <= 0 {
+			return nil, fmt.Errorf("asciicast: stream exceeds %d byte safety limit", MaxCastFileBytes)
+		}
+		if len(events) >= MaxCastEvents {
+			return nil, fmt.Errorf("asciicast: recording exceeds %d event safety limit", MaxCastEvents)
 		}
 
 		var arr []json.RawMessage

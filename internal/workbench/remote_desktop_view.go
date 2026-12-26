@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -75,6 +76,7 @@ type RemoteDesktopViewState struct {
 	LastLocalResChangeAt    time.Time
 	LastFitPushW            int
 	LastFitPushH            int
+	clipMu                  sync.Mutex
 	LastSyncedSeq           uint64
 	LastRemoteClip          string
 	LastRemoteFilesN        int
@@ -185,21 +187,30 @@ func syncRemoteDesktopDiagnosticLogs(app *AppState, tab *TabSession, dv *RemoteD
 
 	// Belt-and-suspenders synchronization of incoming remote clipboard text & copied remote files -> Host OS Native Clipboard!
 	if fcs, ok := tab.Session().(remotedesk.DesktopFileClipboardSession); ok && fcs != nil {
-		if rtxt := fcs.RemoteClipboardText(); rtxt != "" && rtxt != dv.LastRemoteClip {
+		rtxt := fcs.RemoteClipboardText()
+		dv.clipMu.Lock()
+		rtxtChanged := rtxt != "" && rtxt != dv.LastRemoteClip
+		if rtxtChanged {
 			dv.LastRemoteClip = rtxt
+		}
+		batchSeq := fcs.RemoteClipboardBatchSeq()
+		batchChanged := batchSeq != dv.LastRemoteBatchSeq
+		if batchChanged {
+			dv.LastRemoteBatchSeq = batchSeq
+			dv.LastRemoteFilesN = len(fcs.RemoteClipboardFiles())
+		}
+		dv.clipMu.Unlock()
+		if rtxtChanged {
 			dv.ClipText.Set(rtxt)
 			if app != nil {
 				app.CopyTextToClipboard(rtxt)
 			}
 		}
-		batchSeq := fcs.RemoteClipboardBatchSeq()
-		if batchSeq != dv.LastRemoteBatchSeq {
-			dv.LastRemoteBatchSeq = batchSeq
+		if batchChanged {
 			topFiles := fcs.RemoteClipboardTopFiles()
 			if len(topFiles) == 0 {
 				topFiles = fcs.RemoteClipboardFiles()
 			}
-			dv.LastRemoteFilesN = len(fcs.RemoteClipboardFiles())
 			if len(topFiles) > 0 && app != nil {
 				_ = app.WriteFilesToHostOSClipboard(topFiles)
 				firstBase := filepath.Base(topFiles[0])
@@ -212,8 +223,14 @@ func syncRemoteDesktopDiagnosticLogs(app *AppState, tab *TabSession, dv *RemoteD
 	}
 
 	if mdSess, isMD := tab.Session().(*mydesk.ClientSession); isMD && mdSess != nil {
-		if rtxt := mdSess.LastRemoteClipboard(); rtxt != "" && rtxt != dv.LastRemoteClip {
+		rtxt := mdSess.LastRemoteClipboard()
+		dv.clipMu.Lock()
+		rtxtChanged := rtxt != "" && rtxt != dv.LastRemoteClip
+		if rtxtChanged {
 			dv.LastRemoteClip = rtxt
+		}
+		dv.clipMu.Unlock()
+		if rtxtChanged {
 			dv.ClipText.Set(rtxt)
 			if app != nil {
 				app.CopyTextToClipboard(rtxt)
@@ -376,6 +393,7 @@ func StageLocalFilesForRDPDesktop(app *AppState, tab *TabSession, localPaths []s
 	dv := tab.DesktopView
 	preFilesSig, _ := canonicalFileListSignature(app.ReadFilesFromHostOSClipboard())
 	preText := app.ReadTextFromHostOSClipboard()
+	dv.clipMu.Lock()
 	if preFilesSig != "" && preFilesSig != sig {
 		dv.IgnoredPreDropFilesSig = preFilesSig
 	} else {
@@ -385,6 +403,7 @@ func StageLocalFilesForRDPDesktop(app *AppState, tab *TabSession, localPaths []s
 	dv.IgnoredPreDropText = preText
 	dv.LastPushedLocalText = preText
 	dv.HasStagedRemoteFiles = true
+	dv.clipMu.Unlock()
 
 	// Mirror dropped/staged files onto the local OS clipboard too so subsequent clicks or Cmd+V/Ctrl+V stay 100% consistent.
 	_ = app.WriteLocalStagedFilesToOSClipboard(cleanPaths)
@@ -404,7 +423,9 @@ func StageLocalFilesForRDPDesktop(app *AppState, tab *TabSession, localPaths []s
 
 	finishUI := func(out sendOutcome) {
 		if out.err != nil {
+			dv.clipMu.Lock()
 			dv.HasStagedRemoteFiles = false
+			dv.clipMu.Unlock()
 			app.StatusBanner.Set("Remote file clipboard error: " + out.err.Error())
 			return
 		}
@@ -1876,7 +1897,9 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 				txt := dv.ClipText.Peek()
 				if ds, ok := tab.Session().(remotedesk.DesktopSession); ok && ds != nil && !dv.ViewOnly.Peek() {
 					_ = ds.SendClipboard(txt)
+					dv.clipMu.Lock()
 					dv.LastPushedLocalText = txt
+					dv.clipMu.Unlock()
 					app.StatusBanner.Set("Synced text clipboard to remote desktop")
 				}
 				dv.ClipBarOpen.Set(false)
@@ -2207,7 +2230,10 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 					if (ke.Mods&ui.Ctrl != 0 || ke.Mods&ui.Cmd != 0) && ke.Key == ui.KeyV && app != nil {
 						app.SyncLocalOSClipboardToDesktopTab(tab, false)
 						if mdSess, isMD := tab.Session().(*mydesk.ClientSession); isMD && mdSess != nil {
-							hasLocalFiles := dv.HasStagedRemoteFiles || len(app.ReadFilesFromHostOSClipboard()) > 0
+							dv.clipMu.Lock()
+							hasStaged := dv.HasStagedRemoteFiles
+							dv.clipMu.Unlock()
+							hasLocalFiles := hasStaged || len(app.ReadFilesFromHostOSClipboard()) > 0
 							// When pasting copied or dragged local files onto a MyDesk Host (or using Cmd+V from macOS),
 							// wait until the Host confirms `MsgClipFilesReady` before injecting the remote OS's native paste shortcut!
 							if hasLocalFiles && !mdSess.AllowFiles() {

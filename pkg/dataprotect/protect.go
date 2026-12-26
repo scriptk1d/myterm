@@ -10,6 +10,7 @@ package dataprotect
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"net/url"
 	"regexp"
 	"strings"
@@ -17,7 +18,10 @@ import (
 	"unicode"
 )
 
-const MaskedPlaceholder = "••••••••"
+const (
+	MaskedPlaceholder   = "••••••••"
+	redactQuerySentinel = "__MYTERM_DLP_MASK_9f3c7a__"
+)
 
 var sensitiveParamNames = map[string]bool{
 	"password":              true,
@@ -31,43 +35,50 @@ var sensitiveParamNames = map[string]bool{
 	"refresh_token":         true,
 	"auth_token":            true,
 	"api_key":               true,
+	"x_api_key":             true,
 	"apikey":                true,
 	"secret":                true,
 	"secret_key":            true,
 	"client_secret":         true,
 	"private_key":           true,
 	"aws_secret_access_key": true,
+	"authorization":         true,
+	"cookie":                true,
+	"set_cookie":            true,
 }
 
 func isSensitiveKey(k string) bool {
-	clean := strings.ToLower(strings.TrimSpace(k))
+	clean := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(k)), "-", "_")
 	if sensitiveParamNames[clean] {
 		return true
 	}
 	return strings.HasSuffix(clean, "_password") ||
 		strings.HasSuffix(clean, "_secret") ||
 		strings.HasSuffix(clean, "_token") ||
-		strings.HasSuffix(clean, "_apikey")
+		strings.HasSuffix(clean, "_apikey") ||
+		strings.HasSuffix(clean, "_api_key") ||
+		strings.HasSuffix(clean, "_passphrase")
 }
 
-// Bounded lock-free memo cache for RedactURI so 60fps UI frames pay ~0ns/0allocs on recurring URIs.
+// Bounded lock-free memo cache for RedactURI keyed strictly by SHA-256 digest (never pinning plaintext URIs in heap RAM).
 var (
 	redactURICache      sync.Map
 	redactURICacheCount int64
 	redactURICacheMu    sync.Mutex
 )
 
-// RedactURI masks userinfo passwords and sensitive query parameters in a session URI for safe UI display
-// (e.g. screen sharing, Explorer tree, tab subtitles, status bar) without altering host, port, or benign parameters.
+// RedactURI masks userinfo passwords, sensitive query parameters, and sensitive URL fragments in a session URI
+// for safe UI display without altering host, port, or benign parameters.
 func RedactURI(rawURI string) string {
-	// Ultra-fast O(N) zero-alloc bypass when URI has neither userinfo '@' nor query '?'
+	// Ultra-fast O(N) zero-alloc bypass when URI has neither userinfo '@', query '?', nor fragment '#'
 	if rawURI == "" || !strings.Contains(rawURI, "://") {
 		return rawURI
 	}
-	if strings.IndexByte(rawURI, '@') < 0 && strings.IndexByte(rawURI, '?') < 0 {
+	if strings.IndexByte(rawURI, '@') < 0 && strings.IndexByte(rawURI, '?') < 0 && strings.IndexByte(rawURI, '#') < 0 {
 		return rawURI
 	}
-	if cached, ok := redactURICache.Load(rawURI); ok {
+	cacheKey := sha256.Sum256([]byte(rawURI))
+	if cached, ok := redactURICache.Load(cacheKey); ok {
 		return cached.(string)
 	}
 	res := transformURISecrets(rawURI, false)
@@ -79,22 +90,44 @@ func RedactURI(rawURI string) string {
 		})
 		redactURICacheCount = 0
 	}
-	redactURICache.Store(rawURI, res)
+	redactURICache.Store(cacheKey, res)
 	redactURICacheCount++
 	redactURICacheMu.Unlock()
 	return res
 }
 
-// StripURISecrets completely removes embedded passwords and secret query parameters from a session URI
-// so exported team-share backup bundles contain zero credentials.
+// StripURISecrets completely removes embedded passwords, secret query parameters, and secret fragment values
+// from a session URI so exported team-share backup bundles contain zero credentials.
 func StripURISecrets(rawURI string) string {
 	if rawURI == "" || !strings.Contains(rawURI, "://") {
 		return rawURI
 	}
-	if strings.IndexByte(rawURI, '@') < 0 && strings.IndexByte(rawURI, '?') < 0 {
+	if strings.IndexByte(rawURI, '@') < 0 && strings.IndexByte(rawURI, '?') < 0 && strings.IndexByte(rawURI, '#') < 0 {
 		return rawURI
 	}
 	return transformURISecrets(rawURI, true)
+}
+
+func transformQueryMapSecrets(raw string, strip bool) (string, bool) {
+	q, err := url.ParseQuery(raw)
+	if err != nil {
+		return raw, false
+	}
+	qChanged := false
+	for k := range q {
+		if isSensitiveKey(k) {
+			qChanged = true
+			if strip {
+				q.Del(k)
+			} else {
+				q.Set(k, redactQuerySentinel)
+			}
+		}
+	}
+	if !qChanged {
+		return raw, false
+	}
+	return q.Encode(), true
 }
 
 func transformURISecrets(rawURI string, strip bool) string {
@@ -131,23 +164,17 @@ func transformURISecrets(rawURI string, strip bool) string {
 	}
 
 	if u.RawQuery != "" {
-		q, qErr := url.ParseQuery(u.RawQuery)
-		if qErr == nil {
-			qChanged := false
-			for k := range q {
-				if isSensitiveKey(k) {
-					qChanged = true
-					if strip {
-						q.Del(k)
-					} else {
-						q.Set(k, "REDACTED")
-					}
-				}
-			}
-			if qChanged {
-				changed = true
-				u.RawQuery = q.Encode()
-			}
+		if enc, ok := transformQueryMapSecrets(u.RawQuery, strip); ok {
+			changed = true
+			u.RawQuery = enc
+		}
+	}
+
+	if u.Fragment != "" && strings.Contains(u.Fragment, "=") {
+		if enc, ok := transformQueryMapSecrets(u.Fragment, strip); ok {
+			changed = true
+			u.Fragment = enc
+			u.RawFragment = ""
 		}
 	}
 
@@ -157,7 +184,8 @@ func transformURISecrets(rawURI string, strip bool) string {
 
 	out := u.String()
 	if !strip {
-		out = strings.ReplaceAll(out, "=REDACTED", "="+MaskedPlaceholder)
+		out = strings.ReplaceAll(out, "="+redactQuerySentinel, "="+MaskedPlaceholder)
+		out = strings.ReplaceAll(out, "%3D"+redactQuerySentinel, "%3D"+MaskedPlaceholder)
 		if hasMaskedPassword {
 			prefix := u.Scheme + "://"
 			if strings.HasPrefix(out, prefix) {
@@ -168,6 +196,7 @@ func transformURISecrets(rawURI string, strip bool) string {
 						out = prefix + strings.TrimSuffix(escUser, "@") + ":" + MaskedPlaceholder + "@" + rest[len(escUser):]
 					}
 				} else {
+					rest = strings.TrimPrefix(rest, "@")
 					out = prefix + ":" + MaskedPlaceholder + "@" + rest
 				}
 			}
@@ -177,12 +206,14 @@ func transformURISecrets(rawURI string, strip bool) string {
 }
 
 var (
-	rePEMPrivateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	reURIPassword   = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^@\s/]+)@`)
-	reBearerToken   = regexp.MustCompile(`(?i)\b(Authorization\s*:\s*Bearer\s+|Bearer\s+)([A-Za-z0-9\-._~+/]+=*)`)
-	reJWT           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`)
-	reAWSAccessKey  = regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`)
-	reKeyValueSec   = regexp.MustCompile(`(?i)\b(password|passwd|passphrase|api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|auth[_-]?token|token)\s*([=:])\s*([^\s"'&;,]+)`)
+	rePEMPrivateKey  = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	reURIPassword    = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]*:)([^@\s/]+)@`)
+	reBearerToken    = regexp.MustCompile(`(?i)\b(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+|Bearer\s+)([A-Za-z0-9\-._~+/]+=*)`)
+	reDigestAuth     = regexp.MustCompile(`(?i)\b(Authorization\s*:\s*Digest\s+)([^\r\n]+)`)
+	reJWT            = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`)
+	reAWSAccessKey   = regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`)
+	reKeyValueQuoted = regexp.MustCompile(`(?i)(["']?\b(?:password|passwd|pwd|pass|passphrase|key[_-]?passphrase|x[_-]?api[_-]?key|api[_-]?key|secret[_-]?key|client[_-]?secret|private[_-]?key|aws[_-]?secret[_-]?access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|authorization|set[_-]?cookie|cookie)\b["']?\s*[=:]\s*)(?:"([^"\\\r\n]*(?:\\.[^"\\\r\n]*)*)"|'([^'\r\n]*)')`)
+	reKeyValueSec    = regexp.MustCompile(`(?i)\b(password|passwd|pwd|pass|passphrase|key[_-]?passphrase|x[_-]?api[_-]?key|api[_-]?key|secret[_-]?key|client[_-]?secret|private[_-]?key|aws[_-]?secret[_-]?access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|set[_-]?cookie|cookie)\s*([=:])\s*([^\s"'&;,}]+)`)
 )
 
 // dlpMask flags which specific regex rules could possibly match input, skipping NFA regex engine 99.9% of the time!
@@ -253,7 +284,7 @@ func probeCandidateSecretFlags(s string) uint8 {
 	if strings.IndexByte(s, '@') >= 0 && strings.Contains(s, "://") {
 		flags |= dlpFlagURI
 	}
-	if containsFoldToken(s, "bearer ") || containsFoldToken(s, "bearer\t") {
+	if containsFoldToken(s, "bearer ") || containsFoldToken(s, "bearer\t") || containsFoldToken(s, "authorization") {
 		flags |= dlpFlagBearer
 	}
 	if strings.Contains(s, "eyJ") && strings.IndexByte(s, '.') >= 0 {
@@ -264,19 +295,24 @@ func probeCandidateSecretFlags(s string) uint8 {
 	}
 	if strings.IndexByte(s, '=') >= 0 || strings.IndexByte(s, ':') >= 0 {
 		if containsFoldToken(s, "pass") ||
+			containsFoldToken(s, "pwd") ||
 			containsFoldToken(s, "token") ||
 			containsFoldToken(s, "secret") ||
 			containsFoldToken(s, "apikey") ||
 			containsFoldToken(s, "api_key") ||
-			containsFoldToken(s, "api-key") {
+			containsFoldToken(s, "api-key") ||
+			containsFoldToken(s, "private_key") ||
+			containsFoldToken(s, "private-key") ||
+			containsFoldToken(s, "authorization") ||
+			containsFoldToken(s, "cookie") {
 			flags |= dlpFlagKV
 		}
 	}
 	return flags
 }
 
-// RedactSensitiveText scrubs credentials, tokens, JWTs, AWS keys, URI passwords, and PEM private keys
-// from terminal logs and exported frame captures, using a zero-allocation pre-filter fast path.
+// RedactSensitiveText scrubs credentials, tokens, JWTs, AWS keys, URI passwords, HTTP Authorization/Cookie headers,
+// quoted JSON/shell secrets, and PEM private keys from terminal logs and exported captures.
 func RedactSensitiveText(input string) string {
 	flags := probeCandidateSecretFlags(input)
 	if flags == 0 {
@@ -290,6 +326,7 @@ func RedactSensitiveText(input string) string {
 		s = reURIPassword.ReplaceAllString(s, "${1}[REDACTED]@")
 	}
 	if flags&dlpFlagBearer != 0 {
+		s = reDigestAuth.ReplaceAllString(s, "${1}[REDACTED]")
 		s = reBearerToken.ReplaceAllString(s, "${1}[REDACTED]")
 	}
 	if flags&dlpFlagJWT != 0 {
@@ -299,6 +336,17 @@ func RedactSensitiveText(input string) string {
 		s = reAWSAccessKey.ReplaceAllString(s, "[REDACTED_AWS_KEY]")
 	}
 	if flags&dlpFlagKV != 0 {
+		s = reKeyValueQuoted.ReplaceAllStringFunc(s, func(m string) string {
+			sub := reKeyValueQuoted.FindStringSubmatch(m)
+			if len(sub) < 4 {
+				return m
+			}
+			quote := `"`
+			if strings.HasSuffix(m, "'") {
+				quote = "'"
+			}
+			return sub[1] + quote + "[REDACTED]" + quote
+		})
 		s = reKeyValueSec.ReplaceAllString(s, "${1}${2}[REDACTED]")
 	}
 	return s

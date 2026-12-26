@@ -51,14 +51,15 @@ func ExportOTPAuthList(entries []Entry) string {
 func ImportOTPAuthList(raw string) ([]Entry, error) {
 	now := time.Now().UTC().Truncate(time.Second)
 	var out []Entry
-	for _, line := range strings.Split(raw, "\n") {
+	for idx, line := range strings.Split(raw, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
 		cfg, err := totp.Parse(trimmed)
 		if err != nil {
-			return nil, fmt.Errorf("keyring: parse otpauth line %q: %w", trimmed, err)
+			// Never echo raw otpauth:// URI (containing plaintext Base32 TOTP secret) into error messages or logs.
+			return nil, fmt.Errorf("keyring: parse otpauth line %d: %w", idx+1, err)
 		}
 		title := cfg.Issuer
 		if title == "" {

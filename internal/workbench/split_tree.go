@@ -341,6 +341,9 @@ func (a *AppState) CloseSplitPane(tabID string) {
 	if nextRoot != nil && nextRoot.isLeaf() {
 		keep := nextRoot.TabID
 		a.SplitRoot.Set(nil)
+		if a.WorkspaceSplitPct != nil {
+			a.WorkspaceSplitPct.Set(50)
+		}
 		if keep != "" && a.findTabByIDPeek(keep) != nil {
 			a.ActiveTabID.Set(keep)
 		}
@@ -370,6 +373,9 @@ func (a *AppState) collapseSplitBranchByDrag(branchID string, keepSecond bool) {
 	collectSplitLeaves(nextRoot, &leaves)
 	if nextRoot == nil || nextRoot.isLeaf() || len(leaves) <= 1 {
 		a.SplitRoot.Set(nil)
+		if a.WorkspaceSplitPct != nil {
+			a.WorkspaceSplitPct.Set(50)
+		}
 		if len(leaves) == 1 && a.findTabByIDPeek(leaves[0]) != nil {
 			a.ActiveTabID.Set(leaves[0])
 		}

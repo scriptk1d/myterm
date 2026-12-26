@@ -15,17 +15,96 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 )
+
+const maxPublicKeyFileBytes = 256 * 1024
+
+func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("sshkeys: refusing non-regular file %q", path)
+	}
+	if st.Size() <= 0 || st.Size() > maxBytes {
+		return nil, fmt.Errorf("sshkeys: file %q size %d out of bounds", path, st.Size())
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("sshkeys: file %q exceeds %d bytes", path, maxBytes)
+	}
+	return data, nil
+}
+
+func writeFileAtomicNoSymlink(dir, targetPath string, content []byte, perm os.FileMode) error {
+	if st, err := os.Lstat(targetPath); err == nil {
+		if st.Mode()&os.ModeSymlink != 0 || st.IsDir() {
+			return fmt.Errorf("sshkeys: refusing to overwrite symlink or directory %q", targetPath)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(targetPath)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, targetPath); err != nil {
+		if runtime.GOOS == "windows" {
+			_ = os.Remove(targetPath)
+			if err2 := os.Rename(tmpName, targetPath); err2 == nil {
+				cleanup = false
+				return nil
+			}
+		}
+		return err
+	}
+	cleanup = false
+	return nil
+}
 
 // KeyAlgorithm enumerates supported OpenSSH key generation algorithms.
 type KeyAlgorithm string
@@ -135,18 +214,39 @@ func GenerateKeyPair(
 		return KeyInfo{}, fmt.Errorf("sshkeys: unsupported algorithm %q", algo)
 	}
 
+	if edPriv, ok := privKey.(ed25519.PrivateKey); ok {
+		defer func() {
+			clear(edPriv)
+			runtime.KeepAlive(edPriv)
+		}()
+	}
 	cleanComment := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(comment, "\r", ""), "\n", ""))
 	var pemBlock *pem.Block
 	var err error
 	if passphrase != "" {
-		pemBlock, err = ssh.MarshalPrivateKeyWithPassphrase(privKey, cleanComment, []byte(passphrase))
+		pwBytes := []byte(passphrase)
+		defer func() {
+			clear(pwBytes)
+			runtime.KeepAlive(pwBytes)
+		}()
+		pemBlock, err = ssh.MarshalPrivateKeyWithPassphrase(privKey, cleanComment, pwBytes)
 	} else {
 		pemBlock, err = ssh.MarshalPrivateKey(privKey, cleanComment)
 	}
 	if err != nil {
 		return KeyInfo{}, fmt.Errorf("sshkeys marshal private key: %w", err)
 	}
+	defer func() {
+		if pemBlock != nil {
+			clear(pemBlock.Bytes)
+			runtime.KeepAlive(pemBlock.Bytes)
+		}
+	}()
 	privPEM := pem.EncodeToMemory(pemBlock)
+	defer func() {
+		clear(privPEM)
+		runtime.KeepAlive(privPEM)
+	}()
 
 	signer, err := ssh.NewSignerFromKey(privKey)
 	if err != nil {
@@ -158,10 +258,10 @@ func GenerateKeyPair(
 		authLine += " " + cleanComment
 	}
 
-	if err := os.WriteFile(privPath, privPEM, 0600); err != nil {
+	if err := writeFileAtomicNoSymlink(dir, privPath, privPEM, 0600); err != nil {
 		return KeyInfo{}, fmt.Errorf("sshkeys write private key: %w", err)
 	}
-	if err := os.WriteFile(pubPath, []byte(authLine+"\n"), 0644); err != nil {
+	if err := writeFileAtomicNoSymlink(dir, pubPath, []byte(authLine+"\n"), 0644); err != nil {
 		return KeyInfo{}, fmt.Errorf("sshkeys write public key: %w", err)
 	}
 
@@ -230,7 +330,7 @@ func ScanDir(dir string) ([]KeyInfo, error) {
 			continue
 		}
 		pubPath := filepath.Join(dir, ent.Name())
-		pubBytes, err := os.ReadFile(pubPath)
+		pubBytes, err := readBoundedRegularFile(pubPath, maxPublicKeyFileBytes)
 		if err != nil {
 			continue
 		}
@@ -282,7 +382,7 @@ func inspectKeyPair(privPath string) (KeyInfo, bool) {
 	var comment string
 	var authLine string
 
-	if pubBytes, pErr := os.ReadFile(pubPath); pErr == nil {
+	if pubBytes, pErr := readBoundedRegularFile(pubPath, maxPublicKeyFileBytes); pErr == nil {
 		if pk, cmt, _, _, aErr := ssh.ParseAuthorizedKey(pubBytes); aErr == nil {
 			pubKey = pk
 			comment = cmt
@@ -327,9 +427,6 @@ func inspectKeyPair(privPath string) (KeyInfo, bool) {
 }
 
 func isEncryptedPrivateKeyPEM(pemBytes []byte) bool {
-	if bytes.Contains(pemBytes, []byte("ENCRYPTED")) {
-		return true
-	}
 	blk, _ := pem.Decode(pemBytes)
 	if blk == nil {
 		return false
@@ -337,14 +434,17 @@ func isEncryptedPrivateKeyPEM(pemBytes []byte) bool {
 	if strings.Contains(strings.ToUpper(blk.Type), "ENCRYPTED") {
 		return true
 	}
+	if pt, ok := blk.Headers["Proc-Type"]; ok && strings.Contains(strings.ToUpper(pt), "ENCRYPTED") {
+		return true
+	}
 	// OpenSSH private key binary format: "openssh-key-v1\x00" followed by ciphername length + ciphername
 	const magic = "openssh-key-v1\x00"
 	if blk.Type == "OPENSSH PRIVATE KEY" && bytes.HasPrefix(blk.Bytes, []byte(magic)) {
 		rest := blk.Bytes[len(magic):]
 		if len(rest) >= 8 {
-			cLen := int(uint32(rest[0])<<24 | uint32(rest[1])<<16 | uint32(rest[2])<<8 | uint32(rest[3]))
-			if cLen > 0 && 4+cLen <= len(rest) {
-				cipherName := string(rest[4 : 4+cLen])
+			cLen := uint64(binary.BigEndian.Uint32(rest[:4]))
+			if cLen > 0 && cLen <= uint64(len(rest)-4) {
+				cipherName := string(rest[4 : 4+int(cLen)])
 				return cipherName != "none"
 			}
 		}

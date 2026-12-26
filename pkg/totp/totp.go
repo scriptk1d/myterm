@@ -63,10 +63,8 @@ func Parse(raw string) (Config, error) {
 			return Config{}, fmt.Errorf("totp: unsupported otpauth type %q (expected totp or hotp)", u.Host)
 		}
 
+		// net/url.Parse already percent-decodes u.Path; do not double-unescape %2B / %25 labels.
 		label := strings.TrimPrefix(u.Path, "/")
-		if decoded, err := url.PathUnescape(label); err == nil {
-			label = decoded
-		}
 		if parts := strings.SplitN(label, ":", 2); len(parts) == 2 {
 			cfg.Issuer = strings.TrimSpace(parts[0])
 			cfg.Account = strings.TrimSpace(parts[1])
@@ -112,9 +110,11 @@ func Parse(raw string) (Config, error) {
 	if cfg.Secret == "" {
 		return Config{}, errors.New("totp: missing Base32 secret")
 	}
-	if _, err := decodeBase32Secret(cfg.Secret); err != nil {
+	decodedKey, err := decodeBase32Secret(cfg.Secret)
+	if err != nil {
 		return Config{}, fmt.Errorf("totp: invalid Base32 secret: %w", err)
 	}
+	clear(decodedKey)
 	return cfg, nil
 }
 
@@ -216,25 +216,52 @@ func GenerateHOTP(rawSecretOrURI string, counter uint64) (string, error) {
 	return cfg.GenerateHOTPAt(counter)
 }
 
+func resolveValidAlgorithm(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "SHA1", nil
+	}
+	alg := normalizeAlgorithm(raw)
+	if alg == "" {
+		return "", fmt.Errorf("totp: unsupported algorithm %q", raw)
+	}
+	return alg, nil
+}
+
 // GenerateHOTPAt computes an RFC 4226 HOTP code for cfg and counter.
 func (c Config) GenerateHOTPAt(counter uint64) (string, error) {
+	alg, err := resolveValidAlgorithm(c.Algorithm)
+	if err != nil {
+		return "", err
+	}
 	key, err := decodeBase32Secret(normalizeBase32(c.Secret))
 	if err != nil {
 		return "", err
 	}
+	defer clear(key)
+
 	digits := c.Digits
 	if digits != 7 && digits != 8 {
 		digits = 6
 	}
-	return computeHOTP(key, counter, c.Algorithm, digits), nil
+	return computeHOTP(key, counter, alg, digits), nil
 }
 
 // GenerateAt computes the TOTP code for cfg at timestamp at.
 func (c Config) GenerateAt(at time.Time) (code string, remainingSec int, err error) {
+	alg, err := resolveValidAlgorithm(c.Algorithm)
+	if err != nil {
+		return "", 0, err
+	}
+	unixSec := at.Unix()
+	if unixSec < 0 {
+		return "", 0, errors.New("totp: negative unix timestamp is not supported")
+	}
 	key, err := decodeBase32Secret(normalizeBase32(c.Secret))
 	if err != nil {
 		return "", 0, err
 	}
+	defer clear(key)
+
 	period := c.Period
 	if period <= 0 {
 		period = 30
@@ -244,13 +271,9 @@ func (c Config) GenerateAt(at time.Time) (code string, remainingSec int, err err
 		digits = 6
 	}
 
-	unixSec := at.Unix()
-	if unixSec < 0 {
-		unixSec = 0
-	}
 	counter := uint64(unixSec / int64(period))
 	rem := period - int(unixSec%int64(period))
-	return computeHOTP(key, counter, c.Algorithm, digits), rem, nil
+	return computeHOTP(key, counter, alg, digits), rem, nil
 }
 
 func computeHOTP(key []byte, counter uint64, algorithm string, digits int) string {
@@ -287,24 +310,46 @@ func computeHOTP(key []byte, counter uint64, algorithm string, digits int) strin
 	return fmt.Sprintf("%0*d", digits, otp)
 }
 
+func isASCIIWordChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+func containsWordBounded(haystack, needle string) bool {
+	start := 0
+	for {
+		idx := strings.Index(haystack[start:], needle)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(needle)
+		leftOK := pos == 0 || !isASCIIWordChar(haystack[pos-1])
+		rightOK := end == len(haystack) || !isASCIIWordChar(haystack[end])
+		if leftOK && rightOK {
+			return true
+		}
+		start = pos + 1
+	}
+}
+
 // LooksLikeOTPChallenge reports whether an SSH Keyboard-Interactive prompt question is asking for a 2FA/OTP token.
 func LooksLikeOTPChallenge(question string) bool {
 	q := strings.ToLower(strings.TrimSpace(question))
-	for _, kw := range []string{
+	for _, phrase := range []string{
 		"verification code",
 		"authenticator",
-		"otp",
-		"totp",
-		"2fa",
-		"mfa",
 		"one-time",
 		"one time",
-		"token",
 		"passcode",
 		"dynamic code",
 		"mfa code",
 	} {
-		if strings.Contains(q, kw) {
+		if strings.Contains(q, phrase) {
+			return true
+		}
+	}
+	for _, word := range []string{"otp", "totp", "2fa", "mfa", "token"} {
+		if containsWordBounded(q, word) {
 			return true
 		}
 	}

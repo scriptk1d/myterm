@@ -22,7 +22,9 @@ import (
 type LocalSocketServer struct {
 	va          *VaultAgent
 	sockPath    string
+	ownedDir    string
 	ln          net.Listener
+	doneCh      chan struct{}
 	mu          sync.Mutex
 	activeConns map[net.Conn]struct{}
 	requireSign bool
@@ -30,17 +32,19 @@ type LocalSocketServer struct {
 }
 
 // StartLocalSocketServer starts a `0600` Unix domain socket listener serving va.
-// When socketPath is empty, an isolated `0700` per-user runtime directory is created automatically.
+// When socketPath is empty, an isolated `0700` per-user temporary directory is created automatically.
 func (va *VaultAgent) StartLocalSocketServer(socketPath string, requireLocalApproval bool) (*LocalSocketServer, error) {
 	if va == nil {
 		return nil, ErrAgentUnavailable
 	}
+	ownedDir := ""
 	if socketPath == "" {
-		dir := filepath.Join(os.TempDir(), fmt.Sprintf("myterm-sshagent-%d-%d", os.Getuid(), os.Getpid()))
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+		dir, err := os.MkdirTemp("", fmt.Sprintf("myterm-sshagent-%d-*", os.Getuid()))
+		if err != nil {
 			return nil, fmt.Errorf("sshagent mkdir runtime dir: %w", err)
 		}
 		_ = os.Chmod(dir, 0o700)
+		ownedDir = dir
 		socketPath = filepath.Join(dir, "agent.sock")
 	} else {
 		if err := os.MkdirAll(filepath.Dir(socketPath), 0o700); err != nil {
@@ -51,17 +55,25 @@ func (va *VaultAgent) StartLocalSocketServer(socketPath string, requireLocalAppr
 
 	ln, err := net.Listen("unix", socketPath)
 	if err != nil {
+		if ownedDir != "" {
+			_ = os.RemoveAll(ownedDir)
+		}
 		return nil, fmt.Errorf("sshagent listen unix %s: %w", socketPath, err)
 	}
 	if err := os.Chmod(socketPath, 0o600); err != nil {
 		_ = ln.Close()
+		if ownedDir != "" {
+			_ = os.RemoveAll(ownedDir)
+		}
 		return nil, fmt.Errorf("sshagent chmod 0600 %s: %w", socketPath, err)
 	}
 
 	srv := &LocalSocketServer{
 		va:          va,
 		sockPath:    socketPath,
+		ownedDir:    ownedDir,
 		ln:          ln,
+		doneCh:      make(chan struct{}),
 		activeConns: make(map[net.Conn]struct{}),
 		requireSign: requireLocalApproval,
 	}
@@ -117,17 +129,26 @@ func (s *LocalSocketServer) Close() error {
 	s.closed = true
 	ln := s.ln
 	path := s.sockPath
+	ownedDir := s.ownedDir
+	done := s.doneCh
 	s.mu.Unlock()
 
 	err := ln.Close()
 	s.DisconnectActiveClients()
+	if done != nil {
+		<-done
+	}
 	if path != "" {
 		_ = os.Remove(path)
+	}
+	if ownedDir != "" {
+		_ = os.RemoveAll(ownedDir)
 	}
 	return err
 }
 
 func (s *LocalSocketServer) acceptLoop() {
+	defer close(s.doneCh)
 	for {
 		conn, err := s.ln.Accept()
 		if err != nil {

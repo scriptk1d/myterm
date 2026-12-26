@@ -130,6 +130,84 @@ func DesktopTransferProgressState(dv *RemoteDesktopViewState) *LiveTransferUISta
 	return st
 }
 
+// CleanupTabTransferProgress releases per-tab transfer progress registries when a TabSession closes.
+func CleanupTabTransferProgress(tab *TabSession) {
+	if tab == nil {
+		return
+	}
+	var s3st *S3WorkbenchTabState
+	if tab.ID != "" {
+		s3TabStatesMu.Lock()
+		s3st = s3TabStates[tab.ID]
+		delete(s3TabStates, tab.ID)
+		s3TabStatesMu.Unlock()
+	}
+	if s3st != nil {
+		s3st.CancelActiveS3Operation()
+	}
+	globalXferMapMu.Lock()
+	delete(tabXferByTab, tab)
+	if s3st != nil {
+		delete(s3XferByState, s3st)
+	}
+	if tab.DesktopView != nil {
+		delete(deskXferByState, tab.DesktopView)
+	}
+	globalXferMapMu.Unlock()
+}
+
+// CleanupAppScopedRegistries removes an AppState from all package-level UI registries on ShutdownAll
+// so short-lived AppState instances (e.g. multi-window or test harnesses) can be garbage-collected cleanly.
+func CleanupAppScopedRegistries(a *AppState) {
+	if a == nil {
+		return
+	}
+	globalXferMapMu.Lock()
+	delete(globalXferByApp, a)
+	delete(filerAdvXferByApp, a)
+	globalXferMapMu.Unlock()
+
+	appUpdaterMap.Delete(a)
+	appCryptoLabMap.Delete(a)
+	appQuickCryptoMap.Delete(a)
+	appKeyringMap.Delete(a)
+	appToolkitRegistry.Delete(a)
+	appV220AuxMap.Delete(a)
+	kvmAuxMap.Delete(a)
+
+	multiSelStateMu.Lock()
+	delete(explorerMultiMap, a)
+	delete(quickBarMultiMap, a)
+	multiSelStateMu.Unlock()
+
+	seamTrackersMu.Lock()
+	delete(explorerSeamTrackers, a)
+	delete(quickBarSeamTrackers, a)
+	seamTrackersMu.Unlock()
+
+	snipCustomOrderMu.Lock()
+	delete(snipCustomOrderMap, a)
+	snipCustomOrderMu.Unlock()
+
+	treeFocusMu.Lock()
+	delete(explorerFocusFolders, a)
+	delete(quickBarFocusFolders, a)
+	delete(explorerFolderProtoSpecs, a)
+	treeFocusMu.Unlock()
+
+	topoUIMapMu.Lock()
+	delete(topoUIMap, a)
+	topoUIMapMu.Unlock()
+
+	elevUIMapMu.Lock()
+	delete(elevUIMap, a)
+	elevUIMapMu.Unlock()
+
+	wgUIMapMu.Lock()
+	delete(wgUIMap, a)
+	wgUIMapMu.Unlock()
+}
+
 // FilerAdvTransferProgressState returns the live transfer progress state for Filer Directory Sync & `.tar.gz` streaming.
 func (a *AppState) FilerAdvTransferProgressState() *LiveTransferUIState {
 	if a == nil {

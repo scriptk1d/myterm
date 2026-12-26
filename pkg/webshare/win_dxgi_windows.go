@@ -15,6 +15,7 @@ package webshare
 
 import (
 	"errors"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"syscall"
@@ -145,46 +146,50 @@ type dxgiOutduplPointerShapeInfo struct {
 	HotSpot winPoint
 }
 
-func comMethodAddr(obj uintptr, slot int) uintptr {
-	if obj == 0 {
-		return 0
-	}
-	vtbl := *(*uintptr)(unsafe.Pointer(obj))
-	if vtbl == 0 {
-		return 0
-	}
-	return *(*uintptr)(unsafe.Pointer(vtbl + uintptr(slot)*unsafe.Sizeof(uintptr(0))))
+type comObject struct {
+	vtbl *[64]uintptr
 }
 
-func comQueryInterface(obj uintptr, iid *winGUID) (uintptr, uint32) {
-	if obj == 0 {
-		return 0, 0x80004003
+func comPtr(obj *comObject) uintptr {
+	return uintptr(unsafe.Pointer(obj))
+}
+
+func comMethodAddr(obj *comObject, slot int) uintptr {
+	if obj == nil || obj.vtbl == nil || slot < 0 || slot >= len(obj.vtbl) {
+		return 0
 	}
-	var out uintptr
+	return obj.vtbl[slot]
+}
+
+func comQueryInterface(obj *comObject, iid *winGUID) (*comObject, uint32) {
+	if obj == nil {
+		return nil, 0x80004003
+	}
+	var out *comObject
 	r, _, _ := syscall.SyscallN(
 		comMethodAddr(obj, 0),
-		obj,
+		comPtr(obj),
 		uintptr(unsafe.Pointer(iid)),
 		uintptr(unsafe.Pointer(&out)),
 	)
 	return out, uint32(r)
 }
 
-func comRelease(obj *uintptr) {
-	if obj != nil && *obj != 0 {
+func comRelease(obj **comObject) {
+	if obj != nil && *obj != nil {
 		ptr := *obj
-		*obj = 0
-		_, _, _ = syscall.SyscallN(comMethodAddr(ptr, 2), ptr)
+		*obj = nil
+		_, _, _ = syscall.SyscallN(comMethodAddr(ptr, 2), comPtr(ptr))
 	}
 }
 
 // dxgiOutputGrabber maintains a persistent Direct3D 11 device, staging texture, and `IDXGIOutputDuplication`
 // session for a single physical monitor output.
 type dxgiOutputGrabber struct {
-	device       uintptr // *ID3D11Device
-	context      uintptr // *ID3D11DeviceContext
-	dupl         uintptr // *IDXGIOutputDuplication
-	stagingTex   uintptr // *ID3D11Texture2D
+	device       *comObject // *ID3D11Device
+	context      *comObject // *ID3D11DeviceContext
+	dupl         *comObject // *IDXGIOutputDuplication
+	stagingTex   *comObject // *ID3D11Texture2D
 	stagingW     int
 	stagingH     int
 	activeOrigin image.Point
@@ -242,8 +247,8 @@ func (d *dxgiOutputGrabber) initForMonitor(targetSig string, desiredBounds image
 		d3dFeatureLevel10_1,
 		d3dFeatureLevel10_0,
 	}
-	var dev uintptr
-	var ctx uintptr
+	var dev *comObject
+	var ctx *comObject
 	var chosenFL uint32
 	hr, _, _ := procD3D11CreateDevice.Call(
 		0,
@@ -257,14 +262,14 @@ func (d *dxgiOutputGrabber) initForMonitor(targetSig string, desiredBounds image
 		uintptr(unsafe.Pointer(&chosenFL)),
 		uintptr(unsafe.Pointer(&ctx)),
 	)
-	if uint32(hr) != 0 || dev == 0 || ctx == 0 {
+	if uint32(hr) != 0 || dev == nil || ctx == nil {
 		comRelease(&ctx)
 		comRelease(&dev)
 		return fmt.Errorf("dxgi: D3D11CreateDevice failed (hr=0x%08x)", uint32(hr))
 	}
 
 	dxgiDev, qhr := comQueryInterface(dev, &iidIDXGIDevice)
-	if qhr != 0 || dxgiDev == 0 {
+	if qhr != 0 || dxgiDev == nil {
 		comRelease(&ctx)
 		comRelease(&dev)
 		return fmt.Errorf("dxgi: QueryInterface(IDXGIDevice) failed (hr=0x%08x)", qhr)
@@ -272,13 +277,13 @@ func (d *dxgiOutputGrabber) initForMonitor(targetSig string, desiredBounds image
 	defer comRelease(&dxgiDev)
 
 	// IDXGIDevice::GetAdapter (slot 7)
-	var adapter uintptr
+	var adapter *comObject
 	ahr, _, _ := syscall.SyscallN(
 		comMethodAddr(dxgiDev, 7),
-		dxgiDev,
+		comPtr(dxgiDev),
 		uintptr(unsafe.Pointer(&adapter)),
 	)
-	if uint32(ahr) != 0 || adapter == 0 {
+	if uint32(ahr) != 0 || adapter == nil {
 		comRelease(&ctx)
 		comRelease(&dev)
 		return fmt.Errorf("dxgi: GetAdapter failed (hr=0x%08x)", uint32(ahr))
@@ -286,35 +291,35 @@ func (d *dxgiOutputGrabber) initForMonitor(targetSig string, desiredBounds image
 	defer comRelease(&adapter)
 
 	// Enumerate outputs on the adapter to match desiredBounds or monitorIndex
-	var chosenOutput uintptr
+	var chosenOutput *comObject
 	var chosenDesc dxgiOutputDesc
-	var firstOutput uintptr
+	var firstOutput *comObject
 	var firstDesc dxgiOutputDesc
 
 	for outIdx := uint32(0); outIdx < 16; outIdx++ {
-		var outPtr uintptr
+		var outPtr *comObject
 		// IDXGIAdapter::EnumOutputs (slot 7)
 		ehr, _, _ := syscall.SyscallN(
 			comMethodAddr(adapter, 7),
-			adapter,
+			comPtr(adapter),
 			uintptr(outIdx),
 			uintptr(unsafe.Pointer(&outPtr)),
 		)
-		if uint32(ehr) == dxgiErrorNotFound || uint32(ehr) != 0 || outPtr == 0 {
+		if uint32(ehr) == dxgiErrorNotFound || uint32(ehr) != 0 || outPtr == nil {
 			break
 		}
 		var desc dxgiOutputDesc
 		// IDXGIOutput::GetDesc (slot 7)
 		ghr, _, _ := syscall.SyscallN(
 			comMethodAddr(outPtr, 7),
-			outPtr,
+			comPtr(outPtr),
 			uintptr(unsafe.Pointer(&desc)),
 		)
 		if uint32(ghr) != 0 || desc.AttachedToDesktop == 0 {
 			comRelease(&outPtr)
 			continue
 		}
-		if firstOutput == 0 {
+		if firstOutput == nil {
 			firstOutput = outPtr
 			firstDesc = desc
 			// Keep reference in firstOutput until matched
@@ -322,7 +327,7 @@ func (d *dxgiOutputGrabber) initForMonitor(targetSig string, desiredBounds image
 			if (!desiredBounds.Empty() && outRect == desiredBounds) || (desiredBounds.Empty() && int(outIdx) == monitorIndex) {
 				chosenOutput = outPtr
 				chosenDesc = desc
-				firstOutput = 0
+				firstOutput = nil
 				break
 			}
 			continue
@@ -335,13 +340,13 @@ func (d *dxgiOutputGrabber) initForMonitor(targetSig string, desiredBounds image
 		}
 		comRelease(&outPtr)
 	}
-	if chosenOutput == 0 {
+	if chosenOutput == nil {
 		chosenOutput = firstOutput
 		chosenDesc = firstDesc
-		firstOutput = 0
+		firstOutput = nil
 	}
 	comRelease(&firstOutput)
-	if chosenOutput == 0 {
+	if chosenOutput == nil {
 		comRelease(&ctx)
 		comRelease(&dev)
 		return errors.New("dxgi: no attached desktop output found")
@@ -356,7 +361,7 @@ func (d *dxgiOutputGrabber) initForMonitor(targetSig string, desiredBounds image
 	}
 
 	out1, o1hr := comQueryInterface(chosenOutput, &iidIDXGIOutput1)
-	if o1hr != 0 || out1 == 0 {
+	if o1hr != 0 || out1 == nil {
 		comRelease(&ctx)
 		comRelease(&dev)
 		return fmt.Errorf("dxgi: QueryInterface(IDXGIOutput1) failed (hr=0x%08x)", o1hr)
@@ -364,14 +369,14 @@ func (d *dxgiOutputGrabber) initForMonitor(targetSig string, desiredBounds image
 	defer comRelease(&out1)
 
 	// IDXGIOutput1::DuplicateOutput (slot 22)
-	var dupl uintptr
+	var dupl *comObject
 	dhr, _, _ := syscall.SyscallN(
 		comMethodAddr(out1, 22),
-		out1,
-		dev,
+		comPtr(out1),
+		comPtr(dev),
 		uintptr(unsafe.Pointer(&dupl)),
 	)
-	if uint32(dhr) != 0 || dupl == 0 {
+	if uint32(dhr) != 0 || dupl == nil {
 		comRelease(&ctx)
 		comRelease(&dev)
 		return fmt.Errorf("dxgi: DuplicateOutput failed (hr=0x%08x)", uint32(dhr))
@@ -398,7 +403,7 @@ func (d *dxgiOutputGrabber) initForMonitor(targetSig string, desiredBounds image
 }
 
 func (d *dxgiOutputGrabber) ensureStagingTexture(w, h int, format uint32) error {
-	if d.stagingTex != 0 && d.stagingW == w && d.stagingH == h {
+	if d.stagingTex != nil && d.stagingW == w && d.stagingH == h {
 		return nil
 	}
 	comRelease(&d.stagingTex)
@@ -418,16 +423,16 @@ func (d *dxgiOutputGrabber) ensureStagingTexture(w, h int, format uint32) error 
 		CPUAccessFlags: d3d11CPUAccessRead,
 		MiscFlags:      0,
 	}
-	var tex uintptr
+	var tex *comObject
 	// ID3D11Device::CreateTexture2D (slot 5)
 	hr, _, _ := syscall.SyscallN(
 		comMethodAddr(d.device, 5),
-		d.device,
+		comPtr(d.device),
 		uintptr(unsafe.Pointer(&desc)),
 		0,
 		uintptr(unsafe.Pointer(&tex)),
 	)
-	if uint32(hr) != 0 || tex == 0 {
+	if uint32(hr) != 0 || tex == nil {
 		return fmt.Errorf("dxgi: CreateTexture2D(%dx%d) failed (hr=0x%08x)", w, h, uint32(hr))
 	}
 	d.stagingTex = tex
@@ -471,7 +476,7 @@ func (d *dxgiOutputGrabber) Capture(
 	}
 
 	sig := fmt.Sprintf("%s:%d:%d,%d-%d,%d", targetKey, monitorIdx, bounds.Min.X, bounds.Min.Y, bounds.Max.X, bounds.Max.Y)
-	if d.dupl == 0 || d.targetSig != sig {
+	if d.dupl == nil || d.targetSig != sig {
 		if err := d.initForMonitor(sig, bounds, monitorIdx); err != nil {
 			d.retryNotBefore = now.Add(2 * time.Second)
 			return DesktopCaptureResult{}, false
@@ -484,11 +489,11 @@ func (d *dxgiOutputGrabber) Capture(
 	}
 
 	var fi dxgiOutduplFrameInfo
-	var deskRes uintptr
+	var deskRes *comObject
 	// IDXGIOutputDuplication::AcquireNextFrame (slot 8)
 	hrRaw, _, _ := syscall.SyscallN(
 		comMethodAddr(d.dupl, 8),
-		d.dupl,
+		comPtr(d.dupl),
 		uintptr(waitMs),
 		uintptr(unsafe.Pointer(&fi)),
 		uintptr(unsafe.Pointer(&deskRes)),
@@ -521,7 +526,7 @@ func (d *dxgiOutputGrabber) Capture(
 		}, true
 	}
 
-	if hr == dxgiErrorAccessLost || hr == dxgiErrorSessionDisconnected || hr == dxgiErrorNotCurrentlyAvailable || hr == eAccessDenied || hr != 0 || deskRes == 0 {
+	if hr == dxgiErrorAccessLost || hr == dxgiErrorSessionDisconnected || hr == dxgiErrorNotCurrentlyAvailable || hr == eAccessDenied || hr != 0 || deskRes == nil {
 		d.releaseSession()
 		if hr == dxgiErrorNotCurrentlyAvailable || hr == dxgiErrorUnsupported || hr == eAccessDenied {
 			d.retryNotBefore = now.Add(3 * time.Second)
@@ -534,10 +539,10 @@ func (d *dxgiOutputGrabber) Capture(
 	var frameReleased bool
 	releaseFrameNow := func() {
 		comRelease(&deskRes)
-		if !frameReleased && d.dupl != 0 {
+		if !frameReleased && d.dupl != nil {
 			frameReleased = true
 			// IDXGIOutputDuplication::ReleaseFrame (slot 14)
-			_, _, _ = syscall.SyscallN(comMethodAddr(d.dupl, 14), d.dupl)
+			_, _, _ = syscall.SyscallN(comMethodAddr(d.dupl, 14), comPtr(d.dupl))
 		}
 	}
 	defer releaseFrameNow()
@@ -558,7 +563,7 @@ func (d *dxgiOutputGrabber) Capture(
 			// IDXGIOutputDuplication::GetFramePointerShape (slot 11)
 			shr, _, _ := syscall.SyscallN(
 				comMethodAddr(d.dupl, 11),
-				d.dupl,
+				comPtr(d.dupl),
 				uintptr(len(d.shapeScratch)),
 				uintptr(unsafe.Pointer(&d.shapeScratch[0])),
 				uintptr(unsafe.Pointer(&reqShape)),
@@ -609,21 +614,27 @@ func (d *dxgiOutputGrabber) Capture(
 		// IDXGIOutputDuplication::GetFrameMoveRects (slot 10)
 		mhr, _, _ := syscall.SyscallN(
 			comMethodAddr(d.dupl, 10),
-			d.dupl,
+			comPtr(d.dupl),
 			uintptr(len(d.metaScratch)),
 			uintptr(unsafe.Pointer(&d.metaScratch[0])),
 			uintptr(unsafe.Pointer(&moveBytesReq)),
 		)
-		moveSize := int(unsafe.Sizeof(dxgiOutduplMoveRect{}))
-		if uint32(mhr) == 0 && int(moveBytesReq) >= moveSize {
+		const moveSize = 24 // sizeof(DXGI_OUTDUPL_MOVE_RECT): POINT(8) + RECT(16)
+		if uint32(mhr) == 0 && int(moveBytesReq) >= moveSize && int(moveBytesReq) <= len(d.metaScratch) {
 			cnt := int(moveBytesReq) / moveSize
-			rawMoves := unsafe.Slice((*dxgiOutduplMoveRect)(unsafe.Pointer(&d.metaScratch[0])), cnt)
 			moveRects = make([]CapturedMoveRect, 0, cnt)
-			for _, mr := range rawMoves {
-				dstR := image.Rect(int(mr.DestinationRect.Left), int(mr.DestinationRect.Top), int(mr.DestinationRect.Right), int(mr.DestinationRect.Bottom))
+			for i := 0; i < cnt; i++ {
+				off := i * moveSize
+				sx := int(int32(binary.LittleEndian.Uint32(d.metaScratch[off+0 : off+4])))
+				sy := int(int32(binary.LittleEndian.Uint32(d.metaScratch[off+4 : off+8])))
+				left := int(int32(binary.LittleEndian.Uint32(d.metaScratch[off+8 : off+12])))
+				top := int(int32(binary.LittleEndian.Uint32(d.metaScratch[off+12 : off+16])))
+				right := int(int32(binary.LittleEndian.Uint32(d.metaScratch[off+16 : off+20])))
+				bottom := int(int32(binary.LittleEndian.Uint32(d.metaScratch[off+20 : off+24])))
+				dstR := image.Rect(left, top, right, bottom)
 				if !dstR.Empty() {
 					moveRects = append(moveRects, CapturedMoveRect{
-						Src: image.Pt(int(mr.SourcePoint.X), int(mr.SourcePoint.Y)),
+						Src: image.Pt(sx, sy),
 						Dst: dstR,
 					})
 				}
@@ -634,18 +645,22 @@ func (d *dxgiOutputGrabber) Capture(
 		// IDXGIOutputDuplication::GetFrameDirtyRects (slot 9)
 		dhr, _, _ := syscall.SyscallN(
 			comMethodAddr(d.dupl, 9),
-			d.dupl,
+			comPtr(d.dupl),
 			uintptr(len(d.metaScratch)),
 			uintptr(unsafe.Pointer(&d.metaScratch[0])),
 			uintptr(unsafe.Pointer(&dirtyBytesReq)),
 		)
-		rectSize := int(unsafe.Sizeof(winRect{}))
-		if uint32(dhr) == 0 && int(dirtyBytesReq) >= rectSize {
+		const rectSize = 16 // sizeof(RECT): 4 * int32
+		if uint32(dhr) == 0 && int(dirtyBytesReq) >= rectSize && int(dirtyBytesReq) <= len(d.metaScratch) {
 			cnt := int(dirtyBytesReq) / rectSize
-			rawDirty := unsafe.Slice((*winRect)(unsafe.Pointer(&d.metaScratch[0])), cnt)
 			dirtyRects = make([]image.Rectangle, 0, cnt)
-			for _, dr := range rawDirty {
-				r := image.Rect(int(dr.Left), int(dr.Top), int(dr.Right), int(dr.Bottom))
+			for i := 0; i < cnt; i++ {
+				off := i * rectSize
+				left := int(int32(binary.LittleEndian.Uint32(d.metaScratch[off+0 : off+4])))
+				top := int(int32(binary.LittleEndian.Uint32(d.metaScratch[off+4 : off+8])))
+				right := int(int32(binary.LittleEndian.Uint32(d.metaScratch[off+8 : off+12])))
+				bottom := int(int32(binary.LittleEndian.Uint32(d.metaScratch[off+12 : off+16])))
+				r := image.Rect(left, top, right, bottom)
 				if !r.Empty() {
 					dirtyRects = append(dirtyRects, r)
 				}
@@ -655,7 +670,7 @@ func (d *dxgiOutputGrabber) Capture(
 
 	// 4. Query ID3D11Texture2D on deskRes and DMA-copy to CPU-readable staging texture
 	tex2D, thr := comQueryInterface(deskRes, &iidID3D11Texture2D)
-	if thr != 0 || tex2D == 0 {
+	if thr != 0 || tex2D == nil {
 		d.releaseSession()
 		return DesktopCaptureResult{}, false
 	}
@@ -663,7 +678,7 @@ func (d *dxgiOutputGrabber) Capture(
 
 	var texDesc d3d11Texture2DDesc
 	// ID3D11Texture2D::GetDesc (slot 10)
-	_, _, _ = syscall.SyscallN(comMethodAddr(tex2D, 10), tex2D, uintptr(unsafe.Pointer(&texDesc)))
+	_, _, _ = syscall.SyscallN(comMethodAddr(tex2D, 10), comPtr(tex2D), uintptr(unsafe.Pointer(&texDesc)))
 	w := int(texDesc.Width)
 	h := int(texDesc.Height)
 	if w <= 0 || h <= 0 || texDesc.Format != dxgiFormatB8G8R8A8Unorm {
@@ -722,20 +737,20 @@ func (d *dxgiOutputGrabber) Capture(
 			// ID3D11DeviceContext::CopySubresourceRegion (slot 46)
 			_, _, _ = syscall.SyscallN(
 				comMethodAddr(d.context, 46),
-				d.context,
-				d.stagingTex,
+				comPtr(d.context),
+				comPtr(d.stagingTex),
 				0,
 				uintptr(ur.Min.X),
 				uintptr(ur.Min.Y),
 				0,
-				tex2D,
+				comPtr(tex2D),
 				0,
 				uintptr(unsafe.Pointer(&box)),
 			)
 		}
 	} else {
 		// ID3D11DeviceContext::CopyResource (slot 47)
-		_, _, _ = syscall.SyscallN(comMethodAddr(d.context, 47), d.context, d.stagingTex, tex2D)
+		_, _, _ = syscall.SyscallN(comMethodAddr(d.context, 47), comPtr(d.context), comPtr(d.stagingTex), comPtr(tex2D))
 	}
 
 	// Release the DWM desktop frame IMMEDIATELY before CPU mapping/unswizzling so DWM never waits on our CPU work!
@@ -746,8 +761,8 @@ func (d *dxgiOutputGrabber) Capture(
 	// ID3D11DeviceContext::Map (slot 14)
 	mhr, _, _ := syscall.SyscallN(
 		comMethodAddr(d.context, 14),
-		d.context,
-		d.stagingTex,
+		comPtr(d.context),
+		comPtr(d.stagingTex),
 		0,
 		uintptr(d3d11MapRead),
 		0,
@@ -767,7 +782,7 @@ func (d *dxgiOutputGrabber) Capture(
 		ConvertBGRAStrideToRGBA(d.persistentRGBA, srcBytes, w, h, pitch)
 	}
 	// ID3D11DeviceContext::Unmap (slot 15)
-	_, _, _ = syscall.SyscallN(comMethodAddr(d.context, 15), d.context, d.stagingTex, 0)
+	_, _, _ = syscall.SyscallN(comMethodAddr(d.context, 15), comPtr(d.context), comPtr(d.stagingTex), 0)
 	d.hasValidFrame = true
 
 	cur := d.buildCursorSnapshot(separateCursor, gdiCursorFallback)

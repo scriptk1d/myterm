@@ -16,6 +16,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"myterm/pkg/dataprotect"
 	"myterm/pkg/vault"
 )
 
@@ -466,15 +467,16 @@ func (a *AppState) RecordCommandHistory(raw string) {
 	_ = a.SaveVault()
 }
 
-// RecordPacketHistory inserts a raw packet/hex payload at the front of MRU PacketHistory.
+// RecordPacketHistory inserts a sanitized raw packet/hex payload at the front of MRU PacketHistory.
 func (a *AppState) RecordPacketHistory(raw string) {
 	if a.Settings != nil && !a.Settings.RecordHistory.Peek() {
 		return
 	}
 	pay := strings.TrimSpace(raw)
-	if pay == "" {
+	if pay == "" || isLikelySensitivePromptOrInput(pay) {
 		return
 	}
+	pay = dataprotect.RedactSensitiveText(pay)
 	cur := a.PacketHistory.Peek()
 	next := make([]string, 0, min(maxCommandHistoryEntries, len(cur)+1))
 	next = append(next, pay)
@@ -495,8 +497,16 @@ func isLikelySensitivePromptOrInput(line string) bool {
 	for _, kw := range []string{
 		"password:", "passphrase:", "[sudo]", "enter pin", "verification code",
 		"secret_key=", "api_key=", "token=", "sshpass ", "login:", "username:",
+		"password=", "pass=", "passwd=", "private_key=", "client_secret=",
+		"aws_secret_access_key=", "authorization:", "bearer ", "curl -u ",
+		"--password", "-p'", "mysql_pwd=", "pgpassword=", "ghp_", "github_pat_",
 	} {
 		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	for _, csKw := range []string{"AKIA", "ASIA", "-----BEGIN "} {
+		if strings.Contains(line, csKw) {
 			return true
 		}
 	}

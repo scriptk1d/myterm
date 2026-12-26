@@ -261,16 +261,42 @@ func (macOSKeychainBackend) Available() bool {
 	return err == nil
 }
 
+func quoteMacSecurityStdinArg(s string) string {
+	escaped := strings.ReplaceAll(s, `\`, `\\`)
+	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+	return `"` + escaped + `"`
+}
+
 func (b macOSKeychainBackend) Store(service, account, secret string) error {
 	if !b.Available() {
 		return errors.New("oskeychain: macOS security tool unavailable")
 	}
+	if strings.ContainsAny(service, "\r\n\x00") || strings.ContainsAny(account, "\r\n\x00") {
+		return errors.New("oskeychain: invalid control character in keychain service or account")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	// Pass secret as hex (`-X`) so arbitrary Unicode/newlines/symbols are stored losslessly without shell/flag escaping issues
-	hexSecret := hex.EncodeToString([]byte(secret))
-	cmd := exec.CommandContext(ctx, "security", "add-generic-password", "-U", "-s", service, "-a", account, "-X", hexSecret)
+	// Pipe `add-generic-password ... -X <hex>` over `security -i` stdin so the vault master key NEVER appears in process argv / ps / KERN_PROCARGS2.
+	secretBytes := []byte(secret)
+	hexBuf := make([]byte, hex.EncodedLen(len(secretBytes)))
+	hex.Encode(hexBuf, secretBytes)
+	clear(secretBytes)
+	defer clear(hexBuf)
+
+	var stdinBuf bytes.Buffer
+	stdinBuf.WriteString("add-generic-password -U -s ")
+	stdinBuf.WriteString(quoteMacSecurityStdinArg(service))
+	stdinBuf.WriteString(" -a ")
+	stdinBuf.WriteString(quoteMacSecurityStdinArg(account))
+	stdinBuf.WriteString(" -X ")
+	stdinBuf.Write(hexBuf)
+	stdinBuf.WriteByte('\n')
+	rawCmdBytes := stdinBuf.Bytes()
+	defer clear(rawCmdBytes)
+
+	cmd := exec.CommandContext(ctx, "security", "-i")
 	sysfallback.HideSubprocessWindow(cmd)
+	cmd.Stdin = bytes.NewReader(rawCmdBytes)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {

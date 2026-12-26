@@ -104,8 +104,10 @@ func (a *AppState) SaveCurrentWorkspaceProfile(name string) (vault.StoredWorkspa
 	}
 
 	var storedTree *vault.StoredSplitNode
-	if a.SplitRoot != nil && a.SplitRoot.Peek() != nil {
-		storedTree = serializeSplitNodeForProfile(a.SplitRoot.Peek(), tabIDToSlot)
+	if a.SplitRoot != nil {
+		if rootSnap := a.SplitRoot.Peek(); rootSnap != nil {
+			storedTree = serializeSplitNodeForProfile(rootSnap, tabIDToSlot)
+		}
 	}
 
 	prof := vault.StoredWorkspaceProfile{
@@ -230,11 +232,13 @@ func (a *AppState) RestoreWorkspaceProfile(profileID string, replaceCurrent bool
 				protocol.ConfigMap(st.FramerCfg),
 				nil,
 			)
-			if st.WorkDir != "" {
-				opened.setWorkDir(st.WorkDir)
-			}
-			for _, fw := range st.Forwards {
-				opened.RecordTabPortForward(protocol.ForwardType(fw.Type), fw.BindAddr, fw.TargetAddr)
+			if opened != nil {
+				if st.WorkDir != "" {
+					opened.setWorkDir(st.WorkDir)
+				}
+				for _, fw := range st.Forwards {
+					opened.RecordTabPortForward(protocol.ForwardType(fw.Type), fw.BindAddr, fw.TargetAddr)
+				}
 			}
 		}
 		if opened != nil {

@@ -200,20 +200,40 @@ func decodeWGKey(b64 string) ([]byte, error) {
 }
 
 // DefaultServerConfig returns a ready-to-start ServerConfig with a freshly generated keypair.
+// By default (IngressMode="", ExposeLocalServices=nil), EffectiveIngressMode() resolves to
+// IngressModeBuiltin so third-party localhost services remain isolated unless explicitly opted in.
 func DefaultServerConfig() ServerConfig {
 	priv, pub, _ := GenerateKeyPair()
 	return ServerConfig{
-		ListenIP:            "0.0.0.0",
-		ListenPort:          DefaultPort,
-		SubnetCIDR:          DefaultSubnetCIDR,
-		DNS:                 DefaultDNS,
-		MTU:                 DefaultMTU,
-		Keepalive:           DefaultKeepalive,
-		ExposeLocalServices: BoolPtr(true),
-		PrivateKey:          priv,
-		PublicKey:           pub,
-		TUNName:             "wg-myterm0",
+		ListenIP:   "0.0.0.0",
+		ListenPort: DefaultPort,
+		SubnetCIDR: DefaultSubnetCIDR,
+		DNS:        DefaultDNS,
+		MTU:        DefaultMTU,
+		Keepalive:  DefaultKeepalive,
+		PrivateKey: priv,
+		PublicKey:  pub,
+		TUNName:    "wg-myterm0",
 	}
+}
+
+// SanitizeTUNName constrains an OS TUN interface name to [a-zA-Z0-9_-] with max length 15.
+func SanitizeTUNName(raw, fallback string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		trimmed = fallback
+	}
+	var b strings.Builder
+	for i := 0; i < len(trimmed) && b.Len() < 15; i++ {
+		c := trimmed[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			b.WriteByte(c)
+		}
+	}
+	if b.Len() == 0 {
+		return fallback
+	}
+	return b.String()
 }
 
 // AllocateNextTenantIP returns the next unused IPv4 host address (as "<ip>/32") within subnetCIDR.

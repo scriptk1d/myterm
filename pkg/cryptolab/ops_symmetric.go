@@ -13,6 +13,7 @@
 package cryptolab
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -67,12 +68,12 @@ func emptyIVPolicyOptions() []ParamOption {
 func resolveEmptyIVPolicy(p map[string]string) string {
 	if raw, ok := p["empty_iv"]; ok && strings.TrimSpace(raw) != "" {
 		switch strings.ToLower(strings.TrimSpace(raw)) {
-		case "random_prefix", "random", "prefix":
-			return "random_prefix"
+		case "zero", "null", "all_zero":
+			return "zero"
 		case "strict", "error", "require":
 			return "strict"
 		default:
-			return "zero"
+			return "random_prefix"
 		}
 	}
 	if legacy, ok := p["auto_iv"]; ok && strings.TrimSpace(legacy) != "" {
@@ -81,7 +82,7 @@ func resolveEmptyIVPolicy(p map[string]string) string {
 		}
 		return "random_prefix"
 	}
-	return "zero"
+	return "random_prefix"
 }
 
 func registerSymmetricOps() {
@@ -109,7 +110,7 @@ func registerSymmetricOps() {
 		{Key: "key_format", Label: "Key Format", Kind: ParamSelect, Default: "utf8", Options: byteFormatOptions()},
 		{Key: "iv", Label: "IV / Nonce", Kind: ParamText, Default: "", Placeholder: "12B+ for GCM, 16B for CBC/CTR/CFB/OFB (empty uses policy below)", ShowWhen: ivModes},
 		{Key: "iv_format", Label: "IV Format", Kind: ParamSelect, Default: "hex", Options: byteFormatOptions(), ShowWhen: ivModes},
-		{Key: "empty_iv", Label: "When IV Empty", Kind: ParamSelect, Default: "zero", Options: emptyIVPolicyOptions(), ShowWhen: ivModes},
+		{Key: "empty_iv", Label: "When IV Empty", Kind: ParamSelect, Default: "random_prefix", Options: emptyIVPolicyOptions(), ShowWhen: ivModes},
 		{Key: "aad", Label: "AAD (GCM)", Kind: ParamText, Default: "", Placeholder: "Optional associated data", ShowWhen: gcmOnly},
 		{Key: "aad_format", Label: "AAD Format", Kind: ParamSelect, Default: "utf8", Options: byteFormatOptions(), ShowWhen: gcmOnly},
 		{Key: "padding", Label: "Padding", Kind: ParamSelect, Default: "pkcs7", Options: paddingOptions(), ShowWhen: padModes},
@@ -148,7 +149,7 @@ func registerSymmetricOps() {
 		{Key: "key_format", Label: "Key Format", Kind: ParamSelect, Default: "hex", Options: byteFormatOptions()},
 		{Key: "nonce", Label: "Nonce", Kind: ParamText, Default: "", Placeholder: "12B or 24B nonce (empty uses policy below)"},
 		{Key: "nonce_format", Label: "Nonce Format", Kind: ParamSelect, Default: "hex", Options: byteFormatOptions()},
-		{Key: "empty_iv", Label: "When Nonce Empty", Kind: ParamSelect, Default: "zero", Options: emptyIVPolicyOptions()},
+		{Key: "empty_iv", Label: "When Nonce Empty", Kind: ParamSelect, Default: "random_prefix", Options: emptyIVPolicyOptions()},
 		{Key: "aad", Label: "AAD", Kind: ParamText, Default: "", Placeholder: "Optional associated data"},
 		{Key: "aad_format", Label: "AAD Format", Kind: ParamSelect, Default: "utf8", Options: byteFormatOptions()},
 		{Key: "prepend_nonce", Label: "Prepend Nonce", Kind: ParamBool, Default: "false"},
@@ -201,8 +202,12 @@ func registerSymmetricOps() {
 		if err != nil {
 			return nil, fmt.Errorf("invalid nonce: %w", err)
 		}
-		if len(nonce) == 0 && resolveEmptyIVPolicy(p) != "strict" {
-			nonce = make([]byte, chacha20.NonceSize)
+		if len(nonce) == 0 {
+			if strings.EqualFold(strings.TrimSpace(p["empty_iv"]), "zero") {
+				nonce = make([]byte, chacha20.NonceSize)
+			} else {
+				return nil, fmt.Errorf("chacha20 nonce is empty (provide %d-byte nonce or explicitly set empty_iv=zero)", chacha20.NonceSize)
+			}
 		}
 		c, err := chacha20.NewUnauthenticatedCipher(key, nonce)
 		if err != nil {
@@ -236,7 +241,7 @@ func registerSymmetricOps() {
 			{Key: "key_format", Label: "Key Format", Kind: ParamSelect, Default: "utf8", Options: byteFormatOptions()},
 			{Key: "iv", Label: "IV", Kind: ParamText, Default: "", Placeholder: ivHint + " (empty uses policy below)", ShowWhen: classicIVModes},
 			{Key: "iv_format", Label: "IV Format", Kind: ParamSelect, Default: "hex", Options: byteFormatOptions(), ShowWhen: classicIVModes},
-			{Key: "empty_iv", Label: "When IV Empty", Kind: ParamSelect, Default: "zero", Options: emptyIVPolicyOptions(), ShowWhen: classicIVModes},
+			{Key: "empty_iv", Label: "When IV Empty", Kind: ParamSelect, Default: "random_prefix", Options: emptyIVPolicyOptions(), ShowWhen: classicIVModes},
 			{Key: "padding", Label: "Padding", Kind: ParamSelect, Default: "pkcs7", Options: paddingOptions(), ShowWhen: classicPadModes},
 		}
 	}
@@ -320,8 +325,12 @@ func registerSymmetricOps() {
 		if err != nil {
 			return nil, fmt.Errorf("invalid nonce: %w", err)
 		}
-		if len(nonce) == 0 && resolveEmptyIVPolicy(p) != "strict" {
-			nonce = make([]byte, 8)
+		if len(nonce) == 0 {
+			if strings.EqualFold(strings.TrimSpace(p["empty_iv"]), "zero") {
+				nonce = make([]byte, 8)
+			} else {
+				return nil, errors.New("salsa20 nonce is empty (provide 8/24-byte nonce or explicitly set empty_iv=zero)")
+			}
 		}
 		if len(nonce) != 8 && len(nonce) != 24 {
 			return nil, fmt.Errorf("salsa20 nonce must be 8 or 24 bytes, got %d", len(nonce))
@@ -568,8 +577,8 @@ func aesRun(input []byte, p map[string]string, encrypt bool) ([]byte, error) {
 				return nil, fmt.Errorf("AES-GCM nonce is empty (provide explicit nonce or select Zero / Random-Prefix policy)")
 			}
 		} else if layout == "nonce+ct+tag" {
-			// Explicit nonce supplied while layout is nonce+ct+tag: strip matching prefix if present
-			if len(input) >= len(nonce)+16 {
+			// Explicit nonce supplied while layout is nonce+ct+tag: strip prefix ONLY when it matches nonce
+			if len(input) >= len(nonce)+16 && bytes.HasPrefix(input, nonce) {
 				ct = input[len(nonce):]
 			}
 		}

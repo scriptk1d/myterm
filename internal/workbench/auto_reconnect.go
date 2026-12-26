@@ -7,6 +7,7 @@
 package workbench
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -259,19 +260,29 @@ func (a *AppState) ScheduleTabAutoReconnectIfEligible(tab *TabSession, expectedC
 	}
 	updateCountdown(waitDur)
 
-	go func() {
+	tabCtx := tab.LifecycleContext()
+	a.SafeGo("auto-reconnect-countdown", func(appCtx context.Context) {
 		step := 250 * time.Millisecond
 		if waitDur < step {
 			step = waitDur
 		}
 		deadline := time.Now().Add(waitDur)
+		tmr := time.NewTimer(step)
+		defer tmr.Stop()
 		for {
 			rem := time.Until(deadline)
 			if rem <= 0 {
 				break
 			}
 			sleepFor := min(step, rem)
-			time.Sleep(sleepFor)
+			tmr.Reset(sleepFor)
+			select {
+			case <-appCtx.Done():
+				return
+			case <-tabCtx.Done():
+				return
+			case <-tmr.C:
+			}
 			if tab.userClosing.Load() || tab.connGen.Load() != expectedConnGen || tab.autoReconnTimerGen.Load() != timerGen {
 				return
 			}
@@ -303,7 +314,7 @@ func (a *AppState) ScheduleTabAutoReconnectIfEligible(tab *TabSession, expectedC
 			}
 			a.reconnectTab(tab, true)
 		})
-	}()
+	})
 }
 
 // ToggleTabAutoReconnectPause pauses or resumes exponential auto-reconnect on a disconnected tab.

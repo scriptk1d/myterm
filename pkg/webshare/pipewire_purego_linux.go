@@ -162,11 +162,11 @@ type cSPAHook struct {
 }
 
 type cSPAInterface struct {
-	typePtr uintptr // offset 0
-	version uint32  // offset 8
-	_pad    uint32  // offset 12
-	cbFuncs uintptr // offset 16
-	cbData  uintptr // offset 24
+	typePtr uintptr        // offset 0
+	version uint32         // offset 8
+	_pad    uint32         // offset 12
+	cbFuncs unsafe.Pointer // offset 16
+	cbData  uintptr        // offset 24
 }
 
 type cPWCoreMethods struct {
@@ -211,8 +211,8 @@ type cPWRegistryEvents struct {
 }
 
 type cSPADictItem struct {
-	key   uintptr // offset 0
-	value uintptr // offset 8
+	key   unsafe.Pointer // offset 0
+	value unsafe.Pointer // offset 8
 }
 
 type cSPADict struct {
@@ -245,13 +245,13 @@ type cSPAChunk struct {
 }
 
 type cSPAData struct {
-	dataType  uint32     // offset 0
-	flags     uint32     // offset 4
-	fd        int64      // offset 8
-	mapoffset uint32     // offset 16
-	maxsize   uint32     // offset 20
-	data      uintptr    // offset 24
-	chunk     *cSPAChunk // offset 32
+	dataType  uint32         // offset 0
+	flags     uint32         // offset 4
+	fd        int64          // offset 8
+	mapoffset uint32         // offset 16
+	maxsize   uint32         // offset 20
+	data      unsafe.Pointer // offset 24
+	chunk     *cSPAChunk     // offset 32
 }
 
 type cSPABuffer struct {
@@ -279,19 +279,19 @@ var (
 	pwMainLoopQuit        func(mloop uintptr) int32
 	pwMainLoopDestroy     func(mloop uintptr)
 	pwContextNew          func(mainLoop uintptr, props uintptr, userDataSize uintptr) uintptr
-	pwContextConnectFD    func(ctx uintptr, fd int32, props uintptr, userDataSize uintptr) uintptr
-	pwContextConnect      func(ctx uintptr, props uintptr, userDataSize uintptr) uintptr
+	pwContextConnectFD    func(ctx uintptr, fd int32, props uintptr, userDataSize uintptr) unsafe.Pointer
+	pwContextConnect      func(ctx uintptr, props uintptr, userDataSize uintptr) unsafe.Pointer
 	pwContextDestroy      func(ctx uintptr)
-	pwCoreDisconnect      func(core uintptr) int32
-	pwProxyDestroy        func(proxy uintptr)
+	pwCoreDisconnect      func(core unsafe.Pointer) int32
+	pwProxyDestroy        func(proxy unsafe.Pointer)
 	pwPropertiesNewString func(str *byte) uintptr
 	pwPropertiesSet       func(props uintptr, key *byte, val *byte) int32
-	pwStreamNew           func(core uintptr, name *byte, props uintptr) uintptr
+	pwStreamNew           func(core unsafe.Pointer, name *byte, props uintptr) uintptr
 	pwStreamAddListener   func(stream uintptr, listener uintptr, events uintptr, data uintptr)
 	pwStreamConnect       func(stream uintptr, direction uint32, targetID uint32, flags uint32, params *uintptr, nParams uint32) int32
 	pwStreamUpdateParams  func(stream uintptr, params *uintptr, nParams uint32) int32
-	pwStreamDequeueBuffer func(stream uintptr) uintptr
-	pwStreamQueueBuffer   func(stream uintptr, buffer uintptr) int32
+	pwStreamDequeueBuffer func(stream uintptr) unsafe.Pointer
+	pwStreamQueueBuffer   func(stream uintptr, buffer unsafe.Pointer) int32
 	pwStreamDisconnect    func(stream uintptr) int32
 	pwStreamDestroy       func(stream uintptr)
 
@@ -310,11 +310,10 @@ func pwCStr(s string) *byte {
 	return &b[0]
 }
 
-func pwGoStr(p uintptr) string {
-	if p == 0 {
+func pwGoStr(ptr unsafe.Pointer) string {
+	if ptr == nil {
 		return ""
 	}
-	ptr := *(*unsafe.Pointer)(unsafe.Pointer(&p))
 	var out []byte
 	for i := 0; i < 512; i++ {
 		ch := *(*byte)(unsafe.Add(ptr, i))
@@ -414,16 +413,18 @@ func ensureLibPipeWireLoaded() error {
 	return pwFFIErr
 }
 
-func callPWCoreAddListener(core uintptr, hook *cSPAHook, events *cPWCoreEvents, data uintptr) {
-	if core == 0 {
+var pwCoreGetRegistryCall func(fn uintptr, cbData uintptr, version uint32, userDataSize uintptr) unsafe.Pointer
+
+func callPWCoreAddListener(core unsafe.Pointer, hook *cSPAHook, events *cPWCoreEvents, data uintptr) {
+	if core == nil {
 		return
 	}
-	iface := *(**cSPAInterface)(unsafe.Pointer(&core))
-	if iface == nil || iface.cbFuncs == 0 {
+	iface := (*cSPAInterface)(core)
+	if iface.cbFuncs == nil {
 		return
 	}
-	methods := *(**cPWCoreMethods)(unsafe.Pointer(&iface.cbFuncs))
-	if methods == nil || methods.addListener == 0 {
+	methods := (*cPWCoreMethods)(iface.cbFuncs)
+	if methods.addListener == 0 {
 		return
 	}
 	_, _, _ = purego.SyscallN(
@@ -435,47 +436,48 @@ func callPWCoreAddListener(core uintptr, hook *cSPAHook, events *cPWCoreEvents, 
 	)
 }
 
-func callPWCoreSync(core uintptr, id uint32, seq int32) int32 {
-	if core == 0 {
+func callPWCoreSync(core unsafe.Pointer, id uint32, seq int32) int32 {
+	if core == nil {
 		return -1
 	}
-	iface := *(**cSPAInterface)(unsafe.Pointer(&core))
-	if iface == nil || iface.cbFuncs == 0 {
+	iface := (*cSPAInterface)(core)
+	if iface.cbFuncs == nil {
 		return -1
 	}
-	methods := *(**cPWCoreMethods)(unsafe.Pointer(&iface.cbFuncs))
-	if methods == nil || methods.sync == 0 {
+	methods := (*cPWCoreMethods)(iface.cbFuncs)
+	if methods.sync == 0 {
 		return -1
 	}
 	r1, _, _ := purego.SyscallN(methods.sync, iface.cbData, uintptr(id), uintptr(uint32(seq)))
 	return int32(r1)
 }
 
-func callPWCoreGetRegistry(core uintptr) uintptr {
-	if core == 0 {
-		return 0
+func callPWCoreGetRegistry(core unsafe.Pointer) unsafe.Pointer {
+	if core == nil {
+		return nil
 	}
-	iface := *(**cSPAInterface)(unsafe.Pointer(&core))
-	if iface == nil || iface.cbFuncs == 0 {
-		return 0
+	iface := (*cSPAInterface)(core)
+	if iface.cbFuncs == nil {
+		return nil
 	}
-	methods := *(**cPWCoreMethods)(unsafe.Pointer(&iface.cbFuncs))
-	if methods == nil || methods.getRegistry == 0 {
-		return 0
+	methods := (*cPWCoreMethods)(iface.cbFuncs)
+	if methods.getRegistry == 0 {
+		return nil
 	}
-	r1, _, _ := purego.SyscallN(methods.getRegistry, iface.cbData, uintptr(pwVersionRegistry), 0)
-	return r1
+	var getReg func(cbData uintptr, version uint32, userDataSize uintptr) unsafe.Pointer
+	purego.RegisterFunc(&getReg, methods.getRegistry)
+	return getReg(iface.cbData, pwVersionRegistry, 0)
 }
 
-func callPWRegistryAddListener(reg uintptr, hook *cSPAHook, events *cPWRegistryEvents, data uintptr) {
-	if reg == 0 {
+func callPWRegistryAddListener(reg unsafe.Pointer, hook *cSPAHook, events *cPWRegistryEvents, data uintptr) {
+	if reg == nil {
 		return
 	}
-	iface := *(**cSPAInterface)(unsafe.Pointer(&reg))
-	if iface == nil || iface.cbFuncs == 0 {
+	iface := (*cSPAInterface)(reg)
+	if iface.cbFuncs == nil {
 		return
 	}
-	methods := *(**cPWRegistryMethods)(unsafe.Pointer(&iface.cbFuncs))
+	methods := (*cPWRegistryMethods)(iface.cbFuncs)
 	if methods == nil || methods.addListener == 0 {
 		return
 	}
@@ -549,7 +551,9 @@ func ParseSPAVideoRawFormatPodEx(podBytes []byte) (videoFmt uint32, width int, h
 		}
 		pos = next
 	}
-	return videoFmt, width, height, hasModifier, modifier, videoFmt != 0 && width > 0 && height > 0
+	const maxSPAVideoDim = 16384
+	valid := videoFmt != 0 && width > 0 && height > 0 && width <= maxSPAVideoDim && height <= maxSPAVideoDim
+	return videoFmt, width, height, hasModifier, modifier, valid
 }
 
 type rawCapturedFrame struct {
@@ -568,8 +572,8 @@ type nativePipeWireStream struct {
 	jpegQuality int
 
 	mloop    atomic.Uintptr
-	core     uintptr
-	registry uintptr
+	core     unsafe.Pointer
+	registry unsafe.Pointer
 	stream   uintptr
 
 	// SPA hooks must remain pinned at stable addresses while `pw_main_loop_run` is active
@@ -632,12 +636,18 @@ func (s *nativePipeWireStream) getStreamError() string {
 	return s.streamErr
 }
 
-func onPWRegistryGlobal(data uintptr, id uint32, _ uint32, _ uintptr, _ uint32, propsPtr uintptr) uintptr {
+func (s *nativePipeWireStream) getTargetSerial() string {
+	s.errMu.Lock()
+	defer s.errMu.Unlock()
+	return s.targetSerial
+}
+
+func onPWRegistryGlobal(data uintptr, id uint32, _ uint32, _ uintptr, _ uint32, propsPtr unsafe.Pointer) uintptr {
 	s := lookupPWSession(data)
-	if s == nil || id != s.nodeID || propsPtr == 0 {
+	if s == nil || id != s.nodeID || propsPtr == nil {
 		return 0
 	}
-	dict := *(**cSPADict)(unsafe.Pointer(&propsPtr))
+	dict := (*cSPADict)(propsPtr)
 	if dict == nil || dict.items == nil || dict.nItems == 0 {
 		return 0
 	}
@@ -651,11 +661,15 @@ func onPWRegistryGlobal(data uintptr, id uint32, _ uint32, _ uintptr, _ uint32, 
 		switch k {
 		case "object.serial":
 			if val := strings.TrimSpace(pwGoStr(it.value)); val != "" {
+				s.errMu.Lock()
 				s.targetSerial = val
+				s.errMu.Unlock()
 			}
 		case "node.name":
 			if val := strings.TrimSpace(pwGoStr(it.value)); val != "" {
+				s.errMu.Lock()
 				s.targetNodeName = val
+				s.errMu.Unlock()
 			}
 		}
 	}
@@ -674,7 +688,7 @@ func onPWCoreDone(data uintptr, id uint32, seq int32) uintptr {
 	return 0
 }
 
-func onPWCoreError(data uintptr, id uint32, _ int32, res int32, msgPtr uintptr) uintptr {
+func onPWCoreError(data uintptr, id uint32, _ int32, res int32, msgPtr unsafe.Pointer) uintptr {
 	s := lookupPWSession(data)
 	if s == nil {
 		return 0
@@ -695,14 +709,15 @@ func onPWCoreError(data uintptr, id uint32, _ int32, res int32, msgPtr uintptr) 
 }
 
 func (s *nativePipeWireStream) connectStreamOnLoop() {
-	if s.core == 0 {
+	if s.core == nil {
 		return
 	}
 	props := pwPropertiesNewString(pwCStr("media.type=Video media.category=Capture media.role=Screen"))
 	connectTargetID := s.nodeID
-	if s.targetSerial != "" {
+	serial := s.getTargetSerial()
+	if serial != "" {
 		// WirePlumber 0.5+, WirePlumber 0.4, and pipewire-media-session all link `target.object` -> `object.serial`!
-		pwPropertiesSet(props, pwCStr("target.object"), pwCStr(s.targetSerial))
+		pwPropertiesSet(props, pwCStr("target.object"), pwCStr(serial))
 		connectTargetID = pwIDAny
 	}
 
@@ -738,7 +753,7 @@ func (s *nativePipeWireStream) connectStreamOnLoop() {
 		uint32(len(enumPods)),
 	)
 	if rc < 0 {
-		s.setStreamError(fmt.Sprintf("pw_stream_connect(node=%d serial=%q) failed: %d", s.nodeID, s.targetSerial, rc))
+		s.setStreamError(fmt.Sprintf("pw_stream_connect(node=%d serial=%q) failed: %d", s.nodeID, serial, rc))
 		if ml := s.mloop.Load(); ml != 0 {
 			pwMainLoopQuit(ml)
 		}
@@ -811,7 +826,7 @@ func (s *nativePipeWireStream) armStaticScreenReadyFallback() {
 	})
 }
 
-func onPWStreamStateChanged(data uintptr, _ int32, state int32, errPtr uintptr) uintptr {
+func onPWStreamStateChanged(data uintptr, _ int32, state int32, errPtr unsafe.Pointer) uintptr {
 	s := lookupPWSession(data)
 	if s == nil {
 		return 0
@@ -835,12 +850,12 @@ func onPWStreamStateChanged(data uintptr, _ int32, state int32, errPtr uintptr) 
 	return 0
 }
 
-func onPWStreamParamChanged(data uintptr, id uint32, param uintptr) uintptr {
+func onPWStreamParamChanged(data uintptr, id uint32, param unsafe.Pointer) uintptr {
 	s := lookupPWSession(data)
-	if s == nil || param == 0 || id != spaParamFormat {
+	if s == nil || param == nil || id != spaParamFormat {
 		return 0
 	}
-	base := *(*unsafe.Pointer)(unsafe.Pointer(&param))
+	base := param
 	hdr := unsafe.Slice((*byte)(base), 8)
 	bodySize := int(binary.LittleEndian.Uint32(hdr[0:4]))
 	if bodySize <= 0 || bodySize > 65536 {
@@ -896,18 +911,18 @@ func onPWStreamProcess(data uintptr) uintptr {
 	}
 
 	// Drain all queued buffers and keep the freshest valid frame in this batch
-	var latestPWBuf uintptr
+	var latestPWBuf unsafe.Pointer
 	for {
 		b := pwStreamDequeueBuffer(s.stream)
-		if b == 0 {
+		if b == nil {
 			break
 		}
-		if latestPWBuf != 0 {
+		if latestPWBuf != nil {
 			pwStreamQueueBuffer(s.stream, latestPWBuf)
 		}
 		latestPWBuf = b
 	}
-	if latestPWBuf == 0 {
+	if latestPWBuf == nil {
 		return 0
 	}
 	defer pwStreamQueueBuffer(s.stream, latestPWBuf)
@@ -925,8 +940,8 @@ func onPWStreamProcess(data uintptr) uintptr {
 		return 0
 	}
 
-	pwb := *(**cPWBuffer)(unsafe.Pointer(&latestPWBuf))
-	if pwb == nil || pwb.buffer == nil || pwb.buffer.nDatas == 0 || pwb.buffer.datas == nil {
+	pwb := (*cPWBuffer)(latestPWBuf)
+	if pwb.buffer == nil || pwb.buffer.nDatas == 0 || pwb.buffer.datas == nil {
 		return 0
 	}
 	d := pwb.buffer.datas
@@ -939,50 +954,61 @@ func onPWStreamProcess(data uintptr) uintptr {
 	}
 
 	bpp := bytesPerPixelForSPAFormat(vfmt)
-	stride := int(ch.stride)
-	if stride == 0 {
-		stride = w * bpp
+	minRowBytes := uint64(w) * uint64(bpp)
+	stride64 := int64(ch.stride)
+	if stride64 == 0 {
+		stride64 = int64(minRowBytes)
 	}
-	absStride := stride
-	if absStride < 0 {
-		absStride = -absStride
+	absStride64 := uint64(stride64)
+	if stride64 < 0 {
+		absStride64 = uint64(-stride64)
 	}
-	neededBytes := absStride * h
-	if int(ch.size) < neededBytes && int(ch.size) >= w*bpp*h {
-		absStride = w * bpp
-		if stride < 0 {
-			stride = -absStride
-		} else {
-			stride = absStride
-		}
-		neededBytes = absStride * h
-	}
-	if neededBytes <= 0 || neededBytes > 128*1024*1024 {
+	if absStride64 < minRowBytes || absStride64 > 65536*4 {
 		return 0
 	}
+	neededU64 := absStride64 * uint64(h)
+	minFrameU64 := minRowBytes * uint64(h)
+	if uint64(ch.size) < neededU64 && uint64(ch.size) >= minFrameU64 {
+		absStride64 = minRowBytes
+		if stride64 < 0 {
+			stride64 = -int64(absStride64)
+		} else {
+			stride64 = int64(absStride64)
+		}
+		neededU64 = minFrameU64
+	}
+	const maxPWFrameBytes = 128 << 20
+	if neededU64 == 0 || neededU64 > maxPWFrameBytes {
+		return 0
+	}
+	stride := int(stride64)
+	neededBytes := int(neededU64)
 
 	var rawCopy []byte
-	if d.data != 0 {
-		offset := int(ch.offset)
-		if int(d.maxsize) > 0 && offset+neededBytes > int(d.maxsize) {
+	if d.data != nil {
+		if d.maxsize == 0 || uint64(ch.offset) > uint64(d.maxsize) || neededU64 > uint64(d.maxsize)-uint64(ch.offset) {
 			return 0
 		}
-		basePtr := *(*unsafe.Pointer)(unsafe.Pointer(&d.data))
-		srcPtr := unsafe.Add(basePtr, offset)
+		srcPtr := unsafe.Add(d.data, uintptr(ch.offset))
 		srcSlice := unsafe.Slice((*byte)(srcPtr), neededBytes)
 		rawCopy = make([]byte, neededBytes)
 		copy(rawCopy, srcSlice)
 	} else if d.fd >= 0 && d.maxsize > 0 {
+		if uint64(ch.offset) > uint64(d.maxsize) || neededU64 > uint64(d.maxsize)-uint64(ch.offset) {
+			return 0
+		}
 		// Fallback mmap for unmapped MemFd or linear DmaBuf (DRM_FORMAT_MOD_LINEAR = 0)
 		pageSize := int64(os.Getpagesize())
 		rawOff := int64(d.mapoffset)
 		alignedOff := (rawOff / pageSize) * pageSize
-		pageDelta := int(rawOff - alignedOff)
-		mapLen := pageDelta + int(d.maxsize)
-		offset := pageDelta + int(ch.offset)
-		if offset+neededBytes > mapLen {
+		pageDelta := uint64(rawOff - alignedOff)
+		mapLenU64 := pageDelta + uint64(d.maxsize)
+		offsetU64 := pageDelta + uint64(ch.offset)
+		if mapLenU64 > maxPWFrameBytes*2 || offsetU64+neededU64 > mapLenU64 {
 			return 0
 		}
+		mapLen := int(mapLenU64)
+		offset := int(offsetU64)
 		mapped, err := syscall.Mmap(int(d.fd), alignedOff, mapLen, syscall.PROT_READ, syscall.MAP_SHARED)
 		if err != nil {
 			return 0
@@ -1209,7 +1235,7 @@ func (s *nativePipeWireStream) runPipeWireLoop() {
 	}
 	defer pwContextDestroy(ctx)
 
-	var core uintptr
+	var core unsafe.Pointer
 	if s.pwFD > 0 {
 		dupFD, err := syscall.Dup(s.pwFD)
 		if err != nil {
@@ -1221,7 +1247,7 @@ func (s *nativePipeWireStream) runPipeWireLoop() {
 	} else {
 		core = pwContextConnect(ctx, 0, 0)
 	}
-	if core == 0 {
+	if core == nil {
 		s.setStreamError("pw_context_connect_fd failed")
 		s.firstFrameOnce.Do(func() { s.firstFrameCh <- false })
 		return
@@ -1233,19 +1259,19 @@ func (s *nativePipeWireStream) runPipeWireLoop() {
 			pwStreamDestroy(s.stream)
 			s.stream = 0
 		}
-		if s.registry != 0 {
+		if s.registry != nil {
 			pwProxyDestroy(s.registry)
-			s.registry = 0
+			s.registry = nil
 		}
 		pwCoreDisconnect(core)
-		s.core = 0
+		s.core = nil
 	}()
 
 	// Perform asynchronous 1-RTT PipeWire registry lookup to resolve `object.serial` for `s.nodeID`
 	// (mandatory for WirePlumber 0.5+ where `node.id` != `object.serial`), then connect `pw_stream` in `onPWCoreDone`.
 	callPWCoreAddListener(core, &s.coreHook, &pwCoreEventsTable, s.id)
 	reg := callPWCoreGetRegistry(core)
-	if reg != 0 {
+	if reg != nil {
 		s.registry = reg
 		callPWRegistryAddListener(reg, &s.regHook, &pwRegistryEventsTable, s.id)
 		s.initSyncSeq = callPWCoreSync(core, pwIDCore, 0)
@@ -1317,13 +1343,13 @@ func startNativePipeWireCapturer(owner *waylandPortalCapturer, pwFD int, nodeID 
 		eMsg := sess.getStreamError()
 		sess.Stop()
 		if eMsg == "" {
-			eMsg = fmt.Sprintf("pipewire stream closed before streaming (node=%d serial=%q)", nodeID, sess.targetSerial)
+			eMsg = fmt.Sprintf("pipewire stream closed before streaming (node=%d serial=%q)", nodeID, sess.getTargetSerial())
 		}
 		return nil, fmt.Errorf("libpipewire-0.3: %s", eMsg)
 	case <-time.After(4500 * time.Millisecond):
 		eMsg := sess.getStreamError()
 		st := sess.state.Load()
-		serial := sess.targetSerial
+		serial := sess.getTargetSerial()
 		sess.Stop()
 		if eMsg != "" {
 			return nil, fmt.Errorf("libpipewire-0.3: %s", eMsg)

@@ -1010,7 +1010,7 @@ func submitNewChainService(app *AppState, rd *RelayDraftState) {
 			Hops:         storedHops,
 		})
 		app.SavedChainServices.Set(next)
-		_ = app.SaveVault()
+		app.SaveVaultOrWarn()
 	}
 
 	rd.ErrorText.Set("")
@@ -1304,7 +1304,7 @@ func submitNewCrossProtocolBridge(app *AppState, rd *RelayDraftState) {
 			RightFramerCfg: rightFramer,
 		})
 		app.SavedRelays.Set(next)
-		_ = app.SaveVault()
+		app.SaveVaultOrWarn()
 	}
 
 	rd.ErrorText.Set("")

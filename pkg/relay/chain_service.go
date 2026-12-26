@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -105,8 +106,12 @@ type ChainServiceConfig struct {
 	AuthPass      string
 	Forwarder     ForwarderConfig
 	Hops          []ChainHopConfig
-	CustomDialers map[string]CustomDialFunc
-	DialTimeout   time.Duration
+	CustomDialers                  map[string]CustomDialFunc
+	DialTimeout                    time.Duration
+	AllowedOrigins                 []string
+	AllowUnauthenticatedPublicBind bool
+	AllowLoopbackTargets           bool
+	AllowLinkLocalTargets          bool
 }
 
 // ChainServiceSnapshot provides a thread-safe live operational and traffic readout for the Workbench UI.
@@ -473,6 +478,13 @@ func (cs *ChainService) Start(ctx context.Context) error {
 		cs.mu.Unlock()
 		return errors.New("chain service: at least one target host:port is required for port forwarding")
 	}
+	lTypeCheck := strings.ToLower(cs.cfg.ListenerType)
+	isDynamicProxy := hType == "auto" || hType == "socks5" || hType == "http"
+	if isDynamicProxy && lTypeCheck != "unix" && !isLoopbackListenAddr(addr) &&
+		cs.cfg.AuthUser == "" && cs.cfg.AuthPass == "" && !cs.cfg.AllowUnauthenticatedPublicBind {
+		cs.mu.Unlock()
+		return errors.New("chain service: non-loopback proxy listener requires AuthUser/AuthPass credentials")
+	}
 
 	runCtx, cancel := context.WithCancel(context.Background())
 	doneCh := make(chan struct{})
@@ -536,7 +548,7 @@ func (cs *ChainService) Start(ctx context.Context) error {
 		mux := http.NewServeMux()
 		mux.HandleFunc(cs.cfg.WSPath, func(w http.ResponseWriter, r *http.Request) {
 			wsConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-				InsecureSkipVerify: true,
+				OriginPatterns: cs.cfg.AllowedOrigins,
 			})
 			if err != nil {
 				return
@@ -864,8 +876,14 @@ func (cs *ChainService) handleSOCKS5Conn(ctx context.Context, clientConn net.Con
 	targetAddr := net.JoinHostPort(host, strconv.Itoa(int(port)))
 	_ = clientConn.SetDeadline(time.Time{})
 
+	if err := cs.validateDynamicProxyTarget(targetAddr); err != nil {
+		cs.setLastError(err.Error())
+		_, _ = clientConn.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+
 	dialCtx, cancel := context.WithTimeout(ctx, cs.cfg.DialTimeout)
-	upConn, err := cs.DialThroughChain(dialCtx, "tcp", targetAddr)
+	upConn, err := cs.dialDynamicProxyTarget(dialCtx, targetAddr)
 	cancel()
 	if err != nil {
 		cs.setLastError(err.Error())
@@ -905,8 +923,13 @@ func (cs *ChainService) handleHTTPProxyConn(ctx context.Context, clientConn net.
 		if _, _, err := net.SplitHostPort(targetAddr); err != nil {
 			targetAddr = net.JoinHostPort(targetAddr, "443")
 		}
+		if err := cs.validateDynamicProxyTarget(targetAddr); err != nil {
+			cs.setLastError(err.Error())
+			_, _ = io.WriteString(clientConn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+			return
+		}
 		dialCtx, cancel := context.WithTimeout(ctx, cs.cfg.DialTimeout)
-		upConn, err := cs.DialThroughChain(dialCtx, "tcp", targetAddr)
+		upConn, err := cs.dialDynamicProxyTarget(dialCtx, targetAddr)
 		cancel()
 		if err != nil {
 			cs.setLastError(err.Error())
@@ -938,9 +961,14 @@ func (cs *ChainService) handleHTTPProxyConn(ctx context.Context, clientConn net.
 		}
 		targetAddr = net.JoinHostPort(targetAddr, port)
 	}
+	if err := cs.validateDynamicProxyTarget(targetAddr); err != nil {
+		cs.setLastError(err.Error())
+		_, _ = io.WriteString(clientConn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+		return
+	}
 
 	dialCtx, cancel := context.WithTimeout(ctx, cs.cfg.DialTimeout)
-	upConn, err := cs.DialThroughChain(dialCtx, "tcp", targetAddr)
+	upConn, err := cs.dialDynamicProxyTarget(dialCtx, targetAddr)
 	cancel()
 	if err != nil {
 		cs.setLastError(err.Error())
@@ -1016,7 +1044,7 @@ func parseHopNodeURI(raw string) (parsedHopNode, error) {
 		connector:  "socks5",
 		transport:  "tcp",
 		hostPort:   u.Host,
-		skipVerify: u.Query().Get("insecure") != "false",
+		skipVerify: strings.EqualFold(u.Query().Get("insecure"), "true") || u.Query().Get("insecure") == "1",
 	}
 	if u.User != nil {
 		out.user = u.User.Username()
@@ -1232,6 +1260,7 @@ func upgradeHopTransport(ctx context.Context, rawConn net.Conn, spec parsedHopNo
 		tConn := tls.Client(rawConn, &tls.Config{
 			ServerName:         host,
 			InsecureSkipVerify: spec.skipVerify,
+			MinVersion:         tls.VersionTLS12,
 		})
 		if err := tConn.HandshakeContext(ctx); err != nil {
 			_ = rawConn.Close()
@@ -1252,6 +1281,7 @@ func upgradeHopTransport(ctx context.Context, rawConn net.Conn, spec parsedHopNo
 			TLSClientConfig: &tls.Config{
 				ServerName:         host,
 				InsecureSkipVerify: spec.skipVerify,
+				MinVersion:         tls.VersionTLS12,
 			},
 		}
 		wsConn, _, err := websocket.Dial(ctx, spec.wsURL, &websocket.DialOptions{
@@ -1293,6 +1323,12 @@ func clientSOCKS5ConnectHandshake(conn net.Conn, dstAddr, user, pass string) err
 	portNum, err := strconv.Atoi(portStr)
 	if err != nil || portNum < 1 || portNum > 65535 {
 		return fmt.Errorf("invalid destination port %q", portStr)
+	}
+	if len(user) > 255 || len(pass) > 255 {
+		return errors.New("socks5 credentials exceed 255-byte RFC 1929 limit")
+	}
+	if net.ParseIP(host) == nil && (len(host) == 0 || len(host) > 255) {
+		return fmt.Errorf("socks5 domain length %d outside RFC 1928 [1..255] bounds", len(host))
 	}
 
 	if user != "" || pass != "" {
@@ -1382,7 +1418,85 @@ func clientSOCKS5ConnectHandshake(conn net.Conn, dstAddr, user, pass string) err
 	return err
 }
 
+func isLoopbackListenAddr(addr string) bool {
+	h, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (cs *ChainService) allowLoopbackProxyDestinations() bool {
+	if cs.cfg.AllowLoopbackTargets {
+		return true
+	}
+	hasAuth := cs.cfg.AuthUser != "" || cs.cfg.AuthPass != ""
+	isLocal := strings.EqualFold(cs.cfg.ListenerType, "unix") || isLoopbackListenAddr(cs.cfg.ListenAddr)
+	return hasAuth && isLocal
+}
+
+func (cs *ChainService) checkTargetIPAllowed(ip net.IP) error {
+	if ip == nil {
+		return nil
+	}
+	if ip.IsUnspecified() || ip.IsMulticast() {
+		return fmt.Errorf("proxy target IP %s is prohibited", ip.String())
+	}
+	if !cs.cfg.AllowLinkLocalTargets && (ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()) {
+		return fmt.Errorf("proxy target link-local/metadata IP %s is prohibited", ip.String())
+	}
+	if !cs.allowLoopbackProxyDestinations() && ip.IsLoopback() {
+		return fmt.Errorf("proxy target loopback IP %s is prohibited without listener authentication", ip.String())
+	}
+	return nil
+}
+
+func (cs *ChainService) validateDynamicProxyTarget(targetAddr string) error {
+	if strings.ContainsAny(targetAddr, "\r\n\x00") {
+		return errors.New("proxy target contains invalid control characters")
+	}
+	host, portStr, err := net.SplitHostPort(targetAddr)
+	if err != nil || host == "" {
+		return fmt.Errorf("invalid proxy target %q", targetAddr)
+	}
+	portNum, err := strconv.Atoi(portStr)
+	if err != nil || portNum < 1 || portNum > 65535 {
+		return fmt.Errorf("invalid proxy target port %q", portStr)
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return cs.checkTargetIPAllowed(ip)
+	}
+	lowerHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if !cs.allowLoopbackProxyDestinations() && (lowerHost == "localhost" || strings.HasSuffix(lowerHost, ".localhost")) {
+		return fmt.Errorf("proxy target %q is prohibited without listener authentication", host)
+	}
+	return nil
+}
+
+func (cs *ChainService) dialDynamicProxyTarget(ctx context.Context, targetAddr string) (net.Conn, error) {
+	if len(cs.hopSelectors) == 0 {
+		d := net.Dialer{
+			Control: func(_, address string, _ syscall.RawConn) error {
+				h, _, err := net.SplitHostPort(address)
+				if err != nil {
+					return err
+				}
+				return cs.checkTargetIPAllowed(net.ParseIP(h))
+			},
+		}
+		return d.DialContext(ctx, "tcp", targetAddr)
+	}
+	return cs.DialThroughChain(ctx, "tcp", targetAddr)
+}
+
 func clientHTTPConnectHandshake(conn net.Conn, dstAddr, user, pass string) error {
+	if strings.ContainsAny(dstAddr, "\r\n\x00") || strings.ContainsAny(user, "\r\n\x00") || strings.ContainsAny(pass, "\r\n\x00") {
+		return errors.New("http connect parameters contain invalid control characters")
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n", dstAddr, dstAddr)
 	if user != "" || pass != "" {

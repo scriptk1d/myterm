@@ -323,7 +323,7 @@ func (st *KeyringStudioState) DeleteSingleEntry(app *AppState, e keyring.Entry) 
 	st.StatusMsg.Set(app.TP("kr.msg_deleted") + ": " + e.Title)
 	st.ErrorMsg.Set("")
 	st.bumpRev()
-	_ = app.SaveVault()
+	app.SaveVaultOrWarn()
 	return nil
 }
 
@@ -359,7 +359,7 @@ func (st *KeyringStudioState) BatchDeleteSelectedEntries(app *AppState) int {
 	if deleted > 0 {
 		st.StatusMsg.Set(fmt.Sprintf(app.TP("kr.msg_batch_deleted_fmt"), deleted))
 		st.bumpRev()
-		_ = app.SaveVault()
+		app.SaveVaultOrWarn()
 	}
 	return deleted
 }
@@ -466,7 +466,7 @@ func (a *AppState) SaveQuickSecretToKeyring(title, kind, user, secret, pubLine, 
 	saved := st.Mgr.UpsertBuiltin(e)
 	st.loadEntryIntoEditor(saved)
 	st.bumpRev()
-	_ = a.SaveVault()
+	a.SaveVaultOrWarn()
 	return saved
 }
 
@@ -598,7 +598,7 @@ func (st *KeyringStudioState) saveEditorEntry(app *AppState) {
 	st.StatusMsg.Set(app.TP("kr.msg_saved") + ": " + saved.Title)
 	st.ErrorMsg.Set("")
 	st.bumpRev()
-	_ = app.SaveVault()
+	app.SaveVaultOrWarn()
 }
 
 func (st *KeyringStudioState) regeneratePreview() {

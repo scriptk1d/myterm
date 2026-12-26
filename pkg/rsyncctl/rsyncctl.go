@@ -155,6 +155,12 @@ func BuildArgs(opts Options) ([]string, error) {
 		if host == "" {
 			return nil, errors.New("rsync: remote SSH host is required")
 		}
+		if strings.HasPrefix(host, "-") {
+			return nil, errors.New("rsync: remote SSH host must not start with '-'")
+		}
+		if u := strings.TrimSpace(opts.SSHUser); strings.HasPrefix(u, "-") {
+			return nil, errors.New("rsync: remote SSH user must not start with '-'")
+		}
 		if remRaw == "" {
 			return nil, errors.New("rsync: remote path is required")
 		}
@@ -222,6 +228,13 @@ func BuildArgs(opts Options) ([]string, error) {
 		args = append(args, "-e", BuildSSHTransportCommand(opts))
 	}
 
+	if strings.HasPrefix(loc, "-") {
+		loc = "./" + loc
+	}
+	if dir == DirectionLocal && strings.HasPrefix(remoteSpec, "-") {
+		remoteSpec = "./" + remoteSpec
+	}
+	args = append(args, "--")
 	if dir == DirectionPull {
 		args = append(args, remoteSpec, loc)
 	} else {

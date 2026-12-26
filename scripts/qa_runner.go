@@ -296,7 +296,24 @@ func buildFullStages(
 					}
 					args = append(args, pkg)
 				}
-				return qatrace.RunGoTestJSON(ctx, repoRoot, raceEnv, args, logBuf)
+				cases, st, why := qatrace.RunGoTestJSON(ctx, repoRoot, raceEnv, args, logBuf)
+				wbCases, wbSt, wbWhy := qatrace.RunGoTestJSON(
+					ctx,
+					repoRoot,
+					raceEnv,
+					[]string{
+						"-race", "-count=1", "-timeout=240s",
+						"-run", "TestPhase69|TestPhase87|TestPhase89_W3|TestTopologyFullRootViewUnifiedEntryAndNoCrash|TestPhase92",
+						"./internal/workbench",
+					},
+					logBuf,
+				)
+				cases = append(cases, wbCases...)
+				if st == qatrace.StatusPassed && wbSt != qatrace.StatusPassed {
+					st = wbSt
+					why = wbWhy
+				}
+				return cases, st, why
 			},
 		},
 

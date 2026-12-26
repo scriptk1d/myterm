@@ -410,6 +410,58 @@ func (g *guardedForwardedAgent) Extension(t string, c []byte) ([]byte, error) {
 	return g.parent.Extension(t, c)
 }
 
+// guardedExternalAgent wraps an external OS agent.ExtendedAgent in a read-only, approval-gated facade
+// so forwarded remote SSH channels can never add, remove, or lock host OS keys and obey VaultAgent SignApprovalCallback.
+type guardedExternalAgent struct {
+	ext          agent.ExtendedAgent
+	va           *VaultAgent
+	remoteTarget string
+}
+
+func (g *guardedExternalAgent) List() ([]*agent.Key, error) {
+	return g.ext.List()
+}
+
+func (g *guardedExternalAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature, error) {
+	return g.SignWithFlags(key, data, 0)
+}
+
+func (g *guardedExternalAgent) SignWithFlags(key ssh.PublicKey, data []byte, flags agent.SignatureFlags) (*ssh.Signature, error) {
+	if g.va != nil {
+		g.va.mu.RLock()
+		needConfirm := g.va.requireForwardApproval
+		cb := g.va.approvalCB
+		g.va.mu.RUnlock()
+		if needConfirm {
+			if cb == nil {
+				return nil, ErrSignDenied
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			approved, err := cb(ctx, SignApprovalRequest{
+				RemoteTarget:   g.remoteTarget,
+				KeyFingerprint: ssh.FingerprintSHA256(key),
+				KeyType:        key.Type(),
+				KeyComment:     "external-os-agent",
+			})
+			if err != nil || !approved {
+				return nil, ErrSignDenied
+			}
+		}
+	}
+	return g.ext.SignWithFlags(key, data, flags)
+}
+
+func (g *guardedExternalAgent) Add(agent.AddedKey) error       { return errors.New("sshagent: remote key mutation prohibited") }
+func (g *guardedExternalAgent) Remove(ssh.PublicKey) error     { return errors.New("sshagent: remote key mutation prohibited") }
+func (g *guardedExternalAgent) RemoveAll() error               { return errors.New("sshagent: remote key mutation prohibited") }
+func (g *guardedExternalAgent) Lock([]byte) error              { return errors.New("sshagent: remote lock prohibited") }
+func (g *guardedExternalAgent) Unlock([]byte) error            { return errors.New("sshagent: remote unlock prohibited") }
+func (g *guardedExternalAgent) Signers() ([]ssh.Signer, error) { return nil, errors.New("sshagent: direct Signers unavailable on wire") }
+func (g *guardedExternalAgent) Extension(t string, c []byte) ([]byte, error) {
+	return nil, agent.ErrExtensionUnsupported
+}
+
 // ExpandAgentPath normalizes an IdentityAgent path (`~/...` or `$SSH_AUTH_SOCK` or Windows named pipe).
 func ExpandAgentPath(raw string) string {
 	s := strings.TrimSpace(raw)
@@ -524,10 +576,12 @@ func SetupRemoteAgentForwarding(client *ssh.Client, va *VaultAgent, identityAgen
 					return
 				}
 				defer extConn.Close()
-				done := make(chan struct{}, 2)
-				go func() { _, _ = io.Copy(extConn, c); done <- struct{}{} }()
-				go func() { _, _ = io.Copy(c, extConn); done <- struct{}{} }()
-				<-done
+				guardedExt := &guardedExternalAgent{
+					ext:          agent.NewClient(extConn),
+					va:           va,
+					remoteTarget: remoteTarget,
+				}
+				_ = agent.ServeAgent(guardedExt, c)
 			}(ch)
 		}
 	}()

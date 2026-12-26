@@ -477,8 +477,17 @@ func (g *x11DesktopGrabber) captureRectLocked(crop image.Rectangle, separateCurs
 		if repHdr[0] != 1 {
 			return nil, nil, fmt.Errorf("unexpected X11 reply type=%d", repHdr[0])
 		}
-		replyWords := int(binary.LittleEndian.Uint32(repHdr[4:8]))
-		rawPix := make([]byte, replyWords*4)
+		replyWords := uint64(binary.LittleEndian.Uint32(repHdr[4:8]))
+		replyBytes := replyWords * 4
+		const maxX11BandReplyBytes = 32 << 20
+		maxExpected := uint64(stride)*uint64(bandH) + 4096
+		if maxExpected < maxX11BandReplyBytes {
+			maxExpected = maxX11BandReplyBytes
+		}
+		if replyBytes > maxX11BandReplyBytes || replyBytes > maxExpected {
+			return nil, nil, fmt.Errorf("X11 GetImage reply too large (%d bytes)", replyBytes)
+		}
+		rawPix := make([]byte, int(replyBytes))
 		if _, err := io.ReadFull(g.conn, rawPix); err != nil {
 			return nil, nil, err
 		}

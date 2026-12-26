@@ -360,20 +360,21 @@ func BuildFilelessBootstrapCommand(probe TargetProbeResult, gzSize int, useSudo 
 		// Pure BusyBox / POSIX `/bin/sh` RAM-first `tmpfs` loader with `noexec` directory failover (without re-reading stdin!)
 		// and immediate `syscall.Unlink(argv[0])` on the agent's first instruction.
 		inner := fmt.Sprintf(
-			`P=""; `+
+			`umask 077; P=""; TD=""; `+
 				`for D in /dev/shm "/run/user/$(id -u 2>/dev/null)" /run /tmp "$HOME"; do `+
 				`[ -n "$D" ] && [ -d "$D" ] && [ -w "$D" ] || continue; `+
-				`T="$D/.myterm_ag_$$"; `+
+				`ND=$(mktemp -d "$D/.myterm_ag.XXXXXX" 2>/dev/null) || continue; `+
+				`T="$ND/ag"; `+
 				`if [ -z "$P" ]; then `+
-				`head -c %d | gzip -dc > "$T" 2>/dev/null || { rm -f "$T" 2>/dev/null; exit 126; }; P="$T"; `+
+				`head -c %d | gzip -dc > "$T" 2>/dev/null || { rm -rf "$ND" 2>/dev/null; exit 126; }; P="$T"; TD="$ND"; `+
 				`else `+
-				`mv -f "$P" "$T" 2>/dev/null || cp -f "$P" "$T" 2>/dev/null || continue; `+
-				`[ "$P" != "$T" ] && rm -f "$P" 2>/dev/null; P="$T"; `+
+				`mv -f "$P" "$T" 2>/dev/null || cp -f "$P" "$T" 2>/dev/null || { rmdir "$ND" 2>/dev/null; continue; }; `+
+				`[ "$TD" != "$ND" ] && rm -rf "$TD" 2>/dev/null; P="$T"; TD="$ND"; `+
 				`fi; `+
 				`chmod 700 "$P" 2>/dev/null; `+
-				`("$P" --probe) >/dev/null 2>&1 && MYTERM_EXEC_MODE="tmpfs-unlinked" exec "$P" --self-unlink; `+
+				`("$P" --probe) >/dev/null 2>&1 && MYTERM_EXEC_MODE="tmpfs-unlinked" MYTERM_SELF_RMDIR="$TD" exec "$P" --self-unlink; `+
 				`done; `+
-				`[ -n "$P" ] && rm -f "$P" 2>/dev/null; exit 127`,
+				`[ -n "$TD" ] && rm -rf "$TD" 2>/dev/null; exit 127`,
 			gzSize,
 		)
 		if useSudo {

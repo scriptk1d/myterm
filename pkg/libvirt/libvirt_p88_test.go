@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"sync"
 	"net"
 	"strings"
 	"testing"
@@ -365,16 +366,14 @@ func TestLibvirtAdditionalCoverage(t *testing.T) {
 	}
 
 	// ConsoleStream.handleIncomingFrame + abortFromServer
-	pr, pw := io.Pipe()
 	s := &ConsoleStream{
 		client: &Client{streams: make(map[uint32]*ConsoleStream)},
-		pipeR:  pr,
-		pipeW:  pw,
 	}
+	s.rxCond = sync.NewCond(&s.rxMu)
 	done := make(chan []byte, 1)
 	go func() {
 		buf := make([]byte, 32)
-		n, _ := pr.Read(buf)
+		n, _ := s.Read(buf)
 		done <- buf[:n]
 	}()
 	s.handleIncomingFrame(MessageHeader{Status: StatusContinue}, []byte("hello"))
@@ -383,7 +382,6 @@ func TestLibvirtAdditionalCoverage(t *testing.T) {
 	}
 	s.handleIncomingFrame(MessageHeader{Status: StatusOK}, nil)
 	s.abortFromServer(&RemoteError{Code: 99, Message: "stream reset"})
-	_ = pr.Close()
 
 	// RemoteError.Error() with zero message / domain code
 	if msg := (&RemoteError{Code: 5}).Error(); msg == "" {

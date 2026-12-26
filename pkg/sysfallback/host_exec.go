@@ -237,8 +237,24 @@ func LookupHostBinary(names ...string) (string, bool) {
 	return "", false
 }
 
-// OpenHostURLOrFile launches the OS desktop handler for a URL or local file path using a multi-tier fallback chain
-// (`open` on macOS; `rundll32` -> `cmd /c start` on Windows; `xdg-open` -> `gio open` -> `wslview` -> `sensible-browser` -> `$BROWSER` on Linux/BSD).
+func isASCIIURLSchemePrefix(s string) (string, bool) {
+	colon := strings.IndexByte(s, ':')
+	// Single-letter `<drive>:\` or `<drive>:/` is a Windows local path, not a URI scheme.
+	if colon < 2 {
+		return "", false
+	}
+	for i := 0; i < colon; i++ {
+		c := s[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isOther := (i > 0) && ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.')
+		if !isAlpha && !isOther {
+			return "", false
+		}
+	}
+	return strings.ToLower(s[:colon]), true
+}
+
+// OpenHostURLOrFile launches the OS desktop handler for a validated URL or local file path.
 func OpenHostURLOrFile(target string) error {
 	clean := strings.TrimSpace(target)
 	if clean == "" {
@@ -247,11 +263,26 @@ func OpenHostURLOrFile(target string) error {
 	if strings.ContainsAny(clean, "\x00\r\n") {
 		return errors.New("sysfallback: invalid control characters in target")
 	}
+	if strings.HasPrefix(clean, "-") {
+		return errors.New("sysfallback: target must not start with '-'")
+	}
+	if strings.HasPrefix(clean, `\\`) || strings.HasPrefix(clean, "//") {
+		return errors.New("sysfallback: UNC network paths are blocked in OpenHostURLOrFile")
+	}
+	if scheme, isScheme := isASCIIURLSchemePrefix(clean); isScheme {
+		switch scheme {
+		case "http", "https", "mailto", "spice":
+		default:
+			return fmt.Errorf("sysfallback: disallowed URI scheme %q in OpenHostURLOrFile", scheme)
+		}
+	}
 
 	switch runtime.GOOS {
 	case "darwin":
 		if bin, ok := LookupHostBinary("open"); ok {
-			return exec.Command(bin, clean).Start()
+			c := exec.Command(bin, clean)
+			HideSubprocessWindow(c)
+			return c.Start()
 		}
 		return errors.New("sysfallback: macOS open utility not found")
 
@@ -263,6 +294,9 @@ func OpenHostURLOrFile(target string) error {
 				return nil
 			}
 		}
+		if strings.ContainsAny(clean, `&|^%<>"`) {
+			return errors.New("sysfallback: unsafe cmd.exe metacharacters in Windows open target")
+		}
 		cmdBin := ResolveHostWindowsCmdExe()
 		c := exec.Command(cmdBin, "/d", "/c", "start", "", clean)
 		HideSubprocessWindow(c)
@@ -270,25 +304,35 @@ func OpenHostURLOrFile(target string) error {
 
 	default:
 		if bin, ok := LookupHostBinary("xdg-open"); ok {
-			return exec.Command(bin, clean).Start()
+			c := exec.Command(bin, clean)
+			HideSubprocessWindow(c)
+			return c.Start()
 		}
 		if bin, ok := LookupHostBinary("gio"); ok {
-			return exec.Command(bin, "open", clean).Start()
+			c := exec.Command(bin, "open", "--", clean)
+			HideSubprocessWindow(c)
+			return c.Start()
 		}
 		if bin, ok := LookupHostBinary("wslview"); ok {
-			return exec.Command(bin, clean).Start()
+			c := exec.Command(bin, clean)
+			HideSubprocessWindow(c)
+			return c.Start()
 		}
 		for _, alt := range []string{"sensible-browser", "x-www-browser"} {
 			if bin, ok := LookupHostBinary(alt); ok {
-				return exec.Command(bin, clean).Start()
+				c := exec.Command(bin, clean)
+				HideSubprocessWindow(c)
+				return c.Start()
 			}
 		}
 		if envBrowser := strings.TrimSpace(os.Getenv("BROWSER")); envBrowser != "" {
 			fields := strings.Fields(envBrowser)
 			if len(fields) > 0 {
 				if bin, ok := LookupHostBinary(fields[0]); ok {
-					args := append(fields[1:], clean)
-					return exec.Command(bin, args...).Start()
+					args := append(fields[1:], "--", clean)
+					c := exec.Command(bin, args...)
+					HideSubprocessWindow(c)
+					return c.Start()
 				}
 			}
 		}

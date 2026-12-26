@@ -548,10 +548,13 @@ func (d *TelnetDriver) Open(ctx context.Context, req OpenRequest) (Session, erro
 	return sess, nil
 }
 
+const maxTelnetSBLen = 4096
+
 type TelnetSession struct {
 	core        *sessionCore
 	conn        net.Conn
 	writeMu     sync.Mutex
+	dimMu       sync.Mutex
 	termType    string
 	nawsEnabled atomic.Bool
 	cols, rows  int
@@ -584,6 +587,7 @@ func (s *TelnetSession) readLoop() {
 	state := 0 // 0=data, 1=IAC, 2=cmd(WILL/WONT/DO/DONT), 3=SB, 4=SB_IAC
 	var cmdByte byte
 	var sbBuf []byte
+	var sbOverflow bool
 
 	defer func() { _ = s.Close() }()
 
@@ -609,6 +613,7 @@ func (s *TelnetSession) readLoop() {
 						state = 2
 					case iacSB:
 						sbBuf = sbBuf[:0]
+						sbOverflow = false
 						state = 3
 					default:
 						state = 0
@@ -619,15 +624,31 @@ func (s *TelnetSession) readLoop() {
 				case 3:
 					if b == iacByte {
 						state = 4
-					} else {
-						sbBuf = append(sbBuf, b)
+					} else if !sbOverflow {
+						if len(sbBuf) >= maxTelnetSBLen {
+							sbBuf = sbBuf[:0]
+							sbOverflow = true
+						} else {
+							sbBuf = append(sbBuf, b)
+						}
 					}
 				case 4:
 					if b == iacSE {
-						s.handleSubnegotiation(sbBuf)
+						if !sbOverflow {
+							s.handleSubnegotiation(sbBuf)
+						}
+						sbBuf = sbBuf[:0]
+						sbOverflow = false
 						state = 0
 					} else {
-						sbBuf = append(sbBuf, b)
+						if !sbOverflow {
+							if len(sbBuf) >= maxTelnetSBLen {
+								sbBuf = sbBuf[:0]
+								sbOverflow = true
+							} else {
+								sbBuf = append(sbBuf, b)
+							}
+						}
 						state = 3
 					}
 				}
@@ -665,7 +686,10 @@ func (s *TelnetSession) handleNegotiation(cmd, opt byte) {
 		case optNAWS:
 			s.nawsEnabled.Store(true)
 			s.writeRaw([]byte{iacByte, iacWILL, optNAWS})
-			_ = s.Resize(s.cols, s.rows)
+			s.dimMu.Lock()
+			cols, rows := s.cols, s.rows
+			s.dimMu.Unlock()
+			_ = s.Resize(cols, rows)
 		case optSGA:
 			s.writeRaw([]byte{iacByte, iacWILL, optSGA})
 		default:
@@ -706,7 +730,9 @@ func (s *TelnetSession) Resize(cols, rows int) error {
 	if cols <= 0 || rows <= 0 {
 		return nil
 	}
+	s.dimMu.Lock()
 	s.cols, s.rows = cols, rows
+	s.dimMu.Unlock()
 	if !s.nawsEnabled.Load() {
 		return nil
 	}
@@ -832,19 +858,26 @@ func (d *WebSocketDriver) Open(ctx context.Context, req OpenRequest) (Session, e
 	if !strings.HasPrefix(pathStr, "/") {
 		pathStr = "/" + pathStr
 	}
-	wsURL := fmt.Sprintf("%s://%s:%d%s", req.Scheme, req.Config.String("host"), req.Config.Int("port"), pathStr)
+	wsHostPort := net.JoinHostPort(req.Config.String("host"), strconv.Itoa(req.Config.Int("port")))
+	wsURL := fmt.Sprintf("%s://%s%s", req.Scheme, wsHostPort, pathStr)
 	var wsOpts *websocket.DialOptions
+	var customTr *http.Transport
 	if req.Transport != nil {
+		customTr = &http.Transport{
+			DialContext:       req.Transport.DialContext,
+			DisableKeepAlives: true,
+		}
 		wsOpts = &websocket.DialOptions{
 			HTTPClient: &http.Client{
-				Transport: &http.Transport{
-					DialContext: req.Transport.DialContext,
-				},
+				Transport: customTr,
 			},
 		}
 	}
 	wsConn, _, err := websocket.Dial(ctx, wsURL, wsOpts)
 	if err != nil {
+		if customTr != nil {
+			customTr.CloseIdleConnections()
+		}
 		return nil, fmt.Errorf("websocket dial %s: %w", wsURL, err)
 	}
 	wsConn.SetReadLimit(4 * 1024 * 1024)
@@ -861,6 +894,7 @@ func (d *WebSocketDriver) Open(ctx context.Context, req OpenRequest) (Session, e
 		wsURL:      wsURL,
 		msgType:    msgType,
 		cancelRead: cancel,
+		httpTr:     customTr,
 		streamCond: sync.NewCond(&sync.Mutex{}),
 	}
 	sess.core.setState(StateConnected, nil)
@@ -874,6 +908,7 @@ type WebSocketSession struct {
 	wsURL      string
 	msgType    websocket.MessageType
 	cancelRead context.CancelFunc
+	httpTr     *http.Transport
 
 	streamCond   *sync.Cond
 	streamBuf    bytes.Buffer
@@ -964,6 +999,9 @@ func (s *WebSocketSession) Close() error {
 		s.core.setState(StateClosed, nil)
 		if ws := s.conn; ws != nil {
 			_ = ws.CloseNow()
+		}
+		if s.httpTr != nil {
+			s.httpTr.CloseIdleConnections()
 		}
 	})
 	return nil

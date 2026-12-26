@@ -105,14 +105,49 @@ func (a *AppState) PromptSSHAuthChallenge(ctx context.Context, req protocol.Auth
 
 	select {
 	case <-ctx.Done():
-		a.CancelSSHAuthPrompt()
+		a.cancelSSHAuthPromptIfActive(respCh)
 		return nil, ctx.Err()
 	case res := <-respCh:
 		return res.answers, res.err
 	}
 }
 
-// SubmitSSHAuthPrompt collects entered challenge answers on the UI thread and unblocks the waiting SSH handshake.
+// Clear scrubs all transient OTP secrets, challenge prompts, and entered answers from the SSH auth modal signals.
+func (st *SSHAuthPromptUIState) Clear() {
+	if st == nil {
+		return
+	}
+	st.Open.Set(false)
+	st.TOTPSecret.Set("")
+	st.Instruction.Set("")
+	st.Questions.Set(nil)
+	for i := range st.AnswerSigs {
+		st.AnswerSigs[i].Set("")
+	}
+}
+
+func (a *AppState) cancelSSHAuthPromptIfActive(targetCh chan sshPromptResult) {
+	if a == nil || a.SSHAuthUI == nil || targetCh == nil {
+		return
+	}
+	st := a.SSHAuthUI
+	st.mu.Lock()
+	if st.activeCh != targetCh {
+		st.mu.Unlock()
+		return
+	}
+	st.activeCh = nil
+	st.mu.Unlock()
+	a.PostUI(func() {
+		st.Clear()
+	})
+	select {
+	case targetCh <- sshPromptResult{err: errors.New("authentication prompt expired")}:
+	default:
+	}
+}
+
+// SubmitSSHAuthPrompt collects entered challenge answers on the UI thread, scrubs modal inputs, and unblocks the waiting SSH handshake.
 func (a *AppState) SubmitSSHAuthPrompt() {
 	if a == nil || a.SSHAuthUI == nil {
 		return
@@ -125,7 +160,7 @@ func (a *AppState) SubmitSSHAuthPrompt() {
 			out[i] = st.AnswerSigs[i].Peek()
 		}
 	}
-	st.Open.Set(false)
+	st.Clear()
 
 	st.mu.Lock()
 	ch := st.activeCh
@@ -139,14 +174,14 @@ func (a *AppState) SubmitSSHAuthPrompt() {
 	}
 }
 
-// CancelSSHAuthPrompt dismisses the SSH authentication dialog and aborts the waiting SSH handshake cleanly.
+// CancelSSHAuthPrompt dismisses the SSH authentication dialog, scrubs secrets, and aborts the waiting SSH handshake cleanly.
 func (a *AppState) CancelSSHAuthPrompt() {
 	if a == nil || a.SSHAuthUI == nil {
 		return
 	}
 	st := a.SSHAuthUI
 	a.PostUI(func() {
-		st.Open.Set(false)
+		st.Clear()
 	})
 	st.mu.Lock()
 	ch := st.activeCh

@@ -30,8 +30,9 @@ func configureOSTUN(ctx context.Context, tunName, addrList string, mtu int, allo
 		mtu = DefaultMTU
 	}
 
-	gw, _ := detectDefaultGatewayDarwin(ctx)
-	plan := PlanTUNRoutes(allowedIPs, endpoint, gw)
+	gw4, _ := detectDefaultGatewayDarwinFamily(ctx, false)
+	gw6, _ := detectDefaultGatewayDarwinFamily(ctx, true)
+	plan := PlanTUNRoutesDual(allowedIPs, endpoint, gw4, gw6)
 	state := &appliedTUNState{tunName: tunName, viaCLI: true}
 
 	for _, raw := range prefixes {
@@ -42,9 +43,9 @@ func configureOSTUN(ctx context.Context, tunName, addrList string, mtu int, allo
 		var cmd *exec.Cmd
 		if p.Addr().Is4() {
 			ip := p.Addr().String()
-			cmd = exec.CommandContext(ctx, "ifconfig", tunName, "inet", ip, ip, "mtu", strconv.Itoa(mtu), "up")
+			cmd = exec.CommandContext(ctx, "/sbin/ifconfig", tunName, "inet", ip, ip, "mtu", strconv.Itoa(mtu), "up")
 		} else {
-			cmd = exec.CommandContext(ctx, "ifconfig", tunName, "inet6", p.String(), "mtu", strconv.Itoa(mtu), "up")
+			cmd = exec.CommandContext(ctx, "/sbin/ifconfig", tunName, "inet6", p.String(), "mtu", strconv.Itoa(mtu), "up")
 		}
 		sysfallback.HideSubprocessWindow(cmd)
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -63,7 +64,7 @@ func configureOSTUN(ctx context.Context, tunName, addrList string, mtu int, allo
 		} else {
 			args = []string{"-n", "add", fam, "-net", r.Prefix.String(), "-interface", tunName}
 		}
-		cmd := exec.CommandContext(ctx, "route", args...)
+		cmd := exec.CommandContext(ctx, "/sbin/route", args...)
 		sysfallback.HideSubprocessWindow(cmd)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			if !r.Bypass {
@@ -87,14 +88,22 @@ func removeOSTUNRoutes(ctx context.Context, state *appliedTUNState) {
 		if r.Prefix.Addr().Is6() {
 			fam = "-inet6"
 		}
-		cmd := exec.CommandContext(ctx, "route", "-n", "delete", fam, "-net", r.Prefix.String())
+		cmd := exec.CommandContext(ctx, "/sbin/route", "-n", "delete", fam, "-net", r.Prefix.String())
 		sysfallback.HideSubprocessWindow(cmd)
 		_ = cmd.Run()
 	}
 }
 
 func detectDefaultGatewayDarwin(ctx context.Context) (*DefaultGatewayInfo, error) {
-	cmd := exec.CommandContext(ctx, "route", "-n", "get", "default")
+	return detectDefaultGatewayDarwinFamily(ctx, false)
+}
+
+func detectDefaultGatewayDarwinFamily(ctx context.Context, ipv6 bool) (*DefaultGatewayInfo, error) {
+	args := []string{"-n", "get", "default"}
+	if ipv6 {
+		args = []string{"-n", "get", "-inet6", "default"}
+	}
+	cmd := exec.CommandContext(ctx, "/sbin/route", args...)
 	sysfallback.HideSubprocessWindow(cmd)
 	out, err := cmd.Output()
 	if err != nil {

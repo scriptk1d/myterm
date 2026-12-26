@@ -28,10 +28,11 @@ func EffectiveInteractiveUserTempDir() string {
 }
 
 // RunAsInteractiveDesktopUser executes `fn` directly on POSIX platforms (where MyDesk Host already runs as the desktop user).
-func RunAsInteractiveDesktopUser(fn func()) {
+func RunAsInteractiveDesktopUser(fn func()) error {
 	if fn != nil {
 		fn()
 	}
+	return nil
 }
 
 // PrepareInteractiveUserShellOptions returns standard process environment and working directory on POSIX platforms.

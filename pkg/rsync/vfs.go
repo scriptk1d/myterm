@@ -11,6 +11,8 @@ package rsync
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"io/fs"
@@ -26,6 +28,71 @@ import (
 
 	"myterm/pkg/protocol"
 )
+
+type ephemeralCredEntry struct {
+	password  string
+	expiresAt time.Time
+}
+
+var (
+	ephemeralCredMu  sync.Mutex
+	ephemeralCredMap = make(map[string]ephemeralCredEntry)
+)
+
+// RegisterEphemeralPassword registers a short-lived in-memory password reference (60s TTL, consumed on Open)
+// so internal VFS openers never embed plaintext passwords inside `rsync://` or `rsync+ssh://` URI strings.
+func RegisterEphemeralPassword(pw string) string {
+	if pw == "" {
+		return ""
+	}
+	var rnd [16]byte
+	_, _ = rand.Read(rnd[:])
+	id := hex.EncodeToString(rnd[:])
+	now := time.Now()
+	ephemeralCredMu.Lock()
+	for k, v := range ephemeralCredMap {
+		if now.After(v.expiresAt) {
+			delete(ephemeralCredMap, k)
+		}
+	}
+	ephemeralCredMap[id] = ephemeralCredEntry{
+		password:  pw,
+		expiresAt: now.Add(60 * time.Second),
+	}
+	ephemeralCredMu.Unlock()
+	return id
+}
+
+func consumeEphemeralPassword(id string) (string, bool) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return "", false
+	}
+	ephemeralCredMu.Lock()
+	ent, ok := ephemeralCredMap[id]
+	delete(ephemeralCredMap, id)
+	ephemeralCredMu.Unlock()
+	if !ok || time.Now().After(ent.expiresAt) {
+		return "", false
+	}
+	return ent.password, true
+}
+
+func resolveAndStripCredRefURI(rawURI string) (cleanURI string, password string, hasPassword bool) {
+	u, err := url.Parse(rawURI)
+	if err != nil || u.RawQuery == "" {
+		return rawURI, "", false
+	}
+	q := u.Query()
+	ref := q.Get("cred_ref")
+	if ref == "" {
+		return rawURI, "", false
+	}
+	q.Del("cred_ref")
+	u.RawQuery = q.Encode()
+	pw, ok := consumeEphemeralPassword(ref)
+	return u.String(), pw, ok
+}
 
 // WriteOptsDefault returns default overwrite WriteOptions for convenience.
 func WriteOptsDefault() protocol.WriteOptions {
@@ -112,7 +179,7 @@ func (d *Driver) Schema() protocol.ConfigSchema {
 }
 
 func (d *Driver) Open(ctx context.Context, req protocol.OpenRequest) (protocol.Session, error) {
-	rawURI := strings.TrimSpace(req.URI)
+	rawURI, ephPW, hasEphPW := resolveAndStripCredRefURI(strings.TrimSpace(req.URI))
 	scheme := "rsync"
 	if parsedU, err := url.Parse(rawURI); err == nil && parsedU.Scheme != "" {
 		scheme = strings.ToLower(parsedU.Scheme)
@@ -122,8 +189,17 @@ func (d *Driver) Open(ctx context.Context, req protocol.OpenRequest) (protocol.S
 
 	if scheme == "rsync+ssh" {
 		sftpReq := req
+		sftpReq.URI = rawURI
 		if strings.HasPrefix(strings.ToLower(sftpReq.URI), "rsync+ssh://") {
 			sftpReq.URI = "sftp://" + sftpReq.URI[len("rsync+ssh://"):]
+		}
+		if hasEphPW {
+			clonedCfg := make(protocol.ConfigMap, len(sftpReq.Config)+1)
+			for k, v := range sftpReq.Config {
+				clonedCfg[k] = v
+			}
+			clonedCfg["password"] = ephPW
+			sftpReq.Config = clonedCfg
 		}
 		baseSess, err := protocol.NewSFTPDriver().Open(ctx, sftpReq)
 		if err != nil {
@@ -180,6 +256,9 @@ func (d *Driver) Open(ctx context.Context, req protocol.OpenRequest) (protocol.S
 	if err != nil {
 		return nil, err
 	}
+	if hasEphPW && sess.target.Password == "" {
+		sess.target.Password = ephPW
+	}
 	if req.SessionID != "" {
 		sess.id = req.SessionID
 	}
@@ -214,9 +293,14 @@ type VFSSession struct {
 
 // NewVFSSession creates a protocol.VFSSession bound to rawURI (rsync://host[:port][/module[/path]]).
 func NewVFSSession(rawURI string, client *Client) (*VFSSession, error) {
+	cleanURI, ephPW, hasEphPW := resolveAndStripCredRefURI(rawURI)
+	rawURI = cleanURI
 	t, err := ParseTarget(rawURI)
 	if err != nil {
 		return nil, err
+	}
+	if hasEphPW && t.Password == "" {
+		t.Password = ephPW
 	}
 	if u, uErr := url.Parse(rawURI); uErr == nil && u.User != nil {
 		if t.Username == "" {

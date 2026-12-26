@@ -116,9 +116,9 @@ func myersEdits(a, b []string) []rawEdit {
 func myersCore(a, b []string, baseA, baseB int) []rawEdit {
 	n, m := len(a), len(b)
 	maxD := n + m
-	if maxD > 6000 {
-		// Bounded linear fallback for massive 6000+ changed-line blobs so UI never stalls
-		var fallback []rawEdit
+	if maxD > 1000 {
+		// Bounded linear fallback for 1000+ changed-line blobs preventing quadratic O(D^2) memory amplification
+		fallback := make([]rawEdit, 0, n+m)
 		for i, line := range a {
 			fallback = append(fallback, rawEdit{op: opDelete, left: baseA + i, right: -1, text: line})
 		}
@@ -134,9 +134,15 @@ func myersCore(a, b []string, baseA, baseB int) []rawEdit {
 
 	foundD := maxD
 	for d := 0; d <= maxD; d++ {
-		snap := make([]int, len(v))
-		copy(snap, v)
-		trace = append(trace, snap)
+		if d == 0 {
+			trace = append(trace, nil)
+		} else {
+			// Store only the active diagonal window [-(d-1) .. +(d-1)] from step d-1!
+			half := d - 1
+			win := make([]int, 2*half+1)
+			copy(win, v[offset-half:offset+half+1])
+			trace = append(trace, win)
+		}
 
 		for k := -d; k <= d; k += 2 {
 			idx := k + offset
@@ -162,20 +168,23 @@ func myersCore(a, b []string, baseA, baseB int) []rawEdit {
 		}
 	}
 
-	// Backtrack across trace snapshots
+	// Backtrack across compact diagonal-window snapshots
 	var rev []rawEdit
 	x, y := n, m
 	for d := foundD; d > 0; d-- {
-		prevV := trace[d]
+		prevWin := trace[d]
+		half := d - 1
+		prevAt := func(diag int) int {
+			return prevWin[diag+half]
+		}
 		k := x - y
-		idx := k + offset
 		var prevK int
-		if k == -d || (k != d && prevV[idx-1] < prevV[idx+1]) {
+		if k == -d || (k != d && prevAt(k-1) < prevAt(k+1)) {
 			prevK = k + 1
 		} else {
 			prevK = k - 1
 		}
-		prevX := prevV[prevK+offset]
+		prevX := prevAt(prevK)
 		prevY := prevX - prevK
 
 		for x > prevX && y > prevY {
@@ -281,6 +290,8 @@ func SideBySide(leftText, rightText string) ([]SideBySideRow, Summary) {
 func UnifiedDiff(leftLabel, rightLabel, leftText, rightText string, contextLines int) string {
 	if contextLines < 0 {
 		contextLines = 3
+	} else if contextLines > 10000 {
+		contextLines = 10000
 	}
 	a := splitLinesNormalized(leftText)
 	b := splitLinesNormalized(rightText)

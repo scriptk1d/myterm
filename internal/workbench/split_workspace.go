@@ -39,11 +39,23 @@ func cloneConfigMap(src protocol.ConfigMap) protocol.ConfigMap {
 }
 
 func (a *AppState) markTabDisconnected(tab *TabSession, gen uint64, reason string) {
-	if tab == nil || tab.connGen.Load() != gen {
+	if tab == nil || tab.userClosing.Load() || tab.connGen.Load() != gen {
 		return
 	}
+	for {
+		prev := tab.disconnectedGen.Load()
+		if prev >= gen {
+			return
+		}
+		if tab.disconnectedGen.CompareAndSwap(prev, gen) {
+			break
+		}
+	}
+	if tab.OpsState != nil {
+		tab.OpsState.WipeSudoSecrets()
+	}
 	a.PostUI(func() {
-		if tab.connGen.Load() != gen {
+		if tab.userClosing.Load() || tab.connGen.Load() != gen {
 			return
 		}
 		tab.Connecting.Set(false)
@@ -227,7 +239,7 @@ func (a *AppState) ReconnectTab(tab *TabSession) {
 
 func (a *AppState) reconnectTab(tab *TabSession, isAuto bool) {
 	_ = isAuto
-	if tab == nil || tab.Kind != TabKindSession {
+	if tab == nil || tab.Kind != TabKindSession || tab.userClosing.Load() {
 		return
 	}
 	if tab.Connecting.Peek() {
@@ -412,7 +424,7 @@ func (a *AppState) reconnectTab(tab *TabSession, isAuto bool) {
 			return
 		}
 
-		if tab.connGen.Load() != newGen {
+		if tab.userClosing.Load() || tab.connGen.Load() != newGen {
 			go func(s protocol.Session) { _ = s.Close() }(sess)
 			return
 		}
@@ -471,7 +483,7 @@ func (a *AppState) reconnectTab(tab *TabSession, isAuto bool) {
 		})
 
 		a.PostUI(func() {
-			if tab.connGen.Load() != newGen {
+			if tab.userClosing.Load() || tab.connGen.Load() != newGen {
 				unsubTap()
 				unsubState()
 				go func(tm *terminal.Terminal, sf *TerminalStreamFilter, sb *serialvfs.Bridge, ps protocol.Session) {

@@ -326,10 +326,17 @@ func (r *LANDiscoveryResponder) allowRate(srcIP string) bool {
 	nowSec := time.Now().Unix()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.rateByIP) > 512 {
-		clear(r.rateByIP)
+	b, exists := r.rateByIP[srcIP]
+	if !exists && len(r.rateByIP) >= 512 {
+		for k, entry := range r.rateByIP {
+			if entry.windowSec != nowSec {
+				delete(r.rateByIP, k)
+			}
+		}
+		if len(r.rateByIP) >= 512 {
+			return false
+		}
 	}
-	b := r.rateByIP[srcIP]
 	if b.windowSec != nowSec {
 		b = lanRateBucket{windowSec: nowSec, count: 1}
 		r.rateByIP[srcIP] = b

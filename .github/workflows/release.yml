@@ -12,7 +12,7 @@ on:
         default: ""
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   prepare:
@@ -23,15 +23,18 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Resolve release tag & semantic version
         id: meta
+        env:
+          GH_EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           SRC_VER="$(sed -n 's/^var AppVersion = "\(.*\)"/\1/p' internal/workbench/about_view.go | head -n1)"
-          [ -n "$SRC_VER" ] || SRC_VER="2.3.5-beta.1"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            RAW_TAG="${{ inputs.tag }}"
+          [ -n "$SRC_VER" ] || SRC_VER="2.3.5-beta.2"
+          if [ "$GH_EVENT_NAME" = "workflow_dispatch" ]; then
+            RAW_TAG="$INPUT_TAG"
             [ -n "$RAW_TAG" ] || RAW_TAG="v${SRC_VER}"
           else
             RAW_TAG="${GITHUB_REF_NAME}"
@@ -40,16 +43,19 @@ jobs:
             v*) TAG="$RAW_TAG" ;;
             *)  TAG="v$RAW_TAG" ;;
           esac
+          if ! echo "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$'; then
+            echo "Invalid semantic release tag: ${TAG}"
+            exit 1
+          fi
           VER="${TAG#v}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "Building myterm ${TAG} (version=${VER})"
 
       - name: Set up Go toolchain
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          check-latest: true
           cache: true
 
       - name: Run external dependency contract suite (-race)
@@ -69,9 +75,9 @@ jobs:
       - name: Stamp AppVersion & cross-compile all 17 zero-CGO fileless agents once
         env:
           CGO_ENABLED: "0"
+          PREP_VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          VER="${{ steps.meta.outputs.version }}"
-          sed -i "s/^var AppVersion = \".*\"/var AppVersion = \"${VER}\"/" internal/workbench/about_view.go
+          sed -i "s/^var AppVersion = \".*\"/var AppVersion = \"${PREP_VERSION}\"/" internal/workbench/about_view.go
           go run ./scripts/build_agents.go -tier all -out release-agent-assets
           mkdir -p core-prebuilt-agents
           for f in \
@@ -91,14 +97,14 @@ jobs:
           ls -lh core-prebuilt-agents/
 
       - name: Upload Core embedded agent payloads for desktop packagers
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: internal-core-prebuilt-agents
           path: core-prebuilt-agents/*.gz
           if-no-files-found: error
 
       - name: Upload all 17 standalone agent payloads for Release mirror
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-remote-agents
           path: release-agent-assets/*
@@ -114,17 +120,16 @@ jobs:
         arch: [amd64, arm64]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go toolchain
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          check-latest: true
           cache: true
 
       - name: Stage embedded core multi-arch fileless agents
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: internal-core-prebuilt-agents
           path: pkg/remoteagent/prebuilt
@@ -132,23 +137,24 @@ jobs:
       - name: Build Linux packages via MyGo packager (linux/${{ matrix.arch }})
         env:
           CGO_ENABLED: "0"
+          PREP_VERSION: ${{ needs.prepare.outputs.version }}
+          MATRIX_ARCH: ${{ matrix.arch }}
         run: |
-          VER="${{ needs.prepare.outputs.version }}"
-          sed -i "s/^var AppVersion = \".*\"/var AppVersion = \"${VER}\"/" internal/workbench/about_view.go
+          sed -i "s/^var AppVersion = \".*\"/var AppVersion = \"${PREP_VERSION}\"/" internal/workbench/about_view.go
           go tool mygo build \
-            -platform "linux/${{ matrix.arch }}" \
-            -version "${VER}" \
+            -platform "linux/${MATRIX_ARCH}" \
+            -version "${PREP_VERSION}" \
             -o dist
 
           mkdir -p release-assets
-          cp dist/linux-${{ matrix.arch }}/*.deb release-assets/
-          cp dist/linux-${{ matrix.arch }}/*.rpm release-assets/
-          cp dist/linux-${{ matrix.arch }}/*.tar.gz release-assets/
-          cp dist/linux-${{ matrix.arch }}/PKGBUILD "release-assets/PKGBUILD-linux-${{ matrix.arch }}"
+          cp "dist/linux-${MATRIX_ARCH}"/*.deb release-assets/
+          cp "dist/linux-${MATRIX_ARCH}"/*.rpm release-assets/
+          cp "dist/linux-${MATRIX_ARCH}"/*.tar.gz release-assets/
+          cp "dist/linux-${MATRIX_ARCH}/PKGBUILD" "release-assets/PKGBUILD-linux-${MATRIX_ARCH}"
           ls -lh release-assets/
 
       - name: Upload Linux release assets
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-linux-${{ matrix.arch }}
           path: release-assets/*
@@ -160,17 +166,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go toolchain
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          check-latest: true
           cache: true
 
       - name: Stage embedded core multi-arch fileless agents
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: internal-core-prebuilt-agents
           path: pkg/remoteagent/prebuilt
@@ -178,9 +183,9 @@ jobs:
       - name: Cross-compile all 6 standalone portable archives
         env:
           CGO_ENABLED: "0"
+          PREP_VERSION: ${{ needs.prepare.outputs.version }}
+          PREP_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          VER="${{ needs.prepare.outputs.version }}"
-          TAG="${{ needs.prepare.outputs.tag }}"
           mkdir -p release-assets
           for SPEC in \
             "linux amd64 '' tar.gz" \
@@ -191,26 +196,26 @@ jobs:
             "windows 386 .exe zip"; do
             read -r GOOS_T GOARCH_T EXT ARCHIVE <<< "$SPEC"
             EXT="${EXT//\'/}"
-            STAGE="stage/myterm-${TAG}-${GOOS_T}-${GOARCH_T}"
+            STAGE="stage/myterm-${PREP_TAG}-${GOOS_T}-${GOARCH_T}"
             mkdir -p "$STAGE"
             echo "=== Building standalone ${GOOS_T}/${GOARCH_T} ==="
             GOOS="${GOOS_T}" GOARCH="${GOARCH_T}" go build \
               -trimpath \
               -tags mygo_noinspector \
-              -ldflags="-s -w -X myterm/internal/workbench.AppVersion=${VER}" \
+              -ldflags="-s -w -X myterm/internal/workbench.AppVersion=${PREP_VERSION}" \
               -o "${STAGE}/myterm${EXT}" \
               .
             cp LICENSE README.md "$STAGE/"
             if [ "$ARCHIVE" = "zip" ]; then
-              (cd stage && zip -r "../release-assets/myterm-${TAG}-${GOOS_T}-${GOARCH_T}-standalone.zip" "myterm-${TAG}-${GOOS_T}-${GOARCH_T}")
+              (cd stage && zip -r "../release-assets/myterm-${PREP_TAG}-${GOOS_T}-${GOARCH_T}-standalone.zip" "myterm-${PREP_TAG}-${GOOS_T}-${GOARCH_T}")
             else
-              tar -C stage -czf "release-assets/myterm-${TAG}-${GOOS_T}-${GOARCH_T}-standalone.tar.gz" "myterm-${TAG}-${GOOS_T}-${GOARCH_T}"
+              tar -C stage -czf "release-assets/myterm-${PREP_TAG}-${GOOS_T}-${GOARCH_T}-standalone.tar.gz" "myterm-${PREP_TAG}-${GOOS_T}-${GOARCH_T}"
             fi
           done
           ls -lh release-assets/
 
       - name: Upload standalone multi-arch archives
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-standalone-multiarch
           path: release-assets/*
@@ -222,17 +227,16 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go toolchain
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          check-latest: true
           cache: true
 
       - name: Stage embedded core multi-arch fileless agents
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: internal-core-prebuilt-agents
           path: pkg/remoteagent/prebuilt
@@ -241,8 +245,9 @@ jobs:
         shell: pwsh
         env:
           CGO_ENABLED: "0"
+          PREP_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          $ver = "${{ needs.prepare.outputs.version }}"
+          $ver = $env:PREP_VERSION
           (Get-Content internal/workbench/about_view.go) -replace '^var AppVersion = ".*"', "var AppVersion = `"$ver`"" | Set-Content internal/workbench/about_view.go
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
 
@@ -266,7 +271,7 @@ jobs:
           Get-ChildItem release-assets
 
       - name: Upload Windows release assets
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-windows-all
           path: release-assets/*
@@ -278,17 +283,16 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go toolchain
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          check-latest: true
           cache: true
 
       - name: Stage embedded core multi-arch fileless agents
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: internal-core-prebuilt-agents
           path: pkg/remoteagent/prebuilt
@@ -296,16 +300,16 @@ jobs:
       - name: Build macOS .app bundles & .dmg disk images (arm64 / amd64 / universal)
         env:
           CGO_ENABLED: "0"
+          PREP_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          VER="${{ needs.prepare.outputs.version }}"
-          sed -i '' "s/^var AppVersion = \".*\"/var AppVersion = \"${VER}\"/" internal/workbench/about_view.go
+          sed -i '' "s/^var AppVersion = \".*\"/var AppVersion = \"${PREP_VERSION}\"/" internal/workbench/about_view.go
           mkdir -p release-assets
 
           for ARCH in arm64 amd64 universal; do
             echo "=== Building darwin/${ARCH} ==="
             go tool mygo build \
               -platform "darwin/${ARCH}" \
-              -version "${VER}" \
+              -version "${PREP_VERSION}" \
               -sign "-" \
               -skip-notarize \
               -o dist
@@ -315,7 +319,7 @@ jobs:
               [ -e "$dmg" ] || continue
               base="$(basename "$dmg")"
               if [ "$ARCH" = "universal" ] && [[ "$base" != *universal* ]]; then
-                cp "$dmg" "release-assets/myterm-${VER}-macos-universal.dmg"
+                cp "$dmg" "release-assets/myterm-${PREP_VERSION}-macos-universal.dmg"
               else
                 cp "$dmg" "release-assets/$base"
               fi
@@ -324,25 +328,26 @@ jobs:
             if [ -d "${OUT_DIR}/myterm.app" ]; then
               ditto -c -k --sequesterRsrc --keepParent \
                 "${OUT_DIR}/myterm.app" \
-                "release-assets/myterm-${VER}-macos-${ARCH}.app.zip"
+                "release-assets/myterm-${PREP_VERSION}-macos-${ARCH}.app.zip"
             fi
           done
           ls -lh release-assets/
 
       - name: Cross-compile Zero-Dep C11 mydeskd (macOS arm64 / amd64 / universal)
+        env:
+          PREP_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          TAG="${{ needs.prepare.outputs.tag }}"
           make -C mydesk-c clang-darwin-arm64 clang-darwin-x86_64
-          cp mydesk-c/build/mydeskd-darwin-arm64 "release-assets/mydeskd-${TAG}-darwin-arm64"
-          cp mydesk-c/build/mydeskd-darwin-amd64 "release-assets/mydeskd-${TAG}-darwin-amd64"
+          cp mydesk-c/build/mydeskd-darwin-arm64 "release-assets/mydeskd-${PREP_TAG}-darwin-arm64"
+          cp mydesk-c/build/mydeskd-darwin-amd64 "release-assets/mydeskd-${PREP_TAG}-darwin-amd64"
           lipo -create \
             mydesk-c/build/mydeskd-darwin-arm64 \
             mydesk-c/build/mydeskd-darwin-amd64 \
-            -output "release-assets/mydeskd-${TAG}-darwin-universal"
+            -output "release-assets/mydeskd-${PREP_TAG}-darwin-universal"
           ls -lh release-assets/
 
       - name: Upload macOS release assets
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-macos-all
           path: release-assets/*
@@ -354,7 +359,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install cross-compilers for Linux arm64, riscv64 & Windows x86_64
         run: |
@@ -362,19 +367,20 @@ jobs:
           sudo apt-get install -y clang lld gcc-aarch64-linux-gnu libc6-dev-arm64-cross gcc-riscv64-linux-gnu libc6-dev-riscv64-cross gcc-mingw-w64-x86-64
 
       - name: Test & cross-compile mydeskd (Linux amd64/arm64/riscv64 & Windows x86_64)
+        env:
+          PREP_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          TAG="${{ needs.prepare.outputs.tag }}"
           make -C mydesk-c test
           make -C mydesk-c clang-linux-x86_64 clang-linux-arm64 clang-linux-riscv64 clang-windows-x86_64
           mkdir -p release-assets
-          cp mydesk-c/build/mydeskd-linux-amd64 "release-assets/mydeskd-${TAG}-linux-amd64"
-          cp mydesk-c/build/mydeskd-linux-arm64 "release-assets/mydeskd-${TAG}-linux-arm64"
-          cp mydesk-c/build/mydeskd-linux-riscv64 "release-assets/mydeskd-${TAG}-linux-riscv64"
-          cp mydesk-c/build/mydeskd-windows-amd64.exe "release-assets/mydeskd-${TAG}-windows-amd64.exe"
+          cp mydesk-c/build/mydeskd-linux-amd64 "release-assets/mydeskd-${PREP_TAG}-linux-amd64"
+          cp mydesk-c/build/mydeskd-linux-arm64 "release-assets/mydeskd-${PREP_TAG}-linux-arm64"
+          cp mydesk-c/build/mydeskd-linux-riscv64 "release-assets/mydeskd-${PREP_TAG}-linux-riscv64"
+          cp mydesk-c/build/mydeskd-windows-amd64.exe "release-assets/mydeskd-${PREP_TAG}-windows-amd64.exe"
           ls -lh release-assets/
 
       - name: Upload mydeskd Linux & Windows binaries
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-mydeskd-linux-windows
           path: release-assets/*
@@ -388,10 +394,10 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download all platform & remote-agent release artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
           path: all-release-assets
@@ -405,10 +411,11 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Extract concise version highlights for Release body
+        env:
+          PREP_VERSION: ${{ needs.prepare.outputs.version }}
+          PREP_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          VER="${{ needs.prepare.outputs.version }}"
-          TAG="${{ needs.prepare.outputs.tag }}"
-          awk -v ver="## v${VER}" '
+          awk -v ver="## v${PREP_VERSION}" '
             (index($0, ver " ") == 1 || $0 == ver) { found=1; next }
             found && /^## v[0-9]/ { exit }
             found && /^---[[:space:]]*$/ { next }
@@ -416,12 +423,12 @@ jobs:
           ' docs/features/RELEASE_HIGHLIGHTS.md | sed '/./,$!d' > RELEASE_BODY.md
 
           if [ ! -s RELEASE_BODY.md ]; then
-            echo "- Release ${TAG} multi-platform packages & SHA-256 checksums." > RELEASE_BODY.md
+            echo "- Release ${PREP_TAG} multi-platform packages & SHA-256 checksums." > RELEASE_BODY.md
           fi
           cat RELEASE_BODY.md
 
       - name: Create or Update GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: "myterm ${{ needs.prepare.outputs.tag }}"

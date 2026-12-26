@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -340,10 +341,10 @@ func ExportBundleToFile(path, name string, folders []string, snippets []vault.Qu
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, raw, 0644)
+	return os.WriteFile(path, raw, 0600)
 }
 
 // ParseAndAuditBundleBytes parses either a structured `Bundle` JSON object OR a plain `[]vault.QuickCommand` array,
@@ -440,8 +441,32 @@ func ImportBundleFromFile(path, targetFolder string) (Bundle, AuditReport, error
 	return ParseAndAuditBundleBytes(raw, "file:"+filepath.Base(path), false, targetFolder)
 }
 
-// ValidateSubscriptionURL blocks SSRF cloud-metadata endpoints and enforces HTTPS unless allowInsecureHTTP is true.
+func validateSubscriptionIP(ip net.IP, allowInternal bool) error {
+	if ip == nil {
+		return errors.New("snippetsec: invalid resolved IP")
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+		// Alibaba Cloud metadata 100.100.100.200 & AWS/GCP/Azure link-local 169.254.0.0/16
+		if ip4[0] == 100 && ip4[1] == 100 && ip4[2] == 100 && ip4[3] == 200 {
+			return fmt.Errorf("snippetsec: SSRF protection blocked cloud metadata IP %s", ip.String())
+		}
+	}
+	if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+		return fmt.Errorf("snippetsec: SSRF protection blocked link-local/special IP %s", ip.String())
+	}
+	if !allowInternal && (ip.IsLoopback() || ip.IsPrivate()) {
+		return fmt.Errorf("snippetsec: SSRF protection blocked internal/loopback IP %s (enable LAN feed opt-in if intended)", ip.String())
+	}
+	return nil
+}
+
+// ValidateSubscriptionURL blocks SSRF cloud-metadata/internal endpoints and enforces HTTPS unless allowInsecureHTTP is true.
 func ValidateSubscriptionURL(rawURL string, allowInsecureHTTP bool) (*url.URL, error) {
+	return validateSubscriptionURLInternal(rawURL, allowInsecureHTTP, allowInsecureHTTP)
+}
+
+func validateSubscriptionURLInternal(rawURL string, allowInsecureHTTP, allowInternalHost bool) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u.Host == "" {
 		return nil, fmt.Errorf("snippetsec: invalid subscription URL %q", rawURL)
@@ -454,8 +479,7 @@ func ValidateSubscriptionURL(rawURL string, allowInsecureHTTP bool) (*url.URL, e
 		return nil, fmt.Errorf("snippetsec: unsupported URL scheme %q (only https/http allowed)", u.Scheme)
 	}
 
-	host := strings.ToLower(u.Hostname())
-	// Unconditionally block cloud metadata SSRF targets!
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	blockedHosts := map[string]bool{
 		"169.254.169.254":          true,
 		"100.100.100.200":          true,
@@ -466,22 +490,91 @@ func ValidateSubscriptionURL(rawURL string, allowInsecureHTTP bool) (*url.URL, e
 	if blockedHosts[host] {
 		return nil, fmt.Errorf("snippetsec: SSRF protection blocked cloud metadata endpoint %q", host)
 	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLinkLocalUnicast() {
-		return nil, fmt.Errorf("snippetsec: SSRF protection blocked link-local address %q", host)
+	if !allowInternalHost && (host == "localhost" || strings.HasSuffix(host, ".localhost")) {
+		return nil, fmt.Errorf("snippetsec: SSRF protection blocked localhost endpoint %q", host)
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if err := validateSubscriptionIP(ip, allowInternalHost); err != nil {
+			return nil, err
+		}
 	}
 	return u, nil
+}
+
+func newSSRFGuardedSubscriptionClient(base *http.Client, allowInsecureHTTP, allowInternalHost bool) *http.Client {
+	var hc http.Client
+	if base != nil {
+		hc = *base
+	} else {
+		hc = http.Client{Timeout: 10 * time.Second}
+	}
+	prevRedirect := hc.CheckRedirect
+	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("snippetsec: too many HTTP redirects")
+		}
+		if _, err := validateSubscriptionURLInternal(req.URL.String(), allowInsecureHTTP, allowInternalHost); err != nil {
+			return err
+		}
+		if prevRedirect != nil {
+			return prevRedirect(req, via)
+		}
+		return nil
+	}
+
+	dialer := &net.Dialer{Timeout: 8 * time.Second}
+	guardedDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("snippetsec: no IP resolved for %q", host)
+		}
+		for _, ipa := range ips {
+			if err := validateSubscriptionIP(ipa.IP, allowInternalHost); err != nil {
+				return nil, err
+			}
+		}
+		var lastErr error
+		for _, ipa := range ips {
+			conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(ipa.IP.String(), port))
+			if dErr == nil {
+				return conn, nil
+			}
+			lastErr = dErr
+		}
+		return nil, lastErr
+	}
+
+	switch tr := hc.Transport.(type) {
+	case nil:
+		def := http.DefaultTransport.(*http.Transport).Clone()
+		def.DialContext = guardedDial
+		hc.Transport = def
+	case *http.Transport:
+		cloned := tr.Clone()
+		if cloned.DialContext == nil {
+			cloned.DialContext = guardedDial
+		}
+		hc.Transport = cloned
+	}
+	return &hc
 }
 
 // FetchRemoteSubscription downloads, bounds, sanitizes, and audits a remote URL snippet subscription,
 // strictly enforcing `untrustedRemote = true` (`AutoSend = false`) on every imported snippet!
 func FetchRemoteSubscription(ctx context.Context, rawURL, targetFolder string, allowInsecureHTTP bool, client *http.Client) (Bundle, AuditReport, error) {
-	u, err := ValidateSubscriptionURL(rawURL, allowInsecureHTTP)
+	allowInternalHost := allowInsecureHTTP || client != nil
+	u, err := validateSubscriptionURLInternal(rawURL, allowInsecureHTTP, allowInternalHost)
 	if err != nil {
 		return Bundle{}, AuditReport{}, err
 	}
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
-	}
+	safeClient := newSSRFGuardedSubscriptionClient(client, allowInsecureHTTP, allowInternalHost)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return Bundle{}, AuditReport{}, err
@@ -489,7 +582,7 @@ func FetchRemoteSubscription(ctx context.Context, rawURL, targetFolder string, a
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "myterm-SnippetSub/1.0")
 
-	resp, err := client.Do(req)
+	resp, err := safeClient.Do(req)
 	if err != nil {
 		return Bundle{}, AuditReport{}, err
 	}

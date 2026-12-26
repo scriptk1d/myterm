@@ -144,7 +144,8 @@ func collectLocalWindowsHostTelemetryNative(delta *HostDeltaState, now time.Time
 	// 3. Physical RAM & Commit/Pagefile via GlobalMemoryStatusEx
 	var memSt winHostMemStatusEx
 	memSt.dwLength = uint32(unsafe.Sizeof(memSt))
-	if r, _, _ := procWinGlobalMemStatusEx.Call(uintptr(unsafe.Pointer(&memSt))); r != 0 && memSt.ullTotalPhys > 0 {
+	if procWinGlobalMemStatusEx.Find() == nil {
+		if r, _, _ := procWinGlobalMemStatusEx.Call(uintptr(unsafe.Pointer(&memSt))); r != 0 && memSt.ullTotalPhys > 0 {
 		snap.MemTotalBytes = memSt.ullTotalPhys
 		snap.MemAvailBytes = min(memSt.ullTotalPhys, memSt.ullAvailPhys)
 		snap.MemUsedBytes = snap.MemTotalBytes - snap.MemAvailBytes
@@ -158,8 +159,9 @@ func collectLocalWindowsHostTelemetryNative(delta *HostDeltaState, now time.Time
 			}
 			snap.SwapTotalBytes = swTot
 			snap.SwapUsedBytes = swTot - swFree
-			if swTot > 0 {
-				snap.SwapUsedPct = clampPct(float64(snap.SwapUsedBytes) * 100.0 / float64(swTot))
+				if swTot > 0 {
+					snap.SwapUsedPct = clampPct(float64(snap.SwapUsedBytes) * 100.0 / float64(swTot))
+				}
 			}
 		}
 	}

@@ -27,10 +27,15 @@ type tcpDirSeqState struct {
 
 // FlowTracker assigns deterministic Wireshark-style `StreamID` indices, computes relative/delta packet times,
 // and detects TCP Retransmission / Out-of-Order sequence anomalies in real time.
+const DefaultMaxTrackedFlows = 65536
+
 type FlowTracker struct {
 	firstTS    time.Time
 	prevTS     time.Time
 	nextStream int
+	maxFlows   int
+	fifo       []streamKey
+	fifoHead   int
 	streams    map[streamKey]int
 	streamInit map[int]string // streamID -> initiator endpoint (Dir 0 = A->B)
 	tcpSeqMax  map[string]*tcpDirSeqState
@@ -38,10 +43,41 @@ type FlowTracker struct {
 
 // NewFlowTracker initializes a fresh stateful capture flow tracker.
 func NewFlowTracker() *FlowTracker {
+	return NewFlowTrackerWithLimit(DefaultMaxTrackedFlows)
+}
+
+// NewFlowTrackerWithLimit initializes a FlowTracker capped at maxFlows active stream tuples.
+func NewFlowTrackerWithLimit(maxFlows int) *FlowTracker {
+	if maxFlows <= 0 {
+		maxFlows = DefaultMaxTrackedFlows
+	}
 	return &FlowTracker{
+		maxFlows:   maxFlows,
 		streams:    make(map[streamKey]int),
 		streamInit: make(map[int]string),
 		tcpSeqMax:  make(map[string]*tcpDirSeqState),
+	}
+}
+
+func (ft *FlowTracker) evictOldestIfNeeded() {
+	limit := ft.maxFlows
+	if limit <= 0 {
+		limit = DefaultMaxTrackedFlows
+	}
+	for len(ft.streams) >= limit && ft.fifoHead < len(ft.fifo) {
+		oldestKey := ft.fifo[ft.fifoHead]
+		ft.fifo[ft.fifoHead] = streamKey{}
+		ft.fifoHead++
+		if sid, ok := ft.streams[oldestKey]; ok {
+			delete(ft.streams, oldestKey)
+			delete(ft.streamInit, sid)
+			delete(ft.tcpSeqMax, fmt.Sprintf("%d:0", sid))
+			delete(ft.tcpSeqMax, fmt.Sprintf("%d:1", sid))
+		}
+	}
+	if ft.fifoHead > 4096 && ft.fifoHead*2 >= len(ft.fifo) {
+		ft.fifo = append([]streamKey(nil), ft.fifo[ft.fifoHead:]...)
+		ft.fifoHead = 0
 	}
 }
 
@@ -68,10 +104,12 @@ func (ft *FlowTracker) Observe(row *DiagPacketRow) {
 		sk := streamKey{proto: row.L4Proto, epLow: a, epHi: b}
 		sid, exists := ft.streams[sk]
 		if !exists {
+			ft.evictOldestIfNeeded()
 			sid = ft.nextStream
 			ft.nextStream++
 			ft.streams[sk] = sid
 			ft.streamInit[sid] = row.Source
+			ft.fifo = append(ft.fifo, sk)
 		}
 		row.StreamID = sid
 		if ft.streamInit[sid] == row.Source {

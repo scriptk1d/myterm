@@ -47,9 +47,24 @@ type appliedTUNState struct {
 
 // PlanTUNRoutes converts WireGuard AllowedIPs, Endpoint, and optional default gateway info into
 // safe OS routes. Full-tunnel 0.0.0.0/0 is split into 0.0.0.0/1 + 128.0.0.0/1 (and ::/0 into
-// ::/1 + 8000::/1) plus a /32 (or /128) host bypass route for the peer endpoint IP so encrypted
-// WireGuard UDP traffic never loops back into the TUN interface.
+// ::/1 + 8000::/1) plus /32 (or /128) host bypass routes for all resolved peer endpoint IPs so
+// encrypted WireGuard UDP traffic never loops back into the TUN interface.
 func PlanTUNRoutes(allowedIPs, endpoint string, gw *DefaultGatewayInfo) RoutePlan {
+	var gw4, gw6 *DefaultGatewayInfo
+	if gw != nil {
+		if !gw.Gateway.IsValid() {
+			gw4, gw6 = gw, gw
+		} else if gw.Gateway.Unmap().Is4() {
+			gw4 = gw
+		} else {
+			gw6 = gw
+		}
+	}
+	return PlanTUNRoutesDual(allowedIPs, endpoint, gw4, gw6)
+}
+
+// PlanTUNRoutesDual plans OS TUN routes using separate IPv4 and IPv6 physical default gateways.
+func PlanTUNRoutesDual(allowedIPs, endpoint string, gw4, gw6 *DefaultGatewayInfo) RoutePlan {
 	var plan RoutePlan
 	seen := make(map[string]struct{})
 
@@ -85,23 +100,28 @@ func PlanTUNRoutes(allowedIPs, endpoint string, gw *DefaultGatewayInfo) RoutePla
 		addRoute(RouteEntry{Prefix: p})
 	}
 
-	if (plan.FullTunnelV4 || plan.FullTunnelV6) && gw != nil && (gw.Gateway.IsValid() || gw.Interface != "" || gw.IfIndex > 0) {
-		epIP := extractEndpointIP(endpoint)
-		if epIP.IsValid() && !epIP.IsLoopback() {
-			if epIP.Is4() && plan.FullTunnelV4 && (!gw.Gateway.IsValid() || gw.Gateway.Is4()) {
+	gwUsable := func(g *DefaultGatewayInfo) bool {
+		return g != nil && (g.Gateway.IsValid() || g.Interface != "" || g.IfIndex > 0)
+	}
+	if plan.FullTunnelV4 || plan.FullTunnelV6 {
+		for _, epIP := range extractEndpointIPs(endpoint) {
+			if !epIP.IsValid() || epIP.IsLoopback() {
+				continue
+			}
+			if epIP.Is4() && plan.FullTunnelV4 && gwUsable(gw4) && (!gw4.Gateway.IsValid() || gw4.Gateway.Unmap().Is4()) {
 				addRoute(RouteEntry{
 					Prefix:    netip.PrefixFrom(epIP, 32),
-					Via:       gw.Gateway,
-					Interface: gw.Interface,
-					IfIndex:   gw.IfIndex,
+					Via:       gw4.Gateway,
+					Interface: gw4.Interface,
+					IfIndex:   gw4.IfIndex,
 					Bypass:    true,
 				})
-			} else if epIP.Is6() && plan.FullTunnelV6 && (!gw.Gateway.IsValid() || gw.Gateway.Is6()) {
+			} else if epIP.Is6() && plan.FullTunnelV6 && gwUsable(gw6) && (!gw6.Gateway.IsValid() || gw6.Gateway.Is6()) {
 				addRoute(RouteEntry{
 					Prefix:    netip.PrefixFrom(epIP, 128),
-					Via:       gw.Gateway,
-					Interface: gw.Interface,
-					IfIndex:   gw.IfIndex,
+					Via:       gw6.Gateway,
+					Interface: gw6.Interface,
+					IfIndex:   gw6.IfIndex,
 					Bypass:    true,
 				})
 			}
@@ -111,23 +131,45 @@ func PlanTUNRoutes(allowedIPs, endpoint string, gw *DefaultGatewayInfo) RoutePla
 	return plan
 }
 
-func extractEndpointIP(endpoint string) netip.Addr {
+func extractEndpointIPs(endpoint string) []netip.Addr {
 	ep := strings.TrimSpace(endpoint)
 	if ep == "" {
-		return netip.Addr{}
+		return nil
 	}
-	resolved := resolveEndpointIP(ep)
-	if ap, err := netip.ParseAddrPort(resolved); err == nil {
-		return ap.Addr().Unmap()
+	if ap, err := netip.ParseAddrPort(ep); err == nil {
+		return []netip.Addr{ap.Addr().Unmap()}
 	}
-	host, _, err := net.SplitHostPort(resolved)
+	host, _, err := net.SplitHostPort(ep)
 	if err != nil {
-		host = resolved
+		host = strings.Trim(ep, "[]")
 	}
 	if a, err := netip.ParseAddr(host); err == nil {
-		return a.Unmap()
+		return []netip.Addr{a.Unmap()}
 	}
-	return netip.Addr{}
+	ips, err := net.LookupIP(host)
+	if err != nil || len(ips) == 0 {
+		return nil
+	}
+	var out []netip.Addr
+	seen := make(map[netip.Addr]struct{}, len(ips))
+	for _, ip := range ips {
+		if addr, ok := netip.AddrFromSlice(ip); ok {
+			u := addr.Unmap()
+			if _, dup := seen[u]; !dup {
+				seen[u] = struct{}{}
+				out = append(out, u)
+			}
+		}
+	}
+	return out
+}
+
+func extractEndpointIP(endpoint string) netip.Addr {
+	ips := extractEndpointIPs(endpoint)
+	if len(ips) == 0 {
+		return netip.Addr{}
+	}
+	return ips[0]
 }
 
 func ipv4MaskString(bits int) string {
