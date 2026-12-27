@@ -384,11 +384,21 @@ func (a *AppState) OpenKVMWorkbenchTab(rawURI string, hostTab *TabSession, focus
 		hostStudioURI = BuildCanonicalLibvirtURI(parsed)
 	}
 
+	newHostKey := canonicalLibvirtHostDedupKey(hostStudioURI)
 	for _, existing := range a.Tabs.Peek() {
 		if existing != nil && existing.Kind == TabKindKVM {
 			st := getKVMStudioForTab(existing)
-			if st.TargetURI.Peek() == hostStudioURI {
-				a.SetActiveTab(existing.ID)
+			if st.TargetURI.Peek() == hostStudioURI || (newHostKey != "" && canonicalLibvirtHostDedupKey(st.TargetURI.Peek()) == newHostKey) {
+				if a.IsTabDetachedOSPeek(existing.ID) {
+					a.FocusDetachedOSTab(existing.ID)
+				} else if a.IsTabFloatingPeek(existing.ID) {
+					if ft := a.FindFloatingTabWindow(existing.ID); ft != nil && ft.Shaded != nil {
+						ft.Shaded.Set(false)
+					}
+					a.BringFloatingTabToFront(existing.ID)
+				} else {
+					a.SetActiveTab(existing.ID)
+				}
 				if focusVM != "" {
 					st.SelectedVM.Set(focusVM)
 				}
@@ -405,7 +415,8 @@ func (a *AppState) OpenKVMWorkbenchTab(rawURI string, hostTab *TabSession, focus
 		title += " · " + a.CompactTabLabel(hostTab)
 	}
 
-	tab := a.newBlankTab(title, hostStudioURI, hostStudioURI, "#8b5cf6", ViewModeVT)
+	redactedSub := formatRedactedLibvirtEndpoint(a, hostStudioURI)
+	tab := a.newBlankTab(title, redactedSub, hostStudioURI, "#8b5cf6", ViewModeVT)
 	tab.Kind = TabKindKVM
 	tab.Connecting.Set(false)
 	tab.Disconnected.Set(false)
@@ -940,6 +951,107 @@ func (a *AppState) refreshRemoteHypervisorDir(aux *KVMAuxUIState, dirPath string
 // Main-View TabKindKVM Virtualization Workbench Renderer
 // ============================================================================
 
+func canonicalLibvirtHostDedupKey(rawURI string) string {
+	p, err := ParseLibvirtConnectionURI(rawURI)
+	if err != nil {
+		return strings.TrimSpace(rawURI)
+	}
+	mode := p.DriverMode
+	if mode == "" {
+		mode = "system"
+	}
+	if !p.IsSSH {
+		return "local|" + mode + "|" + p.CustomSocket
+	}
+	port := p.SSHPort
+	if port <= 0 {
+		port = 22
+	}
+	return fmt.Sprintf("ssh|%s|%s|%d|%s|%s", strings.ToLower(strings.TrimSpace(p.SSHUser)), strings.ToLower(strings.TrimSpace(p.SSHHost)), port, mode, p.CustomSocket)
+}
+
+func formatRedactedLibvirtEndpoint(app *AppState, rawURI string) string {
+	p, err := ParseLibvirtConnectionURI(rawURI)
+	if err != nil {
+		return CompactEndpoint(rawURI)
+	}
+	if !p.IsSSH {
+		if p.DriverMode == "session" {
+			if app != nil {
+				return app.TP("kvm.host_local_sess")
+			}
+			return "qemu:///session"
+		}
+		if app != nil {
+			return app.TP("kvm.host_local_sys")
+		}
+		return "qemu:///system"
+	}
+	host := p.SSHHost
+	if p.SSHPort > 0 && p.SSHPort != 22 && host != "" {
+		host = net.JoinHostPort(host, strconv.Itoa(p.SSHPort))
+	}
+	if p.SSHUser != "" && host != "" {
+		host = p.SSHUser + "@" + host
+	}
+	mode := p.DriverMode
+	if mode == "" {
+		mode = "system"
+	}
+	return fmt.Sprintf("[SSH] %s (qemu:///%s)", host, mode)
+}
+
+func kvmPrimaryBtn28(label string, disabled bool, onClick func()) ui.Element {
+	return ui.PrimaryButton(label).
+		Disabled(disabled).
+		Style(s.Height(28), s.Padding(0, 12), s.FontSize(11.5), s.Shrink(0)).
+		OnClick(onClick)
+}
+
+func kvmSecondaryBtn28(label string, disabled bool, onClick func()) ui.Element {
+	fg := s.Palette.Text
+	if disabled {
+		fg = s.Palette.TextMuted
+	}
+	return ui.ButtonBase().
+		Label(label).
+		Disabled(disabled).
+		OnClick(onClick).
+		Style(
+			s.Height(28),
+			s.Padding(0, 11),
+			s.Radius(5),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Background(s.Palette.Background),
+			s.BorderWidth(1),
+			s.BorderColor(s.Palette.BorderStrong),
+			s.TextColor(fg),
+			s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.Accent)),
+			s.Cursor(s.CursorPointer),
+			s.Shrink(0),
+		).
+		Children(func() {
+			ui.Text(label).Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.SingleLine(true))
+		})
+}
+
+func kvmFieldLabel(text string) {
+	ui.Text(text).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+}
+
+func kvmSectionCardStyle() s.Attr {
+	return s.Of(
+		s.Width(s.Fill),
+		s.Padding(12, 14),
+		s.Gap(10),
+		s.Radius(7),
+		s.Background(s.Palette.Surface),
+		s.BorderWidth(1),
+		s.BorderColor(s.Palette.Border),
+	)
+}
+
 // RenderKVMStudioTab renders the full virt-manager-grade KVM Virtualization Workbench inside a Main-View tab.
 func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 	st := getKVMStudioForTab(tab)
@@ -950,7 +1062,7 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 		s.Grow(1),
 		s.Background(s.Palette.Background),
 	).Children(func() {
-		// 1. Top Hypervisor Toolbar
+		// 1. Unified 42px Top Hypervisor Toolbar (uniform 26px controls + password-redacted endpoint selector)
 		ui.Dynamic(func() {
 			_ = app.Locale.Get()
 			loading := st.Loading.Get()
@@ -961,21 +1073,28 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 				uri   string
 				label string
 				tabID string
+				key   string
 			}
 			opts := []hostOpt{
-				{uri: "libvirt://local/system", label: app.T("kvm.host_local_sys")},
-				{uri: "libvirt://local/session", label: app.T("kvm.host_local_sess")},
+				{uri: "libvirt://local/system", label: app.T("kvm.host_local_sys"), key: canonicalLibvirtHostDedupKey("libvirt://local/system")},
+				{uri: "libvirt://local/session", label: app.T("kvm.host_local_sess"), key: canonicalLibvirtHostDedupKey("libvirt://local/session")},
 			}
 			seenURI := map[string]bool{
 				"libvirt://local/system":  true,
 				"libvirt://local/session": true,
 			}
+			seenKey := map[string]int{
+				opts[0].key: 0,
+				opts[1].key: 1,
+			}
 			for _, openTab := range app.Tabs.Get() {
 				if openTab != nil && !openTab.IsLocalTerm && ExtractURIScheme(openTab.RawURI) == "ssh" {
 					u := DeriveHypervisorLibvirtURIFromTab(openTab)
-					if !seenURI[u] {
+					hk := canonicalLibvirtHostDedupKey(u)
+					if _, dup := seenKey[hk]; !dup && !seenURI[u] {
 						seenURI[u] = true
-						opts = append(opts, hostOpt{uri: u, label: "[SSH Tab] " + app.CompactTabLabel(openTab), tabID: openTab.ID})
+						seenKey[hk] = len(opts)
+						opts = append(opts, hostOpt{uri: u, label: "[SSH] " + app.CompactTabLabel(openTab), tabID: openTab.ID, key: hk})
 					}
 				}
 			}
@@ -995,14 +1114,22 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 						p.KeyringID = parsedBM.String("keyring_id")
 					}
 					u := BuildCanonicalLibvirtURI(p)
-					if !seenURI[u] {
+					hk := canonicalLibvirtHostDedupKey(u)
+					if _, dup := seenKey[hk]; !dup && !seenURI[u] {
 						seenURI[u] = true
-						opts = append(opts, hostOpt{uri: u, label: "[SSH] " + CleanBookmarkDisplayName(bm)})
+						seenKey[hk] = len(opts)
+						opts = append(opts, hostOpt{uri: u, label: "[SSH] " + CleanBookmarkDisplayName(bm), key: hk})
 					}
 				}
 			}
 			if !seenURI[curURI] {
-				opts = append(opts, hostOpt{uri: curURI, label: curURI})
+				hk := canonicalLibvirtHostDedupKey(curURI)
+				if existingIdx, dup := seenKey[hk]; dup {
+					// Preserve curURI as the active key so SelectNamed stays bound while never leaking password in label
+					opts[existingIdx].uri = curURI
+				} else {
+					opts = append(opts, hostOpt{uri: curURI, label: formatRedactedLibvirtEndpoint(app, curURI), key: hk})
+				}
 			}
 			uriKeys := make([]string, 0, len(opts))
 			lblMap := make(map[string]string, len(opts))
@@ -1015,7 +1142,8 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 
 			ui.Row().Style(
 				s.Width(s.Fill),
-				s.Padding(7, 12),
+				s.MinHeight(42),
+				s.Padding(6, 12),
 				s.Gap(8),
 				s.Align(s.Center),
 				s.Justify(s.SpaceBetween),
@@ -1025,21 +1153,38 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 				s.Wrap(true),
 			).Children(func() {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(260)).Children(func() {
-					ui.Icon(IconServer).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.Accent), s.Shrink(0))
+					ui.Icon(IconServer).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.Accent), s.Shrink(0))
 					ui.SelectNamed(st.TargetURI, uriKeys, func(k string) string {
 						if l := lblMap[k]; l != "" {
 							return l
 						}
-						return k
+						return formatRedactedLibvirtEndpoint(app, k)
 					}).OnChange(func() {
 						chosen := st.TargetURI.Peek()
 						st.BoundHostTabID.Set(tabMap[chosen])
 						st.SelectedVM.Set("")
+						if tab != nil && tab.Subtitle != nil {
+							tab.Subtitle.Set(formatRedactedLibvirtEndpoint(app, chosen))
+						}
 						app.RefreshKVMStudio(tab, st)
-					}).Style(s.Width(270), s.MinWidth(0))
+					}).Style(s.Width(272), s.Height(26), s.FontSize(11), s.MinWidth(0))
 
 					if hostSum != "" {
-						ui.Text(hostSum).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+						ui.Row().Style(
+							s.Height(24),
+							s.Padding(0, 8),
+							s.Radius(4),
+							s.Align(s.Center),
+							s.Gap(6),
+							s.Background(s.Palette.Background),
+							s.BorderWidth(1),
+							s.BorderColor(s.Palette.Border),
+							s.MinWidth(0),
+							s.Shrink(1),
+						).Children(func() {
+							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.Palette.Success), s.Shrink(0))
+							ui.Text(hostSum).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.MinWidth(0), s.Ellipsis("…"))
+						})
 					}
 				})
 
@@ -1048,13 +1193,21 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 					if loading {
 						refLbl += " …"
 					}
-					SecondaryButtonSM(refLbl, func() {
+					ChipButton(refLbl, refLbl, loading, func() {
 						app.RefreshKVMStudio(tab, st)
 					})
-					ui.PrimaryButton(app.T("kvm.btn_new_vm")).OnClick(func() {
-						ht, _ := app.resolveBoundHostTabForKVM(tab, st)
-						app.OpenKVMQuickCreateWizard(st, st.TargetURI.Peek(), ht)
-					})
+					if tab != nil && !app.IsTabDetachedOS(tab.ID) {
+						ownID := tab.ID
+						ChipButton(app.T("float.os_win_btn"), app.TP("float.os_win_menu"), false, func() {
+							app.DetachTabToOSWindow(ownID)
+						})
+					}
+					ui.PrimaryButton(app.T("kvm.btn_new_vm")).
+						Style(s.Height(24), s.Padding(0, 11), s.FontSize(11), s.Shrink(0)).
+						OnClick(func() {
+							ht, _ := app.resolveBoundHostTabForKVM(tab, st)
+							app.OpenKVMQuickCreateWizard(st, st.TargetURI.Peek(), ht)
+						})
 				})
 			})
 		})
@@ -1084,7 +1237,7 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 						},
 						OuterStyle: []s.Attr{s.Width(180)},
 					})
-					ui.PrimaryButton(app.T("ops.sudo_elevate_btn")).OnClick(func() {
+					kvmPrimaryBtn28(app.T("ops.sudo_elevate_btn"), false, func() {
 						st.UseSudo.Set(true)
 						app.RefreshKVMStudio(tab, st)
 					})
@@ -1108,18 +1261,18 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 			}
 		})
 
-		// 2. Two-Pane Master (VM Inventory List) / Detail (7-Tab virt-manager Inspector)
+		// 2. Two-Pane Master (VM Inventory List + Host Pool/Network Footer) / Detail (7-Tab virt-manager Inspector)
 		ui.Row().Style(s.Width(s.Fill), s.Height(0), s.MinHeight(0), s.Grow(1)).Children(func() {
-			// Left Master Column: Search + State Filters + VM List (Permanently mounted ScrollView!)
+			// Left Master Column
 			ui.Column().Style(
-				s.Width(292),
+				s.Width(264),
 				s.Shrink(0),
 				s.Height(s.Fill),
 				s.Background(s.Palette.Surface),
 				s.BorderWidth(0, 1, 0, 0),
 				s.BorderColor(s.Palette.Border),
 			).Children(func() {
-				ui.Column().Style(s.Padding(6, 8), s.Gap(5), s.Width(s.Fill), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
+				ui.Column().Style(s.Padding(8, 8, 7, 8), s.Gap(6), s.Width(s.Fill), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border)).Children(func() {
 					ErgonomicSearchInput(app, st.FilterQuery, func() string { return app.T("ops.filter_ph") }, nil, nil)
 					ui.Dynamic(func() {
 						_ = app.Locale.Get()
@@ -1132,21 +1285,21 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 							}
 						}
 						offCnt := len(doms) - runCnt
-						ui.Row().Style(s.Gap(4), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-							GhostPillButton(fmt.Sprintf("%s (%d)", app.T("cat.all_short"), len(doms)), "all", sf == "all", func() {
+						ui.Row().Style(s.Gap(5), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+							ChipButton(fmt.Sprintf("%s (%d)", app.T("cat.all_short"), len(doms)), "all", sf == "all", func() {
 								st.StateFilter.Set("all")
 							})
-							GhostPillButton(fmt.Sprintf("%s (%d)", app.T("ops.state_running"), runCnt), "running", sf == "running", func() {
+							ChipButton(fmt.Sprintf("%s (%d)", app.T("ops.state_running"), runCnt), "running", sf == "running", func() {
 								st.StateFilter.Set("running")
 							})
-							GhostPillButton(fmt.Sprintf("%s (%d)", app.T("ops.state_stopped"), offCnt), "shutoff", sf == "shutoff", func() {
+							ChipButton(fmt.Sprintf("%s (%d)", app.T("ops.state_stopped"), offCnt), "shutoff", sf == "shutoff", func() {
 								st.StateFilter.Set("shutoff")
 							})
 						})
 					})
 				})
 
-				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Height(0), s.MinHeight(0), s.Padding(6, 10, 6, 6)).Children(func() {
+				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Height(0), s.MinHeight(0), s.Padding(7, 10, 7, 7)).Children(func() {
 					ui.Dynamic(func() {
 						_ = app.Locale.Get()
 						doms := st.Domains.Get()
@@ -1161,7 +1314,7 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 							return
 						}
 
-						ui.Column().Style(s.Gap(5), s.Width(s.Fill)).Children(func() {
+						ui.Column().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
 							for _, dItem := range doms {
 								d := dItem
 								if sf == "running" && !d.Info.State.IsActive() {
@@ -1201,9 +1354,9 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 									}).
 									Style(
 										s.Width(s.Fill),
-										s.Padding(7, 9),
-										s.Gap(3),
-										s.Radius(5),
+										s.Padding(8, 10),
+										s.Gap(4),
+										s.Radius(6),
 										s.Background(bg),
 										s.BorderWidth(1),
 										s.BorderColor(bdr),
@@ -1212,8 +1365,20 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 									).
 									Children(func() {
 										ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Gap(6)).Children(func() {
-											ui.Text(d.Ref.Name).Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Bold), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-											ui.Text(strings.ToUpper(d.Info.State.String())).Style(s.Font("monospace"), s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(stCol), s.Shrink(0))
+											ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+												ui.Box().Style(s.Width(7), s.Height(7), s.Radius(3.5), s.Background(stCol), s.Shrink(0))
+												ui.Text(d.Ref.Name).Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Bold), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+											})
+											ui.Text(strings.ToUpper(d.Info.State.String())).Style(
+												s.Font("monospace"),
+												s.FontSize(9.5),
+												s.FontWeight(s.Bold),
+												s.TextColor(stCol),
+												s.Background(stCol.Alpha(0.14)),
+												s.Padding(1, 6),
+												s.Radius(3),
+												s.Shrink(0),
+											)
 										})
 										memMiB := d.Info.MemoryKiB / 1024
 										if memMiB == 0 {
@@ -1233,7 +1398,11 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 												gfxTag = "SPICE"
 											}
 										}
-										metaLine := fmt.Sprintf("%d vCPU · %d MiB · %s · %s", max(1, int(d.Info.NrVirtCPU)), memMiB, strings.ToUpper(d.Config.Firmware), gfxTag)
+										fwTag := strings.ToUpper(d.Config.Firmware)
+										if fwTag == "" {
+											fwTag = "BIOS"
+										}
+										metaLine := fmt.Sprintf("%d vCPU · %d MiB · %s · %s", max(1, int(d.Info.NrVirtCPU)), memMiB, fwTag, gfxTag)
 										ui.Text(metaLine).Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 										if len(d.GuestIPs) > 0 {
 											ui.Text("IP: " + strings.Join(d.GuestIPs, ", ")).Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.Accent), s.SingleLine(true))
@@ -1241,6 +1410,36 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 									})
 							}
 						})
+					})
+				})
+
+				// Pinned Hypervisor Storage Pools & Virtual Networks Summary Footer
+				ui.Dynamic(func() {
+					_ = app.Locale.Get()
+					pools := st.Pools.Get()
+					nets := st.Networks.Get()
+					poolNames := make([]string, 0, len(pools))
+					for _, pl := range pools {
+						poolNames = append(poolNames, pl.Ref.Name)
+					}
+					poolSummary := "default"
+					if len(poolNames) > 0 {
+						poolSummary = strings.Join(poolNames, ", ")
+					}
+					netSummary := "default"
+					if len(nets) > 0 {
+						netSummary = strings.Join(nets, ", ")
+					}
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Padding(6, 10),
+						s.Align(s.Center),
+						s.Background(s.Palette.Background),
+						s.BorderWidth(1, 0, 0, 0),
+						s.BorderColor(s.Palette.Border),
+					).Children(func() {
+						ui.Text(fmt.Sprintf(app.T("kvm.host_res_fmt"), max(1, len(poolNames)), poolSummary, netSummary)).
+							Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0), s.Ellipsis("…"))
 					})
 				})
 			})
@@ -1370,36 +1569,30 @@ func populateKVMVMContextMenu(
 
 func renderKVMOverviewInspector(app *AppState, studioTab *TabSession, st *KVMStudioState, hostTab *TabSession, d libvirt.DomainSummary) {
 	hostURI := st.TargetURI.Peek()
+	stCol := s.Palette.TextMuted
+	if d.Info.State == libvirt.DomainRunning {
+		stCol = s.Palette.Success
+	} else if d.Info.State == libvirt.DomainPaused {
+		stCol = s.Palette.Warning
+	}
+
 	ui.Column().Style(s.Gap(12), s.Width(s.Fill)).Children(func() {
-		// Hero Action Card: Direct Connect (VNC / Serial / Guest SSH) + Power Lifecycle
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Padding(12, 14),
-			s.Gap(10),
-			s.Radius(6),
-			s.Background(s.Palette.Surface),
-			s.BorderWidth(1),
-			s.BorderColor(s.Palette.Border),
-		).Children(func() {
+		// 1. Hero Action Card: Direct Connect (VNC / Serial / Guest SSH) + Power Lifecycle
+		ui.Column().Style(kvmSectionCardStyle()).Children(func() {
 			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+					ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(stCol))
 					ui.Text(d.Ref.Name).Style(s.Font("monospace"), s.FontSize(16), s.FontWeight(s.Bold))
 					ui.Text(strings.ToUpper(d.Info.State.String())).Style(
 						s.Font("monospace"),
 						s.FontSize(10.5),
 						s.FontWeight(s.Bold),
-						s.Padding(2, 7),
+						s.Padding(2, 8),
 						s.Radius(4),
-						s.Background(s.Palette.Background),
-						s.TextColor(func() s.Color {
-							if d.Info.State == libvirt.DomainRunning {
-								return s.Palette.Success
-							}
-							if d.Info.State == libvirt.DomainPaused {
-								return s.Palette.Warning
-							}
-							return s.Palette.TextMuted
-						}()),
+						s.Background(stCol.Alpha(0.14)),
+						s.BorderWidth(1),
+						s.BorderColor(stCol.Alpha(0.45)),
+						s.TextColor(stCol),
 					)
 				})
 
@@ -1423,7 +1616,7 @@ func renderKVMOverviewInspector(app *AppState, studioTab *TabSession, st *KVMStu
 			})
 
 			// Power Lifecycle Row
-			ui.Row().Style(s.Gap(6), s.Wrap(true), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Wrap(true), s.Width(s.Fill), s.Align(s.Center), s.Padding(4, 0, 0, 0)).Children(func() {
 				if !d.Info.State.IsActive() {
 					RenderUniformVMControlBtn(app.T("kvm.act_start"), "start", false, false, func() {
 						app.ExecuteKVMLifecycleAction(studioTab, st, hostURI, hostTab, d.Ref.Name, "start")
@@ -1457,7 +1650,7 @@ func renderKVMOverviewInspector(app *AppState, studioTab *TabSession, st *KVMStu
 				ui.Spacer()
 				autoLbl := app.T("kvm.act_autostart_on")
 				if d.Autostart {
-					autoLbl = "[OK] " + app.T("kvm.lbl_autostart")
+					autoLbl = app.T("kvm.act_autostart_off")
 				}
 				RenderUniformVMControlBtn(autoLbl, app.TP("kvm.lbl_autostart"), false, false, func() {
 					nextAuto := !d.Autostart
@@ -1471,27 +1664,74 @@ func renderKVMOverviewInspector(app *AppState, studioTab *TabSession, st *KVMStu
 			})
 		})
 
-		// Structured Hardware & Runtime Summary Table Card
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Padding(12, 14),
-			s.Gap(8),
-			s.Radius(6),
-			s.Background(s.Palette.Surface),
-			s.BorderWidth(1),
-			s.BorderColor(s.Palette.Border),
-		).Children(func() {
+		// 2. 4-Card Hardware & Resource KPI Strip
+		vCur := max(1, d.Config.VCPUCurrent)
+		if d.Config.VCPUCurrent == 0 && d.Info.NrVirtCPU > 0 {
+			vCur = int(d.Info.NrVirtCPU)
+		}
+		vMax := max(vCur, d.Config.VCPUMax)
+		memCurMiB := d.Config.CurrentMemoryKiB / 1024
+		memMaxMiB := d.Config.MemoryKiB / 1024
+		if memMaxMiB == 0 {
+			memMaxMiB = d.Info.MaxMemKiB / 1024
+		}
+		if memCurMiB == 0 {
+			memCurMiB = memMaxMiB
+		}
+		cpuMode := d.Config.CPUMode
+		if cpuMode == "" {
+			cpuMode = "host-passthrough"
+		}
+
+		ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
+			kpiCard := func(title, primary, sub string, accent s.Color) {
+				ui.Column().Style(
+					s.Grow(1),
+					s.Basis(112),
+					s.MinWidth(110),
+					s.Padding(9, 10),
+					s.Gap(4),
+					s.Radius(7),
+					s.Background(s.Palette.Surface),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Border),
+				).Children(func() {
+					ui.Text(title).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					ui.Text(primary).Style(s.Font("monospace"), s.FontSize(13.5), s.FontWeight(s.Bold), s.TextColor(accent), s.SingleLine(true))
+					ui.Text(sub).Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				})
+			}
+			autoTag := app.T("kvm.kpi_auto_off")
+			if d.Autostart {
+				autoTag = app.T("kvm.kpi_auto_on")
+			}
+			kpiCard(app.T("kvm.kpi_power"), strings.ToUpper(d.Info.State.String()), autoTag, stCol)
+			kpiCard(app.T("kvm.kpi_compute"), fmt.Sprintf("%d / %d vCPU", vCur, vMax), fmt.Sprintf("%s · %.2fs", cpuMode, float64(d.Info.CPUTimeNanos)/1e9), s.Palette.Text)
+			kpiCard(app.T("kvm.kpi_memory"), fmt.Sprintf("%d MiB", memCurMiB), fmt.Sprintf(app.T("kvm.kpi_max_fmt"), memMaxMiB), s.Palette.Accent)
+			ipSub := app.T("kvm.kpi_no_ip")
+			if len(d.GuestIPs) > 0 {
+				ipSub = "IP: " + d.GuestIPs[0]
+			}
+			kpiCard(app.T("kvm.kpi_devices"), fmt.Sprintf(app.T("kvm.kpi_dev_fmt"), len(d.Config.Disks), len(d.Config.Interfaces)), ipSub, s.Palette.Text)
+		})
+
+		// 3. Structured Hardware & Runtime Summary Table Card
+		ui.Column().Style(kvmSectionCardStyle()).Children(func() {
 			kvRow := func(k, v string) {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center)).Children(func() {
-					ui.Text(k).Style(s.Width(150), s.Shrink(0), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Align(s.Center), s.Padding(2, 0)).Children(func() {
+					ui.Text(k).Style(s.Width(164), s.Shrink(0), s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 					ui.Text(v).Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0))
 				})
 			}
 			kvRow(app.T("kvm.lbl_uuid"), d.UUIDString)
 			kvRow(app.T("kvm.lbl_arch_machine"), fmt.Sprintf("%s · %s (%s)", d.Config.Arch, d.Config.Machine, d.Config.Type))
-			kvRow(app.T("kvm.lbl_firmware"), strings.ToUpper(d.Config.Firmware))
-			kvRow("vCPU / CPU Time", fmt.Sprintf("%d / %d (%s) · %.2fs", d.Config.VCPUCurrent, d.Config.VCPUMax, d.Config.CPUMode, float64(d.Info.CPUTimeNanos)/1e9))
-			kvRow("RAM (Current / Max)", fmt.Sprintf("%d MiB / %d MiB", d.Config.CurrentMemoryKiB/1024, d.Config.MemoryKiB/1024))
+			fwTag := strings.ToUpper(d.Config.Firmware)
+			if fwTag == "" {
+				fwTag = "BIOS"
+			}
+			kvRow(app.T("kvm.lbl_firmware"), fwTag)
+			kvRow(app.T("kvm.lbl_vcpu_time"), fmt.Sprintf("%d / %d (%s) · %.2fs", vCur, vMax, cpuMode, float64(d.Info.CPUTimeNanos)/1e9))
+			kvRow(app.T("kvm.lbl_ram_cur_max"), fmt.Sprintf("%d MiB / %d MiB", memCurMiB, memMaxMiB))
 			ipVal := "—"
 			if len(d.GuestIPs) > 0 {
 				ipVal = strings.Join(d.GuestIPs, ", ")
@@ -1502,48 +1742,42 @@ func renderKVMOverviewInspector(app *AppState, studioTab *TabSession, st *KVMStu
 }
 
 func renderKVMComputeInspector(app *AppState, studioTab *TabSession, st *KVMStudioState, hostTab *TabSession, d libvirt.DomainSummary) {
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Padding(12, 14),
-		s.Gap(10),
-		s.Radius(6),
-		s.Background(s.Palette.Surface),
-		s.BorderWidth(1),
-		s.BorderColor(s.Palette.Border),
-	).Children(func() {
+	ui.Column().Style(kvmSectionCardStyle()).Children(func() {
+		ui.Text(app.T("kvm.tab_compute")).Style(s.FontSize(12.5), s.FontWeight(s.Bold))
+
 		ui.Row().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
 			ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0)).Children(func() {
-				ui.Text(app.T("kvm.lbl_vcpu_cur")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-				ui.TextInput(st.EditVCPUCur).Style(s.Font("monospace"), s.Width(s.Fill))
+				kvmFieldLabel(app.T("kvm.lbl_vcpu_cur"))
+				ui.TextInput(st.EditVCPUCur).Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
 			})
 			ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0)).Children(func() {
-				ui.Text(app.T("kvm.lbl_vcpu_max")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-				ui.TextInput(st.EditVCPUMax).Style(s.Font("monospace"), s.Width(s.Fill))
+				kvmFieldLabel(app.T("kvm.lbl_vcpu_max"))
+				ui.TextInput(st.EditVCPUMax).Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
 			})
 			ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0)).Children(func() {
-				ui.Text(app.T("kvm.lbl_cpu_mode")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-				ui.Select(st.EditCPUMode, []string{"host-passthrough", "host-model", "custom"}).Style(s.Width(s.Fill))
+				kvmFieldLabel(app.T("kvm.lbl_cpu_mode"))
+				ui.Select(st.EditCPUMode, []string{"host-passthrough", "host-model", "custom"}).Style(s.Width(s.Fill), s.Height(28))
 			})
 		})
 
 		ui.Row().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
 			ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0)).Children(func() {
-				ui.Text(app.T("kvm.lbl_mem_cur_mib")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-				ui.TextInput(st.EditMemCurMiB).Style(s.Font("monospace"), s.Width(s.Fill))
+				kvmFieldLabel(app.T("kvm.lbl_mem_cur_mib"))
+				ui.TextInput(st.EditMemCurMiB).Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
 			})
 			ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0)).Children(func() {
-				ui.Text(app.T("kvm.lbl_mem_max_mib")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-				ui.TextInput(st.EditMemMaxMiB).Style(s.Font("monospace"), s.Width(s.Fill))
+				kvmFieldLabel(app.T("kvm.lbl_mem_max_mib"))
+				ui.TextInput(st.EditMemMaxMiB).Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
 			})
 		})
 
 		ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-			ui.Text(app.T("kvm.lbl_boot_order")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-				ui.TextInput(st.EditBootOrder).Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0))
+			kvmFieldLabel(app.T("kvm.lbl_boot_order"))
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true)).Children(func() {
+				ui.TextInput(st.EditBootOrder).Style(s.Font("monospace"), s.Grow(1), s.MinWidth(180), s.Height(28))
 				for _, preset := range []string{"hd,cdrom", "cdrom,hd", "network,hd"} {
 					pr := preset
-					GhostPillButton(pr, pr, st.EditBootOrder.Get() == pr, func() { st.EditBootOrder.Set(pr) })
+					ChipButton(pr, pr, st.EditBootOrder.Get() == pr, func() { st.EditBootOrder.Set(pr) })
 				}
 			})
 		})
@@ -1551,7 +1785,7 @@ func renderKVMComputeInspector(app *AppState, studioTab *TabSession, st *KVMStud
 		ui.Checkbox(st.EditBootMenu, app.T("kvm.lbl_boot_menu"))
 
 		ui.Row().Style(s.Justify(s.End), s.Width(s.Fill)).Children(func() {
-			ui.PrimaryButton(app.T("kvm.btn_apply_compute")).OnClick(func() {
+			kvmPrimaryBtn28(app.T("kvm.btn_apply_compute"), false, func() {
 				vCur, _ := strconv.Atoi(strings.TrimSpace(st.EditVCPUCur.Peek()))
 				vMax, _ := strconv.Atoi(strings.TrimSpace(st.EditVCPUMax.Peek()))
 				if vCur <= 0 {
@@ -1620,26 +1854,18 @@ func renderKVMStorageAndISOInspector(app *AppState, studioTab *TabSession, st *K
 
 	ui.Column().Style(s.Gap(12), s.Width(s.Fill)).Children(func() {
 		// 1. Live CD-ROM ISO Hot-Mount & Eject Card
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Padding(12, 14),
-			s.Gap(8),
-			s.Radius(6),
-			s.Background(s.Palette.Surface),
-			s.BorderWidth(1),
-			s.BorderColor(s.Palette.Border),
-		).Children(func() {
-			ui.Text(app.T("kvm.cdrom_section")).Style(s.FontSize(12), s.FontWeight(s.Bold))
+		ui.Column().Style(kvmSectionCardStyle()).Children(func() {
+			ui.Text(app.T("kvm.cdrom_section")).Style(s.FontSize(12.5), s.FontWeight(s.Bold))
 			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true)).Children(func() {
 				ui.TextInput(st.EditISOPath).
 					Placeholder(app.TF("kvm.iso_path_ph")).
-					Style(s.Font("monospace"), s.Grow(1), s.MinWidth(220))
-				ui.Button(app.T("kvm.btn_browse_host")).OnClick(func() {
+					Style(s.Font("monospace"), s.Grow(1), s.MinWidth(130), s.Height(28))
+				kvmSecondaryBtn28(app.T("kvm.btn_browse_host"), false, func() {
 					app.OpenRemoteHypervisorFilePicker(hostURI, st.BoundHostTabID.Peek(), "/var/lib/libvirt/images", func(picked string) {
 						st.EditISOPath.Set(picked)
 					})
 				})
-				ui.PrimaryButton(app.T("kvm.btn_mount_iso")).OnClick(func() {
+				kvmPrimaryBtn28(app.T("kvm.btn_mount_iso"), false, func() {
 					isoPath := strings.TrimSpace(st.EditISOPath.Peek())
 					if isoPath == "" {
 						return
@@ -1652,7 +1878,6 @@ func renderKVMStorageAndISOInspector(app *AppState, studioTab *TabSession, st *K
 						if d.Info.State.IsActive() {
 							flags := libvirt.DomainAffectLive | libvirt.DomainAffectConfig | libvirt.DomainDeviceForce
 							if uErr := h.Client.UpdateDomainDevice(ctx, dom, devXML, flags); uErr != nil {
-								// If VM had no CD-ROM prior to boot, persist to inactive config cleanly.
 								if _, dErr := h.Client.DefineDomainXML(ctx, fullXML); dErr != nil {
 									return "", uErr
 								}
@@ -1663,7 +1888,7 @@ func renderKVMStorageAndISOInspector(app *AppState, studioTab *TabSession, st *K
 						return fmt.Sprintf(app.TP("kvm.iso_mounted_ok"), filepath.Base(isoPath)), nil
 					})
 				})
-				ui.Button(app.T("kvm.btn_eject_iso")).OnClick(func() {
+				kvmSecondaryBtn28(app.T("kvm.btn_eject_iso"), false, func() {
 					app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, dom libvirt.DomainRef) (string, error) {
 						devXML, fullXML, err := libvirt.ExtractAndMutateCDROMDeviceXML(d.RawXML, cdTarget, "")
 						if err != nil {
@@ -1684,36 +1909,45 @@ func renderKVMStorageAndISOInspector(app *AppState, studioTab *TabSession, st *K
 		})
 
 		// 2. Virtual Disks & Storage Pool Volume Manager Card
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Padding(12, 14),
-			s.Gap(8),
-			s.Radius(6),
-			s.Background(s.Palette.Surface),
-			s.BorderWidth(1),
-			s.BorderColor(s.Palette.Border),
-		).Children(func() {
-			ui.Text(app.T("kvm.disks_section")).Style(s.FontSize(12), s.FontWeight(s.Bold))
+		ui.Column().Style(kvmSectionCardStyle()).Children(func() {
+			ui.Text(app.T("kvm.disks_section")).Style(s.FontSize(12.5), s.FontWeight(s.Bold))
 
 			for _, dkItem := range d.Config.Disks {
 				dk := dkItem
+				isCD := dk.Device == "cdrom"
+				badgeCol := s.Palette.Accent
+				if isCD {
+					badgeCol = s.Palette.Warning
+				}
 				ui.Row().Style(
 					s.Width(s.Fill),
 					s.Padding(7, 10),
 					s.Gap(8),
 					s.Align(s.Center),
 					s.Justify(s.SpaceBetween),
-					s.Radius(4),
+					s.Radius(5),
 					s.Background(s.Palette.Background),
 					s.BorderWidth(1),
 					s.BorderColor(s.Palette.Border),
 				).Children(func() {
 					srcDisp := dk.SourceFile
 					if srcDisp == "" {
-						srcDisp = "(empty media)"
+						srcDisp = app.T("kvm.empty_media")
 					}
-					ui.Text(fmt.Sprintf("[%s] %s (%s · %s) -> %s", strings.ToUpper(dk.Device), dk.TargetDev, dk.Bus, dk.DriverType, srcDisp)).
-						Style(s.Font("monospace"), s.FontSize(11), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+						ui.Text(strings.ToUpper(dk.Device)).Style(
+							s.Font("monospace"),
+							s.FontSize(9.5),
+							s.FontWeight(s.Bold),
+							s.TextColor(badgeCol),
+							s.Background(badgeCol.Alpha(0.14)),
+							s.Padding(1, 6),
+							s.Radius(3),
+							s.Shrink(0),
+						)
+						ui.Text(fmt.Sprintf("%s (%s · %s) -> %s", dk.TargetDev, dk.Bus, dk.DriverType, srcDisp)).
+							Style(s.Font("monospace"), s.FontSize(11), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+					})
 					if dk.Device == "disk" {
 						RenderUniformVMControlBtn(app.T("kvm.btn_detach_disk"), dk.TargetDev, true, false, func() {
 							baseXML := d.InactiveXML
@@ -1733,57 +1967,131 @@ func renderKVMStorageAndISOInspector(app *AppState, studioTab *TabSession, st *K
 				})
 			}
 
-			// Create & Attach New Volume in Storage Pool
+			// 2a. Labeled Form Grid: Create & Attach New Volume in Storage Pool
 			pools := st.Pools.Get()
 			poolNames := make([]string, 0, max(1, len(pools)))
-			for _, p := range pools {
-				poolNames = append(poolNames, p.Ref.Name)
+			for _, pl := range pools {
+				poolNames = append(poolNames, pl.Ref.Name)
 			}
 			if len(poolNames) == 0 {
 				poolNames = []string{"default"}
 			}
-			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true)).Children(func() {
-				ui.Select(st.NewVolPool, poolNames).Style(s.Width(120))
-				ui.TextInput(st.NewVolName).Placeholder("data-disk.qcow2").Style(s.Font("monospace"), s.Grow(1), s.MinWidth(140))
-				ui.TextInput(st.NewVolSizeGB).Placeholder("40").Style(s.Font("monospace"), s.Width(68))
-				ui.Select(st.NewVolFormat, []string{"qcow2", "raw"}).Style(s.Width(86))
-				ui.Select(st.NewVolBus, []string{"virtio", "sata", "scsi"}).Style(s.Width(86))
-				ui.Button(app.T("kvm.btn_add_disk")).OnClick(func() {
-					poolName := st.NewVolPool.Peek()
-					volName := strings.TrimSpace(st.NewVolName.Peek())
-					szGB, _ := strconv.ParseUint(strings.TrimSpace(st.NewVolSizeGB.Peek()), 10, 64)
-					if szGB == 0 {
-						szGB = 20
-					}
-					fmtStr := st.NewVolFormat.Peek()
-					busStr := st.NewVolBus.Peek()
-					baseXML := d.InactiveXML
-					if baseXML == "" {
-						baseXML = d.RawXML
-					}
-					app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, _ libvirt.DomainRef) (string, error) {
-						var pRef libvirt.StoragePoolRef
-						pRef.Name = poolName
-						for _, sp := range pools {
-							if sp.Ref.Name == poolName {
-								pRef = sp.Ref
-								break
+
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Padding(10, 10),
+				s.Gap(8),
+				s.Radius(5),
+				s.Background(s.Palette.Background),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+			).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.End), s.Width(s.Fill), s.Wrap(true)).Children(func() {
+					ui.Column().Style(s.Gap(3), s.Width(132), s.Shrink(0)).Children(func() {
+						kvmFieldLabel(app.T("kvm.new_vol_pool"))
+						ui.Select(st.NewVolPool, poolNames).Style(s.Width(s.Fill), s.MinWidth(0), s.Height(28))
+					})
+					ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(140)).Children(func() {
+						kvmFieldLabel(app.T("kvm.new_vol_name"))
+						ui.TextInput(st.NewVolName).Placeholder("data-disk.qcow2").Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
+					})
+					ui.Column().Style(s.Gap(3), s.Width(96), s.Shrink(0)).Children(func() {
+						kvmFieldLabel(app.T("kvm.new_vol_size_gb"))
+						ui.TextInput(st.NewVolSizeGB).Placeholder("40").Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
+					})
+				})
+				ui.Row().Style(s.Gap(8), s.Align(s.End), s.Width(s.Fill), s.Wrap(true)).Children(func() {
+					ui.Column().Style(s.Gap(3), s.Width(132), s.Shrink(0)).Children(func() {
+						kvmFieldLabel(app.T("kvm.new_vol_format"))
+						ui.Select(st.NewVolFormat, []string{"qcow2", "raw"}).Style(s.Width(s.Fill), s.MinWidth(0), s.Height(28))
+					})
+					ui.Column().Style(s.Gap(3), s.Width(132), s.Shrink(0)).Children(func() {
+						kvmFieldLabel(app.T("kvm.new_vol_bus"))
+						ui.Select(st.NewVolBus, []string{"virtio", "sata", "scsi"}).Style(s.Width(s.Fill), s.MinWidth(0), s.Height(28))
+					})
+					ui.Spacer()
+					kvmPrimaryBtn28(app.T("kvm.btn_add_disk"), false, func() {
+						poolName := st.NewVolPool.Peek()
+						volName := strings.TrimSpace(st.NewVolName.Peek())
+						szGB, _ := strconv.ParseUint(strings.TrimSpace(st.NewVolSizeGB.Peek()), 10, 64)
+						if szGB == 0 {
+							szGB = 20
+						}
+						fmtStr := st.NewVolFormat.Peek()
+						busStr := st.NewVolBus.Peek()
+						baseXML := d.InactiveXML
+						if baseXML == "" {
+							baseXML = d.RawXML
+						}
+						app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, _ libvirt.DomainRef) (string, error) {
+							var pRef libvirt.StoragePoolRef
+							pRef.Name = poolName
+							for _, sp := range pools {
+								if sp.Ref.Name == poolName {
+									pRef = sp.Ref
+									break
+								}
 							}
-						}
-						_, volPath, err := h.Client.CreateStorageVolume(ctx, pRef, volName, szGB, fmtStr)
-						if err != nil {
-							return "", err
-						}
-						updated, err := libvirt.AttachDiskToDomainXML(baseXML, libvirt.DomainDisk{
-							SourceFile: volPath,
-							DriverType: fmtStr,
-							Bus:        busStr,
+							_, volPath, err := h.Client.CreateStorageVolume(ctx, pRef, volName, szGB, fmtStr)
+							if err != nil {
+								return "", err
+							}
+							updated, err := libvirt.AttachDiskToDomainXML(baseXML, libvirt.DomainDisk{
+								SourceFile: volPath,
+								DriverType: fmtStr,
+								Bus:        busStr,
+							})
+							if err != nil {
+								return "", err
+							}
+							_, err = h.Client.DefineDomainXML(ctx, updated)
+							return "[OK] Attached volume " + volPath, err
 						})
-						if err != nil {
-							return "", err
+					})
+				})
+
+				// 2b. Attach Existing Disk Image Row
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true)).Children(func() {
+					ui.TextInput(st.AttachDiskPath).
+						Placeholder(app.TF("kvm.attach_exist_ph")).
+						Style(s.Font("monospace"), s.Grow(1), s.MinWidth(130), s.Height(28))
+					kvmSecondaryBtn28(app.T("kvm.btn_browse_host"), false, func() {
+						app.OpenRemoteHypervisorFilePicker(hostURI, st.BoundHostTabID.Peek(), "/var/lib/libvirt/images", func(picked string) {
+							st.AttachDiskPath.Set(picked)
+						})
+					})
+					kvmSecondaryBtn28(app.T("kvm.btn_attach_exist"), false, func() {
+						diskPath := strings.TrimSpace(st.AttachDiskPath.Peek())
+						if diskPath == "" {
+							return
 						}
-						_, err = h.Client.DefineDomainXML(ctx, updated)
-						return "[OK] Attached volume " + volPath, err
+						drvFmt := st.NewVolFormat.Peek()
+						if strings.HasSuffix(strings.ToLower(diskPath), ".raw") || strings.HasSuffix(strings.ToLower(diskPath), ".img") {
+							drvFmt = "raw"
+						} else if drvFmt == "" {
+							drvFmt = "qcow2"
+						}
+						busStr := st.NewVolBus.Peek()
+						if busStr == "" {
+							busStr = "virtio"
+						}
+						baseXML := d.InactiveXML
+						if baseXML == "" {
+							baseXML = d.RawXML
+						}
+						app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, _ libvirt.DomainRef) (string, error) {
+							updated, err := libvirt.AttachDiskToDomainXML(baseXML, libvirt.DomainDisk{
+								SourceFile: diskPath,
+								DriverType: drvFmt,
+								Bus:        busStr,
+							})
+							if err != nil {
+								return "", err
+							}
+							_, err = h.Client.DefineDomainXML(ctx, updated)
+							return "[OK] Attached disk " + diskPath, err
+						})
+						st.AttachDiskPath.Set("")
 					})
 				})
 			})
@@ -1793,37 +2101,45 @@ func renderKVMStorageAndISOInspector(app *AppState, studioTab *TabSession, st *K
 
 func renderKVMNetworkInspector(app *AppState, studioTab *TabSession, st *KVMStudioState, hostTab *TabSession, d libvirt.DomainSummary) {
 	hostURI := st.TargetURI.Peek()
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Padding(12, 14),
-		s.Gap(10),
-		s.Radius(6),
-		s.Background(s.Palette.Surface),
-		s.BorderWidth(1),
-		s.BorderColor(s.Palette.Border),
-	).Children(func() {
-		ui.Text(app.T("kvm.nics_section")).Style(s.FontSize(12), s.FontWeight(s.Bold))
+	nets := st.Networks.Get()
+
+	ui.Column().Style(kvmSectionCardStyle()).Children(func() {
+		ui.Text(app.T("kvm.nics_section")).Style(s.FontSize(12.5), s.FontWeight(s.Bold))
 
 		for _, nicItem := range d.Config.Interfaces {
 			nic := nicItem
 			isDown := strings.EqualFold(nic.LinkState, "down")
+			linkCol := s.Palette.Success
+			linkBadge := "UP"
+			if isDown {
+				linkCol = s.Palette.Warning
+				linkBadge = "DOWN"
+			}
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Padding(7, 10),
 				s.Gap(8),
 				s.Align(s.Center),
 				s.Justify(s.SpaceBetween),
-				s.Radius(4),
+				s.Radius(5),
 				s.Background(s.Palette.Background),
 				s.BorderWidth(1),
 				s.BorderColor(s.Palette.Border),
 			).Children(func() {
-				linkBadge := "UP"
-				if isDown {
-					linkBadge = "DOWN"
-				}
-				ui.Text(fmt.Sprintf("[%s] %s · src=%s · model=%s · MAC=%s", linkBadge, nic.Type, nic.Source, nic.Model, nic.MAC)).
-					Style(s.Font("monospace"), s.FontSize(11), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Text(linkBadge).Style(
+						s.Font("monospace"),
+						s.FontSize(9.5),
+						s.FontWeight(s.Bold),
+						s.TextColor(linkCol),
+						s.Background(linkCol.Alpha(0.14)),
+						s.Padding(1, 6),
+						s.Radius(3),
+						s.Shrink(0),
+					)
+					ui.Text(fmt.Sprintf("%s · src=%s · model=%s · MAC=%s", nic.Type, nic.Source, nic.Model, nic.MAC)).
+						Style(s.Font("monospace"), s.FontSize(11), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+				})
 				ui.Row().Style(s.Gap(5), s.Shrink(0)).Children(func() {
 					toggleLbl := app.T("kvm.btn_link_down")
 					if isDown {
@@ -1863,43 +2179,82 @@ func renderKVMNetworkInspector(app *AppState, studioTab *TabSession, st *KVMStud
 			})
 		}
 
-		// Add NIC Row
-		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true)).Children(func() {
-			ui.Select(st.NewNICType, []string{"network", "bridge", "direct", "user"}).Style(s.Width(115))
-			ui.TextInput(st.NewNICSource).Placeholder("default / br0").Style(s.Font("monospace"), s.Grow(1), s.MinWidth(120))
-			ui.Select(st.NewNICModel, []string{"virtio", "e1000e", "rtl8139"}).Style(s.Width(110))
-			ui.Button(app.T("kvm.btn_add_nic")).OnClick(func() {
-				baseXML := d.InactiveXML
-				if baseXML == "" {
-					baseXML = d.RawXML
-				}
-				nType := st.NewNICType.Peek()
-				nSrc := st.NewNICSource.Peek()
-				nMdl := st.NewNICModel.Peek()
-				app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, _ libvirt.DomainRef) (string, error) {
-					updated, err := libvirt.AttachNICToDomainXML(baseXML, libvirt.DomainNIC{
-						Type:   nType,
-						Source: nSrc,
-						Model:  nMdl,
-					})
-					if err != nil {
-						return "", err
+		// Labeled Add NIC Grid
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Padding(10, 10),
+			s.Gap(8),
+			s.Radius(5),
+			s.Background(s.Palette.Background),
+			s.BorderWidth(1),
+			s.BorderColor(s.Palette.Border),
+		).Children(func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.End), s.Width(s.Fill), s.Wrap(true)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Width(112), s.Shrink(0)).Children(func() {
+					kvmFieldLabel(app.T("kvm.lbl_nic_type"))
+					ui.Select(st.NewNICType, []string{"network", "bridge", "direct", "user"}).Style(s.Width(s.Fill), s.MinWidth(0), s.Height(28))
+				})
+				ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(105)).Children(func() {
+					kvmFieldLabel(app.T("kvm.lbl_nic_source"))
+					ui.TextInput(st.NewNICSource).Placeholder("default / br0").Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
+				})
+				ui.Column().Style(s.Gap(3), s.Width(110), s.Shrink(0)).Children(func() {
+					kvmFieldLabel(app.T("kvm.lbl_nic_model"))
+					ui.Select(st.NewNICModel, []string{"virtio", "e1000e", "rtl8139"}).Style(s.Width(s.Fill), s.MinWidth(0), s.Height(28))
+				})
+				kvmPrimaryBtn28(app.T("kvm.btn_add_nic"), false, func() {
+					baseXML := d.InactiveXML
+					if baseXML == "" {
+						baseXML = d.RawXML
 					}
-					_, err = h.Client.DefineDomainXML(ctx, updated)
-					return "[OK] Attached virtual NIC", err
+					nType := st.NewNICType.Peek()
+					nSrc := st.NewNICSource.Peek()
+					nMdl := st.NewNICModel.Peek()
+					app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, _ libvirt.DomainRef) (string, error) {
+						updated, err := libvirt.AttachNICToDomainXML(baseXML, libvirt.DomainNIC{
+							Type:   nType,
+							Source: nSrc,
+							Model:  nMdl,
+						})
+						if err != nil {
+							return "", err
+						}
+						_, err = h.Client.DefineDomainXML(ctx, updated)
+						return "[OK] Attached virtual NIC", err
+					})
 				})
 			})
+			if len(nets) > 0 {
+				ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Wrap(true)).Children(func() {
+					for _, netName := range nets {
+						nn := netName
+						ChipButton(nn, nn, st.NewNICSource.Get() == nn, func() {
+							st.NewNICSource.Set(nn)
+						})
+					}
+				})
+			}
 		})
 
 		// 1-Click Local Port Forward to Guest IP + Active Forward Lifecycle Controls
 		if len(d.GuestIPs) > 0 {
 			guestIP := d.GuestIPs[0]
-			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true)).Children(func() {
+			ui.Row().Style(
+				s.Gap(8),
+				s.Align(s.Center),
+				s.Width(s.Fill),
+				s.Wrap(true),
+				s.Padding(8, 10),
+				s.Radius(5),
+				s.Background(s.Palette.Background),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+			).Children(func() {
 				ui.Text(app.T("kvm.fwd_local_port") + ":").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-				ui.TextInput(st.FwdLocalPort).Style(s.Font("monospace"), s.Width(84))
+				ui.TextInput(st.FwdLocalPort).Style(s.Font("monospace"), s.Width(72), s.Height(28))
 				ui.Text("-> " + guestIP + " :").Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Accent))
-				ui.TextInput(st.FwdGuestPort).Style(s.Font("monospace"), s.Width(84))
-				ui.PrimaryButton(app.T("kvm.btn_fwd_port")).OnClick(func() {
+				ui.TextInput(st.FwdGuestPort).Style(s.Font("monospace"), s.Width(68), s.Height(28))
+				kvmPrimaryBtn28(app.T("kvm.btn_fwd_port"), false, func() {
 					lPort := strings.TrimSpace(st.FwdLocalPort.Peek())
 					gPort := strings.TrimSpace(st.FwdGuestPort.Peek())
 					app.startKVMGuestLocalPortForward(st, hostURI, hostTab, guestIP, lPort, gPort)
@@ -1917,7 +2272,7 @@ func renderKVMNetworkInspector(app *AppState, studioTab *TabSession, st *KVMStud
 					ui.Row().Style(
 						s.Justify(s.SpaceBetween),
 						s.Align(s.Center),
-						s.Padding(4, 8),
+						s.Padding(5, 10),
 						s.Radius(4),
 						s.Background(s.Palette.Background),
 						s.BorderWidth(1),
@@ -2034,35 +2389,86 @@ func (a *AppState) startKVMGuestLocalPortForward(st *KVMStudioState, hostURI str
 
 func renderKVMDisplayInspector(app *AppState, studioTab *TabSession, st *KVMStudioState, hostTab *TabSession, d libvirt.DomainSummary) {
 	hostURI := st.TargetURI.Peek()
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Padding(12, 14),
-		s.Gap(10),
-		s.Radius(6),
-		s.Background(s.Palette.Surface),
-		s.BorderWidth(1),
-		s.BorderColor(s.Palette.Border),
-	).Children(func() {
-		for _, g := range d.Config.Graphics {
+	ui.Column().Style(kvmSectionCardStyle()).Children(func() {
+		ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
+			ui.Text(app.T("kvm.display_section")).Style(s.FontSize(12.5), s.FontWeight(s.Bold))
+			ui.Row().Style(s.Gap(6)).Children(func() {
+				RenderUniformVMControlBtn(app.T("kvm.btn_vnc"), d.Ref.Name, false, false, func() {
+					app.OpenKVMDirectVMView(hostURI, hostTab, d.Ref.Name, "vnc")
+				})
+				RenderUniformVMControlBtn(app.T("kvm.btn_console"), d.Ref.Name, false, false, func() {
+					app.OpenKVMDirectVMView(hostURI, hostTab, d.Ref.Name, "console")
+				})
+			})
+		})
+
+		if len(d.Config.Graphics) == 0 {
 			ui.Row().Style(
 				s.Width(s.Fill),
-				s.Padding(8, 10),
-				s.Radius(4),
+				s.Padding(10, 12),
+				s.Radius(5),
 				s.Background(s.Palette.Background),
 				s.BorderWidth(1),
 				s.BorderColor(s.Palette.Border),
 			).Children(func() {
-				ui.Text(fmt.Sprintf("[%s] listen=%s port=%d autoport=%v socket=%s", strings.ToUpper(g.Type), g.Listen, g.Port, g.AutoPort, g.Socket)).
-					Style(s.Font("monospace"), s.FontSize(11))
+				ui.Text(app.T("kvm.display_headless")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 			})
 		}
 
-		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true)).Children(func() {
-			PasswordInputWithEye(app, st.EditVNCPasswd, PasswordInputOptions{
-				Placeholder: "Optional VNC Password",
-				OuterStyle:  []s.Attr{s.Width(220)},
+		for _, gItem := range d.Config.Graphics {
+			g := gItem
+			isVNC := strings.EqualFold(g.Type, "vnc")
+			badgeCol := s.Palette.Accent
+			if !isVNC {
+				badgeCol = s.Palette.Warning
+			}
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(8, 10),
+				s.Gap(8),
+				s.Align(s.Center),
+				s.Justify(s.SpaceBetween),
+				s.Radius(5),
+				s.Background(s.Palette.Background),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+			).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Text(strings.ToUpper(g.Type)).Style(
+						s.Font("monospace"),
+						s.FontSize(9.5),
+						s.FontWeight(s.Bold),
+						s.TextColor(badgeCol),
+						s.Background(badgeCol.Alpha(0.14)),
+						s.Padding(1, 6),
+						s.Radius(3),
+						s.Shrink(0),
+					)
+					sockDisp := g.Socket
+					if sockDisp == "" {
+						sockDisp = "-"
+					}
+					ui.Text(fmt.Sprintf("listen=%s · port=%d · autoport=%v · socket=%s", g.Listen, g.Port, g.AutoPort, sockDisp)).
+						Style(s.Font("monospace"), s.FontSize(11), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+				})
+				if isVNC {
+					RenderUniformVMControlBtn(app.T("kvm.btn_vnc"), d.Ref.Name, false, false, func() {
+						app.OpenKVMDirectVMView(hostURI, hostTab, d.Ref.Name, "vnc")
+					})
+				} else if strings.EqualFold(g.Type, "spice") {
+					RenderUniformVMControlBtn(app.T("kvm.btn_spice_viewer"), d.Ref.Name, false, false, func() {
+						app.LaunchSPICEExternalViewerViaTunnel(hostURI, d.Ref.Name, g)
+					})
+				}
 			})
-			ui.PrimaryButton(app.T("kvm.btn_enable_vnc")).OnClick(func() {
+		}
+
+		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true), s.Padding(2, 0, 0, 0)).Children(func() {
+			PasswordInputWithEye(app, st.EditVNCPasswd, PasswordInputOptions{
+				Placeholder: app.TP("kvm.vnc_pw_ph"),
+				OuterStyle:  []s.Attr{s.Width(250)},
+			})
+			kvmPrimaryBtn28(app.T("kvm.btn_enable_vnc"), false, func() {
 				pw := st.EditVNCPasswd.Peek()
 				baseXML := d.InactiveXML
 				if baseXML == "" {
@@ -2084,7 +2490,7 @@ func renderKVMDisplayInspector(app *AppState, studioTab *TabSession, st *KVMStud
 				})
 			})
 			if spGfx, hasSPICE := d.Config.PreferredSPICE(); hasSPICE {
-				ui.Button(app.T("kvm.btn_spice_viewer")).OnClick(func() {
+				kvmSecondaryBtn28(app.T("kvm.btn_spice_viewer"), false, func() {
 					app.LaunchSPICEExternalViewerViaTunnel(hostURI, d.Ref.Name, spGfx)
 				})
 			}
@@ -2096,19 +2502,13 @@ func renderKVMSnapshotsInspector(app *AppState, studioTab *TabSession, st *KVMSt
 	hostURI := st.TargetURI.Peek()
 	snaps := st.Snapshots.Get()
 
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Padding(12, 14),
-		s.Gap(10),
-		s.Radius(6),
-		s.Background(s.Palette.Surface),
-		s.BorderWidth(1),
-		s.BorderColor(s.Palette.Border),
-	).Children(func() {
+	ui.Column().Style(kvmSectionCardStyle()).Children(func() {
+		ui.Text(app.T("kvm.tab_snapshots")).Style(s.FontSize(12.5), s.FontWeight(s.Bold))
+
 		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true)).Children(func() {
-			ui.TextInput(st.NewSnapName).Placeholder(app.TF("kvm.snap_name_ph")).Style(s.Font("monospace"), s.Width(200))
-			ui.TextInput(st.NewSnapDesc).Placeholder(app.TF("kvm.snap_desc_ph")).Style(s.Grow(1), s.MinWidth(160))
-			ui.PrimaryButton(app.T("kvm.btn_create_snap")).OnClick(func() {
+			ui.TextInput(st.NewSnapName).Placeholder(app.TF("kvm.snap_name_ph")).Style(s.Font("monospace"), s.Width(210), s.Height(28))
+			ui.TextInput(st.NewSnapDesc).Placeholder(app.TF("kvm.snap_desc_ph")).Style(s.Grow(1), s.MinWidth(160), s.Height(28))
+			kvmPrimaryBtn28(app.T("kvm.btn_create_snap"), false, func() {
 				nm := strings.TrimSpace(st.NewSnapName.Peek())
 				desc := strings.TrimSpace(st.NewSnapDesc.Peek())
 				app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, dom libvirt.DomainRef) (string, error) {
@@ -2124,7 +2524,16 @@ func renderKVMSnapshotsInspector(app *AppState, studioTab *TabSession, st *KVMSt
 		})
 
 		if len(snaps) == 0 {
-			ui.Text(app.T("kvm.empty_snaps")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(12, 12),
+				s.Radius(5),
+				s.Background(s.Palette.Background),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Border),
+			).Children(func() {
+				ui.Text(app.T("kvm.empty_snaps")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+			})
 			return
 		}
 
@@ -2136,29 +2545,38 @@ func renderKVMSnapshotsInspector(app *AppState, studioTab *TabSession, st *KVMSt
 			}
 			ui.Row().Style(
 				s.Width(s.Fill),
-				s.Padding(8, 10),
-				s.Gap(8),
+				s.Padding(9, 12),
+				s.Gap(10),
 				s.Align(s.Center),
 				s.Justify(s.SpaceBetween),
-				s.Radius(4),
+				s.Radius(5),
 				s.Background(s.Palette.Background),
 				s.BorderWidth(1),
 				s.BorderColor(s.Palette.Border),
 			).Children(func() {
-				ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
-					hdr := sn.Name
-					if sn.State != "" {
-						hdr += " [" + sn.State + "]"
-					}
-					if tsStr != "" {
-						hdr += " · " + tsStr
-					}
-					ui.Text(hdr).Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Bold), s.SingleLine(true))
+				ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+						ui.Text(sn.Name).Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Bold))
+						if sn.State != "" {
+							ui.Text(strings.ToUpper(sn.State)).Style(
+								s.Font("monospace"),
+								s.FontSize(9.5),
+								s.FontWeight(s.Bold),
+								s.TextColor(s.Palette.Accent),
+								s.Background(s.Palette.Accent.Alpha(0.14)),
+								s.Padding(1, 6),
+								s.Radius(3),
+							)
+						}
+						if tsStr != "" {
+							ui.Text(tsStr).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+						}
+					})
 					if sn.Description != "" {
 						ui.Text(sn.Description).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					}
 				})
-				ui.Row().Style(s.Gap(5), s.Shrink(0)).Children(func() {
+				ui.Row().Style(s.Gap(6), s.Shrink(0)).Children(func() {
 					RenderUniformVMControlBtn(app.T("kvm.btn_revert_snap"), sn.Name, false, false, func() {
 						app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, dom libvirt.DomainRef) (string, error) {
 							err := h.Client.RevertToSnapshot(ctx, dom, sn.Name, true)
@@ -2179,22 +2597,14 @@ func renderKVMSnapshotsInspector(app *AppState, studioTab *TabSession, st *KVMSt
 
 func renderKVMRawXMLInspector(app *AppState, studioTab *TabSession, st *KVMStudioState, hostTab *TabSession, d libvirt.DomainSummary) {
 	hostURI := st.TargetURI.Peek()
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Padding(12, 14),
-		s.Gap(8),
-		s.Radius(6),
-		s.Background(s.Palette.Surface),
-		s.BorderWidth(1),
-		s.BorderColor(s.Palette.Border),
-	).Children(func() {
-		ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
-			ui.Text("virDomainDefineXML · " + d.Ref.Name + ".xml").Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Bold))
-			ui.Row().Style(s.Gap(6)).Children(func() {
-				ui.Button(app.T("kvm.btn_xml_reload")).OnClick(func() {
+	ui.Column().Style(kvmSectionCardStyle()).Children(func() {
+		ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
+			ui.Text("virDomainDefineXML · " + d.Ref.Name + ".xml").Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Bold))
+			ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+				kvmSecondaryBtn28(app.T("kvm.btn_xml_reload"), false, func() {
 					st.syncInspectorFieldsFromSummary(d, true)
 				})
-				ui.Button(app.T("kvm.btn_xml_diff")).OnClick(func() {
+				kvmSecondaryBtn28(app.T("kvm.btn_xml_diff"), false, func() {
 					app.OpenSideBySideDiffModal(
 						d.Ref.Name+" (Current Libvirt XML)",
 						d.Ref.Name+" (Edited Draft XML)",
@@ -2202,7 +2612,7 @@ func renderKVMRawXMLInspector(app *AppState, studioTab *TabSession, st *KVMStudi
 						st.EditRawXML.Peek(),
 					)
 				})
-				ui.PrimaryButton(app.T("kvm.btn_xml_save")).OnClick(func() {
+				kvmPrimaryBtn28(app.T("kvm.btn_xml_save"), false, func() {
 					draft := st.EditRawXML.Peek()
 					app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, _ libvirt.DomainRef) (string, error) {
 						_, err := h.Client.DefineDomainXML(ctx, draft)
@@ -2213,7 +2623,7 @@ func renderKVMRawXMLInspector(app *AppState, studioTab *TabSession, st *KVMStudi
 		})
 
 		ui.TextArea(st.EditRawXML).
-			Style(s.Font("monospace"), s.FontSize(11.5), s.Width(s.Fill), s.Height(360))
+			Style(s.Font("monospace"), s.FontSize(11.5), s.Width(s.Fill), s.Height(420))
 	})
 }
 
@@ -2236,22 +2646,38 @@ func RenderKVMModals(app *AppState) {
 			dMode := aux.WizDiskMode.Get()
 			errTxt := aux.WizError.Get()
 
+			var poolChoices []string
+			if aux.CreateStudio != nil {
+				for _, sp := range aux.CreateStudio.Pools.Get() {
+					poolChoices = append(poolChoices, sp.Ref.Name)
+				}
+			}
+
 			ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
 				RenderUnifiedStudioHeader(app, IconServer, "kvm.wiz_title", "kvm.wiz_subtitle", nil, func() {
 					aux.CreateOpen.Set(false)
 				})
 
 				if errTxt != "" {
-					ui.Text(errTxt).Style(s.FontSize(11), s.TextColor(s.Palette.Danger))
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Padding(6, 10),
+						s.Radius(4),
+						s.Background(s.Palette.Danger.Alpha(0.12)),
+						s.BorderWidth(1),
+						s.BorderColor(s.Palette.Danger),
+					).Children(func() {
+						ui.Text(errTxt).Style(s.FontSize(11), s.TextColor(s.Palette.Danger))
+					})
 				}
 
 				ui.Row().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
 					ui.Column().Style(s.Gap(4), s.Grow(2), s.Basis(0)).Children(func() {
-						ui.Text(app.T("kvm.wiz_name")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						ui.TextInput(aux.WizName).Style(s.Font("monospace"), s.Width(s.Fill))
+						kvmFieldLabel(app.T("kvm.wiz_name"))
+						ui.TextInput(aux.WizName).Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
 					})
 					ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0)).Children(func() {
-						ui.Text(app.T("kvm.wiz_arch")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+						kvmFieldLabel(app.T("kvm.wiz_arch"))
 						ui.Select(aux.WizArch, []string{"x86_64", "aarch64"}).OnChange(func() {
 							if aux.WizArch.Peek() == "aarch64" {
 								aux.WizMachine.Set("virt")
@@ -2259,56 +2685,82 @@ func RenderKVMModals(app *AppState) {
 							} else {
 								aux.WizMachine.Set("q35")
 							}
-						}).Style(s.Width(s.Fill))
+						}).Style(s.Width(s.Fill), s.Height(28))
 					})
 					ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0)).Children(func() {
-						ui.Text(app.T("kvm.wiz_firmware")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+						kvmFieldLabel(app.T("kvm.wiz_firmware"))
 						ui.SelectNamed(aux.WizFirmware, []string{"bios", "efi"}, func(k string) string {
 							if k == "efi" {
 								return "UEFI (OVMF/EFI)"
 							}
 							return "BIOS (SeaBIOS)"
-						}).Style(s.Width(s.Fill))
+						}).Style(s.Width(s.Fill), s.Height(28))
 					})
 				})
 
 				ui.Row().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
 					ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0)).Children(func() {
-						ui.Text(app.T("kvm.lbl_vcpu_cur")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						ui.TextInput(aux.WizVCPUs).Style(s.Font("monospace"), s.Width(s.Fill))
+						kvmFieldLabel(app.T("kvm.lbl_vcpu_cur"))
+						ui.TextInput(aux.WizVCPUs).Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
 					})
 					ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0)).Children(func() {
-						ui.Text(app.T("kvm.lbl_mem_cur_mib")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						ui.TextInput(aux.WizMemoryMiB).Style(s.Font("monospace"), s.Width(s.Fill))
+						kvmFieldLabel(app.T("kvm.lbl_mem_cur_mib"))
+						ui.TextInput(aux.WizMemoryMiB).Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
 					})
 					ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0)).Children(func() {
-						ui.Text("Machine").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						ui.Select(aux.WizMachine, []string{"q35", "pc", "virt"}).Style(s.Width(s.Fill))
+						kvmFieldLabel(app.T("kvm.wiz_machine"))
+						ui.Select(aux.WizMachine, []string{"q35", "pc", "virt"}).Style(s.Width(s.Fill), s.Height(28))
 					})
 				})
 
-				// Primary Disk Mode
-				ui.Column().Style(s.Gap(5), s.Width(s.Fill)).Children(func() {
-					ui.Text(app.T("kvm.wiz_disk_mode")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-					ui.Row().Style(s.Gap(6)).Children(func() {
-						GhostPillButton(app.T("kvm.wiz_disk_new"), "new qcow2", dMode == "new", func() { aux.WizDiskMode.Set("new") })
-						GhostPillButton(app.T("kvm.wiz_disk_exist"), "existing image", dMode == "existing", func() { aux.WizDiskMode.Set("existing") })
+				// Primary Disk Mode (Bordered option card with segmented chips)
+				ui.Column().Style(
+					s.Gap(8),
+					s.Width(s.Fill),
+					s.Padding(10, 12),
+					s.Radius(6),
+					s.Background(s.Palette.Background),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Border),
+				).Children(func() {
+					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
+						kvmFieldLabel(app.T("kvm.wiz_disk_mode"))
+						ui.Row().Style(s.Gap(6)).Children(func() {
+							ChipButton(app.T("kvm.wiz_disk_new"), "new qcow2", dMode == "new", func() { aux.WizDiskMode.Set("new") })
+							ChipButton(app.T("kvm.wiz_disk_exist"), "existing image", dMode == "existing", func() { aux.WizDiskMode.Set("existing") })
+						})
 					})
 					if dMode == "new" {
-						ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+						ui.Row().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
 							ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0)).Children(func() {
-								ui.Text(app.T("kvm.new_vol_pool")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
-								ui.TextInput(aux.WizPool).Style(s.Font("monospace"), s.Width(s.Fill))
+								kvmFieldLabel(app.T("kvm.new_vol_pool"))
+								if len(poolChoices) > 0 {
+									curP := aux.WizPool.Get()
+									hasCur := false
+									for _, pn := range poolChoices {
+										if pn == curP {
+											hasCur = true
+											break
+										}
+									}
+									opts := poolChoices
+									if curP != "" && !hasCur {
+										opts = append([]string{curP}, poolChoices...)
+									}
+									ui.Select(aux.WizPool, opts).Style(s.Width(s.Fill), s.Height(28))
+								} else {
+									ui.TextInput(aux.WizPool).Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
+								}
 							})
 							ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0)).Children(func() {
-								ui.Text(app.T("kvm.new_vol_size_gb")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
-								ui.TextInput(aux.WizDiskSizeGB).Style(s.Font("monospace"), s.Width(s.Fill))
+								kvmFieldLabel(app.T("kvm.new_vol_size_gb"))
+								ui.TextInput(aux.WizDiskSizeGB).Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
 							})
 						})
 					} else {
 						ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-							ui.TextInput(aux.WizDiskPath).Placeholder("/var/lib/libvirt/images/disk.qcow2").Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0))
-							ui.Button(app.T("kvm.btn_browse_host")).OnClick(func() {
+							ui.TextInput(aux.WizDiskPath).Placeholder("/var/lib/libvirt/images/disk.qcow2").Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0), s.Height(28))
+							kvmSecondaryBtn28(app.T("kvm.btn_browse_host"), false, func() {
 								app.OpenRemoteHypervisorFilePicker(aux.CreateHostURI.Peek(), aux.CreateHostTabID.Peek(), "/var/lib/libvirt/images", func(picked string) {
 									aux.WizDiskPath.Set(picked)
 								})
@@ -2319,10 +2771,10 @@ func RenderKVMModals(app *AppState) {
 
 				// Installer ISO Image
 				ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-					ui.Text(app.T("kvm.wiz_iso_opt")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+					kvmFieldLabel(app.T("kvm.wiz_iso_opt"))
 					ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-						ui.TextInput(aux.WizISOPath).Placeholder(app.TF("kvm.iso_path_ph")).Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0))
-						ui.Button(app.T("kvm.btn_browse_host")).OnClick(func() {
+						ui.TextInput(aux.WizISOPath).Placeholder(app.TF("kvm.iso_path_ph")).Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0), s.Height(28))
+						kvmSecondaryBtn28(app.T("kvm.btn_browse_host"), false, func() {
 							app.OpenRemoteHypervisorFilePicker(aux.CreateHostURI.Peek(), aux.CreateHostTabID.Peek(), "/var/lib/libvirt/images", func(picked string) {
 								aux.WizISOPath.Set(picked)
 							})
@@ -2331,22 +2783,22 @@ func RenderKVMModals(app *AppState) {
 				})
 
 				// Network
-				ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+				ui.Row().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
 					ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0)).Children(func() {
-						ui.Text(app.T("kvm.wiz_net_mode")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						ui.Select(aux.WizNetType, []string{"network", "bridge", "direct", "user"}).Style(s.Width(s.Fill))
+						kvmFieldLabel(app.T("kvm.wiz_net_mode"))
+						ui.Select(aux.WizNetType, []string{"network", "bridge", "direct", "user"}).Style(s.Width(s.Fill), s.Height(28))
 					})
 					ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0)).Children(func() {
-						ui.Text(app.T("kvm.lbl_nic_source")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						ui.TextInput(aux.WizNetSource).Style(s.Font("monospace"), s.Width(s.Fill))
+						kvmFieldLabel(app.T("kvm.lbl_nic_source"))
+						ui.TextInput(aux.WizNetSource).Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
 					})
 				})
 
 				ui.Checkbox(aux.WizStartNow, app.T("kvm.wiz_start_now"))
 
-				ui.Row().Style(s.Justify(s.End), s.Gap(8), s.Width(s.Fill)).Children(func() {
-					ui.Button(app.T("conn.cancel")).OnClick(func() { aux.CreateOpen.Set(false) })
-					ui.PrimaryButton(app.T("kvm.wiz_create_btn")).Disabled(busy).OnClick(func() {
+				ui.Row().Style(s.Justify(s.End), s.Gap(8), s.Width(s.Fill), s.Padding(4, 0, 0, 0)).Children(func() {
+					kvmSecondaryBtn28(app.T("conn.cancel"), false, func() { aux.CreateOpen.Set(false) })
+					kvmPrimaryBtn28(app.T("kvm.wiz_create_btn"), busy, func() {
 						app.submitKVMQuickCreateWizard(aux)
 					})
 				})
@@ -2354,10 +2806,10 @@ func RenderKVMModals(app *AppState) {
 		})
 	})
 
-	// 2. Dual-Mode SPICE Compatibility Dialog (1-Click Enable Embedded VNC OR SSH-Tunnel External virt-viewer)
+	// 2. Dual-Mode SPICE Compatibility Dialog (Structured Two-Card Choice + Reboot Guard)
 	ui.DialogBase(aux.SPICEOpen, func(backdrop, panel ui.Element) {
 		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
-		ApplyResizableStudioPanelStyle(app, panel, "kvm.spice_compat_title", 580, 0)
+		ApplyResizableStudioPanelStyle(app, panel, "kvm.spice_compat_title", 600, 0)
 
 		ui.Dynamic(func() {
 			_ = app.Locale.Get()
@@ -2372,94 +2824,142 @@ func RenderKVMModals(app *AppState) {
 						ui.Icon(IconDisplay).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Accent))
 						ui.Text(app.T("kvm.spice_compat_title") + " · " + vmName).Style(s.FontSize(14), s.FontWeight(s.Bold), s.SingleLine(true))
 					})
-					RenderStudioHeaderRightControls(app, "kvm.spice_compat_title", 580, 0, app.TP("conn.close"), func() {
+					RenderStudioHeaderRightControls(app, "kvm.spice_compat_title", 600, 0, app.TP("conn.close"), func() {
 						aux.SPICEOpen.Set(false)
 					})
 				})
 
-				ui.Text(app.T("kvm.spice_compat_desc")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				ui.Text(app.T("kvm.spice_compat_desc")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 
 				if needReboot {
-					ui.Column().Style(s.Gap(8), s.Padding(10), s.Radius(5), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Accent)).Children(func() {
+					ui.Column().Style(s.Gap(8), s.Padding(10, 12), s.Radius(6), s.Background(s.Palette.Accent.Alpha(0.10)), s.BorderWidth(1), s.BorderColor(s.Palette.Accent)).Children(func() {
 						ui.Text(app.T("kvm.vnc_enabled_reboot")).Style(s.FontSize(11.5), s.TextColor(s.Palette.Accent))
-						ui.PrimaryButton(app.T("kvm.btn_reboot_open_vnc")).Disabled(busy).OnClick(func() {
-							aux.SPICEBusy.Set(true)
-							go func() {
-								ctx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
-								defer cancel()
-								if h, err := app.ConnectKVMHypervisor(ctx, hostURI, nil, nil, nil, false, ""); err == nil {
-									if dom, lErr := h.Client.LookupDomainByName(ctx, vmName); lErr == nil {
-										_ = h.Client.DestroyDomain(ctx, dom)
-										_ = h.Client.StartDomain(ctx, dom)
+						ui.Row().Style(s.Justify(s.End), s.Width(s.Fill)).Children(func() {
+							kvmPrimaryBtn28(app.T("kvm.btn_reboot_open_vnc"), busy, func() {
+								aux.SPICEBusy.Set(true)
+								go func() {
+									ctx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
+									defer cancel()
+									if h, err := app.ConnectKVMHypervisor(ctx, hostURI, nil, nil, nil, false, ""); err == nil {
+										if dom, lErr := h.Client.LookupDomainByName(ctx, vmName); lErr == nil {
+											_ = h.Client.DestroyDomain(ctx, dom)
+											_ = h.Client.StartDomain(ctx, dom)
+										}
+										_ = h.Close()
 									}
-									_ = h.Close()
-								}
-								app.PostUI(func() {
-									aux.SPICEBusy.Set(false)
-									aux.SPICEOpen.Set(false)
-									app.OpenKVMDirectVMView(hostURI, nil, vmName, "vnc")
-								})
-							}()
+									app.PostUI(func() {
+										aux.SPICEBusy.Set(false)
+										aux.SPICEOpen.Set(false)
+										app.OpenKVMDirectVMView(hostURI, nil, vmName, "vnc")
+									})
+								}()
+							})
 						})
 					})
 				}
 
-				ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
-					ui.PrimaryButton(app.T("kvm.btn_enable_vnc")).Disabled(busy).Style(s.Width(s.Fill)).OnClick(func() {
-						aux.SPICEBusy.Set(true)
-						go func() {
-							ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-							defer cancel()
-							h, err := app.ConnectKVMHypervisor(ctx, hostURI, nil, nil, nil, false, "")
-							if err != nil {
-								app.PostUI(func() {
-									aux.SPICEBusy.Set(false)
-									app.StatusBanner.Set(err.Error())
-								})
-								return
-							}
-							defer h.Close()
-							dom, err := h.Client.LookupDomainByName(ctx, vmName)
-							if err != nil {
-								app.PostUI(func() {
-									aux.SPICEBusy.Set(false)
-									app.StatusBanner.Set(err.Error())
-								})
-								return
-							}
-							info, _ := h.Client.GetDomainInfo(ctx, dom)
-							flag := libvirt.DomainXMLInactive
-							if !info.State.IsActive() {
-								flag = 0
-							}
-							rawXML, err := h.Client.GetDomainXMLDesc(ctx, dom, flag)
-							if err != nil {
-								rawXML, _ = h.Client.GetDomainXMLDesc(ctx, dom, 0)
-							}
-							updated, err := libvirt.EnsureEmbeddedVNCInDomainXML(rawXML, "", true)
-							if err == nil {
-								_, err = h.Client.DefineDomainXML(ctx, updated)
-							}
-							app.PostUI(func() {
-								aux.SPICEBusy.Set(false)
+				// Option Card A: Attach Embedded VNC Channel
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Padding(11, 12),
+					s.Gap(8),
+					s.Radius(6),
+					s.Background(s.Palette.Background),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Accent.Alpha(0.65)),
+				).Children(func() {
+					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Gap(8)).Children(func() {
+						ui.Text(app.T("kvm.spice_opt_a_badge")).Style(
+							s.FontSize(10),
+							s.FontWeight(s.Bold),
+							s.TextColor(s.Palette.Accent),
+							s.Background(s.Palette.Accent.Alpha(0.14)),
+							s.Padding(2, 7),
+							s.Radius(3),
+						)
+						kvmPrimaryBtn28(app.T("kvm.btn_enable_vnc"), busy, func() {
+							aux.SPICEBusy.Set(true)
+							go func() {
+								ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+								defer cancel()
+								h, err := app.ConnectKVMHypervisor(ctx, hostURI, nil, nil, nil, false, "")
 								if err != nil {
-									app.StatusBanner.Set("Enable VNC failed: " + err.Error())
+									app.PostUI(func() {
+										aux.SPICEBusy.Set(false)
+										app.StatusBanner.Set(err.Error())
+									})
 									return
 								}
-								if info.State.IsActive() {
-									aux.SPICENeedReboot.Set(true)
-								} else {
-									aux.SPICEOpen.Set(false)
-									app.OpenKVMDirectVMView(hostURI, nil, vmName, "vnc")
+								defer h.Close()
+								dom, err := h.Client.LookupDomainByName(ctx, vmName)
+								if err != nil {
+									app.PostUI(func() {
+										aux.SPICEBusy.Set(false)
+										app.StatusBanner.Set(err.Error())
+									})
+									return
 								}
-							})
-						}()
+								info, _ := h.Client.GetDomainInfo(ctx, dom)
+								flag := libvirt.DomainXMLInactive
+								if !info.State.IsActive() {
+									flag = 0
+								}
+								rawXML, err := h.Client.GetDomainXMLDesc(ctx, dom, flag)
+								if err != nil {
+									rawXML, _ = h.Client.GetDomainXMLDesc(ctx, dom, 0)
+								}
+								updated, err := libvirt.EnsureEmbeddedVNCInDomainXML(rawXML, "", true)
+								if err == nil {
+									_, err = h.Client.DefineDomainXML(ctx, updated)
+								}
+								app.PostUI(func() {
+									aux.SPICEBusy.Set(false)
+									if err != nil {
+										app.StatusBanner.Set("Enable VNC failed: " + err.Error())
+										return
+									}
+									if info.State.IsActive() {
+										aux.SPICENeedReboot.Set(true)
+									} else {
+										aux.SPICEOpen.Set(false)
+										app.OpenKVMDirectVMView(hostURI, nil, vmName, "vnc")
+									}
+								})
+							}()
+						})
 					})
+					ui.Text(app.T("kvm.spice_opt_a_desc")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+				})
 
-					ui.Button(app.T("kvm.btn_spice_viewer")).Disabled(busy).Style(s.Width(s.Fill)).OnClick(func() {
-						aux.SPICEOpen.Set(false)
-						app.LaunchSPICEExternalViewerViaTunnel(hostURI, vmName, aux.SPICEGfx)
+				// Option Card B: Ephemeral Encrypted SSH Tunnel + Local virt-viewer
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.Padding(11, 12),
+					s.Gap(8),
+					s.Radius(6),
+					s.Background(s.Palette.Background),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Border),
+				).Children(func() {
+					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Gap(8)).Children(func() {
+						ui.Text(app.T("kvm.spice_opt_b_badge")).Style(
+							s.FontSize(10),
+							s.FontWeight(s.Semibold),
+							s.TextColor(s.Palette.TextMuted),
+							s.Background(s.Palette.Surface),
+							s.Padding(2, 7),
+							s.Radius(3),
+						)
+						kvmSecondaryBtn28(app.T("kvm.btn_spice_viewer"), busy, func() {
+							aux.SPICEOpen.Set(false)
+							app.LaunchSPICEExternalViewerViaTunnel(hostURI, vmName, aux.SPICEGfx)
+						})
 					})
+					ui.Text(app.T("kvm.spice_opt_b_desc")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+				})
+
+				ui.Row().Style(s.Justify(s.End), s.Width(s.Fill)).Children(func() {
+					kvmSecondaryBtn28(app.T("conn.cancel"), busy, func() { aux.SPICEOpen.Set(false) })
 				})
 			})
 		})
@@ -2484,28 +2984,28 @@ func RenderKVMModals(app *AppState) {
 					})
 				})
 
-				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-					GhostPillButton("..", "Parent directory", false, func() {
+				ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true)).Children(func() {
+					ChipButton("..", "Parent directory", false, func() {
 						app.refreshRemoteHypervisorDir(aux, path.Dir(curDir))
 					})
 					for _, quickDir := range []string{"/var/lib/libvirt/images", "/var/lib/libvirt/boot", "/root", "/tmp"} {
 						qd := quickDir
-						GhostPillButton(qd, qd, curDir == qd, func() {
+						ChipButton(qd, qd, curDir == qd, func() {
 							app.refreshRemoteHypervisorDir(aux, qd)
 						})
 					}
 				})
 
-				ui.Row().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 					ui.TextInput(aux.RPickDir).OnSubmit(func() {
 						app.refreshRemoteHypervisorDir(aux, aux.RPickDir.Peek())
-					}).Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0))
-					ui.Button(app.T("ui.refresh")).OnClick(func() {
+					}).Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0), s.Height(28))
+					kvmSecondaryBtn28(app.T("ui.refresh"), false, func() {
 						app.refreshRemoteHypervisorDir(aux, aux.RPickDir.Peek())
 					})
 				})
 
-				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Height(300), s.Padding(6), s.Radius(4), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
+				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Height(300), s.Padding(6), s.Radius(5), s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Children(func() {
 					ui.Column().Style(s.Gap(3), s.Width(s.Fill)).Children(func() {
 						for _, entItem := range entries {
 							ent := entItem
@@ -2522,7 +3022,7 @@ func RenderKVMModals(app *AppState) {
 										aux.RPickSelected.Set(ent.Path)
 									}
 								}).
-								Style(s.Width(s.Fill), s.Padding(5, 8), s.Radius(3), s.Background(bg), s.Justify(s.SpaceBetween), s.Hover(s.Background(s.Palette.SurfaceHover)), s.Cursor(s.CursorPointer)).
+								Style(s.Width(s.Fill), s.Padding(5, 8), s.Radius(4), s.Background(bg), s.Justify(s.SpaceBetween), s.Hover(s.Background(s.Palette.SurfaceHover)), s.Cursor(s.CursorPointer)).
 								Children(func() {
 									tag := "[FILE] "
 									if ent.IsDir {
@@ -2538,8 +3038,8 @@ func RenderKVMModals(app *AppState) {
 				})
 
 				ui.Row().Style(s.Justify(s.End), s.Gap(8), s.Width(s.Fill)).Children(func() {
-					ui.Button(app.T("conn.cancel")).OnClick(func() { aux.RPickOpen.Set(false) })
-					ui.PrimaryButton(app.T("kvm.rpick_select")).Disabled(sel == "").OnClick(func() {
+					kvmSecondaryBtn28(app.T("conn.cancel"), false, func() { aux.RPickOpen.Set(false) })
+					kvmPrimaryBtn28(app.T("kvm.rpick_select"), sel == "", func() {
 						chosen := aux.RPickSelected.Peek()
 						cb := aux.RPickOnSelect
 						aux.RPickOpen.Set(false)
@@ -2811,25 +3311,25 @@ func RenderNewConnLibvirtSection(app *AppState, d *NewConnDialogState) {
 		curVM := aux.ConnVMTarget.Get()
 
 		ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
-			// 1. Hypervisor Source Mode Pills
-			ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-				ui.Text(app.T("kvm.conn_host_source")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-				ui.Row().Style(s.Gap(5), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+			// 1. Bordered Hypervisor Source Mode Chips
+			ui.Column().Style(s.Gap(5), s.Width(s.Fill)).Children(func() {
+				kvmFieldLabel(app.T("kvm.conn_host_source"))
+				ui.Row().Style(s.Gap(6), s.Wrap(true), s.Width(s.Fill)).Children(func() {
 					if len(sshBookmarks) > 0 {
-						GhostPillButton(app.T("kvm.host_saved_ssh"), "saved ssh", mode == "saved_ssh", func() {
+						ChipButton(app.T("kvm.host_saved_ssh"), "saved ssh", mode == "saved_ssh", func() {
 							aux.ConnHostMode.Set("saved_ssh")
 							d.SelectedScheme.Set("libvirt+ssh")
 						})
 					}
-					GhostPillButton(app.T("kvm.host_custom_ssh"), "custom ssh", mode == "custom_ssh", func() {
+					ChipButton(app.T("kvm.host_custom_ssh"), "custom ssh", mode == "custom_ssh", func() {
 						aux.ConnHostMode.Set("custom_ssh")
 						d.SelectedScheme.Set("libvirt+ssh")
 					})
-					GhostPillButton(app.T("kvm.host_local_sys"), "qemu:///system", mode == "local_system", func() {
+					ChipButton(app.T("kvm.host_local_sys"), "qemu:///system", mode == "local_system", func() {
 						aux.ConnHostMode.Set("local_system")
 						d.SelectedScheme.Set("libvirt")
 					})
-					GhostPillButton(app.T("kvm.host_local_sess"), "qemu:///session", mode == "local_session", func() {
+					ChipButton(app.T("kvm.host_local_sess"), "qemu:///session", mode == "local_session", func() {
 						aux.ConnHostMode.Set("local_session")
 						d.SelectedScheme.Set("libvirt")
 					})
@@ -2845,28 +3345,28 @@ func RenderNewConnLibvirtSection(app *AppState, d *NewConnDialogState) {
 					bmLbl[bm.ID] = CleanBookmarkDisplayName(bm) + " (" + CompactEndpoint(bm.URI) + ")"
 				}
 				ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-					ui.Text(app.T("kvm.saved_ssh_pick")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-					ui.SelectNamed(aux.ConnSavedSSHID, bmIDs, func(k string) string { return bmLbl[k] }).Style(s.Width(s.Fill))
+					kvmFieldLabel(app.T("kvm.saved_ssh_pick"))
+					ui.SelectNamed(aux.ConnSavedSSHID, bmIDs, func(k string) string { return bmLbl[k] }).Style(s.Width(s.Fill), s.Height(28))
 				})
 			} else if mode == "custom_ssh" {
 				RenderNewConnKeyringBar(app, d, "libvirt")
 				ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 					ui.Column().Style(s.Gap(3), s.Grow(3), s.Basis(0)).Children(func() {
-						ui.Text(app.T("kvm.ssh_host_lbl")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						ui.TextInput(aux.ConnSSHHost).Placeholder("192.168.1.50").Style(s.Font("monospace"), s.Width(s.Fill))
+						kvmFieldLabel(app.T("kvm.ssh_host_lbl"))
+						ui.TextInput(aux.ConnSSHHost).Placeholder("192.168.1.50").Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
 					})
 					ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0)).Children(func() {
-						ui.Text(app.T("kvm.ssh_port_lbl")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						ui.TextInput(aux.ConnSSHPort).Placeholder("22").Style(s.Font("monospace"), s.Width(s.Fill))
+						kvmFieldLabel(app.T("kvm.ssh_port_lbl"))
+						ui.TextInput(aux.ConnSSHPort).Placeholder("22").Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
 					})
 				})
 				ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 					ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0)).Children(func() {
-						ui.Text(app.T("kvm.ssh_user_lbl")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						ui.TextInput(aux.ConnSSHUser).Placeholder("root").Style(s.Font("monospace"), s.Width(s.Fill))
+						kvmFieldLabel(app.T("kvm.ssh_user_lbl"))
+						ui.TextInput(aux.ConnSSHUser).Placeholder("root").Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
 					})
 					ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0)).Children(func() {
-						ui.Text(app.T("kvm.ssh_pass_lbl")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+						kvmFieldLabel(app.T("kvm.ssh_pass_lbl"))
 						PasswordInputWithEye(app, aux.ConnSSHPass, PasswordInputOptions{
 							OuterStyle: []s.Attr{s.Width(s.Fill)},
 						})
@@ -2879,7 +3379,7 @@ func RenderNewConnLibvirtSection(app *AppState, d *NewConnDialogState) {
 				s.Width(s.Fill),
 				s.Padding(10, 12),
 				s.Gap(8),
-				s.Radius(5),
+				s.Radius(6),
 				s.Background(s.Palette.Background),
 				s.BorderWidth(1),
 				s.BorderColor(s.Palette.Border),
@@ -2890,8 +3390,10 @@ func RenderNewConnLibvirtSection(app *AppState, d *NewConnDialogState) {
 					if probing {
 						btnTxt = app.T("kvm.fetching_vms")
 					}
-					GhostPillButton(btnTxt, "Libvirt RPC ListDomainSummaries", !probing, func() {
-						app.probeVMsForNewConnDialog(d, aux)
+					ChipButton(btnTxt, "Libvirt RPC ListDomainSummaries", !probing, func() {
+						if !probing {
+							app.probeVMsForNewConnDialog(d, aux)
+						}
 					})
 				})
 
@@ -2921,16 +3423,16 @@ func RenderNewConnLibvirtSection(app *AppState, d *NewConnDialogState) {
 						return l
 					}
 					return k
-				}).Style(s.Width(s.Fill))
+				}).Style(s.Width(s.Fill), s.Height(28))
 
 				ui.TextInput(aux.ConnVMTarget).
 					Placeholder(app.TF("kvm.vm_manual_ph")).
-					Style(s.Font("monospace"), s.Width(s.Fill))
+					Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
 
 				if curVM != "" {
 					ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 						ui.Column().Style(s.Gap(3), s.Grow(2), s.Basis(0)).Children(func() {
-							ui.Text(app.T("kvm.default_view_lbl")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+							kvmFieldLabel(app.T("kvm.default_view_lbl"))
 							viewKeys := []string{"auto", "vnc", "console", "ssh", "studio"}
 							ui.SelectNamed(aux.ConnViewMode, viewKeys, func(k string) string {
 								switch k {
@@ -2945,11 +3447,11 @@ func RenderNewConnLibvirtSection(app *AppState, d *NewConnDialogState) {
 								default:
 									return app.T("kvm.view_auto")
 								}
-							}).Style(s.Width(s.Fill))
+							}).Style(s.Width(s.Fill), s.Height(28))
 						})
 						ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0)).Children(func() {
-							ui.Text(app.T("kvm.guest_user_lbl")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-							ui.TextInput(aux.ConnGuestUser).Placeholder("root").Style(s.Font("monospace"), s.Width(s.Fill))
+							kvmFieldLabel(app.T("kvm.guest_user_lbl"))
+							ui.TextInput(aux.ConnGuestUser).Placeholder("root").Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
 						})
 					})
 					ui.Checkbox(aux.ConnAutoStart, app.T("kvm.autostart_on_open"))

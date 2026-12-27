@@ -870,3 +870,65 @@ func renderDetachedOSChromeBar(
 		GhostPillButton(app.T("float.os_dock_back"), app.TP("float.os_dock_back"), true, onDockBack)
 	})
 }
+
+// HasAnyFloatingOrDetachedWindowsPeek reports whether any panel or tab is currently floating or detached into an OS window.
+func (a *AppState) HasAnyFloatingOrDetachedWindowsPeek() bool {
+	if a == nil {
+		return false
+	}
+	if a.FloatingWindows != nil && len(a.FloatingWindows.Peek()) > 0 {
+		return true
+	}
+	if a.FloatingTabs != nil && len(a.FloatingTabs.Peek()) > 0 {
+		return true
+	}
+	reg := getDetachedRegistry(a)
+	if reg == nil {
+		return false
+	}
+	reg.mu.Lock()
+	hasDet := len(reg.panels) > 0 || len(reg.tabs) > 0
+	reg.mu.Unlock()
+	return hasDet
+}
+
+// DockAllFloatingAndDetachedBack reattaches all detached OS windows and docks all floating panels and tabs back into Main View.
+func (a *AppState) DockAllFloatingAndDetachedBack() {
+	if a == nil {
+		return
+	}
+	if reg := getDetachedRegistry(a); reg != nil {
+		reg.mu.Lock()
+		pids := make([]PanelID, 0, len(reg.panels))
+		for pid := range reg.panels {
+			pids = append(pids, pid)
+		}
+		tids := make([]string, 0, len(reg.tabs))
+		for tid := range reg.tabs {
+			tids = append(tids, tid)
+		}
+		reg.mu.Unlock()
+		for _, pid := range pids {
+			a.ReattachPanelFromOSWindow(pid, true)
+		}
+		for _, tid := range tids {
+			a.ReattachTabFromOSWindow(tid, true)
+		}
+	}
+	if a.FloatingWindows != nil {
+		fws := append([]*FloatingWindow(nil), a.FloatingWindows.Peek()...)
+		for _, fw := range fws {
+			if fw != nil {
+				a.DockFloatingPanelBack(fw.Panel)
+			}
+		}
+	}
+	if a.FloatingTabs != nil {
+		fts := append([]*FloatingTabWindow(nil), a.FloatingTabs.Peek()...)
+		for _, ft := range fts {
+			if ft != nil {
+				a.DockFloatingTabBack(ft.TabID)
+			}
+		}
+	}
+}

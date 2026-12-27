@@ -350,6 +350,7 @@ func renderTabStrip(app *AppState) {
 				})
 			})
 
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip), s.Align(s.Center), s.Gap(2)).Children(func() {
 			ui.For(app.Tabs, func(t *TabSession) string { return t.ID }, func(tab *TabSession) {
 				ui.Dynamic(func() {
 					_ = app.Locale.Get()
@@ -708,8 +709,7 @@ func renderTabStrip(app *AppState) {
 				Children(func() {
 					ui.Icon(IconChevronDown).Style(s.Width(12), s.Height(12))
 				})
-
-			ui.Spacer()
+			})
 
 			// Strictly capability-gated View Mode Switcher
 			ui.Dynamic(func() {
@@ -727,17 +727,19 @@ func renderTabStrip(app *AppState) {
 					return
 				}
 				if sch := ExtractURIScheme(tab.RawURI); sch == "libvirt" || sch == "libvirt+ssh" {
-					if parsedLV, pErr := ParseLibvirtConnectionURI(tab.RawURI); pErr == nil && parsedLV.VMName != "" {
-						ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-							if _, isDesk := tab.Session().(remotedesk.DesktopSession); !isDesk {
+					// VNC desktop tabs already mount the full KVM HUD toolbar right below the tab strip;
+					// only show quick-jump pills on Serial Console / Guest SSH tabs where there is no VNC HUD.
+					if _, isDesk := tab.Session().(remotedesk.DesktopSession); !isDesk && tab.Mode.Get() != string(ViewModeDesktop) {
+						if parsedLV, pErr := ParseLibvirtConnectionURI(tab.RawURI); pErr == nil && parsedLV.VMName != "" {
+							ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Shrink(0)).Children(func() {
 								GhostPillButton(app.T("kvm.btn_vnc"), parsedLV.VMName, false, func() {
 									app.OpenKVMDirectVMView(tab.RawURI, nil, parsedLV.VMName, "vnc")
 								})
-							}
-							GhostPillButton(app.T("kvm.btn_config_snap"), parsedLV.VMName, false, func() {
-								app.OpenKVMWorkbenchTab(tab.RawURI, nil, parsedLV.VMName)
+								GhostPillButton(app.T("kvm.btn_config_snap"), parsedLV.VMName, false, func() {
+									app.OpenKVMWorkbenchTab(tab.RawURI, nil, parsedLV.VMName)
+								})
 							})
-						})
+						}
 					}
 					return
 				}

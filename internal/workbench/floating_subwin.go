@@ -973,6 +973,9 @@ func (a *AppState) FloatPanel(pid PanelID) *FloatingWindow {
 
 // FloatPanelAt pops pid out of its dock slot into a floating sub-window positioned at (x, y) DIPs.
 func (a *AppState) FloatPanelAt(pid PanelID, x, y float32) *FloatingWindow {
+	if a != nil && a.IsPanelDetachedOSPeek(pid) {
+		a.closeDetachedPanelSilentForTransfer(pid)
+	}
 	if x < 12 {
 		x = 12
 	}

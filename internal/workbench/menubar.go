@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: LicenseRef-MIT-No-Anthropic AND LicenseRef-MITNC-1.1
+// Copyright (c) 2026 scriptk1d
+
 /**
  * @file menubar.go
  * @brief Zero-OS-chrome custom GPU title/menu bar with localized menus, unobstructed OS drag handle,
- *        and distraction-free monochrome window chrome controls (no cluttered header search box).
+ *        multi-window / detached-OS awareness, and distraction-free monochrome window chrome controls.
  * @ingroup workbench
  */
 package workbench
@@ -16,9 +19,9 @@ import (
 )
 
 // RenderCustomTitleMenuBar draws a unified, clean 28px client-side title & menu bar:
-//   - Left: Brand emblem and 5 top menus (Session / View / Panels / Tools / Help) without a top search box
-//   - Center: Unobstructed OS window drag region displaying active tab title
-//   - Right: Live active-sharing indicator (only when running) + subtle monochrome Settings/Lock icons + OS window controls
+//   - Left: Brand emblem, version badge, and 5 top menus (Session / View / Panels / Tools / Help)
+//   - Center: Unobstructed OS window drag region displaying active/focused tab title
+//   - Right: Quick Workspace Profiles switcher + subtle monochrome Settings/Lock icons + OS window controls
 func RenderCustomTitleMenuBar(app *AppState) {
 	bar := ui.Current().TitleBar()
 
@@ -124,9 +127,6 @@ func RenderCustomTitleMenuBar(app *AppState) {
 					})
 
 				// 3. Right Side: Subtle Chrome Icons (Settings & Lock) + Window Controls
-				// (Active Toolkit service status pills live in the bottom status bar and can be hidden at will.)
-
-				// Subtle monochrome Settings gear icon (preserves accessible Label for keyboard/UI automation without jarring text chrome)
 				ui.ButtonBase().
 					Label(app.T("header.settings")).
 					Tooltip(app.TP("menu.settings") + " (Ctrl+,)").
@@ -294,78 +294,22 @@ func RenderWindowControlButtons(app *AppState, barHeight float32) {
 // --- Shared In-Window Localized Menu Builders ---
 
 func PopulateSessionMenu(m *ui.Menu, app *AppState) {
+	// 1. New Session, Local Shell & Dedicated Protocol Workbenches (S3 / KVM)
 	m.Item(app.TP("menu.new_conn")).Shortcut(ui.Cmd, ui.KeyN).OnClick(func() {
 		app.OpenNewConnectionDialog()
-	})
-	m.Item(app.TP("menu.keyring_studio")).OnClick(func() {
-		app.OpenKeyringStudio("vaults")
-	})
-	m.Item(app.TP("s3mgr.menu")).OnClick(func() {
-		app.OpenS3ManagerModal()
 	})
 	m.Item(app.TP("menu.new_shell")).Shortcut(ui.Cmd, ui.KeyT).OnClick(func() {
 		app.OpenLocalShellTab(app.TP("shell.local_default"), "#10b981")
 	})
-	m.Item(app.TP("menu.import_ssh_config")).OnClick(func() {
-		app.TriggerImportLocalSSHConfig()
+	m.Item(app.TP("s3mgr.menu")).OnClick(func() {
+		app.OpenS3ManagerModal()
 	})
-	m.Item(app.TP("mig.menu")).OnClick(func() {
-		app.OpenSessionMigrationModal()
+	m.Item(app.TP("kvm.menu_studio")).OnClick(func() {
+		app.OpenKVMWorkbenchTab("", app.ResolveOpsTargetTabPeek(), "")
 	})
-	m.Item(app.TP("menu.workspace_profiles")).OnClick(func() {
-		app.OpenWorkspaceProfilesDialog()
-	})
-	if app.WorkspaceProfiles != nil && len(app.WorkspaceProfiles.Peek()) > 0 {
-		m.Submenu("↳ "+app.TP("wprof.restore_btn"), func(sub *ui.Menu) {
-			for _, wpItem := range app.WorkspaceProfiles.Peek() {
-				wp := wpItem
-				sub.Item(wp.Name).Subtitle(wp.CreatedAt).OnClick(func() {
-					_ = app.RestoreWorkspaceProfile(wp.ID, true)
-				})
-			}
-		})
-	}
-	if cur := app.ActiveTab(); cur == nil || cur.CapabilitiesPeek().AllowNetForward || cur.CapabilitiesPeek().AllowSSHTunnel {
-		m.Item(app.TP("menu.tunnel_chain")).Shortcut(ui.Cmd|ui.Shift, ui.KeyR).OnClick(func() {
-			app.RelayDraft.StudioTab.Set("chain")
-			app.RelayDialogOpen.Set(true)
-		})
-	}
-	if cur := app.ActiveTab(); cur != nil && cur.Kind == TabKindSession {
-		m.Separator()
-		m.Item(app.TP("menu.reconnect")).Shortcut(ui.Alt, ui.KeyR).OnClick(func() {
-			app.ReconnectTab(cur)
-		})
-		if app.ExperimentalEnabledPeek() && ExtractURIScheme(cur.RawURI) == "ssh" {
-			m.Item(app.TP("menu.open_remote_serial")).OnClick(func() {
-				app.OpenRemoteSerialForSSHTab(cur)
-			})
-		}
-		m.Item(app.TP("menu.clone_target")).Shortcut(ui.Cmd|ui.Shift, ui.KeyD).OnClick(func() {
-			app.CloneTabToCurrentTarget(cur)
-		})
-		m.Item(app.TP("menu.split_up")).OnClick(func() {
-			app.SplitWorkspaceDirection(cur, SplitUp)
-		})
-		m.Item(app.TP("menu.split_down")).Shortcut(ui.Cmd|ui.Shift, ui.KeyO).OnClick(func() {
-			app.SplitWorkspaceDirection(cur, SplitDown)
-		})
-		m.Item(app.TP("menu.split_left")).OnClick(func() {
-			app.SplitWorkspaceDirection(cur, SplitLeft)
-		})
-		m.Item(app.TP("menu.split_right")).Shortcut(ui.Cmd|ui.Shift, ui.KeyE).OnClick(func() {
-			app.SplitWorkspaceDirection(cur, SplitRight)
-		})
-		m.Item(app.TP("menu.new_win_target")).Shortcut(ui.Alt|ui.Shift, ui.KeyN).OnClick(func() {
-			_ = app.OpenCurrentTargetInNewWindow(cur)
-		})
-		if app.IsWorkspaceSplit() {
-			m.Item(app.TP("menu.close_split")).Shortcut(ui.Alt|ui.Shift, ui.KeyW).OnClick(func() {
-				app.CloseWorkspaceSplit()
-			})
-		}
-	}
 
+	// 2. Saved Bookmarks, SSH Config Import, Multi-Client Migration & Workspace Profiles
+	m.Separator()
 	var visibleBMs []Bookmark
 	for _, bm := range app.Bookmarks.Peek() {
 		if app.IsBookmarkVisiblePeek(bm) {
@@ -396,20 +340,106 @@ func PopulateSessionMenu(m *ui.Menu, app *AppState) {
 			}
 		})
 	}
+	m.Item(app.TP("menu.import_ssh_config")).OnClick(func() {
+		app.TriggerImportLocalSSHConfig()
+	})
+	m.Item(app.TP("mig.menu")).OnClick(func() {
+		app.OpenSessionMigrationModal()
+	})
+	m.Item(app.TP("menu.workspace_profiles")).OnClick(func() {
+		app.OpenWorkspaceProfilesDialog()
+	})
+	if app.WorkspaceProfiles != nil && len(app.WorkspaceProfiles.Peek()) > 0 {
+		m.Submenu("↳ "+app.TP("wprof.restore_btn"), func(sub *ui.Menu) {
+			for _, wpItem := range app.WorkspaceProfiles.Peek() {
+				wp := wpItem
+				sub.Item(wp.Name).Subtitle(wp.CreatedAt).OnClick(func() {
+					_ = app.RestoreWorkspaceProfile(wp.ID, true)
+				})
+			}
+		})
+	}
 
+	// 3. Active / Focused Tab Lifecycle, Split View & Floating/OS Window Actions
+	cur := app.FocusedTabPeek()
+	if cur == nil {
+		cur = app.ActiveTab()
+	}
+	if cur != nil {
+		m.Separator()
+		if cur.Kind == TabKindSession {
+			m.Item(app.TP("menu.reconnect")).Shortcut(ui.Alt, ui.KeyR).OnClick(func() {
+				app.ReconnectTab(cur)
+			})
+			if app.ExperimentalEnabledPeek() && ExtractURIScheme(cur.RawURI) == "ssh" {
+				m.Item(app.TP("menu.open_remote_serial")).OnClick(func() {
+					app.OpenRemoteSerialForSSHTab(cur)
+				})
+			}
+			m.Item(app.TP("menu.clone_target")).Shortcut(ui.Cmd|ui.Shift, ui.KeyD).OnClick(func() {
+				app.CloneTabToCurrentTarget(cur)
+			})
+			m.Item(app.TP("menu.split_up")).OnClick(func() {
+				app.SplitWorkspaceDirection(cur, SplitUp)
+			})
+			m.Item(app.TP("menu.split_down")).Shortcut(ui.Cmd|ui.Shift, ui.KeyO).OnClick(func() {
+				app.SplitWorkspaceDirection(cur, SplitDown)
+			})
+			m.Item(app.TP("menu.split_left")).OnClick(func() {
+				app.SplitWorkspaceDirection(cur, SplitLeft)
+			})
+			m.Item(app.TP("menu.split_right")).Shortcut(ui.Cmd|ui.Shift, ui.KeyE).OnClick(func() {
+				app.SplitWorkspaceDirection(cur, SplitRight)
+			})
+			m.Item(app.TP("menu.new_win_target")).Shortcut(ui.Alt|ui.Shift, ui.KeyN).OnClick(func() {
+				_ = app.OpenCurrentTargetInNewWindow(cur)
+			})
+			if app.IsWorkspaceSplit() {
+				m.Item(app.TP("menu.close_split")).Shortcut(ui.Alt|ui.Shift, ui.KeyW).OnClick(func() {
+					app.CloseWorkspaceSplit()
+				})
+			}
+		}
+
+		// Multi-Window Tab Pop-Out / OS Detachment
+		tid := cur.ID
+		if app.IsTabDetachedOSPeek(tid) {
+			m.Item(app.TP("float.os_dock_back")).OnClick(func() {
+				app.ReattachTabFromOSWindow(tid, true)
+			})
+		} else if app.IsTabFloatingPeek(tid) {
+			m.Item(app.TP("float.os_win_menu")).OnClick(func() {
+				app.DetachTabToOSWindow(tid)
+			})
+			m.Item(app.TP("tab.dock_back")).OnClick(func() {
+				app.DockFloatingTabBack(tid)
+			})
+		} else {
+			m.Item(app.TP("tab.float_window")).OnClick(func() {
+				app.FloatTab(tid)
+			})
+			m.Item(app.TP("float.os_win_menu")).OnClick(func() {
+				app.DetachTabToOSWindow(tid)
+			})
+		}
+	}
+
+	// 4. Preferences, Vault / Editor Save, Close & Exit
 	m.Separator()
 	m.Item(app.TP("menu.settings")).Shortcut(ui.Cmd, ui.KeyComma).OnClick(func() {
 		app.OpenSettingsDialog("general")
 	})
 	m.Item(app.TP("menu.save_vault")).Shortcut(ui.Cmd, ui.KeyS).OnClick(func() {
-		if tab := app.ActiveTab(); tab != nil && tab.Kind == TabKindEditor {
+		if tab := app.FocusedTabPeek(); tab != nil && tab.Kind == TabKindEditor {
 			app.SaveEditorTab(tab)
 		} else {
 			_ = app.SaveVault()
 		}
 	})
-	m.Item(app.TP("menu.close_tab")).Shortcut(ui.Cmd, ui.KeyW).OnClick(func() {
-		if id := app.ActiveTabID.Peek(); id != "" {
+	m.Item(app.TP("menu.close_tab")).Shortcut(ui.Cmd, ui.KeyW).Disabled(cur == nil).OnClick(func() {
+		if cur != nil {
+			app.CloseTab(cur.ID)
+		} else if id := app.ActiveTabID.Peek(); id != "" {
 			app.CloseTab(id)
 		}
 	})
@@ -429,7 +459,10 @@ func PopulateViewMenu(m *ui.Menu, app *AppState) {
 		app.CommandPalette.Open.Set(true)
 	})
 
-	tab := app.ActiveTab()
+	tab := app.FocusedTabPeek()
+	if tab == nil {
+		tab = app.ActiveTab()
+	}
 	if tab != nil {
 		caps := tab.CapabilitiesPeek()
 		if tab.Kind == TabKindEditor || caps.AllowFind {
@@ -497,6 +530,27 @@ func PopulateViewMenu(m *ui.Menu, app *AppState) {
 		OnClick(func() {
 			app.ToggleRemoteFullscreen()
 		})
+
+	// Multi-Window & Floating / OS-Window Quick Actions
+	hasMultiWin := app.HasAnyFloatingOrDetachedWindowsPeek()
+	if tab != nil || hasMultiWin {
+		m.Separator()
+		if tab != nil && !app.IsTabFloatingPeek(tab.ID) && !app.IsTabDetachedOSPeek(tab.ID) {
+			tid := tab.ID
+			m.Item(app.TP("tab.float_window")).OnClick(func() {
+				app.FloatTab(tid)
+			})
+			m.Item(app.TP("float.os_win_menu")).OnClick(func() {
+				app.DetachTabToOSWindow(tid)
+			})
+		}
+		if hasMultiWin {
+			m.Item(app.TP("menu.dock_all_floating")).OnClick(func() {
+				app.DockAllFloatingAndDetachedBack()
+			})
+		}
+	}
+
 	m.Separator()
 	m.Submenu(app.TP("zoom.menu")+" ("+FormatUIZoomBadge(app.UIZoomPctPeek())+")", func(sub *ui.Menu) {
 		app.PopulateUIZoomMenu(sub)
@@ -552,24 +606,47 @@ func PopulatePanelsMenu(m *ui.Menu, app *AppState) {
 		pid := item
 		pTitle := app.PanelTitlePeek(pid)
 		curZone := zones[pid]
-		m.Submenu(pTitle+" ("+app.ZoneTitlePeek(curZone)+")", func(sub *ui.Menu) {
-			sub.Item(app.TP("menu.show_focus")).OnClick(func() { app.RevealPanel(pid) })
-			if curZone == ZoneFloating {
-				sub.Item(app.TP("float.dock_back")).OnClick(func() { app.DockFloatingPanelBack(pid) })
+		isDetachedOS := app.IsPanelDetachedOSPeek(pid)
+		zoneLabel := app.ZoneTitlePeek(curZone)
+		if isDetachedOS {
+			zoneLabel = app.TP("float.os_win_badge")
+		}
+		m.Submenu(pTitle+" ("+zoneLabel+")", func(sub *ui.Menu) {
+			if isDetachedOS {
+				sub.Item(app.TP("float.os_focus_btn")).OnClick(func() { app.FocusDetachedOSPanel(pid) })
+				sub.Item(app.TP("float.os_float_back")).OnClick(func() { app.ReattachPanelFromOSWindow(pid, false) })
+				sub.Item(app.TP("float.os_dock_back")).OnClick(func() { app.ReattachPanelFromOSWindow(pid, true) })
 			} else {
-				sub.Item(app.TP("float.popout_menu")).Checked(false).OnClick(func() { app.FloatPanel(pid) })
+				sub.Item(app.TP("menu.show_focus")).OnClick(func() { app.RevealPanel(pid) })
+				if curZone == ZoneFloating {
+					sub.Item(app.TP("float.os_win_menu")).OnClick(func() { app.DetachPanelToOSWindow(pid) })
+					sub.Item(app.TP("float.dock_back")).OnClick(func() { app.DockFloatingPanelBack(pid) })
+				} else {
+					sub.Item(app.TP("float.popout_menu")).Checked(false).OnClick(func() { app.FloatPanel(pid) })
+					sub.Item(app.TP("float.os_win_menu")).OnClick(func() { app.DetachPanelToOSWindow(pid) })
+				}
 			}
 			sub.Separator()
 			for _, z := range AllVisibleZones {
 				tz := z
 				sub.Item(app.TP("menu.dock_to") + app.ZoneTitlePeek(tz)).
-					Checked(curZone == tz).
+					Checked(!isDetachedOS && curZone == tz).
 					OnClick(func() { app.MovePanelToZone(pid, tz) })
 			}
 			sub.Separator()
 			sub.Item(app.TP("menu.hide_panel") + pTitle).
-				Checked(curZone == ZoneHidden).
-				OnClick(func() { app.MovePanelToZone(pid, ZoneHidden) })
+				Checked(!isDetachedOS && curZone == ZoneHidden).
+				OnClick(func() {
+					if app.IsPanelDetachedOSPeek(pid) {
+						app.CloseDetachedOSPanel(pid)
+						return
+					}
+					if curZone == ZoneFloating {
+						app.CloseFloatingPanel(pid)
+						return
+					}
+					app.MovePanelToZone(pid, ZoneHidden)
+				})
 		})
 	}
 	m.Separator()
@@ -598,28 +675,43 @@ func PopulatePanelsMenu(m *ui.Menu, app *AppState) {
 		app.ToggleRightSidebar()
 	})
 	m.Separator()
+	if app.HasAnyFloatingOrDetachedWindowsPeek() {
+		m.Item(app.TP("menu.dock_all_floating")).OnClick(func() {
+			app.DockAllFloatingAndDetachedBack()
+		})
+	}
 	m.Item(app.TP("menu.reset_layout")).OnClick(func() {
 		app.ResetPanelLayout()
 	})
 }
 
 func PopulateToolsMenu(m *ui.Menu, app *AppState) {
-	cur := app.ActiveTab()
+	cur := app.FocusedTabPeek()
+	if cur == nil {
+		cur = app.ActiveTab()
+	}
+	opsTarget := app.ResolveOpsTargetTabPeek()
+	if opsTarget == nil {
+		opsTarget = cur
+	}
 	exp := app.ExperimentalEnabledPeek()
 
-	// Top-level quick launchers for Crypto Workbench Studio & Keyring / KeePass Vault
+	// Top-level Quick Studio Launchers (de-duplicated and ordered by operational frequency)
+	m.Item(app.TP("topo.tab_title")).OnClick(func() {
+		app.OpenRemoteHostTopology(opsTarget)
+	})
+	m.Item(app.TP("menu.remote_tcpdump")).OnClick(func() {
+		app.OpenRemoteTcpdumpDialog(opsTarget)
+	})
+	m.Item(app.TP("kvm.menu_studio")).OnClick(func() {
+		app.OpenKVMWorkbenchTab("", opsTarget, "")
+	})
 	m.Item(app.TP("menu.cryptolab_studio")).OnClick(func() {
 		app.OpenCryptoLabStudio("")
 	})
-	m.Item(app.TP("menu.keyring_studio")).OnClick(func() {
-		app.OpenKeyringStudio("vaults")
-	})
-	m.Item(app.TP("topo.tab_title")).OnClick(func() {
-		app.OpenRemoteHostTopology(cur)
-	})
 	m.Separator()
 
-	// Category 1: SSH, Keys & Session Migration
+	// Category 1: SSH, Keys, Keyring/KeePass & Session Migration
 	m.Submenu(app.TP("tools.cat_ssh_sec"), func(sub *ui.Menu) {
 		sub.Item(app.TP("menu.keyring_studio")).OnClick(func() {
 			app.OpenKeyringStudio("vaults")
@@ -642,7 +734,7 @@ func PopulateToolsMenu(m *ui.Menu, app *AppState) {
 	// Category 2: File Transfer, Rsync & Multi-Vendor S3 Storage
 	m.Submenu(app.TP("tools.cat_transfer"), func(sub *ui.Menu) {
 		sub.Item(app.TP("rsync.menu")).OnClick(func() {
-			app.OpenRsyncModal(cur)
+			app.OpenRsyncModal(opsTarget)
 		})
 		sub.Item(app.TP("s3mgr.menu")).OnClick(func() {
 			app.OpenS3ManagerModal()
@@ -673,13 +765,13 @@ func PopulateToolsMenu(m *ui.Menu, app *AppState) {
 		}
 	})
 
-	// Category 3: Remote Host, Tmux & Process Ops
+	// Category 3: Remote Host, KVM Virtualization, Tmux & Process Ops
 	m.Submenu(app.TP("tools.cat_host_tmux"), func(sub *ui.Menu) {
 		sub.Item(app.TP("tmux.menu")).OnClick(func() {
-			app.OpenTmuxManagerModal(cur)
+			app.OpenTmuxManagerModal(opsTarget)
 		})
 		sub.Item(app.TP("menu.proc_manager")).OnClick(func() {
-			app.OpenProcessManagerDialog(cur)
+			app.OpenProcessManagerDialog(opsTarget)
 		})
 		sub.Item(app.TP("menu.session_notes")).OnClick(func() {
 			app.OpenSessionNotesForTab(cur)
@@ -687,23 +779,21 @@ func PopulateToolsMenu(m *ui.Menu, app *AppState) {
 		sub.Item(app.TP("notes.explorer_btn")).OnClick(func() {
 			app.OpenStandaloneNotesStudio()
 		})
-		if cur != nil && (cur.CapabilitiesPeek().AllowHostInfo || cur.CapabilitiesPeek().AllowOpsManager) {
-			sub.Separator()
-		}
-		if cur != nil && cur.CapabilitiesPeek().AllowHostInfo {
+		sub.Separator()
+		if opsTarget != nil && opsTarget.CapabilitiesPeek().AllowHostInfo {
 			sub.Item(app.TP("menu.host_info")).OnClick(func() {
 				app.RevealPanel(PanelHost)
-				app.RefreshActiveHostTelemetry(app.ActiveTab())
+				app.RefreshActiveHostTelemetry(opsTarget)
 			})
 		}
-		if cur != nil && cur.CapabilitiesPeek().AllowOpsManager {
+		if opsTarget != nil && opsTarget.CapabilitiesPeek().AllowOpsManager {
 			sub.Item(app.TP("menu.containers_vms")).OnClick(func() {
 				app.RevealPanel(PanelContainers)
-				app.RefreshServerWorkloads(cur)
+				app.RefreshServerWorkloads(opsTarget)
 			})
 		}
 		sub.Item(app.TP("kvm.menu_studio")).OnClick(func() {
-			app.OpenKVMWorkbenchTab("", cur, "")
+			app.OpenKVMWorkbenchTab("", opsTarget, "")
 		})
 	})
 
@@ -732,10 +822,16 @@ func PopulateToolsMenu(m *ui.Menu, app *AppState) {
 		})
 	})
 
-	// Category 5: Network Audit, Tunnels & Web Share
+	// Category 5: Network Audit, Packet Capture, Tunnels & Web Share
 	m.Submenu(app.TP("tools.cat_net"), func(sub *ui.Menu) {
+		sub.Item(app.TP("topo.tab_title")).OnClick(func() {
+			app.OpenRemoteHostTopology(opsTarget)
+		})
 		sub.Item(app.TP("menu.remote_tcpdump")).OnClick(func() {
-			app.OpenRemoteTcpdumpDialog(cur)
+			app.OpenRemoteTcpdumpDialog(opsTarget)
+		})
+		sub.Item(app.TP("rtopo.ctx_open_float")).OnClick(func() {
+			app.OpenPacketAnalyzerWindow(opsTarget)
 		})
 		sub.Item(app.TP("pdiag.menu")).OnClick(func() {
 			app.OpenPathDiagModal("tcping")
@@ -858,13 +954,21 @@ func BuildMacOSApplicationMenu(app *AppState) *mygo.Menu {
 					Click:       func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenNewConnectionDialog() }) },
 				},
 				{
+					Label:       app.TP("menu.new_shell"),
+					Accelerator: "CmdOrCtrl+T",
+					Click:       func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenLocalShellTab(app.TP("shell.local_default"), "#10b981") }) },
+				},
+				{
 					Label: app.TP("s3mgr.menu"),
 					Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenS3ManagerModal() }) },
 				},
 				{
-					Label:       app.TP("menu.new_shell"),
-					Accelerator: "CmdOrCtrl+T",
-					Click:       func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenLocalShellTab(app.TP("shell.local_default"), "#10b981") }) },
+					Label: app.TP("kvm.menu_studio"),
+					Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenKVMWorkbenchTab("", app.ResolveOpsTargetTabPeek(), "") }) },
+				},
+				{
+					Label: app.TP("topo.tab_title"),
+					Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenRemoteHostTopology(app.ResolveOpsTargetTabPeek()) }) },
 				},
 				{
 					Label:       app.TP("menu.tunnel_chain"),
@@ -895,6 +999,10 @@ func BuildMacOSApplicationMenu(app *AppState) *mygo.Menu {
 					Label:       app.TP("zoom.reset"),
 					Accelerator: "CmdOrCtrl+0",
 					Click:       func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.ResetUIZoom() }) },
+				},
+				{
+					Label: app.TP("menu.dock_all_floating"),
+					Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.DockAllFloatingAndDetachedBack() }) },
 				},
 				{
 					Label: app.TP("menu.reset_layout"),

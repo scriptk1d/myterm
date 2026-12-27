@@ -634,7 +634,7 @@ func renderStatusBar(app *AppState) {
 				})
 			}
 			if tab.Kind == TabKindSession && !tab.IsLocalTerm && ExtractURIScheme(tab.RawURI) == "ssh" {
-				GhostPillButton(app.T("rtopo.tab_title"), app.TP("rtopo.toolbar_tip"), false, func() {
+				GhostPillButton(app.T("topo.tab_title"), app.TP("topo.tab_title"), false, func() {
 					app.OpenRemoteHostTopology(tab)
 				})
 			}

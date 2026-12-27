@@ -408,6 +408,9 @@ func (a *AppState) MovePanelToZone(pid PanelID, target DockZone) {
 		a.FloatPanel(pid)
 		return
 	}
+	if a.IsPanelDetachedOSPeek(pid) {
+		a.closeDetachedPanelSilentForTransfer(pid)
+	}
 
 	curZones := a.PanelZones.Peek()
 	oldZone := curZones[pid]
@@ -462,6 +465,10 @@ func (a *AppState) MovePanelToZone(pid PanelID, target DockZone) {
 }
 
 func (a *AppState) RevealPanel(pid PanelID) {
+	if a.IsPanelDetachedOSPeek(pid) {
+		a.FocusDetachedOSPanel(pid)
+		return
+	}
 	z := a.PanelZones.Peek()[pid]
 	if z == ZoneFloating {
 		if fw := a.FindFloatingWindow(pid); fw != nil {
