@@ -118,6 +118,7 @@ func init() {
 		"rtopo.focus_section":   {"视图聚焦", "檢視聚焦", "View Focus", "表示フォーカス"},
 		"tab.float_window":      {"悬浮为独立窗口", "懸浮為獨立視窗", "Float as Window", "フローティング表示"},
 		"tab.dock_back":         {"停靠回主标签栏", "停靠回主分頁列", "Dock Back to Tab Bar", "タブバーに戻す"},
+		"float.unfloat_btn":     {"取消悬浮", "取消懸浮", "Unfloat", "固定に戻す"},
 		"tab.floating_notice":   {"该标签页正在悬浮窗口中运行", "該分頁正在懸浮視窗中執行", "This tab is currently running in a floating window", "このタブはフローティングウィンドウで表示中です"},
 		"rtopo.focus_nic":       {"仅看此网卡", "僅看此網卡", "Focus NIC", "この NIC のみ"},
 		"rtopo.focus_listening": {"仅看监听端口", "僅看監聽連接埠", "Listeners Only", "待受のみ表示"},

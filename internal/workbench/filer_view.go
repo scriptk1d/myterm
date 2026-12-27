@@ -235,7 +235,7 @@ func RenderFilerPane(app *AppState) {
 					}
 				} else if app.activeVFS != nil {
 					sourceShort = strings.ToUpper(app.activeVFS.Protocol())
-					if tab := app.ActiveTab(); tab != nil {
+					if tab := app.ResolveOpsTargetTab(); tab != nil {
 						sourceTip = sourceShort + " · " + tab.Title.Get()
 					} else {
 						sourceTip = app.T("filer.target_remote")
@@ -323,7 +323,7 @@ func RenderFilerPane(app *AppState) {
 								m.Item(app.TP("filer.upload_dir")).OnClick(func() { triggerFilerUploadDir(app) })
 								m.Item(app.TP("filer.upload_extract_zip")).OnClick(func() { triggerFilerUploadExtractZip(app) })
 								m.Separator()
-								m.Item(app.TP("rsync.menu")).OnClick(func() { app.OpenRsyncModal(app.ActiveTab()) })
+								m.Item(app.TP("rsync.menu")).OnClick(func() { app.OpenRsyncModal(app.ResolveOpsTargetTabPeek()) })
 							})
 						if isRemote && !narrowFiler {
 							filerToolbarIconBtn(IconFolder, app.TP("filer.upload_dir"), false, func() { triggerFilerUploadDir(app) })

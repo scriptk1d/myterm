@@ -252,6 +252,7 @@ type TreeNode struct {
 	L7Proto    string
 	Exposure   ExposureScope
 	NICRef     *NICInfo
+	GroupedListeners []SocketListener
 	Conns      []SocketConn
 	Listener   *SocketListener
 

@@ -654,3 +654,120 @@ func TestLocalHostTopologyAndPacketAnalyzerExtendedControls(t *testing.T) {
 		saveDisc30Shot(t, tt, shotDir, "packet_analyzer_opts.png")
 	}
 }
+
+func TestDisc36AllFixesAndPacketRightSplitClosesFloat(t *testing.T) {
+	app, tt := newIsolatedTestApp(t)
+	tt.Resize(1440, 900)
+	app.SetLanguage("zh-CN")
+
+	// 1. Item 1: Right-split from floating Packet Analyzer must close the floating window
+	localTab := app.OpenLocalShellTab("Local Shell", "#10b981")
+	app.SetActiveTab(localTab.ID)
+	app.OpenPacketAnalyzerWindow(nil)
+	if !app.IsPanelFloatingPeek(PanelPacket) {
+		t.Fatal("expected PanelPacket to be floating after OpenPacketAnalyzerWindow")
+	}
+	app.OpenPacketAnalyzerSplitRight(localTab)
+	if app.IsPanelFloatingPeek(PanelPacket) {
+		t.Fatal("expected floating PanelPacket window to be hidden after clicking right-split")
+	}
+
+	// 2. Discussion #36 P2-6: Idle LISTEN group BPF uses protocol-qualified GroupedListeners only
+	idleNode := &nettopo.TreeNode{
+		ID:      "listen-grp:ens192",
+		Kind:    nettopo.NodeKindListener,
+		NICName: "ens192",
+		Port:    0,
+		GroupedListeners: []nettopo.SocketListener{
+			{Proto: "tcp", Port: 8080, NIC: "ens192"},
+			{Proto: "udp", Port: 5353, NIC: "ens192"},
+		},
+	}
+	app.ApplyRemoteTopoFilterToNetDiag(idleNode, nettopo.CaptureSpec{Interface: "ens192"}, nil, false, "")
+	gotBPF := app.NetDiag.CustomBPF.Peek()
+	if gotBPF != "(tcp port 8080) or (udp port 5353)" {
+		t.Fatalf("expected protocol-qualified Idle LISTEN BPF '(tcp port 8080) or (udp port 5353)', got %q", gotBPF)
+	}
+	_ = tt
+}
+
+func TestFloatingWindowMagneticSnapAndUnfloatRestore(t *testing.T) {
+	// 1. Viewport edge magnetic snapping during drag
+	sx, sy := snapFloatingPosition(16, 40, 400, 300, 1400, 900, nil)
+	if sx != floatingViewportMarginLeft || sy != floatingViewportMarginTop {
+		t.Fatalf("expected top-left viewport snap (%v,%v), got (%v,%v)",
+			floatingViewportMarginLeft, floatingViewportMarginTop, sx, sy)
+	}
+	// Right and bottom viewport edge snap
+	sx, sy = snapFloatingPosition(985, 566, 400, 300, 1400, 900, nil)
+	wantRightX := float32(1400) - floatingViewportMarginRight - 400
+	wantBotY := float32(900) - floatingViewportMarginBottom - 300
+	if sx != wantRightX || sy != wantBotY {
+		t.Fatalf("expected bottom-right viewport snap (%v,%v), got (%v,%v)", wantRightX, wantBotY, sx, sy)
+	}
+	// Beyond threshold should stay unsnapped
+	sx, sy = snapFloatingPosition(220, 180, 400, 300, 1400, 900, nil)
+	if sx != 220 || sy != 180 {
+		t.Fatalf("expected unsnapped (220,180), got (%v,%v)", sx, sy)
+	}
+
+	// 2. Peer floating window edge-to-edge magnetic docking & flush alignment
+	peers := []floatingRect{{Key: "panel:host", X: 100, Y: 100, W: 300, H: 260}}
+	sx, sy = snapFloatingPosition(408, 107, 320, 240, 1400, 900, peers)
+	if sx != 400 || sy != 100 {
+		t.Fatalf("expected peer edge snap (400,100), got (%v,%v)", sx, sy)
+	}
+
+	// 3. Magnetic resize snapping to viewport right/bottom and peer edges
+	sw, sh := snapFloatingResize(100, 100, 492, 768, 250, 180, 1840, 1200, 1400, 900, []floatingRect{
+		{Key: "tab:t1", X: 600, Y: 120, W: 300, H: 300},
+	})
+	wantBottomH := float32(900) - floatingViewportMarginBottom - 100
+	if sw != 500 || sh != wantBottomH {
+		t.Fatalf("expected resize snap (500,%v), got (%v,%v)", wantBottomH, sw, sh)
+	}
+
+	// 4. 1-click unfloat / dock-back for floating panels (including PanelPacket) and floating tabs
+	app := NewAppState()
+	app.FloatPanel(PanelHost)
+	if !app.IsPanelFloatingPeek(PanelHost) {
+		t.Fatalf("expected PanelHost to be floating")
+	}
+	app.DockFloatingPanelBack(PanelHost)
+	if app.IsPanelFloatingPeek(PanelHost) {
+		t.Fatalf("expected PanelHost to be docked back")
+	}
+	if got := app.PanelZones.Peek()[PanelHost]; got != ZoneRightTop {
+		t.Fatalf("expected PanelHost restored to ZoneRightTop, got %q", got)
+	}
+
+	// PanelPacket has DefaultPanelZones()[PanelPacket] == ZoneHidden; unfloating must restore into Main-View packet tab
+	app.FloatPanel(PanelPacket)
+	if !app.IsPanelFloatingPeek(PanelPacket) {
+		t.Fatalf("expected PanelPacket to be floating")
+	}
+	app.DockFloatingPanelBack(PanelPacket)
+	if app.IsPanelFloatingPeek(PanelPacket) {
+		t.Fatalf("expected PanelPacket floating window to close on unfloat")
+	}
+	if active := app.ActiveTabPeek(); active == nil || active.Kind != TabKindPacket {
+		t.Fatalf("expected unfloating PanelPacket to restore docked TabKindPacket in Main View, got %+v", active)
+	}
+
+	// Floating tab unfloat restores into Main Tab Bar, clears Maximized/Shaded, and focuses it
+	tab := app.OpenRemoteHostTopology(nil)
+	ft := app.FloatTab(tab.ID)
+	if ft == nil || !app.IsTabFloatingPeek(tab.ID) {
+		t.Fatalf("expected tab to be floating")
+	}
+	ft.Maximized.Set(true)
+	ft.Shaded.Set(true)
+	app.DockFloatingTabBack(tab.ID)
+	if app.IsTabFloatingPeek(tab.ID) {
+		t.Fatalf("expected tab to be docked back into Main Tab Bar")
+	}
+	if app.ActiveTabID.Peek() != tab.ID || app.FocusedTabID.Peek() != tab.ID {
+		t.Fatalf("expected restored tab %q to be active and focused, got active=%q focused=%q",
+			tab.ID, app.ActiveTabID.Peek(), app.FocusedTabID.Peek())
+	}
+}

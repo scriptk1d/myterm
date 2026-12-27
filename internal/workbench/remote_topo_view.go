@@ -25,6 +25,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -270,9 +271,9 @@ func (a *AppState) OpenRemoteHostTopology(preferredTab *TabSession) *TabSession 
 		target = preferredTab
 	} else if preferredTab != nil && preferredTab.IsLocalTerm {
 		useLocal = true
-	} else if cur := a.FocusedTabPeek(); isConnectedSSHTab(cur) {
+	} else if cur := a.ResolveOpsTargetTabPeek(); isConnectedSSHTab(cur) {
 		target = cur
-	} else if cur := a.FocusedTabPeek(); cur != nil && cur.IsLocalTerm {
+	} else if cur := a.ResolveOpsTargetTabPeek(); cur != nil && cur.IsLocalTerm {
 		useLocal = true
 	} else {
 		for _, t := range a.Tabs.Peek() {
@@ -514,6 +515,16 @@ func (a *AppState) RefreshRemoteHostTopology() {
 		var probeErr error
 		if isLocal {
 			parsed, probeErr = nettopo.CollectLocalHostSnapshot(ctx, prev, time.Now())
+		} else if PeekTabTargetOS(target) == "windows" {
+			out, err := sshSess.ExecCommand(ctx, nettopo.BuildWindowsProbeCommand())
+			if err != nil && strings.TrimSpace(out) == "" {
+				probeErr = err
+			} else {
+				parsed = nettopo.ParseWindowsProbeOutput(out, hostAddr, prev, time.Now())
+				if parsed.SSHPort == 0 && sshPort > 0 {
+					parsed.SSHPort = sshPort
+				}
+			}
 		} else {
 			out, err := sshSess.ExecCommand(ctx, nettopo.BuildProbeCommand())
 			if err != nil && strings.TrimSpace(out) == "" {
@@ -839,17 +850,35 @@ func (a *AppState) ApplyRemoteTopoFilterToNetDiag(node *nettopo.TreeNode, spec n
 			}
 			if node.Port > 0 && node.Port <= 65535 {
 				portFilter = strconv.Itoa(node.Port)
-			} else if snap := st.Snapshot.Peek(); snap != nil {
-				// Aggregated listener group (e.g. "LISTEN · 25 Ports"): build a scoped multi-port BPF
-				// instead of leaving portFilter & customBPF empty (which would widen to all NIC traffic).
-				seenPort := map[int]bool{}
+			} else {
+				// Aggregated listener group (e.g. "Idle LISTEN · 25 Ports"): build a protocol-qualified
+				// multi-port BPF strictly from the grouped idle listeners.
+				sourceListeners := node.GroupedListeners
+				if len(sourceListeners) == 0 {
+					if snap := st.Snapshot.Peek(); snap != nil {
+						for _, ls := range snap.Listeners {
+							if ls.NIC == node.NICName {
+								sourceListeners = append(sourceListeners, ls)
+							}
+						}
+					}
+				}
+				seenKey := map[string]bool{}
 				clauses := make([]string, 0, 16)
-				for _, ls := range snap.Listeners {
-					if ls.NIC != node.NICName || ls.Port <= 0 || ls.Port > 65535 || seenPort[ls.Port] {
+				for _, ls := range sourceListeners {
+					if ls.Port <= 0 || ls.Port > 65535 {
 						continue
 					}
-					seenPort[ls.Port] = true
-					clauses = append(clauses, "port "+strconv.Itoa(ls.Port))
+					lp := strings.ToLower(strings.TrimSpace(ls.Proto))
+					if lp != "tcp" && lp != "udp" {
+						lp = "tcp"
+					}
+					k := lp + ":" + strconv.Itoa(ls.Port)
+					if seenKey[k] {
+						continue
+					}
+					seenKey[k] = true
+					clauses = append(clauses, "("+lp+" port "+strconv.Itoa(ls.Port)+")")
 					if len(clauses) >= 16 {
 						break
 					}
@@ -1965,9 +1994,6 @@ func renderRemoteTopoNodeCard(app *AppState, st *RemoteTopoUIState, snap *nettop
 			}
 		case ui.PointerRelease, ui.PointerCancel:
 			if dragging && !dragMoved && ev.Kind == ui.PointerRelease && ev.Button == 0 {
-				if st.SelectedNodeID.Peek() == "" {
-					st.userPannedOrZoomed = false
-				}
 				st.SelectedNodeID.Set(n.ID)
 			}
 			dragging = false
@@ -2541,7 +2567,7 @@ func renderRemoteTopoInspector(app *AppState, st *RemoteTopoUIState, snap *netto
 			ctaFmt = app.TP("rtopo.btn_capture_scope")
 		}
 		ctaLabel := fmt.Sprintf(ctaFmt, node.Title)
-		if len(node.Title) > 18 {
+		if utf8.RuneCountInString(node.Title) > 18 {
 			ctaLabel = app.TP("rtopo.btn_capture_start")
 		}
 

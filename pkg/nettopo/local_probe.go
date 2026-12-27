@@ -396,3 +396,253 @@ func ParseWindowsNetstatOutput(raw string, pidMap map[int]string, nics []NICInfo
 	}
 	return conns, listeners
 }
+
+const (
+	winMarkerMeta     = "===MYTERM_WIN_META==="
+	winMarkerIPConfig = "===MYTERM_WIN_IPCONFIG==="
+	winMarkerRoute    = "===MYTERM_WIN_ROUTE==="
+	winMarkerARP      = "===MYTERM_WIN_ARP==="
+	winMarkerNetstat  = "===MYTERM_WIN_NETSTAT==="
+	winMarkerTasklist = "===MYTERM_WIN_TASKLIST==="
+	winMarkerCap      = "===MYTERM_WIN_CAP==="
+	winMarkerEnd      = "===MYTERM_WIN_END==="
+)
+
+// BuildWindowsProbeCommand returns a single read-only cmd.exe command for remote Windows SSH hosts
+// that collects NICs, IPv4 routes, ARP neighbors, active sockets, PID-to-process map, and capture tools.
+func BuildWindowsProbeCommand() string {
+	inner := strings.Join([]string{
+		"echo " + winMarkerMeta,
+		"hostname",
+		"whoami",
+		"echo " + winMarkerIPConfig,
+		"ipconfig /all",
+		"echo " + winMarkerRoute,
+		"route print -4",
+		"echo " + winMarkerARP,
+		"arp -a",
+		"echo " + winMarkerNetstat,
+		"netstat -ano",
+		"echo " + winMarkerTasklist,
+		"tasklist /FO CSV /NH",
+		"echo " + winMarkerCap,
+		"where pktmon.exe 2>nul",
+		"where dumpcap.exe 2>nul",
+		"where tshark.exe 2>nul",
+		"echo " + winMarkerEnd,
+	}, " & ")
+	return `cmd.exe /d /s /c "` + inner + `"`
+}
+
+// ParseWindowsIPConfigAll parses `ipconfig /all` output (English & Chinese Windows) into NICInfo slices.
+func ParseWindowsIPConfigAll(raw string) []NICInfo {
+	var nics []NICInfo
+	var cur *NICInfo
+	var pendingIPv4 string
+
+	flushCur := func() {
+		if cur == nil {
+			return
+		}
+		if pendingIPv4 != "" {
+			cur.IPv4s = append(cur.IPv4s, pendingIPv4+"/24")
+			pendingIPv4 = ""
+		}
+		if cur.State == "" {
+			if len(cur.IPv4s) > 0 || len(cur.IPv6s) > 0 {
+				cur.State = "UP"
+			} else {
+				cur.State = "DOWN"
+			}
+		}
+		cur.Type = classifyNIC(*cur)
+		nics = append(nics, *cur)
+		cur = nil
+	}
+
+	trimAdapterPrefix := func(name string) string {
+		for _, pfx := range []string{
+			"Ethernet adapter ",
+			"Wireless LAN adapter ",
+			"Unknown adapter ",
+			"Tunnel adapter ",
+			"PPP adapter ",
+			"以太网适配器 ",
+			"无线局域网适配器 ",
+			"未知适配器 ",
+			"隧道适配器 ",
+		} {
+			if strings.HasPrefix(name, pfx) {
+				return strings.TrimSpace(strings.TrimPrefix(name, pfx))
+			}
+		}
+		return strings.TrimSpace(name)
+	}
+
+	for _, rawLine := range strings.Split(raw, "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		// Unindented line ending with ':' starts a new adapter section
+		if line[0] != ' ' && line[0] != '\t' && strings.HasSuffix(strings.TrimSpace(line), ":") {
+			hdr := strings.TrimSuffix(strings.TrimSpace(line), ":")
+			low := strings.ToLower(hdr)
+			if strings.Contains(low, "windows ip") {
+				continue
+			}
+			flushCur()
+			cur = &NICInfo{Name: trimAdapterPrefix(hdr), State: "UP"}
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		colonIdx := strings.IndexByte(line, ':')
+		if colonIdx <= 0 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(line[:colonIdx], ".", "")))
+		val := strings.TrimSpace(line[colonIdx+1:])
+		if val == "" {
+			continue
+		}
+		// Strip trailing "(Preferred)" / "(首选)" / "(Duplicate)" annotations
+		if paren := strings.IndexByte(val, '('); paren > 0 {
+			val = strings.TrimSpace(val[:paren])
+		}
+
+		switch {
+		case strings.Contains(key, "media state") || strings.Contains(key, "媒体状态"):
+			if strings.Contains(strings.ToLower(val), "disconnected") || strings.Contains(val, "断开") {
+				cur.State = "DOWN"
+			}
+		case strings.Contains(key, "physical address") || strings.Contains(key, "物理地址"):
+			mac := strings.ReplaceAll(strings.ToLower(val), "-", ":")
+			if strings.Count(mac, ":") == 5 {
+				cur.MAC = mac
+			}
+		case strings.Contains(key, "ipv4") || (strings.Contains(key, "ip address") && !strings.Contains(key, "ipv6")):
+			if addr, err := netip.ParseAddr(val); err == nil && addr.Is4() {
+				if pendingIPv4 != "" {
+					cur.IPv4s = append(cur.IPv4s, pendingIPv4+"/24")
+				}
+				pendingIPv4 = addr.String()
+			}
+		case strings.Contains(key, "subnet mask") || strings.Contains(key, "子网掩码"):
+			if pendingIPv4 != "" {
+				if maskAddr, err := netip.ParseAddr(val); err == nil && maskAddr.Is4() {
+					m4 := maskAddr.As4()
+					ones, _ := net.IPv4Mask(m4[0], m4[1], m4[2], m4[3]).Size()
+					cur.IPv4s = append(cur.IPv4s, pendingIPv4+"/"+strconv.Itoa(ones))
+				} else {
+					cur.IPv4s = append(cur.IPv4s, pendingIPv4+"/24")
+				}
+				pendingIPv4 = ""
+			}
+		case strings.Contains(key, "ipv6"):
+			if pct := strings.IndexByte(val, '%'); pct > 0 {
+				val = val[:pct]
+			}
+			if addr, err := netip.ParseAddr(val); err == nil && addr.Is6() {
+				cur.IPv6s = append(cur.IPv6s, addr.String()+"/64")
+			}
+		}
+	}
+	flushCur()
+	return nics
+}
+
+// ParseWindowsProbeOutput parses the combined stdout of BuildWindowsProbeCommand into a HostTopologySnapshot.
+func ParseWindowsProbeOutput(raw string, hostAddr string, prev *HostTopologySnapshot, now time.Time) HostTopologySnapshot {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	sections := map[string]string{}
+	curKey := ""
+	var buf strings.Builder
+	flushSec := func() {
+		if curKey != "" {
+			sections[curKey] = buf.String()
+		}
+		buf.Reset()
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		tr := strings.TrimSpace(line)
+		switch tr {
+		case winMarkerMeta, winMarkerIPConfig, winMarkerRoute, winMarkerARP, winMarkerNetstat, winMarkerTasklist, winMarkerCap, winMarkerEnd:
+			flushSec()
+			curKey = tr
+			continue
+		}
+		if curKey != "" {
+			buf.WriteString(line)
+			buf.WriteByte('\n')
+		}
+	}
+	flushSec()
+
+	hostname := hostAddr
+	username := ""
+	metaLines := []string{}
+	for _, l := range strings.Split(sections[winMarkerMeta], "\n") {
+		if tr := strings.TrimSpace(l); tr != "" {
+			metaLines = append(metaLines, tr)
+		}
+	}
+	if len(metaLines) >= 1 {
+		hostname = metaLines[0]
+	}
+	if len(metaLines) >= 2 {
+		username = metaLines[1]
+		if idx := strings.LastIndexByte(username, '\\'); idx >= 0 && idx+1 < len(username) {
+			username = username[idx+1:]
+		}
+	}
+
+	nics := ParseWindowsIPConfigAll(sections[winMarkerIPConfig])
+	pidMap := ParseWindowsTasklistCSV(sections[winMarkerTasklist])
+	routes := ParseWindowsRoutePrint(sections[winMarkerRoute], nics)
+	neighbors := ParseWindowsARPOutput(sections[winMarkerARP], nics)
+	conns, listeners := ParseWindowsNetstatOutput(sections[winMarkerNetstat], pidMap, nics)
+	for i := range conns {
+		resolveConnectionRoute(&conns[i], nics, routes, neighbors)
+	}
+
+	capInfo := CaptureCapability{
+		Mode:     CaptureModeUnsupportedNoTool,
+		Username: username,
+		DistroID: "windows",
+	}
+	for _, l := range strings.Split(sections[winMarkerCap], "\n") {
+		tr := strings.TrimSpace(l)
+		low := strings.ToLower(tr)
+		if strings.HasSuffix(low, "dumpcap.exe") || strings.HasSuffix(low, "tshark.exe") || strings.HasSuffix(low, "pktmon.exe") {
+			capInfo.Mode = CaptureModeDirectRoot
+			capInfo.TcpdumpPath = tr
+			switch {
+			case strings.HasSuffix(low, "dumpcap.exe"):
+				capInfo.TcpdumpVersion = "dumpcap"
+			case strings.HasSuffix(low, "tshark.exe"):
+				capInfo.TcpdumpVersion = "tshark"
+			default:
+				capInfo.TcpdumpVersion = "pktmon"
+			}
+			break
+		}
+	}
+
+	return HostTopologySnapshot{
+		Hostname:    hostname,
+		Username:    username,
+		HostAddr:    hostAddr,
+		OSFamily:    "windows",
+		CollectedAt: now,
+		NICs:        nics,
+		Routes:      routes,
+		Neighbors:   neighbors,
+		Connections: conns,
+		Listeners:   listeners,
+		Capture:     capInfo,
+	}
+}

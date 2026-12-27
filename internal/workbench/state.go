@@ -1459,6 +1459,19 @@ func (a *AppState) ActiveTabPeek() *TabSession {
 	return nil
 }
 
+// isFloatingTabShaded reactively reports whether tabID is currently floated and rolled-up (shaded).
+func (a *AppState) isFloatingTabShaded(tabID string) bool {
+	if a == nil || a.FloatingTabs == nil || tabID == "" {
+		return false
+	}
+	for _, ft := range a.FloatingTabs.Get() {
+		if ft != nil && ft.TabID == tabID {
+			return ft.Shaded != nil && ft.Shaded.Get()
+		}
+	}
+	return false
+}
+
 // isFloatingTabShadedPeek reports whether tabID is currently floated and rolled-up (shaded).
 func (a *AppState) isFloatingTabShadedPeek(tabID string) bool {
 	if a == nil || a.FloatingTabs == nil || tabID == "" {
@@ -1485,7 +1498,7 @@ func (a *AppState) FocusedTab() *TabSession {
 	if a.FloatingTabs != nil {
 		_ = a.FloatingTabs.Get()
 	}
-	if focusID != "" && a.IsTabFloatingPeek(focusID) && !a.isFloatingTabShadedPeek(focusID) {
+	if focusID != "" && a.IsTabFloating(focusID) && !a.isFloatingTabShaded(focusID) {
 		for _, t := range a.Tabs.Get() {
 			if t != nil && t.ID == focusID {
 				return t

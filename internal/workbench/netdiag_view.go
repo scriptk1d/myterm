@@ -229,6 +229,9 @@ func (a *AppState) OpenRemoteTcpdumpDialog(preferredTab *TabSession) {
 		}
 	}
 
+	if a.IsPanelFloatingPeek(PanelPacket) {
+		a.MovePanelToZone(PanelPacket, ZoneHidden)
+	}
 	pktTab := a.ensurePacketAnalyzerTabMounted()
 	a.SetActiveTab(pktTab.ID)
 	nd.Open.Set(true)
@@ -250,6 +253,9 @@ func (a *AppState) OpenPacketAnalyzerSplitRight(preferredTab *TabSession) {
 				break
 			}
 		}
+	}
+	if a.IsPanelFloatingPeek(PanelPacket) {
+		a.MovePanelToZone(PanelPacket, ZoneHidden)
 	}
 	a.OpenRemoteTcpdumpDialog(anchor)
 	pktTab := a.findOpenPacketAnalyzerTab()
@@ -563,12 +569,21 @@ func (a *AppState) StartRemoteTcpdumpDiagnostic() {
 					if aErr != nil {
 						execErr = aErr
 					} else {
-						cmd := exec.CommandContext(ctx, binPath, args...)
+						execBin := binPath
+						if binKind == "pktmon" {
+							execBin = "cmd.exe"
+						}
+						cmd := exec.CommandContext(ctx, execBin, args...)
 						sysfallback.HideSubprocessWindow(cmd)
 						cmd.Stdin = stdinReader
 						cmd.Stdout = pw
 						cmd.Stderr = &stderrBuf
 						execErr = cmd.Run()
+						if binKind == "pktmon" {
+							cleanupCmd := exec.Command("cmd.exe", "/d", "/s", "/c", "pktmon stop >nul 2>nul & pktmon filter remove >nul 2>nul")
+							sysfallback.HideSubprocessWindow(cleanupCmd)
+							_ = cleanupCmd.Run()
+						}
 					}
 				}
 			} else {

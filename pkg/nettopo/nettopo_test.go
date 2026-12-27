@@ -517,3 +517,82 @@ func TestCollectLocalHostSnapshotAndWindowsParsers(t *testing.T) {
 		t.Fatalf("unexpected Windows connection directions: %+v", conns)
 	}
 }
+
+func TestWindowsRemoteProbeAndSecondaryNICWildcardListener(t *testing.T) {
+	// 1. Verify gated /proc probe and single-PID hidepid=2 safe loop (Discussion #36 P1-4)
+	probeCmd := BuildProbeCommand()
+	if !strings.Contains(probeCmd, "_MT_NEED_PROC") || !strings.Contains(probeCmd, "for _d in /proc/[0-9]*/fd") {
+		t.Fatalf("expected gated /proc fallback and per-PID loop in BuildProbeCommand, got: %s", probeCmd)
+	}
+
+	// 2. Verify Windows remote SSH probe builder & parser
+	winCmd := BuildWindowsProbeCommand()
+	if !strings.Contains(winCmd, "ipconfig /all") || !strings.Contains(winCmd, "pktmon.exe") {
+		t.Fatalf("unexpected Windows probe command: %s", winCmd)
+	}
+	rawWin := strings.Join([]string{
+		winMarkerMeta,
+		"WIN-EDGE-01",
+		"WIN-EDGE-01\\Administrator",
+		winMarkerIPConfig,
+		"Windows IP Configuration",
+		"Ethernet adapter Ethernet0:",
+		"   Physical Address. . . . . . . . . : 00-15-5D-01-02-03",
+		"   IPv4 Address. . . . . . . . . . . : 192.168.50.10(Preferred)",
+		"   Subnet Mask . . . . . . . . . . . : 255.255.255.0",
+		winMarkerRoute,
+		"          0.0.0.0          0.0.0.0     192.168.50.1    192.168.50.10     25",
+		winMarkerARP,
+		"Interface: 192.168.50.10 --- 0x4",
+		"  192.168.50.1          aa-bb-cc-dd-ee-ff     dynamic",
+		winMarkerNetstat,
+		"  TCP    0.0.0.0:3389           0.0.0.0:0              LISTENING       900",
+		"  TCP    192.168.50.10:3389     192.168.50.99:55123    ESTABLISHED     900",
+		winMarkerTasklist,
+		"\"svchost.exe\",\"900\",\"Services\",\"0\",\"16,000 K\"",
+		winMarkerCap,
+		"C:\\Windows\\System32\\pktmon.exe",
+		winMarkerEnd,
+	}, "\n")
+	wsnap := ParseWindowsProbeOutput(rawWin, "192.168.50.10", nil, time.Now())
+	if wsnap.Hostname != "WIN-EDGE-01" || wsnap.Username != "Administrator" || len(wsnap.NICs) != 1 || wsnap.NICs[0].Name != "Ethernet0" {
+		t.Fatalf("unexpected Windows parsed snapshot header/NICs: %+v", wsnap)
+	}
+	if wsnap.Capture.Mode != CaptureModeDirectRoot || wsnap.Capture.TcpdumpVersion != "pktmon" {
+		t.Fatalf("expected pktmon capture capability detected, got: %+v", wsnap.Capture)
+	}
+	if len(wsnap.Listeners) != 1 || len(wsnap.Connections) != 1 || wsnap.Connections[0].Direction != DirInbound {
+		t.Fatalf("unexpected Windows sockets: listeners=%+v conns=%+v", wsnap.Listeners, wsnap.Connections)
+	}
+
+	// 3. Verify wildcard listener on primary NIC attaches inbound connections on secondary NIC (Discussion #36 P1-3)
+	multiSnap := HostTopologySnapshot{
+		Hostname: "docker-host",
+		NICs: []NICInfo{
+			{Name: "ens192", Type: NICTypeLAN, State: "UP", IPv4s: []string{"172.16.7.205/22"}},
+			{Name: "br-docker0", Type: NICTypeBridge, State: "UP", IPv4s: []string{"172.17.0.1/16"}},
+		},
+		Listeners: []SocketListener{
+			{Proto: "tcp", BindIP: "0.0.0.0", Port: 3000, NIC: "ens192", Exposure: ExposurePublic, Process: "node"},
+			{Proto: "tcp", BindIP: "0.0.0.0", Port: 8080, NIC: "ens192", Exposure: ExposurePublic, Process: "nginx"},
+			{Proto: "udp", BindIP: "0.0.0.0", Port: 5353, NIC: "ens192", Exposure: ExposurePublic, Process: "avahi"},
+		},
+		Connections: []SocketConn{
+			{Proto: "tcp", Direction: DirInbound, LocalIP: "172.17.0.1", LocalPort: 3000, RemoteIP: "172.17.0.42", RemotePort: 51234, OutNIC: "br-docker0", HopKind: HopKindBridge, RouteCIDR: "172.17.0.0/16"},
+		},
+	}
+	tree := BuildHostTopologyTree(multiSnap, TreeFilterOptions{Direction: "all"})
+	foundProjectedListener := false
+	foundPeerUnderProjected := false
+	for _, n := range tree.Nodes {
+		if n.ID == "listen:br-docker0:tcp:3000" {
+			foundProjectedListener = true
+		}
+		if n.Kind == NodeKindPeer && n.PeerIP == "172.17.0.42" && n.ParentID == "listen:br-docker0:tcp:3000" {
+			foundPeerUnderProjected = true
+		}
+	}
+	if !foundProjectedListener || !foundPeerUnderProjected {
+		t.Fatalf("expected wildcard :3000 listener projected onto br-docker0 with inbound peer attached, projected=%v peer=%v", foundProjectedListener, foundPeerUnderProjected)
+	}
+}

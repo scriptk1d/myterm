@@ -298,6 +298,12 @@ func BuildWindowsCaptureArgs(binKind string, opts CaptureOptions) ([]string, err
 		}
 		args = append(args, "-w", "-")
 		return args, nil
+	case "pktmon":
+		cmdStr, err := BuildWindowsPktmonShellCommand(norm)
+		if err != nil {
+			return nil, err
+		}
+		return []string{"/d", "/s", "/c", cmdStr}, nil
 	case "tcpdump":
 		args := []string{}
 		if !norm.ResolveNames {
@@ -376,7 +382,69 @@ func ResolveLocalWindowsCaptureBinary() (binPath string, binKind string) {
 			return p, "tcpdump"
 		}
 	}
+	for _, pm := range []string{"pktmon.exe", "pktmon"} {
+		if p, err := exec.LookPath(pm); err == nil && p != "" {
+			return p, "pktmon"
+		}
+	}
+	for _, cand := range []string{`C:\Windows\System32\pktmon.exe`, filepath.Join(os.Getenv("SystemRoot"), "System32", "pktmon.exe")} {
+		if cand != "" {
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				return cand, "pktmon"
+			}
+		}
+	}
 	return "", ""
+}
+
+// BuildWindowsPktmonShellCommand builds a safe cmd.exe pipeline for Windows built-in pktmon.exe real-time capture.
+func BuildWindowsPktmonShellCommand(opts CaptureOptions) (string, error) {
+	opts.TargetOS = "windows"
+	norm, err := opts.ValidateAndNormalize()
+	if err != nil {
+		return "", err
+	}
+	var steps []string
+	steps = append(steps, "pktmon stop >nul 2>nul", "pktmon filter remove >nul 2>nul")
+	var filterArgs []string
+	switch norm.Proto {
+	case "tcp":
+		filterArgs = append(filterArgs, "-t", "TCP")
+	case "udp":
+		filterArgs = append(filterArgs, "-t", "UDP")
+	case "icmp":
+		filterArgs = append(filterArgs, "-t", "ICMP")
+	case "icmp6":
+		filterArgs = append(filterArgs, "-t", "ICMPv6")
+	}
+	if norm.Host != "" {
+		filterArgs = append(filterArgs, "-i", norm.Host)
+	}
+	if norm.Port > 0 {
+		filterArgs = append(filterArgs, "-p", strconv.Itoa(norm.Port))
+	}
+	if len(filterArgs) > 0 {
+		steps = append(steps, "pktmon filter add myterm_cap "+strings.Join(filterArgs, " ")+" >nul 2>nul")
+	}
+	pktSize := norm.SnapLen
+	if pktSize >= 65535 {
+		pktSize = 0
+	}
+	compArg := "nics"
+	if iface := strings.TrimSpace(norm.Interface); iface != "" && !strings.EqualFold(iface, "any") {
+		isDigits := true
+		for i := 0; i < len(iface); i++ {
+			if iface[i] < '0' || iface[i] > '9' {
+				isDigits = false
+				break
+			}
+		}
+		if isDigits {
+			compArg = iface
+		}
+	}
+	steps = append(steps, fmt.Sprintf("pktmon start --capture --pkt-size %d --log-mode real-time --comp %s", pktSize, compArg))
+	return strings.Join(steps, " & "), nil
 }
 
 // BuildDisplayCommand returns a human-readable preview of the `tcpdump` (POSIX) or `dumpcap` (Windows) capture command.
@@ -483,9 +551,10 @@ func BuildRemoteExecCommand(opts CaptureOptions) (string, error) {
 		}
 		dcTail := fmt.Sprintf(`-P -q -i %s -s %d%s%s%s%s -w -`, qIface, norm.SnapLen, promiscFlag, countFlag, dcBufFlag, bpfArg)
 		tsTail := fmt.Sprintf(`-F pcap -q -l -i %s -s %d%s%s%s%s -w -`, qIface, norm.SnapLen, promiscFlag, countFlag, dcBufFlag, bpfArg)
+		pktmonTail, _ := BuildWindowsPktmonShellCommand(norm)
 		inner := fmt.Sprintf(
-			`if exist "%%ProgramFiles%%\Wireshark\dumpcap.exe" ("%%ProgramFiles%%\Wireshark\dumpcap.exe" %s) else (if exist "%%ProgramFiles(x86)%%\Wireshark\dumpcap.exe" ("%%ProgramFiles(x86)%%\Wireshark\dumpcap.exe" %s) else (where dumpcap.exe >nul 2>nul && (dumpcap.exe %s) || (if exist "%%ProgramFiles%%\Wireshark\tshark.exe" ("%%ProgramFiles%%\Wireshark\tshark.exe" %s) else (where tshark.exe >nul 2>nul && (tshark.exe %s) || (echo %s 1>&2 & exit /b 127)))))`,
-			dcTail, dcTail, dcTail, tsTail, tsTail, WindowsPCAPToolMissingSentinel,
+			`if exist "%%ProgramFiles%%\Wireshark\dumpcap.exe" ("%%ProgramFiles%%\Wireshark\dumpcap.exe" %s) else (if exist "%%ProgramFiles(x86)%%\Wireshark\dumpcap.exe" ("%%ProgramFiles(x86)%%\Wireshark\dumpcap.exe" %s) else (where dumpcap.exe >nul 2>nul && (dumpcap.exe %s) || (if exist "%%ProgramFiles%%\Wireshark\tshark.exe" ("%%ProgramFiles%%\Wireshark\tshark.exe" %s) else (where tshark.exe >nul 2>nul && (tshark.exe %s) || (where pktmon.exe >nul 2>nul && (%s) || (echo %s 1>&2 & exit /b 127))))))`,
+			dcTail, dcTail, dcTail, tsTail, tsTail, pktmonTail, WindowsPCAPToolMissingSentinel,
 		)
 		return `cmd.exe /d /s /c "` + inner + `"`, nil
 	}
@@ -548,6 +617,14 @@ func ParseLine(seq uint64, raw string) (DiagPacketRow, bool) {
 	tokens := strings.Fields(line)
 	if len(tokens) < 3 {
 		return DiagPacketRow{}, false
+	}
+
+	// Support Windows pktmon real-time Ethernet/IP lines:
+	//   "AA-BB-CC-DD-EE-FF > 11-22-33-44-55-66, ethertype IPv4 (0x0800), length 74: 192.168.1.50.53124 > 10.0.0.8.443: Flags [S], ..."
+	if strings.Contains(lower, "ethertype ") {
+		if row, ok := parsePktmonEthernetLine(seq, line); ok {
+			return row, true
+		}
 	}
 
 	idx := 0
@@ -915,4 +992,55 @@ func extractTrailingLength(summary string) int {
 	}
 	v, _ := strconv.Atoi(rest[:end])
 	return v
+}
+
+func parsePktmonEthernetLine(seq uint64, line string) (DiagPacketRow, bool) {
+	lower := strings.ToLower(line)
+	etIdx := strings.Index(lower, "ethertype ")
+	if etIdx < 0 {
+		return DiagPacketRow{}, false
+	}
+	var srcMAC, dstMAC string
+	macPrefix := strings.TrimSpace(line[:etIdx])
+	macPrefix = strings.TrimRight(macPrefix, ", ")
+	if parts := strings.Split(macPrefix, ">"); len(parts) == 2 {
+		sMac := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(parts[0])), "-", ":")
+		dMac := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(parts[1])), "-", ":")
+		if strings.Count(sMac, ":") == 5 {
+			srcMAC = sMac
+		}
+		if strings.Count(dMac, ":") == 5 {
+			dstMAC = dMac
+		}
+	}
+	rest := line[etIdx:]
+	colonIdx := strings.Index(rest, ": ")
+	if colonIdx < 0 {
+		return DiagPacketRow{}, false
+	}
+	hdrMeta := rest[:colonIdx]
+	payloadPart := strings.TrimSpace(rest[colonIdx+2:])
+	wireLen := extractTrailingLength(hdrMeta)
+
+	protoTok := "IP"
+	lowHdr := strings.ToLower(hdrMeta)
+	if strings.Contains(lowHdr, "ipv6") || strings.Contains(lowHdr, "0x86dd") {
+		protoTok = "IP6"
+	} else if strings.Contains(lowHdr, "arp") || strings.Contains(lowHdr, "0x0806") {
+		protoTok = "ARP,"
+	}
+	now := time.Now()
+	synthetic := fmt.Sprintf("%s %s %s", now.Format("15:04:05.000000"), protoTok, payloadPart)
+	row, ok := ParseLine(seq, synthetic)
+	if !ok {
+		return DiagPacketRow{}, false
+	}
+	row.RawLine = line
+	row.SrcMAC = srcMAC
+	row.DstMAC = dstMAC
+	if wireLen > row.Length {
+		row.Length = wireLen
+		row.WireLen = wireLen
+	}
+	return row, true
 }

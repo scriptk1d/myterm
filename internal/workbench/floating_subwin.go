@@ -13,6 +13,212 @@ import (
 // ZoneFloating marks a tool panel that has been undocked into a free-floating, draggable, resizable sub-window.
 const ZoneFloating DockZone = "floating"
 
+const (
+	floatingSnapThreshold      float32 = 14
+	floatingViewportMarginLeft float32 = 6
+	floatingViewportMarginTop  float32 = 30
+	floatingViewportMarginRight float32 = 6
+	floatingViewportMarginBottom float32 = 26
+)
+
+// floatingRect represents the screen-space bounds of an open floating sub-window or floating tab.
+type floatingRect struct {
+	Key string
+	X   float32
+	Y   float32
+	W   float32
+	H   float32
+}
+
+func absFloat32(v float32) float32 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func rangesOverlapWithMargin(a0, a1, b0, b1, margin float32) bool {
+	return a1+margin >= b0 && b1+margin >= a0
+}
+
+// otherFloatingRects collects bounds of all currently visible, non-maximized floating panels and tabs except excludeKey.
+func (a *AppState) otherFloatingRects(excludeKey string) []floatingRect {
+	if a == nil {
+		return nil
+	}
+	var out []floatingRect
+	if a.FloatingWindows != nil {
+		zones := a.PanelZones.Peek()
+		for _, fw := range a.FloatingWindows.Peek() {
+			if fw == nil || zones[fw.Panel] != ZoneFloating {
+				continue
+			}
+			key := "panel:" + string(fw.Panel)
+			if key == excludeKey || (fw.Maximized != nil && fw.Maximized.Peek()) {
+				continue
+			}
+			h := fw.Height.Peek()
+			if fw.Shaded != nil && fw.Shaded.Peek() {
+				h = 30
+			}
+			out = append(out, floatingRect{
+				Key: key,
+				X:   fw.X.Peek(),
+				Y:   fw.Y.Peek(),
+				W:   fw.Width.Peek(),
+				H:   h,
+			})
+		}
+	}
+	if a.FloatingTabs != nil {
+		for _, ft := range a.FloatingTabs.Peek() {
+			if ft == nil {
+				continue
+			}
+			key := "tab:" + ft.TabID
+			if key == excludeKey || (ft.Maximized != nil && ft.Maximized.Peek()) {
+				continue
+			}
+			h := ft.Height.Peek()
+			if ft.Shaded != nil && ft.Shaded.Peek() {
+				h = 30
+			}
+			out = append(out, floatingRect{
+				Key: key,
+				X:   ft.X.Peek(),
+				Y:   ft.Y.Peek(),
+				W:   ft.Width.Peek(),
+				H:   h,
+			})
+		}
+	}
+	return out
+}
+
+// snapFloatingPosition applies magnetic edge snapping during drag against viewport edges and peer floating windows.
+func snapFloatingPosition(x, y, w, h, viewW, viewH float32, peers []floatingRect) (float32, float32) {
+	bestDX := floatingSnapThreshold + 1
+	snappedX := x
+	tryX := func(targetX float32) {
+		d := absFloat32(targetX - x)
+		if d <= floatingSnapThreshold && d < bestDX {
+			bestDX = d
+			snappedX = targetX
+		}
+	}
+
+	bestDY := floatingSnapThreshold + 1
+	snappedY := y
+	tryY := func(targetY float32) {
+		d := absFloat32(targetY - y)
+		if d <= floatingSnapThreshold && d < bestDY {
+			bestDY = d
+			snappedY = targetY
+		}
+	}
+
+	// Viewport magnetic edges
+	tryX(floatingViewportMarginLeft)
+	tryY(floatingViewportMarginTop)
+	if viewW > 0 {
+		tryX(viewW - floatingViewportMarginRight - w)
+	}
+	if viewH > 0 {
+		tryY(viewH - floatingViewportMarginBottom - h)
+	}
+
+	// Peer floating window magnetic edges (edge-to-edge docking and flush alignment)
+	for _, p := range peers {
+		if rangesOverlapWithMargin(y, y+h, p.Y, p.Y+p.H, floatingSnapThreshold) {
+			tryX(p.X + p.W)       // left edge -> peer right edge
+			tryX(p.X - w)         // right edge -> peer left edge
+			tryX(p.X)             // flush left align
+			tryX(p.X + p.W - w)   // flush right align
+		}
+		if rangesOverlapWithMargin(x, x+w, p.X, p.X+p.W, floatingSnapThreshold) {
+			tryY(p.Y + p.H)       // top edge -> peer bottom edge
+			tryY(p.Y - h)         // bottom edge -> peer top edge
+			tryY(p.Y)             // flush top align
+			tryY(p.Y + p.H - h)   // flush bottom align
+		}
+	}
+
+	// Clamp to keep the titlebar reachable inside the viewport
+	if snappedX < 4 {
+		snappedX = 4
+	}
+	if snappedY < 28 {
+		snappedY = 28
+	}
+	if viewW > 0 {
+		maxX := max(float32(4), viewW-60)
+		if snappedX > maxX {
+			snappedX = maxX
+		}
+	}
+	if viewH > 0 {
+		maxY := max(float32(28), viewH-36)
+		if snappedY > maxY {
+			snappedY = maxY
+		}
+	}
+	return snappedX, snappedY
+}
+
+// snapFloatingResize applies magnetic edge snapping to the right/bottom resize edges against viewport and peer windows.
+func snapFloatingResize(x, y, w, h, minW, minH, maxW, maxH, viewW, viewH float32, peers []floatingRect) (float32, float32) {
+	w = min(maxW, max(minW, w))
+	h = min(maxH, max(minH, h))
+
+	bestDW := floatingSnapThreshold + 1
+	snappedW := w
+	tryW := func(targetRight float32) {
+		candW := targetRight - x
+		if candW < minW || candW > maxW {
+			return
+		}
+		d := absFloat32(candW - w)
+		if d <= floatingSnapThreshold && d < bestDW {
+			bestDW = d
+			snappedW = candW
+		}
+	}
+
+	bestDH := floatingSnapThreshold + 1
+	snappedH := h
+	tryH := func(targetBottom float32) {
+		candH := targetBottom - y
+		if candH < minH || candH > maxH {
+			return
+		}
+		d := absFloat32(candH - h)
+		if d <= floatingSnapThreshold && d < bestDH {
+			bestDH = d
+			snappedH = candH
+		}
+	}
+
+	if viewW > 0 {
+		tryW(viewW - floatingViewportMarginRight)
+	}
+	if viewH > 0 {
+		tryH(viewH - floatingViewportMarginBottom)
+	}
+
+	for _, p := range peers {
+		if rangesOverlapWithMargin(y, y+h, p.Y, p.Y+p.H, floatingSnapThreshold) {
+			tryW(p.X)
+			tryW(p.X + p.W)
+		}
+		if rangesOverlapWithMargin(x, x+w, p.X, p.X+p.W, floatingSnapThreshold) {
+			tryH(p.Y)
+			tryH(p.Y + p.H)
+		}
+	}
+
+	return snappedW, snappedH
+}
+
 // FloatingWindow holds reactive geometry and collapse state for one undocked floating sub-window.
 // Using fine-grained signals for X/Y/Width/Height ensures 120 FPS pointer dragging & resizing
 // without remounting the window element or losing pointer capture mid-gesture.
@@ -148,16 +354,20 @@ func (a *AppState) FloatPanelAt(pid PanelID, x, y float32) *FloatingWindow {
 	return existing
 }
 
-// DockFloatingPanelBack docks a floating sub-window back into its last docked sidebar/bottom slot.
+// DockFloatingPanelBack docks a floating sub-window back into its last docked sidebar/bottom slot,
+// or restores the Packet Analyzer back into a docked Main-View tab when it had no sidebar dock zone.
 func (a *AppState) DockFloatingPanelBack(pid PanelID) {
 	target := DefaultPanelZones()[pid]
-	if target == "" {
-		target = ZoneRightTop
-	}
 	curList := a.FloatingWindows.Peek()
 	nextList := make([]*FloatingWindow, 0, len(curList))
 	for _, fw := range curList {
 		if fw.Panel == pid {
+			if fw.Maximized != nil {
+				fw.Maximized.Set(false)
+			}
+			if fw.Shaded != nil {
+				fw.Shaded.Set(false)
+			}
 			if fw.LastZone != "" && fw.LastZone != ZoneFloating && fw.LastZone != ZoneHidden {
 				target = fw.LastZone
 			}
@@ -167,6 +377,14 @@ func (a *AppState) DockFloatingPanelBack(pid PanelID) {
 	}
 	a.FloatingWindows.Set(nextList)
 	a.removeFloatingZKey("panel:" + string(pid))
+	if pid == PanelPacket && (target == "" || target == ZoneHidden || target == ZoneFloating) {
+		a.MovePanelToZone(pid, ZoneHidden)
+		a.OpenRemoteTcpdumpDialog(nil)
+		return
+	}
+	if target == "" || target == ZoneHidden || target == ZoneFloating {
+		target = ZoneRightTop
+	}
 	a.MovePanelToZone(pid, target)
 }
 
@@ -259,40 +477,44 @@ func (a *AppState) removeFloatingZKey(key string) {
 // RenderFloatingSubWindowsLayer mounts the transparent pass-through overlay layer inside RenderRootView's ZStack,
 // rendering all capability-supported floating sub-windows with smooth pointer drag, corner resize, shade, and 1-click dock back.
 func RenderFloatingSubWindowsLayer(app *AppState) {
-	ui.Box().
+	layerEl := ui.Box().
 		PassThrough(true).
 		Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
-		).
-		Children(func() {
-			if app.FloatingZOrder != nil {
-				ui.For(app.FloatingZOrder, func(key string) string { return key }, func(key string) {
-					if len(key) > 6 && key[:6] == "panel:" {
-						pid := PanelID(key[6:])
-						fw := app.FindFloatingWindow(pid)
-						if fw != nil {
-							ui.Show(func() bool {
-								return app.PanelZones.Get()[fw.Panel] == ZoneFloating && app.IsPanelSupportedForActiveTab(fw.Panel)
-							}, func() {
-								renderSingleFloatingWindow(app, fw)
-							})
-						}
-					} else if len(key) > 4 && key[:4] == "tab:" {
-						tabID := key[4:]
-						ft := app.FindFloatingTabWindow(tabID)
-						if ft != nil {
-							if tab := app.findTabByIDPeek(tabID); tab != nil {
-								renderSingleFloatingTabWindow(app, ft, tab)
-							}
+		)
+	getViewport := func() (float32, float32) {
+		b := layerEl.Bounds()
+		return b.W, b.H
+	}
+	layerEl.Children(func() {
+		if app.FloatingZOrder != nil {
+			ui.For(app.FloatingZOrder, func(key string) string { return key }, func(key string) {
+				if len(key) > 6 && key[:6] == "panel:" {
+					pid := PanelID(key[6:])
+					fw := app.FindFloatingWindow(pid)
+					if fw != nil {
+						ui.Show(func() bool {
+							return app.PanelZones.Get()[fw.Panel] == ZoneFloating && app.IsPanelSupportedForActiveTab(fw.Panel)
+						}, func() {
+							renderSingleFloatingWindow(app, fw, getViewport)
+						})
+					}
+				} else if len(key) > 4 && key[:4] == "tab:" {
+					tabID := key[4:]
+					ft := app.FindFloatingTabWindow(tabID)
+					if ft != nil {
+						if tab := app.findTabByIDPeek(tabID); tab != nil {
+							renderSingleFloatingTabWindow(app, ft, tab, getViewport)
 						}
 					}
-				})
-			}
-		})
+				}
+			})
+		}
+	})
 }
 
-func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow) {
+func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport func() (float32, float32)) {
 	pid := fw.Panel
 	meta := PanelMetaFor(pid)
 
@@ -371,8 +593,17 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow) {
 						}
 					case ui.PointerMove:
 						if dragActive {
-							nx := max(float32(4), dragOrigX+(ev.Window.X-dragStartMouseX))
-							ny := max(float32(28), dragOrigY+(ev.Window.Y-dragStartMouseY))
+							rawX := dragOrigX + (ev.Window.X - dragStartMouseX)
+							rawY := dragOrigY + (ev.Window.Y - dragStartMouseY)
+							curH := fw.Height.Peek()
+							if fw.Shaded.Peek() {
+								curH = 30
+							}
+							var viewW, viewH float32
+							if getViewport != nil {
+								viewW, viewH = getViewport()
+							}
+							nx, ny := snapFloatingPosition(rawX, rawY, fw.Width.Peek(), curH, viewW, viewH, app.otherFloatingRects("panel:"+string(pid)))
 							fw.X.Set(nx)
 							fw.Y.Set(ny)
 						}
@@ -468,7 +699,7 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow) {
 							})
 					})
 
-					// 1-Click Dock Back into Sidebar/Bottom slot
+					// 1-Click Unfloat / Dock Back into Sidebar/Bottom slot or Main Tab Bar
 					ui.ButtonBase().
 						Label("Dock floating " + string(pid)).
 						Tooltip(app.TP("float.dock_back")).
@@ -476,17 +707,27 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow) {
 							app.DockFloatingPanelBack(pid)
 						}).
 						Style(
-							s.Width(22),
-							s.Height(22),
+							s.Height(21),
+							s.Padding(0, 6),
+							s.Gap(4),
 							s.Align(s.Center),
 							s.Justify(s.Center),
 							s.Radius(4),
+							s.BorderWidth(1),
+							s.BorderColor(s.Palette.BorderStrong),
+							s.Background(s.Palette.Surface),
 							s.TextColor(s.Palette.Accent),
-							s.Hover(s.Background(s.Palette.SurfaceHover)),
+							s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.Accent)),
 							s.Cursor(s.CursorPointer),
+							s.Shrink(0),
 						).
 						Children(func() {
-							ui.Icon(IconDockIn).Style(s.Width(12), s.Height(12))
+							ui.Icon(IconDockIn).Style(s.Width(11), s.Height(11), s.Shrink(0))
+							ui.Text(func() string { return app.T("float.unfloat_btn") }).Style(
+								s.FontSize(10.5),
+								s.FontWeight(s.Medium),
+								s.SingleLine(true),
+							)
 						})
 
 					// Close Floating Sub-Window
@@ -542,8 +783,13 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow) {
 										}
 									case ui.PointerMove:
 										if resizeActive {
-											nw := min(float32(1840), max(float32(250), resOrigW+(ev.Window.X-resStartMouseX)))
-											nh := min(float32(1200), max(float32(180), resOrigH+(ev.Window.Y-resStartMouseY)))
+											rawW := resOrigW + (ev.Window.X - resStartMouseX)
+											rawH := resOrigH + (ev.Window.Y - resStartMouseY)
+											var viewW, viewH float32
+											if getViewport != nil {
+												viewW, viewH = getViewport()
+											}
+											nw, nh := snapFloatingResize(fw.X.Peek(), fw.Y.Peek(), rawW, rawH, 250, 180, 1840, 1200, viewW, viewH, app.otherFloatingRects("panel:"+string(pid)))
 											fw.Width.Set(nw)
 											fw.Height.Set(nh)
 										}
@@ -722,9 +968,21 @@ func (a *AppState) DockFloatingTabBack(tabID string) {
 	if a == nil || tabID == "" {
 		return
 	}
+	if ft := a.FindFloatingTabWindow(tabID); ft != nil {
+		if ft.Maximized != nil {
+			ft.Maximized.Set(false)
+		}
+		if ft.Shaded != nil {
+			ft.Shaded.Set(false)
+		}
+	}
 	a.removeFloatingTabWindow(tabID)
-	if a.findTabByIDPeek(tabID) != nil {
+	if tab := a.findTabByIDPeek(tabID); tab != nil {
 		a.SetActiveTab(tabID)
+		a.SetFocusedTab(tabID)
+		if a.StatusBanner != nil {
+			a.StatusBanner.Set(tab.Title.Peek() + " -> " + a.TP("tab.dock_back"))
+		}
 	}
 }
 
@@ -756,7 +1014,7 @@ func (a *AppState) BringFloatingTabToFront(tabID string) {
 	}
 }
 
-func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *TabSession) {
+func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *TabSession, getViewport func() (float32, float32)) {
 	tabID := ft.TabID
 
 	var dragActive bool
@@ -816,13 +1074,14 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 					switch ev.Kind {
 					case ui.PointerPress:
 						if ev.Button == 0 {
-							app.BringFloatingTabToFront(tabID)
 							if ev.Clicks >= 2 && ft.Maximized != nil {
 								ft.Shaded.Set(false)
+								app.BringFloatingTabToFront(tabID)
 								ft.Maximized.Update(func(v bool) bool { return !v })
 								dragActive = false
 								return
 							}
+							app.BringFloatingTabToFront(tabID)
 							if ft.Maximized != nil && ft.Maximized.Peek() {
 								return
 							}
@@ -834,8 +1093,17 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 						}
 					case ui.PointerMove:
 						if dragActive {
-							nx := max(float32(4), dragOrigX+(ev.Window.X-dragStartMouseX))
-							ny := max(float32(28), dragOrigY+(ev.Window.Y-dragStartMouseY))
+							rawX := dragOrigX + (ev.Window.X - dragStartMouseX)
+							rawY := dragOrigY + (ev.Window.Y - dragStartMouseY)
+							curH := ft.Height.Peek()
+							if ft.Shaded.Peek() {
+								curH = 30
+							}
+							var viewW, viewH float32
+							if getViewport != nil {
+								viewW, viewH = getViewport()
+							}
+							nx, ny := snapFloatingPosition(rawX, rawY, ft.Width.Peek(), curH, viewW, viewH, app.otherFloatingRects("tab:"+tabID))
 							ft.X.Set(nx)
 							ft.Y.Set(ny)
 						}
@@ -921,6 +1189,7 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 									ft.Maximized = ui.NewSignal(false)
 								}
 								ft.Shaded.Set(false)
+								app.BringFloatingTabToFront(tabID)
 								ft.Maximized.Update(func(v bool) bool { return !v })
 							}).
 							Style(
@@ -934,7 +1203,7 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 							})
 					})
 
-					// 1-Click Dock Back into Main Tab Bar
+					// 1-Click Unfloat / Dock Back into Main Tab Bar
 					ui.ButtonBase().
 						Label("Dock floating tab " + tabID).
 						Tooltip(app.TP("tab.dock_back")).
@@ -942,13 +1211,20 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 							app.DockFloatingTabBack(tabID)
 						}).
 						Style(
-							s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.Radius(4),
+							s.Height(21), s.Padding(0, 6), s.Gap(4), s.Align(s.Center), s.Justify(s.Center), s.Radius(4),
+							s.BorderWidth(1), s.BorderColor(s.Palette.BorderStrong), s.Background(s.Palette.Surface),
 							s.TextColor(s.Palette.Accent),
-							s.Hover(s.Background(s.Palette.SurfaceHover)),
+							s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.Accent)),
 							s.Cursor(s.CursorPointer),
+							s.Shrink(0),
 						).
 						Children(func() {
-							ui.Icon(IconDockIn).Style(s.Width(12), s.Height(12))
+							ui.Icon(IconDockIn).Style(s.Width(11), s.Height(11), s.Shrink(0))
+							ui.Text(func() string { return app.T("float.unfloat_btn") }).Style(
+								s.FontSize(10.5),
+								s.FontWeight(s.Medium),
+								s.SingleLine(true),
+							)
 						})
 
 					// Close Tab
@@ -999,8 +1275,13 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 										}
 									case ui.PointerMove:
 										if resizeActive {
-											nw := min(float32(1880), max(float32(360), resOrigW+(ev.Window.X-resStartMouseX)))
-											nh := min(float32(1240), max(float32(240), resOrigH+(ev.Window.Y-resStartMouseY)))
+											rawW := resOrigW + (ev.Window.X - resStartMouseX)
+											rawH := resOrigH + (ev.Window.Y - resStartMouseY)
+											var viewW, viewH float32
+											if getViewport != nil {
+												viewW, viewH = getViewport()
+											}
+											nw, nh := snapFloatingResize(ft.X.Peek(), ft.Y.Peek(), rawW, rawH, 360, 240, 1880, 1240, viewW, viewH, app.otherFloatingRects("tab:"+tabID))
 											ft.Width.Set(nw)
 											ft.Height.Set(nh)
 										}

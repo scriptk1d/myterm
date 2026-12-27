@@ -275,7 +275,7 @@ func (a *AppState) ResolveOpsTargetTab() *TabSession {
 		}
 	}
 	if a.LastFocusedSessionTabID != nil {
-		if lastID := a.LastFocusedSessionTabID.Get(); lastID != "" && !a.isFloatingTabShadedPeek(lastID) {
+		if lastID := a.LastFocusedSessionTabID.Get(); lastID != "" && !a.isFloatingTabShaded(lastID) {
 			if last := a.findTabByID(lastID); last != nil {
 				return last
 			}

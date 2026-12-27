@@ -54,14 +54,12 @@ func BuildProbeCommand() string {
 		`printf '\n%s\n' '` + markerNeigh + `'`,
 		`ip -j neigh show 2>/dev/null || arp -an 2>/dev/null || cat /proc/net/arp 2>/dev/null || true`,
 		`printf '\n%s\n' '` + markerSS + `'`,
-		`ss -tunapH 2>/dev/null || ss -tunap 2>/dev/null || netstat -tunap 2>/dev/null || true`,
+		`_MT_SS=$(ss -tunapH 2>/dev/null || ss -tunap 2>/dev/null || netstat -tunap 2>/dev/null || true); printf '%s\n' "$_MT_SS"`,
+		`_MT_NEED_PROC=0; case "$_MT_SS" in *users:\(\(*) ;; *) _MT_NEED_PROC=1 ;; esac; [ -z "$_MT_SS" ] && _MT_NEED_PROC=1`,
 		`printf '\n%s\n' '` + markerProcNet + `'`,
-		`if [ -r /proc/net/tcp ]; then printf '__TCP4__\n'; cat /proc/net/tcp 2>/dev/null; fi`,
-		`if [ -r /proc/net/tcp6 ]; then printf '__TCP6__\n'; cat /proc/net/tcp6 2>/dev/null; fi`,
-		`if [ -r /proc/net/udp ]; then printf '__UDP4__\n'; cat /proc/net/udp 2>/dev/null; fi`,
-		`if [ -r /proc/net/udp6 ]; then printf '__UDP6__\n'; cat /proc/net/udp6 2>/dev/null; fi`,
+		`if [ "$_MT_NEED_PROC" = "1" ]; then [ -r /proc/net/tcp ] && { printf '__TCP4__\n'; cat /proc/net/tcp 2>/dev/null; }; [ -r /proc/net/tcp6 ] && { printf '__TCP6__\n'; cat /proc/net/tcp6 2>/dev/null; }; [ -r /proc/net/udp ] && { printf '__UDP4__\n'; cat /proc/net/udp 2>/dev/null; }; [ -r /proc/net/udp6 ] && { printf '__UDP6__\n'; cat /proc/net/udp6 2>/dev/null; }; fi`,
 		`printf '\n%s\n' '` + markerProcFD + `'`,
-		`if [ -d /proc ]; then ls -ln /proc/[0-9]*/fd 2>/dev/null | awk '/^\/proc\/[0-9]+\/fd:/{pid=$0;sub(/^\/proc\//,"",pid);sub(/\/fd:$/,"",pid);next}/socket:\[[0-9]+\]/{if(match($0,/socket:\[[0-9]+\]/)){ino=substr($0,RSTART+8,RLENGTH-9);if(!(ino in s)){s[ino]=1;c="";f="/proc/" pid "/comm";if((getline c < f)>0)close(f);print ino,pid,c}}}' 2>/dev/null || true; fi`,
+		`if [ "$_MT_NEED_PROC" = "1" ] && [ -d /proc ]; then for _d in /proc/[0-9]*/fd; do [ -d "$_d" ] || continue; _p=${_d#/proc/}; _p=${_p%/fd}; _c=$(cat "/proc/$_p/comm" 2>/dev/null || true); ls -ln "$_d" 2>/dev/null | awk -v pid="$_p" -v comm="$_c" '/socket:\[[0-9]+\]/{if(match($0,/socket:\[[0-9]+\]/)){ino=substr($0,RSTART+8,RLENGTH-9);print ino,pid,comm}}'; done 2>/dev/null || true; fi`,
 		`printf '\n%s\n' '` + markerPreflight + `'`,
 		`TD=$(command -v tcpdump 2>/dev/null || ([ -x /usr/sbin/tcpdump ] && echo /usr/sbin/tcpdump) || ([ -x /sbin/tcpdump ] && echo /sbin/tcpdump) || true)`,
 		`printf 'TCPDUMP=%s\n' "$TD"`,
@@ -1729,11 +1727,29 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 				}
 			}
 
+			wildcardByKey := map[string]SocketListener{}
+			for _, ls := range snap.Listeners {
+				bi := strings.TrimSpace(ls.BindIP)
+				if bi == "" || bi == "*" || bi == "0.0.0.0" || bi == "::" || bi == "0.0.0.0 / ::" {
+					lk := listenKey(ls.Proto, ls.Port)
+					if _, exists := wildcardByKey[lk]; !exists {
+						wildcardByKey[lk] = ls
+					}
+				}
+			}
+
 			inboundByListener := map[string][]SocketConn{}
 			var hopConns []SocketConn
 			for _, c := range nicConns {
 				if c.Direction == DirInbound {
 					lk := listenKey(c.Proto, c.LocalPort)
+					if _, hasListener := nicListenerByKey[lk]; !hasListener {
+						if wls, ok := wildcardByKey[lk]; ok {
+							wls.NIC = nic.Name
+							nicListenerByKey[lk] = wls
+							nicListenerOrder = append(nicListenerOrder, lk)
+						}
+					}
 					if _, hasListener := nicListenerByKey[lk]; hasListener {
 						inboundByListener[lk] = append(inboundByListener[lk], c)
 						continue
@@ -2099,9 +2115,10 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 					HiddenChildren: len(idleListeners),
 					NICName:        nic.Name,
 					Direction:      DirListening,
-					NICRef:         &nicCopy,
-					W:              202,
-					H:              60,
+					NICRef:           &nicCopy,
+					GroupedListeners: append([]SocketListener(nil), idleListeners...),
+					W:                202,
+					H:                60,
 				}
 				allNodes = append(allNodes, grpNode)
 				childrenOf[nicID] = append(childrenOf[nicID], grpNode)

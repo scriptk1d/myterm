@@ -106,3 +106,41 @@ func TestTcpdumpUnlimitedAndExtendedCaptureOptions(t *testing.T) {
 		t.Fatalf("unexpected Windows dumpcap args: %s", joined)
 	}
 }
+
+func TestWindowsPktmonCommandAndRealtimeLineParser(t *testing.T) {
+	cmdStr, err := netdiag.BuildWindowsPktmonShellCommand(netdiag.CaptureOptions{
+		Interface: "15",
+		Proto:     "tcp",
+		Host:      "10.0.0.8",
+		Port:      443,
+		SnapLen:   65535,
+	})
+	if err != nil {
+		t.Fatalf("BuildWindowsPktmonShellCommand failed: %v", err)
+	}
+	for _, want := range []string{"pktmon stop", "pktmon filter remove", "pktmon filter add myterm_cap -t TCP -i 10.0.0.8 -p 443", "pktmon start --capture --pkt-size 0 --log-mode real-time --comp 15"} {
+		if !strings.Contains(cmdStr, want) {
+			t.Fatalf("expected %q in pktmon command, got: %s", want, cmdStr)
+		}
+	}
+
+	remoteWin, err := netdiag.BuildRemoteExecCommand(netdiag.CaptureOptions{
+		TargetOS:   "windows",
+		Interface:  "any",
+		Proto:      "tcp",
+		Port:       443,
+		SnapLen:    65535,
+		MaxPackets: 100,
+	})
+	if err != nil || !strings.Contains(remoteWin, "pktmon.exe") {
+		t.Fatalf("expected Windows remote command to include pktmon.exe fallback, err=%v cmd=%s", err, remoteWin)
+	}
+
+	row, ok := netdiag.ParseLine(1, "AA-BB-CC-DD-EE-FF > 11-22-33-44-55-66, ethertype IPv4 (0x0800), length 74: 192.168.1.50.53124 > 10.0.0.8.443: Flags [S], seq 2918273, win 64240, length 0")
+	if !ok {
+		t.Fatal("expected ParseLine to parse Windows pktmon real-time Ethernet line")
+	}
+	if row.Proto != "TCP" || row.SrcMAC != "aa:bb:cc:dd:ee:ff" || row.DstMAC != "11:22:33:44:55:66" || row.Source != "192.168.1.50:53124" || row.Dest != "10.0.0.8:443" || row.Length != 74 {
+		t.Fatalf("unexpected parsed pktmon row: %+v", row)
+	}
+}

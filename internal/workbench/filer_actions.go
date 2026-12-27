@@ -206,7 +206,7 @@ func (a *AppState) ToggleFilerFollowTerminal() {
 	next := !a.Settings.FilerFollowTerminal.Peek()
 	a.Settings.FilerFollowTerminal.Set(next)
 	if next {
-		if tab := a.ActiveTab(); tab != nil {
+		if tab := a.ResolveOpsTargetTabPeek(); tab != nil {
 			if cwd := tab.CurrentWorkDir(); cwd != "" {
 				if tab.IsLocalTerm && !a.IsRemoteFiler() {
 					a.RefreshFiler(cwd)
