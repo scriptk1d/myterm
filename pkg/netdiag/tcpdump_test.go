@@ -60,3 +60,49 @@ func TestTcpdumpValidationCommandBuilderAndLineParser(t *testing.T) {
 		t.Fatalf("ExportCSV failed: err=%v csv=%s", err, string(csvBytes))
 	}
 }
+
+func TestTcpdumpUnlimitedAndExtendedCaptureOptions(t *testing.T) {
+	// Unlimited packets omits -c; supports -p, -B, -Q in, ResolveNames, and TLS handshake BPF
+	disp, err := netdiag.BuildDisplayCommand(netdiag.CaptureOptions{
+		Interface:        "eth0",
+		Proto:            "ip6",
+		UnlimitedPackets: true,
+		NoPromisc:        true,
+		ResolveNames:     true,
+		BufferSizeKB:     16384,
+		Direction:        "in",
+		SnapLen:          65535,
+		BinaryPCAP:       true,
+		CustomBPF:        "tcp[((tcp[12:1] & 0xf0) >> 2):1] = 0x16",
+	})
+	if err != nil {
+		t.Fatalf("BuildDisplayCommand extended failed: %v", err)
+	}
+	if strings.Contains(disp, " -c ") {
+		t.Fatalf("expected UnlimitedPackets to omit -c flag, got: %s", disp)
+	}
+	for _, want := range []string{"-U -w -", "-s 65535", "-p", "-B 16384", "-Q in", "-i eth0", "ip6 and (tcp[((tcp[12:1] & 0xf0) >> 2):1] = 0x16)"} {
+		if !strings.Contains(disp, want) {
+			t.Fatalf("expected %q in display command, got: %s", want, disp)
+		}
+	}
+	if strings.Contains(disp, "-nn") {
+		t.Fatalf("expected ResolveNames=true to omit -nn, got: %s", disp)
+	}
+
+	// Windows dumpcap unlimited packets + buffer MiB conversion
+	winArgs, err := netdiag.BuildWindowsCaptureArgs("dumpcap", netdiag.CaptureOptions{
+		Interface:        "Ethernet",
+		UnlimitedPackets: true,
+		NoPromisc:        true,
+		BufferSizeKB:     4096,
+		SnapLen:          65535,
+	})
+	if err != nil {
+		t.Fatalf("BuildWindowsCaptureArgs failed: %v", err)
+	}
+	joined := strings.Join(winArgs, " ")
+	if strings.Contains(joined, " -c ") || !strings.Contains(joined, "-p") || !strings.Contains(joined, "-B 4") {
+		t.Fatalf("unexpected Windows dumpcap args: %s", joined)
+	}
+}

@@ -11,6 +11,7 @@
 package nettopo
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -469,5 +470,50 @@ func TestProcFallbackNetstatAndInboundAttachedToListener(t *testing.T) {
 	}
 	if grp := nodeByID["listengrp:ens192"]; grp == nil || grp.Title != "Idle LISTEN · 5 Ports" || !grp.Collapsed {
 		t.Fatalf("expected collapsed 'Idle LISTEN · 5 Ports' group for remaining idle ports, got %+v", grp)
+	}
+}
+
+func TestCollectLocalHostSnapshotAndWindowsParsers(t *testing.T) {
+	snap, err := CollectLocalHostSnapshot(context.Background(), nil, time.Now())
+	if err != nil {
+		t.Fatalf("CollectLocalHostSnapshot failed: %v", err)
+	}
+	if snap.Hostname == "" {
+		t.Fatal("expected non-empty local Hostname")
+	}
+	if len(snap.NICs) == 0 {
+		t.Fatal("expected at least one local NIC (e.g. lo)")
+	}
+
+	// Verify Windows local parsers deterministically on Linux/macOS/Windows
+	nics := []NICInfo{
+		{Name: "Ethernet", Type: NICTypeLAN, State: "UP", IPv4s: []string{"192.168.1.50/24"}},
+	}
+	pidMap := ParseWindowsTasklistCSV("\"sshd.exe\",\"1234\",\"Services\",\"0\",\"8,192 K\"\n\"chrome.exe\",\"5678\",\"Console\",\"1\",\"120,000 K\"\n")
+	if pidMap[1234] != "sshd" || pidMap[5678] != "chrome" {
+		t.Fatalf("unexpected Windows tasklist map: %+v", pidMap)
+	}
+	routes := ParseWindowsRoutePrint("          0.0.0.0          0.0.0.0      192.168.1.1     192.168.1.50     25\n", nics)
+	if len(routes) != 1 || routes[0].Dst != "default" || routes[0].Gateway != "192.168.1.1" || routes[0].Dev != "Ethernet" {
+		t.Fatalf("unexpected Windows routes: %+v", routes)
+	}
+	arps := ParseWindowsARPOutput("Interface: 192.168.1.50 --- 0x4\n  192.168.1.1           aa-bb-cc-dd-ee-ff     dynamic\n", nics)
+	if len(arps) != 1 || arps[0].LLAddr != "aa:bb:cc:dd:ee:ff" || arps[0].Dev != "Ethernet" {
+		t.Fatalf("unexpected Windows ARP entries: %+v", arps)
+	}
+	conns, listeners := ParseWindowsNetstatOutput(
+		"  TCP    0.0.0.0:22             0.0.0.0:0              LISTENING       1234\n"+
+			"  TCP    192.168.1.50:22        192.168.1.99:51234     ESTABLISHED     1234\n"+
+			"  TCP    192.168.1.50:54321     1.1.1.1:443            ESTABLISHED     5678\n",
+		pidMap, nics,
+	)
+	if len(listeners) != 1 || listeners[0].Port != 22 || listeners[0].Process != "sshd" {
+		t.Fatalf("unexpected Windows listeners: %+v", listeners)
+	}
+	if len(conns) != 2 {
+		t.Fatalf("expected 2 Windows connections, got %+v", conns)
+	}
+	if conns[0].Direction != DirInbound || conns[1].Direction != DirOutbound {
+		t.Fatalf("unexpected Windows connection directions: %+v", conns)
 	}
 }

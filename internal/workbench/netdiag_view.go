@@ -49,6 +49,12 @@ type NetDiagUIState struct {
 	CustomBPF      *ui.Signal[string]
 	SnapLenStr     *ui.Signal[string]
 	MaxPacketsStr  *ui.Signal[string]
+	DurationStr    *ui.Signal[string]
+	Direction      *ui.Signal[string]
+	BufferSizeStr  *ui.Signal[string]
+	NoPromisc      *ui.Signal[bool]
+	ResolveNames   *ui.Signal[bool]
+	BPFAppendMode  *ui.Signal[bool]
 	ExcludeSSHPort *ui.Signal[bool]
 	UseSudo        *ui.Signal[bool]
 	SudoPass       *ui.Signal[string]
@@ -108,6 +114,12 @@ func NewNetDiagUIState() *NetDiagUIState {
 		CustomBPF:            ui.NewSignal(""),
 		SnapLenStr:           ui.NewSignal("65535"),
 		MaxPacketsStr:        ui.NewSignal("500"),
+		DurationStr:          ui.NewSignal("0"),
+		Direction:            ui.NewSignal("inout"),
+		BufferSizeStr:        ui.NewSignal("0"),
+		NoPromisc:            ui.NewSignal(false),
+		ResolveNames:         ui.NewSignal(false),
+		BPFAppendMode:        ui.NewSignal(false),
 		ExcludeSSHPort:       ui.NewSignal(true),
 		UseSudo:              ui.NewSignal(false),
 		SudoPass:             ui.NewSignal(""),
@@ -308,10 +320,40 @@ func (a *AppState) currentNetDiagCaptureOptions(targetTab *TabSession, isLocal b
 			portNum = -1
 		}
 	}
-	maxPkts, _ := strconv.Atoi(strings.TrimSpace(nd.MaxPacketsStr.Peek()))
-	if maxPkts <= 0 {
+	maxStr := strings.ToLower(strings.TrimSpace(nd.MaxPacketsStr.Peek()))
+	unlimitedPkts := false
+	maxPkts := 0
+	if maxStr == "" || maxStr == "0" || maxStr == "unlimited" || maxStr == "inf" {
+		unlimitedPkts = true
+	} else if pv, err := strconv.Atoi(maxStr); err == nil {
+		if pv <= 0 {
+			unlimitedPkts = true
+		} else {
+			maxPkts = pv
+		}
+	} else {
 		maxPkts = 500
 	}
+	durSec := 0
+	if nd.DurationStr != nil {
+		durSec, _ = strconv.Atoi(strings.TrimSpace(nd.DurationStr.Peek()))
+		if durSec < 0 {
+			durSec = 0
+		}
+	}
+	bufKB := 0
+	if nd.BufferSizeStr != nil {
+		bufKB, _ = strconv.Atoi(strings.TrimSpace(nd.BufferSizeStr.Peek()))
+		if bufKB < 0 {
+			bufKB = 0
+		}
+	}
+	dirVal := "inout"
+	if nd.Direction != nil && strings.TrimSpace(nd.Direction.Peek()) != "" {
+		dirVal = nd.Direction.Peek()
+	}
+	noPromisc := nd.NoPromisc != nil && nd.NoPromisc.Peek()
+	resolveNames := nd.ResolveNames != nil && nd.ResolveNames.Peek()
 	snapLen, _ := strconv.Atoi(strings.TrimSpace(nd.SnapLenStr.Peek()))
 	if snapLen <= 0 {
 		snapLen = 65535
@@ -349,18 +391,24 @@ func (a *AppState) currentNetDiagCaptureOptions(targetTab *TabSession, isLocal b
 	}
 	hasPass := useSudo && sudoPW != ""
 	return netdiag.CaptureOptions{
-		Interface:      nd.Interface.Peek(),
-		Proto:          nd.Proto.Peek(),
-		Host:           nd.HostFilter.Peek(),
-		Port:           portNum,
-		CustomBPF:      nd.CustomBPF.Peek(),
-		ExcludeSSHPort: exclPort,
-		SnapLen:        snapLen,
-		MaxPackets:     maxPkts,
-		UseSudo:        useSudo,
-		HasSudoPass:    hasPass,
-		BinaryPCAP:     true,
-		TargetOS:       targetOS,
+		Interface:        nd.Interface.Peek(),
+		Proto:            nd.Proto.Peek(),
+		Host:             nd.HostFilter.Peek(),
+		Port:             portNum,
+		CustomBPF:        nd.CustomBPF.Peek(),
+		ExcludeSSHPort:   exclPort,
+		SnapLen:          snapLen,
+		MaxPackets:       maxPkts,
+		UnlimitedPackets: unlimitedPkts,
+		DurationSec:      durSec,
+		Direction:        dirVal,
+		NoPromisc:        noPromisc,
+		ResolveNames:     resolveNames,
+		BufferSizeKB:     bufKB,
+		UseSudo:          useSudo,
+		HasSudoPass:      hasPass,
+		BinaryPCAP:       true,
+		TargetOS:         targetOS,
 	}
 }
 
@@ -410,7 +458,13 @@ func (a *AppState) StartRemoteTcpdumpDiagnostic() {
 	}
 	dispCmd, _ := netdiag.BuildDisplayCommand(opts)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if opts.DurationSec > 0 {
+		ctx, cancel = context.WithTimeout(context.Background(), time.Duration(opts.DurationSec)*time.Second)
+	} else {
+		ctx, cancel = context.WithCancel(context.Background())
+	}
 	runID := nd.runSeq.Add(1)
 	nd.mu.Lock()
 	nd.cancelFn = cancel
@@ -545,7 +599,7 @@ func (a *AppState) StartRemoteTcpdumpDiagnostic() {
 
 			captured := len(nd.Rows.Peek())
 			errDetail := strings.TrimSpace(stderrBuf.String())
-			if execErr != nil && !errors.Is(execErr, context.Canceled) && captured == 0 {
+			if execErr != nil && !errors.Is(execErr, context.Canceled) && !errors.Is(execErr, context.DeadlineExceeded) && captured == 0 {
 				nd.StatusOK.Set(false)
 				msg := execErr.Error()
 				if errDetail != "" {
@@ -951,17 +1005,50 @@ func renderPacketCaptureConfigCard(app *AppState, nd *NetDiagUIState) {
 				return ifaceOpts
 			}
 
-			snapValues := []string{"65535", "1518", "256", "96"}
+			snapValues := []string{"65535", "1518", "256", "128", "96", "64"}
 			snapLabels := map[string]string{
 				"65535": app.T("netdiag.snap_full"),
 				"1518":  app.T("netdiag.snap_1518"),
 				"256":   app.T("netdiag.snap_256"),
+				"128":   "128 B",
 				"96":    app.T("netdiag.snap_96"),
+				"64":    "64 B",
+			}
+			dirValues := []string{"inout", "in", "out"}
+			dirLabels := map[string]string{
+				"inout": app.TP("netdiag.dir_all"),
+				"in":    app.TP("netdiag.dir_in"),
+				"out":   app.TP("netdiag.dir_out"),
+			}
+			durValues := []string{"0", "15", "30", "60", "180", "300"}
+			durLabels := map[string]string{
+				"0":   app.TP("netdiag.unlimited"),
+				"15":  "15s",
+				"30":  "30s",
+				"60":  "60s",
+				"180": "3m",
+				"300": "5m",
+			}
+			bufValues := []string{"0", "4096", "16384", "65536"}
+			bufLabels := map[string]string{
+				"0":     app.TP("netdiag.buf_default"),
+				"4096":  "4 MB",
+				"16384": "16 MB",
+				"65536": "64 MB",
+			}
+			countPresetValues := []string{"0", "100", "500", "2000", "10000", "50000"}
+			countPresetLabels := map[string]string{
+				"0":     app.TP("netdiag.unlimited"),
+				"100":   "100",
+				"500":   "500",
+				"2000":  "2000",
+				"10000": "10000",
+				"50000": "50000",
 			}
 
-			// Row 1: Target Host/Local, NIC, Protocol, SnapLen, Max Packets
+			// Row 1: Target Host/Local, NIC, Protocol, Direction, SnapLen, Max Packets (Preset + Custom Input + Unlimited), Duration, Buffer
 			ui.Row().Style(s.Gap(8), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0), s.MinWidth(140)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0), s.MinWidth(150)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_target")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.Dynamic(func() {
 						_ = app.Locale.Get()
@@ -995,15 +1082,26 @@ func renderPacketCaptureConfigCard(app *AppState, nd *NetDiagUIState) {
 						}).Style(s.Width(s.Fill), s.MinWidth(0))
 					})
 				})
-				ui.Column().Style(s.Gap(3), s.Width(114), s.Shrink(0)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Width(104), s.Shrink(0)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_iface")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.Dynamic(func() { ui.Select(nd.Interface, buildIfaceOpts()).Style(s.Width(s.Fill), s.MinWidth(0)) })
 				})
-				ui.Column().Style(s.Gap(3), s.Width(96), s.Shrink(0)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Width(82), s.Shrink(0)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_proto")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-					ui.Select(nd.Proto, []string{"all", "tcp", "udp", "icmp", "arp"}).Style(s.Width(s.Fill), s.MinWidth(0))
+					ui.Select(nd.Proto, []string{"all", "tcp", "udp", "icmp", "icmp6", "arp", "ip", "ip6", "vlan"}).Style(s.Width(s.Fill), s.MinWidth(0))
 				})
-				ui.Column().Style(s.Gap(3), s.Width(146), s.Shrink(0)).Children(func() {
+				if !isWinTarget {
+					ui.Column().Style(s.Gap(3), s.Width(76), s.Shrink(0)).Children(func() {
+						ui.Text(app.T("netdiag.lbl_dir")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						ui.SelectNamed(nd.Direction, dirValues, func(v string) string {
+							if l := dirLabels[v]; l != "" {
+								return l
+							}
+							return v
+						}).Style(s.Width(s.Fill), s.MinWidth(0))
+					})
+				}
+				ui.Column().Style(s.Gap(3), s.Width(124), s.Shrink(0)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_snaplen")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.SelectNamed(nd.SnapLenStr, snapValues, func(v string) string {
 						if l := snapLabels[v]; l != "" {
@@ -1012,31 +1110,62 @@ func renderPacketCaptureConfigCard(app *AppState, nd *NetDiagUIState) {
 						return v
 					}).Style(s.Width(s.Fill), s.MinWidth(0))
 				})
-				ui.Column().Style(s.Gap(3), s.Width(100), s.Shrink(0)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Width(164), s.Shrink(0)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_count")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-					ui.Select(nd.MaxPacketsStr, []string{"50", "100", "500", "2000", "10000", "50000"}).Style(s.Width(s.Fill), s.MinWidth(0))
+					ui.Row().Style(s.Gap(4), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+						ui.TextInput(nd.MaxPacketsStr).
+							Placeholder(app.TP("netdiag.count_ph")).
+							Keyboard(ui.KeyboardNumber).
+							Style(s.Width(76), s.Shrink(0))
+						ui.SelectNamed(nd.MaxPacketsStr, countPresetValues, func(v string) string {
+							if l := countPresetLabels[v]; l != "" {
+								return l
+							}
+							return v
+						}).Style(s.Grow(1), s.MinWidth(0))
+					})
+				})
+				ui.Column().Style(s.Gap(3), s.Width(78), s.Shrink(0)).Children(func() {
+					ui.Text(app.T("netdiag.lbl_duration")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					ui.SelectNamed(nd.DurationStr, durValues, func(v string) string {
+						if l := durLabels[v]; l != "" {
+							return l
+						}
+						return v
+					}).Style(s.Width(s.Fill), s.MinWidth(0))
+				})
+				ui.Column().Style(s.Gap(3), s.Width(78), s.Shrink(0)).Children(func() {
+					ui.Text(app.T("netdiag.lbl_buffer")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+					ui.SelectNamed(nd.BufferSizeStr, bufValues, func(v string) string {
+						if l := bufLabels[v]; l != "" {
+							return l
+						}
+						return v
+					}).Style(s.Width(s.Fill), s.MinWidth(0))
 				})
 			})
 
-			// Row 2: Host, Port, Custom BPF, Exclude SSH Port, Sudo, Start/Stop + Clear
+			// Row 2: Host, Port, Custom BPF, Capture Toggles, Start/Stop + Clear
 			ui.Row().Style(s.Gap(8), s.Align(s.End), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Gap(3), s.Width(156), s.Shrink(0)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Width(144), s.Shrink(0)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_host")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.TextInput(nd.HostFilter).Placeholder("e.g. 10.0.0.8").Style(s.Width(s.Fill))
 				})
-				ui.Column().Style(s.Gap(3), s.Width(96), s.Shrink(0)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Width(86), s.Shrink(0)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_port")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.TextInput(nd.PortFilter).Placeholder("80 / 443").Keyboard(ui.KeyboardNumber).Style(s.Width(s.Fill))
 				})
-				ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0), s.MinWidth(120)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0), s.MinWidth(140)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_bpf")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.TextInput(nd.CustomBPF).Placeholder(app.T("netdiag.bpf_ph")).Style(s.Width(s.Fill))
 				})
-				ui.Row().Style(s.Gap(10), s.Align(s.Center), s.Padding(0, 4, 5, 4), s.Shrink(0)).Children(func() {
+				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(0, 4, 5, 4), s.Shrink(0)).Children(func() {
 					if !isLocal {
 						ui.Checkbox(nd.ExcludeSSHPort, app.T("netdiag.excl_ssh"))
 					}
+					ui.Checkbox(nd.NoPromisc, app.T("netdiag.no_promisc"))
 					if !isWinTarget {
+						ui.Checkbox(nd.ResolveNames, app.T("netdiag.resolve_names"))
 						ui.Checkbox(nd.UseSudo, "sudo")
 					}
 				})
@@ -1059,37 +1188,72 @@ func renderPacketCaptureConfigCard(app *AppState, nd *NetDiagUIState) {
 				})
 			})
 
-			// 1-Click Capture BPF Preset Chips (Zero Manual tcpdump Syntax Needed)
-			ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-				for _, bp := range []struct{ lbl, expr string }{
-					{"not port 22", "not port 22"},
-					{"HTTP/HTTPS (80/443)", "port 80 or port 443"},
-					{"DNS (:53)", "port 53"},
-					{"ICMP", "icmp"},
-					{"TCP SYN/RST", "tcp[tcpflags] & (tcp-syn|tcp-rst) != 0"},
-				} {
-					p := bp
-					GhostPillButton(p.lbl, p.expr, false, func() {
-						if strings.TrimSpace(nd.CustomBPF.Peek()) == p.expr {
-							nd.CustomBPF.Set("")
-						} else {
-							nd.CustomBPF.Set(p.expr)
+			// 1-Click Capture BPF Preset Chips (supports Replace or AND-combine mode)
+			ui.Dynamic(func() {
+				curBPF := strings.TrimSpace(nd.CustomBPF.Get())
+				appendMode := nd.BPFAppendMode != nil && nd.BPFAppendMode.Get()
+				ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+					GhostPillButton(app.T("netdiag.bpf_combine"), app.TP("netdiag.bpf_combine_tip"), appendMode, func() {
+						if nd.BPFAppendMode != nil {
+							nd.BPFAppendMode.Set(!appendMode)
 						}
 					})
-				}
-				GhostPillButton(app.T("pdiag.menu"), app.TP("pdiag.title"), false, func() {
-					if h := strings.TrimSpace(nd.HostFilter.Peek()); h != "" && app.PathDiagUI != nil {
-						port := strings.TrimSpace(nd.PortFilter.Peek())
-						if port == "" {
-							port = "443"
-						}
-						app.PathDiagUI.Target.Set(h + ":" + port)
+					for _, bp := range []struct{ lbl, expr string }{
+						{app.TP("netdiag.qf_no_ssh"), "not port 22"},
+						{"HTTP/S", "port 80 or port 443"},
+						{"DNS", "port 53"},
+						{"ICMP", "icmp or icmp6"},
+						{"ARP", "arp"},
+						{"SYN/RST/FIN", "tcp[tcpflags] & (tcp-syn|tcp-rst|tcp-fin) != 0"},
+						{app.TP("netdiag.qf_tls_hs"), "tcp[((tcp[12:1] & 0xf0) >> 2):1] = 0x16"},
+						{app.TP("netdiag.qf_db_cache"), "port 3306 or port 5432 or port 6379 or port 27017"},
+						{"IPv4", "ip"},
+						{"IPv6", "ip6"},
+						{app.TP("netdiag.qf_large_pkt"), "greater 1024"},
+					} {
+						p := bp
+						active := curBPF == p.expr || strings.Contains(curBPF, "("+p.expr+")")
+						GhostPillButton(p.lbl, p.expr, active, func() {
+							cur := strings.TrimSpace(nd.CustomBPF.Peek())
+							if cur == p.expr {
+								nd.CustomBPF.Set("")
+								return
+							}
+							if nd.BPFAppendMode != nil && nd.BPFAppendMode.Peek() && cur != "" {
+								wrapped := "(" + p.expr + ")"
+								if strings.Contains(cur, wrapped) {
+									return
+								}
+								if !strings.HasPrefix(cur, "(") || !strings.HasSuffix(cur, ")") {
+									cur = "(" + cur + ")"
+								}
+								nd.CustomBPF.Set(cur + " and " + wrapped)
+							} else {
+								nd.CustomBPF.Set(p.expr)
+							}
+						})
 					}
-					app.OpenPathDiagModal("tcping")
+					GhostPillButton(app.T("netdiag.reset_filters"), app.TP("netdiag.reset_filters"), false, func() {
+						nd.Proto.Set("all")
+						nd.Direction.Set("inout")
+						nd.HostFilter.Set("")
+						nd.PortFilter.Set("")
+						nd.CustomBPF.Set("")
+					})
+					GhostPillButton(app.T("netdiag.pathdiag_short"), app.TP("pdiag.title"), false, func() {
+						if h := strings.TrimSpace(nd.HostFilter.Peek()); h != "" && app.PathDiagUI != nil {
+							port := strings.TrimSpace(nd.PortFilter.Peek())
+							if port == "" {
+								port = "443"
+							}
+							app.PathDiagUI.Target.Set(h + ":" + port)
+						}
+						app.OpenPathDiagModal("tcping")
+					})
 				})
 			})
 
-			// Live Command Preview (isolated in its own ui.Dynamic so typing Host/Port/BPF never unmounts TextInputs!)
+			// Live Command Preview + 1-Click Copy (isolated in its own ui.Dynamic so typing Host/Port/BPF never unmounts TextInputs!)
 			ui.Dynamic(func() {
 				_ = nd.Interface.Get()
 				_ = nd.Proto.Get()
@@ -1098,14 +1262,26 @@ func renderPacketCaptureConfigCard(app *AppState, nd *NetDiagUIState) {
 				_ = nd.CustomBPF.Get()
 				_ = nd.SnapLenStr.Get()
 				_ = nd.MaxPacketsStr.Get()
+				_ = nd.DurationStr.Get()
+				_ = nd.Direction.Get()
+				_ = nd.BufferSizeStr.Get()
+				_ = nd.NoPromisc.Get()
+				_ = nd.ResolveNames.Get()
 				_ = nd.ExcludeSSHPort.Get()
 				_ = nd.UseSudo.Get()
 				previewCmd, cErr := netdiag.BuildDisplayCommand(app.currentNetDiagCaptureOptions(selTab, isLocal))
-				if cErr != nil {
-					ui.Text(cErr.Error()).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.Danger), s.SingleLine(true))
-				} else {
-					ui.Text("$ " + previewCmd).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.Accent), s.SingleLine(true))
-				}
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+					if cErr != nil {
+						ui.Text(cErr.Error()).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.Danger), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+					} else {
+						ui.Text("$ " + previewCmd).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.Accent), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+						GhostPillButton(app.T("netdiag.copy_cmd"), previewCmd, false, func() {
+							app.CopyTextToClipboard(previewCmd)
+							nd.StatusOK.Set(true)
+							nd.StatusText.Set(app.TP("netdiag.copied_ok"))
+						})
+					}
+				})
 			})
 		})
 	})

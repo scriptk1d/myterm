@@ -35,8 +35,10 @@ import (
 )
 
 const (
-	// TabKindRemoteTopo identifies the Main-View SSH Remote Host NIC & Route Topology tab.
+	// TabKindRemoteTopo identifies the Main-View Host NIC & Route Topology tab (Local Host or Remote SSH).
 	TabKindRemoteTopo TabKind = "remote_topo"
+
+	rtopoLocalTargetID = "__local__"
 
 	rtopoElevSudoOnce = "sudo_once"
 	rtopoElevSetcap   = "setcap"
@@ -263,10 +265,15 @@ func (a *AppState) OpenRemoteHostTopology(preferredTab *TabSession) *TabSession 
 	st := RemoteTopoState(a)
 
 	var target *TabSession
+	useLocal := false
 	if preferredTab != nil && isConnectedSSHTab(preferredTab) {
 		target = preferredTab
-	} else if cur := a.ActiveTab(); isConnectedSSHTab(cur) {
+	} else if preferredTab != nil && preferredTab.IsLocalTerm {
+		useLocal = true
+	} else if cur := a.FocusedTabPeek(); isConnectedSSHTab(cur) {
 		target = cur
+	} else if cur := a.FocusedTabPeek(); cur != nil && cur.IsLocalTerm {
+		useLocal = true
 	} else {
 		for _, t := range a.Tabs.Peek() {
 			if isConnectedSSHTab(t) {
@@ -274,9 +281,20 @@ func (a *AppState) OpenRemoteHostTopology(preferredTab *TabSession) *TabSession 
 				break
 			}
 		}
+		if target == nil {
+			useLocal = true
+		}
 	}
-	if target != nil {
-		st.TargetTabID.Set(target.ID)
+	prevTargetID := st.TargetTabID.Peek()
+	newTargetID := rtopoLocalTargetID
+	if target != nil && !useLocal {
+		newTargetID = target.ID
+	}
+	if newTargetID != prevTargetID {
+		st.TargetTabID.Set(newTargetID)
+		st.resetForTargetSwitch()
+	} else if st.TargetTabID.Peek() == "" {
+		st.TargetTabID.Set(newTargetID)
 	}
 
 	var existingTab *TabSession
@@ -289,6 +307,8 @@ func (a *AppState) OpenRemoteHostTopology(preferredTab *TabSession) *TabSession 
 	if existingTab != nil {
 		if target != nil {
 			existingTab.BoundServerTabID = target.ID
+		} else {
+			existingTab.BoundServerTabID = ""
 		}
 		if existingTab.Title != nil && (existingTab.CustomTitleLocked == nil || !existingTab.CustomTitleLocked.Peek()) {
 			existingTab.Title.Set(a.TP("rtopo.tab_title"))
@@ -298,10 +318,8 @@ func (a *AppState) OpenRemoteHostTopology(preferredTab *TabSession) *TabSession 
 		}
 		a.SetActiveTab(existingTab.ID)
 		st.TabID.Set(existingTab.ID)
-		if target != nil {
-			a.RefreshRemoteHostTopology()
-			a.ensureRemoteTopoAutoPoll()
-		}
+		a.RefreshRemoteHostTopology()
+		a.ensureRemoteTopoAutoPoll()
 		return existingTab
 	}
 
@@ -320,10 +338,8 @@ func (a *AppState) OpenRemoteHostTopology(preferredTab *TabSession) *TabSession 
 	a.mountTab(tab)
 	st.TabID.Set(tab.ID)
 
-	if target != nil {
-		a.RefreshRemoteHostTopology()
-		a.ensureRemoteTopoAutoPoll()
-	}
+	a.RefreshRemoteHostTopology()
+	a.ensureRemoteTopoAutoPoll()
 	return tab
 }
 
@@ -342,12 +358,56 @@ func (a *AppState) CleanupRemoteHostTopology() {
 	a.StopRemoteTopoCapture()
 }
 
+func (st *RemoteTopoUIState) resetForTargetSwitch() {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	st.prevSnap = nil
+	st.lastStructSig = ""
+	st.initialCollapseApplied = false
+	st.initialFitApplied = false
+	st.userPannedOrZoomed = false
+	st.mu.Unlock()
+	st.SelectedNodeID.Set("")
+	st.FocusNIC.Set("")
+	st.FocusPeerIP.Set("")
+	st.FocusListenOnly.Set(false)
+	st.NodeOffsets.Set(map[string]topoPoint{})
+}
+
+func (a *AppState) isRemoteTopoLocalTarget() bool {
+	if a == nil {
+		return false
+	}
+	st := RemoteTopoState(a)
+	id := st.TargetTabID.Peek()
+	if id == rtopoLocalTargetID {
+		return true
+	}
+	if id != "" {
+		if t := a.findTabByIDPeek(id); isConnectedSSHTab(t) {
+			return false
+		}
+	}
+	for _, t := range a.Tabs.Peek() {
+		if isConnectedSSHTab(t) {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *AppState) resolveRemoteTopoTargetTab() *TabSession {
 	if a == nil {
 		return nil
 	}
 	st := RemoteTopoState(a)
-	if id := st.TargetTabID.Peek(); id != "" {
+	id := st.TargetTabID.Peek()
+	if id == rtopoLocalTargetID {
+		return nil
+	}
+	if id != "" {
 		if t := a.findTabByIDPeek(id); isConnectedSSHTab(t) {
 			return t
 		}
@@ -415,39 +475,64 @@ func (a *AppState) RefreshRemoteHostTopology() {
 		return
 	}
 	st := RemoteTopoState(a)
-	target := a.resolveRemoteTopoTargetTab()
-	if target == nil {
-		st.StatusNote.Set(a.TP("rtopo.host_disconnected"))
-		return
+	isLocal := a.isRemoteTopoLocalTarget()
+	var target *TabSession
+	var sshSess *protocol.SSHSession
+	var hostAddr string
+	var sshPort int
+	if isLocal {
+		if st.TargetTabID.Peek() != rtopoLocalTargetID {
+			st.TargetTabID.Set(rtopoLocalTargetID)
+		}
+	} else {
+		target = a.resolveRemoteTopoTargetTab()
+		if target == nil {
+			st.StatusNote.Set(a.TP("rtopo.host_disconnected"))
+			return
+		}
+		var ok bool
+		sshSess, ok = target.Session().(*protocol.SSHSession)
+		if !ok || sshSess == nil {
+			return
+		}
+		hostAddr, sshPort = extractHostPortFromSSHURI(target.RawURI)
 	}
 	if st.Loading.Peek() {
 		return
 	}
-	sshSess, ok := target.Session().(*protocol.SSHSession)
-	if !ok || sshSess == nil {
-		return
-	}
 	st.Loading.Set(true)
-	rawURI := target.RawURI
-	hostAddr, sshPort := extractHostPortFromSSHURI(rawURI)
+	expectedTargetID := st.TargetTabID.Peek()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		out, err := sshSess.ExecCommand(ctx, nettopo.BuildProbeCommand())
+		st.mu.Lock()
+		prev := st.prevSnap
+		st.mu.Unlock()
+
+		var parsed nettopo.HostTopologySnapshot
+		var probeErr error
+		if isLocal {
+			parsed, probeErr = nettopo.CollectLocalHostSnapshot(ctx, prev, time.Now())
+		} else {
+			out, err := sshSess.ExecCommand(ctx, nettopo.BuildProbeCommand())
+			if err != nil && strings.TrimSpace(out) == "" {
+				probeErr = err
+			} else {
+				parsed = nettopo.ParseProbeOutput(out, hostAddr, prev, time.Now())
+				if parsed.SSHPort == 0 && sshPort > 0 {
+					parsed.SSHPort = sshPort
+				}
+			}
+		}
 		a.PostUI(func() {
 			st.Loading.Set(false)
-			if err != nil && strings.TrimSpace(out) == "" {
-				st.StatusNote.Set(err.Error())
+			if st.TargetTabID.Peek() != expectedTargetID {
 				return
 			}
-			st.mu.Lock()
-			prev := st.prevSnap
-			st.mu.Unlock()
-
-			parsed := nettopo.ParseProbeOutput(out, hostAddr, prev, time.Now())
-			if parsed.SSHPort == 0 && sshPort > 0 {
-				parsed.SSHPort = sshPort
+			if probeErr != nil {
+				st.StatusNote.Set(probeErr.Error())
+				return
 			}
 			snapPtr := &parsed
 
@@ -716,13 +801,18 @@ func (a *AppState) ApplyRemoteTopoFilterToNetDiag(node *nettopo.TreeNode, spec n
 	nd := a.NetDiag
 	if target != nil {
 		nd.TargetTabID.Set(target.ID)
+		nd.ExcludeSSHPort.Set(st.ExcludeSSHLoopback.Peek())
+	} else if a.isRemoteTopoLocalTarget() {
+		nd.TargetTabID.Set(netDiagLocalTargetID)
+		nd.ExcludeSSHPort.Set(false)
+	} else {
+		nd.ExcludeSSHPort.Set(st.ExcludeSSHLoopback.Peek())
 	}
 	iface := strings.TrimSpace(spec.Interface)
 	if iface == "" {
 		iface = "any"
 	}
 	nd.Interface.Set(iface)
-	nd.ExcludeSSHPort.Set(st.ExcludeSSHLoopback.Peek())
 	nd.UseSudo.Set(useSudo)
 	if sudoPass != "" {
 		nd.SudoPass.Set(sudoPass)
@@ -800,6 +890,8 @@ func (a *AppState) OpenPacketAnalyzerWindow(target *TabSession) {
 	}
 	if target != nil && isConnectedSSHTab(target) {
 		a.NetDiag.TargetTabID.Set(target.ID)
+	} else if a.isRemoteTopoLocalTarget() {
+		a.NetDiag.TargetTabID.Set(netDiagLocalTargetID)
 	}
 	zone := a.PanelZones.Peek()[PanelPacket]
 	if zone == "" || zone == ZoneHidden {
@@ -836,6 +928,9 @@ func (a *AppState) OpenRemoteTopoInStandaloneAnalyzer(node *nettopo.TreeNode) {
 	}
 	a.ApplyRemoteTopoFilterToNetDiag(node, spec, target, useSudo, "")
 	a.OpenRemoteTcpdumpDialog(target)
+	if target == nil && a.isRemoteTopoLocalTarget() && a.NetDiag != nil {
+		a.NetDiag.TargetTabID.Set(netDiagLocalTargetID)
+	}
 }
 
 func (a *AppState) startRemoteTopoCaptureExec(spec nettopo.CaptureSpec, useSudo bool, sudoPass string) {
@@ -844,7 +939,7 @@ func (a *AppState) startRemoteTopoCaptureExec(spec nettopo.CaptureSpec, useSudo 
 	}
 	st := RemoteTopoState(a)
 	target := a.resolveRemoteTopoTargetTab()
-	if target == nil {
+	if target == nil && !a.isRemoteTopoLocalTarget() {
 		st.CaptureStatusOK.Set(false)
 		st.CaptureStatusText.Set(a.TP("rtopo.host_disconnected"))
 		return
@@ -1005,28 +1100,59 @@ func renderRemoteTopoToolbar(app *AppState, st *RemoteTopoUIState) {
 		// Left: Host status badge + compact Direction filter chips + active Focus chip
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
 			ui.Dynamic(func() {
+				_ = app.Locale.Get()
 				snap := st.Snapshot.Get()
-				hostLabel := app.TP("rtopo.title")
-				online := false
-				if snap != nil && snap.Hostname != "" {
-					online = true
-					hostLabel = snap.Hostname
-					if snap.Username != "" {
-						hostLabel = snap.Username + "@" + snap.Hostname
+				var targetIDs []string
+				labels := make(map[string]string)
+
+				localLbl := app.TP("rtopo.local_host")
+				if hn, err := os.Hostname(); err == nil && hn != "" {
+					localLbl = localLbl + " (" + hn + ")"
+				}
+				targetIDs = append(targetIDs, rtopoLocalTargetID)
+				labels[rtopoLocalTargetID] = localLbl
+
+				for _, t := range app.Tabs.Get() {
+					if t == nil {
+						continue
+					}
+					_ = t.SessionRev.Get()
+					if isConnectedSSHTab(t) {
+						targetIDs = append(targetIDs, t.ID)
+						labels[t.ID] = app.CompactTabLabelReactive(t)
 					}
 				}
+				curTarget := st.TargetTabID.Get()
+				if curTarget == "" || labels[curTarget] == "" {
+					curTarget = rtopoLocalTargetID
+				}
+				online := snap != nil && snap.Hostname != ""
 				dotCol := s.Palette.TextMuted
 				if online {
 					dotCol = s.Hex("#34d399")
 				}
-				ui.Row().Style(
-					s.Height(24), s.Padding(0, 8), s.Radius(4), s.Shrink(0),
-					s.Align(s.Center), s.Gap(5),
-					s.Background(s.Palette.Background),
-					s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-				).Children(func() {
-					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(dotCol))
-					ui.Text(hostLabel).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.NoWrap(true))
+				ui.Row().Style(s.Align(s.Center), s.Gap(5), s.Shrink(0)).Children(func() {
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(dotCol), s.Shrink(0))
+					ui.SelectNamed(st.TargetTabID, targetIDs, func(id string) string {
+						if l := labels[id]; l != "" {
+							return l
+						}
+						return id
+					}).OnChange(func() {
+						newID := st.TargetTabID.Peek()
+						st.resetForTargetSwitch()
+						for _, t := range app.Tabs.Peek() {
+							if t != nil && t.Kind == TabKindRemoteTopo {
+								if newID == rtopoLocalTargetID {
+									t.BoundServerTabID = ""
+								} else {
+									t.BoundServerTabID = newID
+								}
+								break
+							}
+						}
+						app.RefreshRemoteHostTopology()
+					}).Style(s.Width(196), s.Height(24), s.FontSize(11))
 				})
 			})
 

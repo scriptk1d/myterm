@@ -1657,7 +1657,7 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 		Kind:        NodeKindHost,
 		Title:       snap.Hostname,
 		Subtitle:    fmt.Sprintf("%s@%s", snap.Username, firstNonEmpty(snap.HostAddr, snap.Hostname)),
-		MetaLine:    fmt.Sprintf("SSH · %d NICs", len(snap.NICs)),
+		MetaLine:    func() string { if snap.HostAddr == "127.0.0.1" || snap.HostAddr == "localhost" { return fmt.Sprintf("Local · %d NICs", len(snap.NICs)) }; return fmt.Sprintf("SSH · %d NICs", len(snap.NICs)) }(),
 		Badge:       "HOST",
 		AccentKind:  "host",
 		Collapsible: len(snap.NICs) > 0,

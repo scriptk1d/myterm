@@ -598,3 +598,59 @@ func TestFloatingSessionSidebarFocusAssociation(t *testing.T) {
 		t.Fatalf("expected closed sshTab %q to be cleared from sidebar context", sshTab.ID)
 	}
 }
+
+func TestLocalHostTopologyAndPacketAnalyzerExtendedControls(t *testing.T) {
+	app, tt := newIsolatedTestApp(t)
+	tt.Resize(1440, 900)
+	app.SetLanguage("zh-CN")
+
+	// 1. Open Network Topology from a local shell tab: must default to local host & probe local NICs
+	localTab := app.OpenLocalShellTab("Local Shell", "#10b981")
+	app.SetActiveTab(localTab.ID)
+	topoTab := app.OpenRemoteHostTopology(localTab)
+	if topoTab == nil {
+		t.Fatal("expected OpenRemoteHostTopology to open topology tab for local host")
+	}
+	st := RemoteTopoState(app)
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Advance(40 * time.Millisecond)
+		if snap := st.Snapshot.Peek(); snap != nil && len(snap.NICs) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	snap := st.Snapshot.Peek()
+	if snap == nil || len(snap.NICs) == 0 {
+		t.Fatalf("expected local host topology snapshot with NICs, got %+v (status=%q)", snap, st.StatusNote.Peek())
+	}
+	if shotDir := os.Getenv("MYTERM_VERIFY_SHOTS"); shotDir != "" {
+		tt.Advance(100 * time.Millisecond)
+		saveDisc30Shot(t, tt, shotDir, "local_topo.png")
+	}
+
+	// 2. Open Packet Analyzer with Unlimited packets ("0"), Duration ("60"), Direction ("in"), Buffer ("16384")
+	app.OpenRemoteTcpdumpDialog(localTab)
+	nd := app.NetDiag
+	nd.MaxPacketsStr.Set("0")
+	nd.DurationStr.Set("60")
+	nd.Direction.Set("in")
+	nd.BufferSizeStr.Set("16384")
+	nd.NoPromisc.Set(true)
+	nd.BPFAppendMode.Set(true)
+	nd.CustomBPF.Set("(port 80 or port 443) and (not port 22)")
+	tt.Advance(80 * time.Millisecond)
+	if _, ok := tt.Find("复制命令"); !ok {
+		t.Fatal("expected '复制命令' button in Packet Analyzer capture config bar")
+	}
+	if _, ok := tt.Find("+ AND 组合"); !ok {
+		t.Fatal("expected '+ AND 组合' quick filter mode button in Packet Analyzer")
+	}
+	if _, ok := tt.Find("TLS 握手"); !ok {
+		t.Fatal("expected 'TLS 握手' quick BPF filter chip in Packet Analyzer")
+	}
+	if shotDir := os.Getenv("MYTERM_VERIFY_SHOTS"); shotDir != "" {
+		tt.Advance(100 * time.Millisecond)
+		saveDisc30Shot(t, tt, shotDir, "packet_analyzer_opts.png")
+	}
+}

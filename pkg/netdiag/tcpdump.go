@@ -50,18 +50,24 @@ type ProtocolLayer struct {
 
 // CaptureOptions specifies safe, structured parameters for remote SSH or local `tcpdump` packet capture.
 type CaptureOptions struct {
-	Interface      string // e.g. "any", "eth0", "ens33", "lo"
-	Proto          string // "all", "tcp", "udp", "icmp", "arp"
-	Host           string // optional IP or RFC-1123 hostname
-	Port           int    // optional 1..65535 (0 = any)
-	CustomBPF      string // optional validated custom BPF expression (appended with `and`)
-	ExcludeSSHPort int    // optional active SSH port to exclude (0 = disabled)
-	MaxPackets     int    // clamped to 10..50000 (default 500)
-	SnapLen        int    // packet capture snapshot bytes: 64..65535 (default 96 if unset; UI defaults to 65535 for full PCAP)
-	BinaryPCAP     bool   // when true, runs `tcpdump -nn -U -s <snap> -c <max> -w -` streaming raw libpcap frames
-	UseSudo        bool   // run via `sudo -S -p ''` or `sudo -n` (POSIX targets only)
-	HasSudoPass    bool   // true when caller pipes sudo password to stdin (POSIX targets only)
-	TargetOS       string // "", "linux", "darwin", or "windows" (selects Wireshark dumpcap/tshark on Windows)
+	Interface        string // e.g. "any", "eth0", "ens33", "lo"
+	Proto            string // "all", "tcp", "udp", "icmp", "icmp6", "arp", "ip", "ip6", "vlan"
+	Host             string // optional IP or RFC-1123 hostname
+	Port             int    // optional 1..65535 (0 = any)
+	CustomBPF        string // optional validated custom BPF expression (appended with `and`)
+	ExcludeSSHPort   int    // optional active SSH port to exclude (0 = disabled)
+	MaxPackets       int    // clamped to 1..1000000 (default 100 when <=0 and !UnlimitedPackets)
+	UnlimitedPackets bool   // when true, omits -c so capture runs continuously until stopped or timed out
+	DurationSec      int    // optional auto-stop timeout in seconds (0 = manual stop / unlimited)
+	Direction        string // "", "all", "inout", "in", "out" (POSIX tcpdump -Q flag)
+	NoPromisc        bool   // when true, passes -p to disable promiscuous mode
+	ResolveNames     bool   // when false (default), passes -nn to skip DNS/service lookups
+	BufferSizeKB     int    // optional kernel capture buffer in KiB (0 = default; clamped to 1024..262144)
+	SnapLen          int    // packet capture snapshot bytes: 64..65535 (default 96 if unset; UI defaults to 65535 for full PCAP)
+	BinaryPCAP       bool   // when true, runs `tcpdump -nn -U -s <snap> -w -` streaming raw libpcap frames
+	UseSudo          bool   // run via `sudo -S -p ''` or `sudo -n` (POSIX targets only)
+	HasSudoPass      bool   // true when caller pipes sudo password to stdin (POSIX targets only)
+	TargetOS         string // "", "linux", "darwin", or "windows" (selects Wireshark dumpcap/tshark on Windows)
 }
 
 // WindowsPCAPToolMissingSentinel is emitted on stderr when neither dumpcap.exe nor tshark.exe is installed on a Windows capture target.
@@ -154,9 +160,18 @@ func (o CaptureOptions) ValidateAndNormalize() (CaptureOptions, error) {
 	switch out.Proto {
 	case "", "all":
 		out.Proto = "all"
-	case "tcp", "udp", "icmp", "arp":
+	case "tcp", "udp", "icmp", "icmp6", "arp", "ip", "ip6", "vlan":
 	default:
 		return out, fmt.Errorf("netdiag: unsupported protocol filter %q", out.Proto)
+	}
+
+	out.Direction = strings.ToLower(strings.TrimSpace(out.Direction))
+	switch out.Direction {
+	case "", "all", "inout":
+		out.Direction = "inout"
+	case "in", "out":
+	default:
+		return out, fmt.Errorf("netdiag: unsupported capture direction %q", out.Direction)
 	}
 
 	out.Host = strings.TrimSpace(out.Host)
@@ -184,12 +199,30 @@ func (o CaptureOptions) ValidateAndNormalize() (CaptureOptions, error) {
 		out.ExcludeSSHPort = 0
 	}
 
-	if out.MaxPackets <= 0 {
+	if out.UnlimitedPackets {
+		out.MaxPackets = 0
+	} else if out.MaxPackets <= 0 {
 		out.MaxPackets = 100
-	} else if out.MaxPackets < 10 {
-		out.MaxPackets = 10
-	} else if out.MaxPackets > 50000 {
-		out.MaxPackets = 50000
+	} else if out.MaxPackets < 1 {
+		out.MaxPackets = 1
+	} else if out.MaxPackets > 1000000 {
+		out.MaxPackets = 1000000
+	}
+
+	if out.DurationSec < 0 {
+		out.DurationSec = 0
+	} else if out.DurationSec > 86400 {
+		out.DurationSec = 86400
+	}
+
+	if out.BufferSizeKB > 0 {
+		if out.BufferSizeKB < 1024 {
+			out.BufferSizeKB = 1024
+		} else if out.BufferSizeKB > 262144 {
+			out.BufferSizeKB = 262144
+		}
+	} else {
+		out.BufferSizeKB = 0
 	}
 
 	if out.SnapLen <= 0 {
@@ -249,20 +282,54 @@ func BuildWindowsCaptureArgs(binKind string, opts CaptureOptions) ([]string, err
 	iface := resolveWindowsCaptureIface(norm.Interface)
 	switch strings.ToLower(strings.TrimSpace(binKind)) {
 	case "tshark":
-		args := []string{"-F", "pcap", "-q", "-l", "-i", iface, "-s", strconv.Itoa(norm.SnapLen), "-c", strconv.Itoa(norm.MaxPackets)}
+		args := []string{"-F", "pcap", "-q", "-l", "-i", iface, "-s", strconv.Itoa(norm.SnapLen)}
+		if norm.NoPromisc {
+			args = append(args, "-p")
+		}
+		if !norm.UnlimitedPackets && norm.MaxPackets > 0 {
+			args = append(args, "-c", strconv.Itoa(norm.MaxPackets))
+		}
+		if norm.BufferSizeKB > 0 {
+			bufMB := (norm.BufferSizeKB + 1023) / 1024
+			args = append(args, "-B", strconv.Itoa(bufMB))
+		}
 		if bpf != "" {
 			args = append(args, "-f", bpf)
 		}
 		args = append(args, "-w", "-")
 		return args, nil
 	case "tcpdump":
-		args := []string{"-nn", "-U", "-w", "-", "-s", strconv.Itoa(norm.SnapLen), "-c", strconv.Itoa(norm.MaxPackets), "-i", iface}
+		args := []string{}
+		if !norm.ResolveNames {
+			args = append(args, "-nn")
+		}
+		args = append(args, "-U", "-w", "-", "-s", strconv.Itoa(norm.SnapLen))
+		if norm.NoPromisc {
+			args = append(args, "-p")
+		}
+		if !norm.UnlimitedPackets && norm.MaxPackets > 0 {
+			args = append(args, "-c", strconv.Itoa(norm.MaxPackets))
+		}
+		if norm.BufferSizeKB > 0 {
+			args = append(args, "-B", strconv.Itoa(norm.BufferSizeKB))
+		}
+		args = append(args, "-i", iface)
 		if bpf != "" {
 			args = append(args, bpf)
 		}
 		return args, nil
 	default:
-		args := []string{"-P", "-q", "-i", iface, "-s", strconv.Itoa(norm.SnapLen), "-c", strconv.Itoa(norm.MaxPackets)}
+		args := []string{"-P", "-q", "-i", iface, "-s", strconv.Itoa(norm.SnapLen)}
+		if norm.NoPromisc {
+			args = append(args, "-p")
+		}
+		if !norm.UnlimitedPackets && norm.MaxPackets > 0 {
+			args = append(args, "-c", strconv.Itoa(norm.MaxPackets))
+		}
+		if norm.BufferSizeKB > 0 {
+			bufMB := (norm.BufferSizeKB + 1023) / 1024
+			args = append(args, "-B", strconv.Itoa(bufMB))
+		}
 		if bpf != "" {
 			args = append(args, "-f", bpf)
 		}
@@ -322,12 +389,31 @@ func BuildDisplayCommand(opts CaptureOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	countFlag := ""
+	if !norm.UnlimitedPackets && norm.MaxPackets > 0 {
+		countFlag = fmt.Sprintf(" -c %d", norm.MaxPackets)
+	}
+	promiscFlag := ""
+	if norm.NoPromisc {
+		promiscFlag = " -p"
+	}
+	bufFlag := ""
+	dcBufFlag := ""
+	if norm.BufferSizeKB > 0 {
+		bufFlag = fmt.Sprintf(" -B %d", norm.BufferSizeKB)
+		dcBufFlag = fmt.Sprintf(" -B %d", (norm.BufferSizeKB+1023)/1024)
+	}
+	dirFlag := ""
+	if norm.Direction == "in" || norm.Direction == "out" {
+		dirFlag = " -Q " + norm.Direction
+	}
+
 	if norm.TargetOS == "windows" {
 		iface := resolveWindowsCaptureIface(norm.Interface)
 		if strings.Contains(iface, " ") {
 			iface = `"` + iface + `"`
 		}
-		cmd := fmt.Sprintf("dumpcap -P -q -i %s -s %d -c %d", iface, norm.SnapLen, norm.MaxPackets)
+		cmd := fmt.Sprintf("dumpcap -P -q -i %s -s %d%s%s%s", iface, norm.SnapLen, promiscFlag, countFlag, dcBufFlag)
 		if bpf != "" {
 			cmd += fmt.Sprintf(` -f "%s"`, bpf)
 		}
@@ -338,11 +424,14 @@ func BuildDisplayCommand(opts CaptureOptions) (string, error) {
 	if norm.UseSudo {
 		prefix = "sudo "
 	}
-	modeFlags := "-nn -l"
+	modeFlags := "-l"
 	if norm.BinaryPCAP {
-		modeFlags = "-nn -U -w -"
+		modeFlags = "-U -w -"
 	}
-	cmd := fmt.Sprintf("%stcpdump %s -s %d -c %d -i %s", prefix, modeFlags, norm.SnapLen, norm.MaxPackets, norm.Interface)
+	if !norm.ResolveNames {
+		modeFlags = "-nn " + modeFlags
+	}
+	cmd := fmt.Sprintf("%stcpdump %s -s %d%s%s%s%s -i %s", prefix, modeFlags, norm.SnapLen, promiscFlag, countFlag, bufFlag, dirFlag, norm.Interface)
 	if bpf != "" {
 		cmd += " '" + bpf + "'"
 	}
@@ -363,6 +452,25 @@ func BuildRemoteExecCommand(opts CaptureOptions) (string, error) {
 		return "", err
 	}
 
+	countFlag := ""
+	if !norm.UnlimitedPackets && norm.MaxPackets > 0 {
+		countFlag = fmt.Sprintf(" -c %d", norm.MaxPackets)
+	}
+	promiscFlag := ""
+	if norm.NoPromisc {
+		promiscFlag = " -p"
+	}
+	bufFlag := ""
+	dcBufFlag := ""
+	if norm.BufferSizeKB > 0 {
+		bufFlag = fmt.Sprintf(" -B %d", norm.BufferSizeKB)
+		dcBufFlag = fmt.Sprintf(" -B %d", (norm.BufferSizeKB+1023)/1024)
+	}
+	dirFlag := ""
+	if norm.Direction == "in" || norm.Direction == "out" {
+		dirFlag = " -Q " + norm.Direction
+	}
+
 	if norm.TargetOS == "windows" {
 		iface := resolveWindowsCaptureIface(norm.Interface)
 		qIface := iface
@@ -373,8 +481,8 @@ func BuildRemoteExecCommand(opts CaptureOptions) (string, error) {
 		if bpf != "" {
 			bpfArg = fmt.Sprintf(` -f "%s"`, bpf)
 		}
-		dcTail := fmt.Sprintf(`-P -q -i %s -s %d -c %d%s -w -`, qIface, norm.SnapLen, norm.MaxPackets, bpfArg)
-		tsTail := fmt.Sprintf(`-F pcap -q -l -i %s -s %d -c %d%s -w -`, qIface, norm.SnapLen, norm.MaxPackets, bpfArg)
+		dcTail := fmt.Sprintf(`-P -q -i %s -s %d%s%s%s%s -w -`, qIface, norm.SnapLen, promiscFlag, countFlag, dcBufFlag, bpfArg)
+		tsTail := fmt.Sprintf(`-F pcap -q -l -i %s -s %d%s%s%s%s -w -`, qIface, norm.SnapLen, promiscFlag, countFlag, dcBufFlag, bpfArg)
 		inner := fmt.Sprintf(
 			`if exist "%%ProgramFiles%%\Wireshark\dumpcap.exe" ("%%ProgramFiles%%\Wireshark\dumpcap.exe" %s) else (if exist "%%ProgramFiles(x86)%%\Wireshark\dumpcap.exe" ("%%ProgramFiles(x86)%%\Wireshark\dumpcap.exe" %s) else (where dumpcap.exe >nul 2>nul && (dumpcap.exe %s) || (if exist "%%ProgramFiles%%\Wireshark\tshark.exe" ("%%ProgramFiles%%\Wireshark\tshark.exe" %s) else (where tshark.exe >nul 2>nul && (tshark.exe %s) || (echo %s 1>&2 & exit /b 127)))))`,
 			dcTail, dcTail, dcTail, tsTail, tsTail, WindowsPCAPToolMissingSentinel,
@@ -393,9 +501,12 @@ func BuildRemoteExecCommand(opts CaptureOptions) (string, error) {
 		execPfx = "_myterm_elev "
 	}
 
-	modeFlags := "-nn -l"
+	modeFlags := "-l"
 	if norm.BinaryPCAP {
-		modeFlags = "-nn -U -w -"
+		modeFlags = "-U -w -"
+	}
+	if !norm.ResolveNames {
+		modeFlags = "-nn " + modeFlags
 	}
 	bpfTail := ""
 	dcBpf := ""
@@ -405,10 +516,10 @@ func BuildRemoteExecCommand(opts CaptureOptions) (string, error) {
 	}
 
 	pathInit := `PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/homebrew/sbin:/opt/homebrew/bin:/run/current-system/sw/bin"; `
-	tcpdumpCall := fmt.Sprintf(`%s"$TCPDUMP_BIN" %s -s %d -c %d -i %s%s`, execPfx, modeFlags, norm.SnapLen, norm.MaxPackets, norm.Interface, bpfTail)
+	tcpdumpCall := fmt.Sprintf(`%s"$TCPDUMP_BIN" %s -s %d%s%s%s%s -i %s%s`, execPfx, modeFlags, norm.SnapLen, promiscFlag, countFlag, bufFlag, dirFlag, norm.Interface, bpfTail)
 	if norm.BinaryPCAP {
-		dumpcapCall := fmt.Sprintf(`%s"$DUMPCAP_BIN" -P -q -i %s -s %d -c %d%s -w -`, execPfx, norm.Interface, norm.SnapLen, norm.MaxPackets, dcBpf)
-		tsharkCall := fmt.Sprintf(`%s"$TSHARK_BIN" -F pcap -q -l -i %s -s %d -c %d%s -w -`, execPfx, norm.Interface, norm.SnapLen, norm.MaxPackets, dcBpf)
+		dumpcapCall := fmt.Sprintf(`%s"$DUMPCAP_BIN" -P -q -i %s -s %d%s%s%s%s -w -`, execPfx, norm.Interface, norm.SnapLen, promiscFlag, countFlag, dcBufFlag, dcBpf)
+		tsharkCall := fmt.Sprintf(`%s"$TSHARK_BIN" -F pcap -q -l -i %s -s %d%s%s%s%s -w -`, execPfx, norm.Interface, norm.SnapLen, promiscFlag, countFlag, dcBufFlag, dcBpf)
 		return pathInit + elevHelper +
 			`if TCPDUMP_BIN=$(command -v tcpdump 2>/dev/null); then ` + tcpdumpCall +
 			`; elif DUMPCAP_BIN=$(command -v dumpcap 2>/dev/null); then ` + dumpcapCall +
