@@ -122,6 +122,7 @@ func init() {
 		"netdiag.title_local":   {"本机抓包与协议分析", "本機封包擷取與協定分析", "Local Packet & Protocol Analyzer", "ローカルパケット解析"},
 		"netdiag.lbl_target_any": {"抓包目标主机", "擷取目標主機", "Capture Target", "キャプチャ対象"},
 		"rtopo.title_local":     {"本机网络拓扑", "本機網路拓撲", "Local Network Topology", "ローカルネットワークトポロジ"},
+		"rtopo.subtitle_local":  {"本机实时网卡、网关路由与连接抓包", "本機即時網卡、閘道路由與連線擷取", "Local Host Live NICs, Gateway Routes & Socket Connections", "ローカルホストのNIC・ルート・接続トポロジ"},
 		"topo.mode_host":        {"主机与网卡", "主機與網卡", "Host & NICs", "ホスト・NIC"},
 		"topo.mode_fabric":      {"隧道与组网", "隧道與組網", "Tunnels & Mesh", "トンネル・メッシュ"},
 		"netdiag.close_save_title":   {"保存已抓取的报文？", "儲存已擷取的封包？", "Save Captured Packets?", "キャプチャ済みパケットを保存しますか？"},

@@ -167,14 +167,14 @@ func TestDisc37ICMP6NoExcludeSSHAndDurationTimeoutFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("netdiag.BuildDisplayCommand: %v", err)
 	}
-	if !strings.Contains(disp, "timeout 60 sudo tcpdump") {
+	if !strings.Contains(disp, "sudo timeout 60 tcpdump") {
 		t.Fatalf("expected timeout 60 in display command, got %q", disp)
 	}
 	rem, err := netdiag.BuildRemoteExecCommand(posixOpts)
 	if err != nil {
 		t.Fatalf("netdiag.BuildRemoteExecCommand: %v", err)
 	}
-	if !strings.Contains(rem, "_myterm_timeout") || !strings.Contains(rem, "timeout 60") || !strings.Contains(rem, "-a duration:60") {
+	if !strings.Contains(rem, "_MT_TO=\"timeout 60\"") || !strings.Contains(rem, "timeout 60") || !strings.Contains(rem, "-a duration:60") {
 		t.Fatalf("expected POSIX timeout wrapper and dumpcap/tshark duration flag in remote command, got %q", rem)
 	}
 
@@ -227,5 +227,31 @@ func TestPktmonTwoLineRecordPairingNoBogusOtherRows(t *testing.T) {
 	}
 	if rows[1].Proto != "TCP" || !strings.HasPrefix(rows[1].Summary, "[Tx] ") {
 		t.Fatalf("expected row[1] to inherit [Tx], got %+v", rows[1])
+	}
+}
+
+func TestDisc38SudoWithDurationPlacesTimeoutInsideElevation(t *testing.T) {
+	opts := netdiag.CaptureOptions{
+		Interface:   "eth0",
+		UseSudo:     true,
+		DurationSec: 45,
+		BinaryPCAP:  true,
+	}
+	disp, err := netdiag.BuildDisplayCommand(opts)
+	if err != nil {
+		t.Fatalf("BuildDisplayCommand failed: %v", err)
+	}
+	if !strings.Contains(disp, "sudo timeout 45 tcpdump") {
+		t.Fatalf("expected timeout inside sudo in display command, got: %s", disp)
+	}
+	execCmd, err := netdiag.BuildRemoteExecCommand(opts)
+	if err != nil {
+		t.Fatalf("BuildRemoteExecCommand failed: %v", err)
+	}
+	if strings.Contains(execCmd, "_myterm_timeout _myterm_elev") {
+		t.Fatalf("must never pass shell function _myterm_elev to external timeout binary: %s", execCmd)
+	}
+	if !strings.Contains(execCmd, `_myterm_elev $_MT_TO "$TCPDUMP_BIN"`) {
+		t.Fatalf("expected _myterm_elev wrapping $_MT_TO, got: %s", execCmd)
 	}
 }

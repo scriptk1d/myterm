@@ -521,7 +521,7 @@ func TestCollectLocalHostSnapshotAndWindowsParsers(t *testing.T) {
 func TestWindowsRemoteProbeAndSecondaryNICWildcardListener(t *testing.T) {
 	// 1. Verify gated /proc probe and single-PID hidepid=2 safe loop (Discussion #36 P1-4)
 	probeCmd := BuildProbeCommand()
-	if !strings.Contains(probeCmd, "_MT_NEED_PROC") || !strings.Contains(probeCmd, "for _d in /proc/[0-9]*/fd") {
+	if !strings.Contains(probeCmd, "_MT_NEED_PROC") || !strings.Contains(probeCmd, "ls -ln /proc/[0-9]*/fd 2>/dev/null | awk") {
 		t.Fatalf("expected gated /proc fallback and per-PID loop in BuildProbeCommand, got: %s", probeCmd)
 	}
 
@@ -637,5 +637,29 @@ IPv4 路由表
 	}
 	if len(conns) != 1 || conns[0].State != "ESTAB" {
 		t.Fatalf("expected TIME_WAIT and CLOSE filtered out leaving 1 ESTAB conn, got %+v", conns)
+	}
+}
+
+func TestDisc38WindowsProbePrefersDumpcapBeforePktmonAndLinuxProcSinglePipeline(t *testing.T) {
+	winCmd := BuildWindowsProbeCommand()
+	idxDumpcap := strings.Index(strings.ToLower(winCmd), "dumpcap.exe")
+	idxTshark := strings.Index(strings.ToLower(winCmd), "tshark.exe")
+	idxPktmon := strings.Index(strings.ToLower(winCmd), "pktmon.exe")
+	if idxDumpcap < 0 || idxTshark < 0 || idxPktmon < 0 {
+		t.Fatalf("expected dumpcap, tshark, and pktmon in BuildWindowsProbeCommand, got: %s", winCmd)
+	}
+	if !(idxDumpcap < idxTshark && idxTshark < idxPktmon) {
+		t.Fatalf("expected dumpcap before tshark before pktmon, got indices %d, %d, %d", idxDumpcap, idxTshark, idxPktmon)
+	}
+	if !strings.Contains(winCmd, `%ProgramFiles%\Wireshark\dumpcap.exe`) {
+		t.Fatalf("expected default Wireshark ProgramFiles dumpcap path in BuildWindowsProbeCommand")
+	}
+
+	linCmd := BuildProbeCommand()
+	if strings.Contains(linCmd, "for _d in /proc/[0-9]*/fd") {
+		t.Fatalf("expected single ls | awk pipeline instead of per-PID fork loop in BuildProbeCommand")
+	}
+	if !strings.Contains(linCmd, "ls -ln /proc/[0-9]*/fd 2>/dev/null | awk") {
+		t.Fatalf("expected single ls -ln /proc/[0-9]*/fd | awk fallback in BuildProbeCommand")
 	}
 }

@@ -151,7 +151,7 @@ func TestDisc33RemoteTopoTabLifecycleAndI18n(t *testing.T) {
 
 	// Verify SetLanguage dynamically updates TabKindRemoteTopo Title & Subtitle (Discussion #34 #3).
 	app.SetLanguage("en")
-	if gotTitle := t1.Title.Peek(); gotTitle != "Remote Host Topology" {
+	if gotTitle := t1.Title.Peek(); gotTitle != "Local Network Topology" {
 		t.Fatalf("expected English tab title after SetLanguage(en), got %q", gotTitle)
 	}
 	if hasCJKRunes(t1.Subtitle.Peek()) {
@@ -904,4 +904,31 @@ func TestUnifiedTopoAndPacketUXScreenshots(t *testing.T) {
 	nd.CloseSaveModalOpen.Set(true)
 	tt.Advance(100 * time.Millisecond)
 	saveDisc30Shot(t, tt, shotDir, "ux_04_packet_close_modal.png")
+}
+
+func TestDisc38SetLanguagePreservesLocalTopoAndPacketSubtitles(t *testing.T) {
+	app, _ := newIsolatedTestApp(t)
+	app.SetLanguage("zh-CN")
+	tab := app.OpenRemoteHostTopology(nil)
+	if tab == nil {
+		t.Fatal("expected local topology tab")
+	}
+	app.SetLanguage("en")
+	if tab.Title.Peek() != app.TP("rtopo.title_local") {
+		t.Fatalf("expected local topology title %q after SetLanguage, got %q", app.TP("rtopo.title_local"), tab.Title.Peek())
+	}
+	if tab.Subtitle.Peek() != app.TP("rtopo.subtitle_local") {
+		t.Fatalf("expected local topology subtitle %q after SetLanguage, got %q", app.TP("rtopo.subtitle_local"), tab.Subtitle.Peek())
+	}
+
+	app.NetDiag.TargetTabID.Set(netDiagLocalTargetID)
+	app.OpenRemoteTcpdumpDialog(nil)
+	ptab := app.findOpenPacketAnalyzerTab()
+	if ptab == nil {
+		t.Fatal("expected packet analyzer tab")
+	}
+	app.SetLanguage("zh-CN")
+	if ptab.Subtitle.Peek() != app.TP("netdiag.title_local") {
+		t.Fatalf("expected local packet analyzer subtitle %q after SetLanguage, got %q", app.TP("netdiag.title_local"), ptab.Subtitle.Peek())
+	}
 }

@@ -488,9 +488,12 @@ func BuildWindowsProbeCommand() string {
 		"echo " + winMarkerTasklist,
 		"tasklist /FO CSV /NH",
 		"echo " + winMarkerCap,
-		"where pktmon.exe 2>nul",
+		`if exist "%ProgramFiles%\Wireshark\dumpcap.exe" echo %ProgramFiles%\Wireshark\dumpcap.exe`,
+		`if exist "%ProgramFiles(x86)%\Wireshark\dumpcap.exe" echo %ProgramFiles(x86)%\Wireshark\dumpcap.exe`,
 		"where dumpcap.exe 2>nul",
+		`if exist "%ProgramFiles%\Wireshark\tshark.exe" echo %ProgramFiles%\Wireshark\tshark.exe`,
 		"where tshark.exe 2>nul",
+		"where pktmon.exe 2>nul",
 		"echo " + winMarkerEnd,
 	}, " & ")
 	return `cmd.exe /d /s /c "` + inner + `"`

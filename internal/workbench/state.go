@@ -935,11 +935,20 @@ func (a *AppState) SetLanguage(tag string) {
 		locked := tb.CustomTitleLocked != nil && tb.CustomTitleLocked.Peek()
 		switch tb.Kind {
 		case TabKindRemoteTopo:
+			isLocalTopo := a.isRemoteTopoLocalTarget()
 			if !locked && tb.Title != nil {
-				tb.Title.Set(a.TP("rtopo.tab_title"))
+				if isLocalTopo {
+					tb.Title.Set(a.TP("rtopo.title_local"))
+				} else {
+					tb.Title.Set(a.TP("rtopo.tab_title"))
+				}
 			}
 			if tb.Subtitle != nil {
-				tb.Subtitle.Set(a.TP("rtopo.subtitle"))
+				if isLocalTopo {
+					tb.Subtitle.Set(a.TP("rtopo.subtitle_local"))
+				} else {
+					tb.Subtitle.Set(a.TP("rtopo.subtitle"))
+				}
 			}
 		case TabKindTopology:
 			if !locked && tb.Title != nil {
@@ -953,7 +962,11 @@ func (a *AppState) SetLanguage(tag string) {
 				tb.Title.Set(a.TP("netdiag.tab_title"))
 			}
 			if tb.Subtitle != nil {
-				tb.Subtitle.Set(a.TP("netdiag.title"))
+				if a.NetDiag != nil && a.NetDiag.TargetTabID.Peek() == netDiagLocalTargetID {
+					tb.Subtitle.Set(a.TP("netdiag.title_local"))
+				} else {
+					tb.Subtitle.Set(a.TP("netdiag.title"))
+				}
 			}
 		}
 	}

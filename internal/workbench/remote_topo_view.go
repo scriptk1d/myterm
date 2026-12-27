@@ -338,6 +338,13 @@ func (a *AppState) OpenRemoteHostTopology(preferredTab *TabSession) *TabSession 
 				existingTab.Title.Set(a.TP("rtopo.tab_title"))
 			}
 		}
+		if existingTab.Subtitle != nil {
+			if newTargetID == rtopoLocalTargetID {
+				existingTab.Subtitle.Set(a.TP("rtopo.subtitle_local"))
+			} else {
+				existingTab.Subtitle.Set(a.TP("rtopo.subtitle"))
+			}
+		}
 		if a.RightDockOpen != nil {
 			a.RightDockOpen.Set(false)
 		}
@@ -1297,10 +1304,23 @@ func renderRemoteTopoToolbar(app *AppState, st *RemoteTopoUIState) {
 						st.resetForTargetSwitch()
 						for _, t := range app.Tabs.Peek() {
 							if t != nil && t.Kind == TabKindRemoteTopo {
+								locked := t.CustomTitleLocked != nil && t.CustomTitleLocked.Peek()
 								if newID == rtopoLocalTargetID {
 									t.BoundServerTabID = ""
+									if !locked && t.Title != nil {
+										t.Title.Set(app.TP("rtopo.title_local"))
+									}
+									if t.Subtitle != nil {
+										t.Subtitle.Set(app.TP("rtopo.subtitle_local"))
+									}
 								} else {
 									t.BoundServerTabID = newID
+									if !locked && t.Title != nil {
+										t.Title.Set(app.TP("rtopo.tab_title"))
+									}
+									if t.Subtitle != nil {
+										t.Subtitle.Set(app.TP("rtopo.subtitle"))
+									}
 								}
 								break
 							}

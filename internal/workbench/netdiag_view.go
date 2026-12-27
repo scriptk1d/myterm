@@ -165,7 +165,11 @@ func (a *AppState) ensurePacketAnalyzerTabMounted() *TabSession {
 		a.NetDiag.PacketTabID.Set(existing.ID)
 		return existing
 	}
-	tab := a.newBlankTab(a.TP("netdiag.tab_title"), a.TP("netdiag.title"), "", "#8b5cf6", ViewModeVT)
+	subKey := "netdiag.title"
+	if a.NetDiag.TargetTabID.Peek() == netDiagLocalTargetID {
+		subKey = "netdiag.title_local"
+	}
+	tab := a.newBlankTab(a.TP("netdiag.tab_title"), a.TP(subKey), "", "#8b5cf6", ViewModeVT)
 	tab.Kind = TabKindPacket
 	tab.BoundServerTabID = a.NetDiag.TargetTabID.Peek()
 	tab.StateText.Set("pcap")
@@ -559,9 +563,21 @@ func (a *AppState) StartRemoteTcpdumpDiagnostic() {
 		}
 
 		exclPort := opts.ExcludeSSHPort
+		maxWinPkts := 0
+		if opts.TargetOS == "windows" && !opts.UnlimitedPackets && opts.MaxPackets > 0 {
+			maxWinPkts = opts.MaxPackets
+		}
+		var keptCount int
 		lt, _ := netdiag.ReadCaptureStream(pr, func(pkt netdiag.DiagPacketRow) {
 			if exclPort > 0 && (pkt.SrcPort == exclPort || pkt.DstPort == exclPort) {
 				return
+			}
+			if maxWinPkts > 0 {
+				keptCount++
+				if keptCount > maxWinPkts {
+					cancel()
+					return
+				}
 			}
 			batchMu.Lock()
 			pending = append(pending, pkt)
@@ -626,6 +642,12 @@ func (a *AppState) StartRemoteTcpdumpDiagnostic() {
 			sshSess := targetTab.Session().(*protocol.SSHSession)
 			targetLabel = a.CompactTabLabel(targetTab)
 			execErr = sshSess.ExecStream(ctx, remoteCmd, stdinReader, pw, &stderrBuf)
+			if opts.TargetOS == "windows" {
+				// Best-effort teardown so remote Windows ETW pktmon sessions and myterm_cap filters never leak on cancel/disconnect.
+				cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				_, _ = sshSess.ExecCommand(cleanCtx, `cmd.exe /d /s /c "pktmon stop >nul 2>nul & pktmon filter remove >nul 2>nul"`)
+				cleanCancel()
+			}
 		}
 		_ = pw.Close()
 		readerDone.Wait()

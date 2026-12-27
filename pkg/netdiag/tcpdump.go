@@ -499,11 +499,11 @@ func BuildDisplayCommand(opts CaptureOptions) (string, error) {
 		return cmd, nil
 	}
 	prefix := ""
-	if norm.DurationSec > 0 {
-		prefix = fmt.Sprintf("timeout %d ", norm.DurationSec)
-	}
 	if norm.UseSudo {
-		prefix += "sudo "
+		prefix = "sudo "
+	}
+	if norm.DurationSec > 0 {
+		prefix += fmt.Sprintf("timeout %d ", norm.DurationSec)
 	}
 	modeFlags := "-l"
 	if norm.BinaryPCAP {
@@ -606,12 +606,8 @@ func BuildRemoteExecCommand(opts CaptureOptions) (string, error) {
 	dcDurFlag := ""
 	if norm.DurationSec > 0 {
 		dcDurFlag = fmt.Sprintf(" -a duration:%d", norm.DurationSec)
-		timeoutHelper = fmt.Sprintf(`_myterm_timeout() { if command -v timeout >/dev/null 2>&1; then exec timeout %d "$@"; else exec "$@"; fi }; `, norm.DurationSec)
-		if execPfx == "exec " {
-			tcpExecPfx = "_myterm_timeout "
-		} else {
-			tcpExecPfx = "_myterm_timeout " + execPfx
-		}
+		timeoutHelper = fmt.Sprintf(`_MT_TO=""; if command -v timeout >/dev/null 2>&1; then _MT_TO="timeout %d"; fi; `, norm.DurationSec)
+		tcpExecPfx = execPfx + "$_MT_TO "
 	}
 
 	pathInit := `PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/homebrew/sbin:/opt/homebrew/bin:/run/current-system/sw/bin"; `
