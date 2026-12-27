@@ -95,6 +95,7 @@ func init() {
 		"rtopo.kv_arp_mac":      {"ARP MAC", "ARP MAC", "ARP MAC", "ARP MAC"},
 		"rtopo.kv_peers_cnt":    {"关联连接", "關聯連線", "Connected Peers", "関連接続"},
 		"rtopo.kv_nic_state":    {"接口状态", "介面狀態", "Link State", "リンク状態"},
+		"rtopo.kv_nic_type":     {"接口类型", "介面類型", "Interface Type", "インターフェース種別"},
 		"rtopo.kv_nic_mac":      {"硬件 MAC", "硬體 MAC", "Hardware MAC", "MAC アドレス"},
 		"rtopo.kv_nic_mtu":      {"MTU", "MTU", "MTU", "MTU"},
 		"rtopo.kv_nic_ip":       {"接口 IP", "介面 IP", "Interface IP", "インターフェース IP"},
@@ -124,7 +125,8 @@ func init() {
 		"rtopo.focus_clear":     {"清除聚焦", "清除聚焦", "Clear Focus", "フォーカス解除"},
 
 		// Inspector capture actions
-		"rtopo.btn_capture_scope": {"抓取经由 %s 的流量", "擷取經由 %s 的流量", "Capture Traffic on %s", "%s のトラフィックをキャプチャ"},
+		"rtopo.btn_capture_scope": {"抓取经由 %s 的流量", "擷取經由 %s 的流量", "Capture Traffic via %s", "%s 経由のトラフィックをキャプチャ"},
+		"rtopo.btn_capture_node":  {"抓取 %s 流量", "擷取 %s 流量", "Capture %s Traffic", "%s のトラフィックをキャプチャ"},
 		"rtopo.btn_capture_start": {"启动作用域抓包", "啟動作用域擷取", "Start Scoped Capture", "スコープ指定キャプチャ開始"},
 		"rtopo.btn_copy_cmd":      {"复制命令", "複製指令", "Copy Command", "コマンドコピー"},
 		"rtopo.btn_open_full_pcap": {"独立分析器", "獨立分析器", "Full Analyzer", "詳細解析器"},

@@ -317,8 +317,20 @@ func (a *AppState) currentNetDiagCaptureOptions(targetTab *TabSession, isLocal b
 		snapLen = 65535
 	}
 	exclPort := 0
-	if !isLocal && nd.ExcludeSSHPort.Peek() && targetTab != nil {
-		exclPort = extractSSHPortFromURI(targetTab.RawURI)
+	if !isLocal && nd.ExcludeSSHPort.Peek() {
+		if targetTab != nil {
+			exclPort = extractSSHPortFromURI(targetTab.RawURI)
+		}
+		if exclPort <= 0 {
+			if st := RemoteTopoState(a); st != nil {
+				if snap := st.Snapshot.Peek(); snap != nil && snap.SSHPort > 0 {
+					exclPort = snap.SSHPort
+				}
+			}
+		}
+		if exclPort <= 0 {
+			exclPort = 22
+		}
 	}
 	targetOS := "linux"
 	if isNetDiagTargetWindows(targetTab, isLocal) {
@@ -545,6 +557,14 @@ func (a *AppState) StartRemoteTcpdumpDiagnostic() {
 					winMsg := a.TP("netdiag.win_missing_tool")
 					nd.StatusText.Set(winMsg)
 					a.StatusBanner.Set(winMsg)
+					return
+				}
+				if isSudoersOrNoPrivsError(combined) {
+					nd.StatusText.Set(a.TP("netdiag.err_prefix") + ": " + msg)
+					a.downgradeRemoteTopoToNoPrivs(msg)
+					if st := RemoteTopoState(a); st != nil {
+						st.UnsupModalOpen.Set(true)
+					}
 					return
 				}
 				lowComb := strings.ToLower(combined)

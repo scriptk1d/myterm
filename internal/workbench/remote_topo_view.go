@@ -16,6 +16,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -66,6 +67,7 @@ type RemoteTopoUIState struct {
 	NodeOffsets     *ui.Signal[map[string]topoPoint]
 	SelectedNodeID  *ui.Signal[string]
 	Revision        *ui.Signal[int]
+	CompactCanvas   *ui.Signal[bool]
 
 	// Bottom Packet Capture Analyzer Drawer
 	DrawerOpen         *ui.Signal[bool]
@@ -101,6 +103,9 @@ type RemoteTopoUIState struct {
 	initialFitApplied      bool
 	viewportW              float32
 	viewportH              float32
+	lastFittedW            float32
+	lastFittedH            float32
+	userPannedOrZoomed     bool
 }
 
 type topoPoint struct {
@@ -141,6 +146,7 @@ func RemoteTopoState(app *AppState) *RemoteTopoUIState {
 		NodeOffsets:        ui.NewSignalFunc(map[string]topoPoint{}, nil),
 		SelectedNodeID:     ui.NewSignal(""),
 		Revision:           ui.NewSignal(0),
+		CompactCanvas:      ui.NewSignal(false),
 		DrawerOpen:         ui.NewSignal(false),
 		Capturing:          ui.NewSignal(false),
 		Paused:             ui.NewSignal(false),
@@ -743,12 +749,37 @@ func (a *AppState) ApplyRemoteTopoFilterToNetDiag(node *nettopo.TreeNode, spec n
 			}
 			if node.Port > 0 && node.Port <= 65535 {
 				portFilter = strconv.Itoa(node.Port)
+			} else if snap := st.Snapshot.Peek(); snap != nil {
+				// Aggregated listener group (e.g. "LISTEN · 25 Ports"): build a scoped multi-port BPF
+				// instead of leaving portFilter & customBPF empty (which would widen to all NIC traffic).
+				seenPort := map[int]bool{}
+				clauses := make([]string, 0, 16)
+				for _, ls := range snap.Listeners {
+					if ls.NIC != node.NICName || ls.Port <= 0 || ls.Port > 65535 || seenPort[ls.Port] {
+						continue
+					}
+					seenPort[ls.Port] = true
+					clauses = append(clauses, "port "+strconv.Itoa(ls.Port))
+					if len(clauses) >= 16 {
+						break
+					}
+				}
+				if len(clauses) > 0 {
+					customBPF = strings.Join(clauses, " or ")
+				}
 			}
 		case nettopo.NodeKindGateway:
 			if mac := strings.TrimSpace(node.GatewayMAC); mac != "" {
-				customBPF = "ether host " + mac
-			} else if cidr := strings.TrimSpace(node.RouteCIDR); cidr != "" && cidr != "0.0.0.0/0" && cidr != "::/0" {
-				customBPF = "net " + cidr
+				if _, err := net.ParseMAC(mac); err == nil {
+					customBPF = "ether host " + mac
+				}
+			}
+			if customBPF == "" {
+				if cidr := strings.TrimSpace(node.RouteCIDR); cidr != "" && cidr != "0.0.0.0/0" && cidr != "::/0" {
+					if _, _, err := net.ParseCIDR(cidr); err == nil {
+						customBPF = "net " + cidr
+					}
+				}
 			}
 		}
 	} else if rawBPF := strings.TrimSpace(spec.BPF); rawBPF != "" {
@@ -1027,10 +1058,27 @@ func renderRemoteTopoToolbar(app *AppState, st *RemoteTopoUIState) {
 						active = true
 					}
 					lbl := fmt.Sprintf("%s %d", label, count)
-					ChipButton(lbl, lbl, active, func() {
+					bg := s.Palette.Background
+					bd := s.Palette.BorderStrong
+					fg := s.Palette.TextMuted
+					if active {
+						bg = s.Palette.Accent.Alpha(0.16)
+						bd = s.Palette.Accent
+						fg = s.Palette.Text
+					}
+					ui.ButtonBase().OnClick(func() {
 						st.FocusListenOnly.Set(false)
 						st.DirFilter.Set(key)
+						st.userPannedOrZoomed = false
 						st.bump()
+					}).Style(
+						s.Height(24), s.Padding(0, 8), s.Radius(4), s.Shrink(0),
+						s.Align(s.Center), s.Justify(s.Center),
+						s.Background(bg), s.BorderWidth(1), s.BorderColor(bd),
+						s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+						s.Cursor(s.CursorPointer),
+					).Children(func() {
+						ui.Text(lbl).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true))
 					})
 				}
 
@@ -1051,12 +1099,15 @@ func renderRemoteTopoToolbar(app *AppState, st *RemoteTopoUIState) {
 		})
 
 		// Right: Search + Packet Analyzer Window Toggle + 5s Auto-Poll + Refresh
-		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
-			ui.TextInput(st.SearchQuery).
-				Placeholder(app.TP("rtopo.search_ph")).
-				Style(
-					s.Width(172), s.Height(24), s.FontSize(10.5), s.Radius(4), s.Padding(0, 8),
-				)
+		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Shrink(0), s.Margin(0, 0, 0, 10)).Children(func() {
+			ui.Dynamic(func() {
+				_ = app.Locale.Get()
+				ui.TextInput(st.SearchQuery).
+					Placeholder(app.TP("rtopo.search_ph")).
+					Style(
+						s.Width(172), s.Height(24), s.FontSize(10.5), s.Radius(4), s.Padding(0, 8),
+					)
+			})
 
 			ui.Dynamic(func() {
 				zone := app.PanelZones.Get()[PanelPacket]
@@ -1177,8 +1228,12 @@ func (st *RemoteTopoUIState) FitToTree(tree nettopo.TreeGraph, inspectorOpen boo
 		graphH = 100
 	}
 	const padX float32 = 44
-	const padTop float32 = 52
-	const padBottom float32 = 58
+	padTop := float32(58)
+	if viewW < 780 {
+		// Reserve extra top safe area when stacked legend sits below the stats bar.
+		padTop = 76
+	}
+	const padBottom float32 = 64
 	usableW := viewW - padX*2
 	usableH := viewH - padTop - padBottom
 	if usableW < 200 {
@@ -1194,14 +1249,17 @@ func (st *RemoteTopoUIState) FitToTree(tree nettopo.TreeGraph, inspectorOpen boo
 		scale = scaleY
 	}
 	z := int(scale * 100.0)
-	if z < 62 {
-		z = 62
+	if z < 35 {
+		z = 35
 	} else if z > 105 {
 		z = 105
 	}
 	scale = float32(z) / 100.0
 	panX := padX + (usableW-graphW*scale)*0.5 - minX*scale
 	panY := padTop + (usableH-graphH*scale)*0.5 - minY*scale
+	st.lastFittedW = viewW
+	st.lastFittedH = viewH
+	st.userPannedOrZoomed = false
 	st.ZoomPercent.Set(z)
 	st.PanX.Set(panX)
 	st.PanY.Set(panY)
@@ -1289,6 +1347,7 @@ func renderRemoteTopoCanvas(app *AppState, st *RemoteTopoUIState, snap *nettopo.
 				ax = st.viewportW * 0.5
 				ay = st.viewportH * 0.5
 			}
+			st.userPannedOrZoomed = true
 			st.ZoomCanvasAt(step, ax, ay)
 			return true
 		}
@@ -1329,6 +1388,7 @@ func renderRemoteTopoCanvas(app *AppState, st *RemoteTopoUIState, snap *nettopo.
 					dy := ev.Window.Y - panStartY
 					if math.Abs(float64(dx)) > 3 || math.Abs(float64(dy)) > 3 {
 						panMoved = true
+						st.userPannedOrZoomed = true
 					}
 					st.PanX.Set(panOrigX + dx)
 					st.PanY.Set(panOrigY + dy)
@@ -1389,8 +1449,25 @@ func renderRemoteTopoCanvas(app *AppState, st *RemoteTopoUIState, snap *nettopo.
 			s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill),
 			s.Cursor(s.CursorGrab),
 		).Draw(func(p *ui.Painter, r ui.Rect) {
+			prevW, prevH := st.viewportW, st.viewportH
 			st.viewportW = r.W
 			st.viewportH = r.H
+			if r.W > 100 && r.H > 100 {
+				compact := r.W < 780
+				if st.CompactCanvas != nil && st.CompactCanvas.Peek() != compact {
+					app.PostUI(func() { st.CompactCanvas.Set(compact) })
+				}
+				dw := math.Abs(float64(r.W - st.lastFittedW))
+				dh := math.Abs(float64(r.H - st.lastFittedH))
+				if !st.userPannedOrZoomed && len(tree.Nodes) > 0 && (prevW <= 0 || prevH <= 0 || dw > 40 || dh > 40) {
+					st.lastFittedW = r.W
+					st.lastFittedH = r.H
+					treeCopy := tree
+					app.PostUI(func() {
+						st.FitToTree(treeCopy, st.SelectedNodeID.Peek() != "")
+					})
+				}
+			}
 
 			zoomPct := st.ZoomPercent.Peek()
 			scale := float32(zoomPct) / 100.0
@@ -1588,7 +1665,7 @@ func renderRemoteTopoCanvas(app *AppState, st *RemoteTopoUIState, snap *nettopo.
 
 		// Layer 4: Top-Left Floating Stats Bar & Top-Right Legend (prototype layout)
 		renderRemoteTopoFloatingStats(app, st, snap, tree)
-		renderRemoteTopoFloatingLegend(app)
+		renderRemoteTopoFloatingLegend(app, st)
 
 		// Layer 5: Bottom-Left Floating Zoom, Fit, Reset & Interaction Hint Bar
 		renderRemoteTopoFloatingZoom(app, st, tree)
@@ -1762,6 +1839,9 @@ func renderRemoteTopoNodeCard(app *AppState, st *RemoteTopoUIState, snap *nettop
 			}
 		case ui.PointerRelease, ui.PointerCancel:
 			if dragging && !dragMoved && ev.Kind == ui.PointerRelease && ev.Button == 0 {
+				if st.SelectedNodeID.Peek() == "" {
+					st.userPannedOrZoomed = false
+				}
 				st.SelectedNodeID.Set(n.ID)
 			}
 			dragging = false
@@ -1832,8 +1912,12 @@ func renderRemoteTopoNodeCard(app *AppState, st *RemoteTopoUIState, snap *nettop
 			padLeft = 14
 		}
 
+		padRight := float32(12)
+		if n.Collapsible {
+			padRight = 18
+		}
 		ui.Column().Style(
-			s.Width(s.Fill), s.Height(s.Fill), s.Padding(6, 12, 6, padLeft),
+			s.Width(s.Fill), s.Height(s.Fill), s.Padding(6, padRight, 6, padLeft),
 			s.Align(alignItems), s.Justify(s.Center), s.Gap(2), s.Overflow(s.Clip),
 		).Children(func() {
 			// Line 1: Clean Title (no cramped overlapping corner badge)
@@ -1962,14 +2046,20 @@ func renderRemoteTopoNodeCard(app *AppState, st *RemoteTopoUIState, snap *nettop
 	})
 }
 
-func renderRemoteTopoFloatingLegend(app *AppState) {
+func renderRemoteTopoFloatingLegend(app *AppState, st *RemoteTopoUIState) {
 	ui.Row().Style(
-		s.Position(s.Absolute), s.Right(10), s.Top(8),
-		s.Height(26), s.Padding(0, 10), s.Radius(6),
+		s.Position(s.Absolute),
+		s.Height(24), s.Padding(0, 10), s.Radius(6),
 		s.Align(s.Center), s.Gap(10),
 		s.Background(s.Palette.Surface.Alpha(0.94)),
 		s.BorderWidth(1), s.BorderColor(s.Palette.BorderStrong),
 		s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: s.RGBA(0, 0, 0, 0.24)}),
+		s.Dynamic(func() s.Attr {
+			if st != nil && st.CompactCanvas != nil && st.CompactCanvas.Get() {
+				return s.Of(s.Left(10), s.Top(38))
+			}
+			return s.Of(s.Right(10), s.Top(8))
+		}),
 	).Children(func() {
 		item := func(col s.Color, label string, dashed bool) {
 			ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
@@ -2147,7 +2237,10 @@ func renderRemoteTopoInspector(app *AppState, st *RemoteTopoUIState, snap *netto
 					switch node.Kind {
 					case nettopo.NodeKindNIC:
 						kvRow(app.TP("rtopo.kv_nic_ip"), node.Subtitle)
-						kvRow(app.TP("rtopo.kv_nic_state"), node.Badge)
+						if node.NICRef != nil && node.NICRef.State != "" {
+							kvRow(app.TP("rtopo.kv_nic_state"), node.NICRef.State)
+						}
+						kvRow(app.TP("rtopo.kv_nic_type"), node.Badge)
 						kvRow(app.TP("rtopo.kv_traffic"), node.MetaLine)
 						if node.NICRef != nil {
 							kvRow(app.TP("rtopo.kv_nic_mac"), node.NICRef.MAC)
@@ -2163,16 +2256,29 @@ func renderRemoteTopoInspector(app *AppState, st *RemoteTopoUIState, snap *netto
 						kvRow(app.TP("rtopo.kv_peers_cnt"), strconv.Itoa(len(node.Conns)))
 					case nettopo.NodeKindListener:
 						kvRow(app.TP("rtopo.kv_out_nic"), node.NICName)
-						kvRow(app.TP("rtopo.kv_bind_addr"), node.Subtitle)
+						bindAddr := node.Subtitle
+						if node.Listener != nil && node.Listener.BindIP != "" {
+							bindAddr = node.Listener.BindIP
+						}
+						kvRow(app.TP("rtopo.kv_bind_addr"), bindAddr)
 						kvRow(app.TP("rtopo.kv_exposure"), rtopoExposureLabel(app, node.Exposure))
 						if node.Process != "" {
 							kvRow(app.TP("rtopo.kv_process"), fmt.Sprintf("%s (pid %d)", node.Process, node.PID))
+						}
+						if len(node.Conns) > 0 {
+							kvRow(app.TP("rtopo.kv_peers_cnt"), strconv.Itoa(len(node.Conns)))
 						}
 					case nettopo.NodeKindPeer:
 						kvRow(app.TP("rtopo.kv_peer_ip"), node.PeerIP)
 						kvRow(app.TP("rtopo.kv_out_nic"), node.NICName)
 						kvRow(app.TP("rtopo.kv_gateway_ip"), node.GatewayIP)
-						kvRow(app.TP("rtopo.kv_direction"), string(node.Direction))
+						dirLabel := app.TP("rtopo.dir_outbound")
+						if node.Direction == nettopo.DirInbound {
+							dirLabel = app.TP("rtopo.dir_inbound")
+						} else if node.Direction == nettopo.DirListening {
+							dirLabel = app.TP("rtopo.dir_listening")
+						}
+						kvRow(app.TP("rtopo.kv_direction"), dirLabel)
 						if node.Process != "" {
 							kvRow(app.TP("rtopo.kv_process"), fmt.Sprintf("%s (pid %d)", node.Process, node.PID))
 						}
@@ -2192,7 +2298,7 @@ func renderRemoteTopoInspector(app *AppState, st *RemoteTopoUIState, snap *netto
 							s.BorderWidth(1), s.BorderColor(s.Palette.Border),
 						).Children(func() {
 							ui.Text(node.RouteRaw).Style(
-								s.FontSize(10), s.Font("monospace"), s.TextColor(s.Hex("#93c5fd")),
+								s.FontSize(10), s.Font("monospace"), s.TextColor(s.Palette.Accent),
 								s.LineHeight(1.4),
 							)
 						})
@@ -2304,7 +2410,11 @@ func renderRemoteTopoInspector(app *AppState, st *RemoteTopoUIState, snap *netto
 		if snap != nil {
 			spec = nettopo.BuildScopedCaptureSpec(*snap, node, st.ExcludeSSHLoopback.Peek())
 		}
-		ctaLabel := fmt.Sprintf(app.TP("rtopo.btn_capture_scope"), node.Title)
+		ctaFmt := app.TP("rtopo.btn_capture_node")
+		if node.Kind == nettopo.NodeKindGateway {
+			ctaFmt = app.TP("rtopo.btn_capture_scope")
+		}
+		ctaLabel := fmt.Sprintf(ctaFmt, node.Title)
 		if len(node.Title) > 18 {
 			ctaLabel = app.TP("rtopo.btn_capture_start")
 		}
@@ -2444,7 +2554,7 @@ func renderRemoteTopoElevationModal(app *AppState, st *RemoteTopoUIState) {
 					s.Width(s.Fill), s.Padding(8, 10), s.Radius(6),
 					s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
 				).Children(func() {
-					ui.Text(preview).Style(s.FontSize(10), s.Font("monospace"), s.TextColor(s.Hex("#93c5fd")), s.LineHeight(1.4))
+					ui.Text(preview).Style(s.FontSize(10), s.Font("monospace"), s.TextColor(s.Palette.Accent), s.LineHeight(1.4))
 				})
 			})
 

@@ -296,3 +296,178 @@ func TestDenseHostZeroOverlapAndUniqueDualStackIDs(t *testing.T) {
 		}
 	}
 }
+
+
+func TestProcFallbackNetstatAndInboundAttachedToListener(t *testing.T) {
+	// Simulate the exact scenario from user feedback:
+	// - ss is missing, falling back to netstat -tunap without process names (non-root)
+	// - /proc/net/{tcp,tcp6,route,arp} + /proc/<pid>/fd provide complete sockets, routes & PID/comm
+	// - ESTAB lines appear before LISTEN lines, dual-stack 0.0.0.0 + :: listeners exist,
+	//   and inbound connections to ens192:3000 / ens192:8080 arrive from container bridge subnets.
+	raw := strings.Join([]string{
+		markerMeta,
+		"HOST=FakeServer",
+		"USER=r00t",
+		"UID=1000",
+		"OS=Linux",
+		"SSH_CONN=192.168.89.3 1786 172.16.7.205 22",
+		markerAddr,
+		`[
+			{"ifname":"lo","operstate":"UNKNOWN","mtu":65536,"addr_info":[{"family":"inet","local":"127.0.0.1","prefixlen":8}]},
+			{"ifname":"ens192","operstate":"UP","mtu":1500,"address":"00:0c:29:14:16:19","addr_info":[{"family":"inet","local":"172.16.7.205","prefixlen":22}]},
+			{"ifname":"br-b2840ee8e1ec","operstate":"UP","mtu":1500,"addr_info":[{"family":"inet","local":"10.160.160.1","prefixlen":20}]},
+			{"ifname":"br-6107b75e9cc8","operstate":"UP","mtu":1500,"addr_info":[{"family":"inet","local":"10.161.80.1","prefixlen":20}]},
+			{"ifname":"br-1a779dae90ba","operstate":"UP","mtu":1500,"addr_info":[{"family":"inet","local":"10.160.192.1","prefixlen":20}]}
+		]`,
+		markerRoute4,
+		strings.Join([]string{
+			"Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT",
+			"ens192\t00000000\t010410AC\t0003\t0\t0\t100\t00000000\t0\t0\t0",
+			"br-6107b75e9cc8\t0050A10A\t00000000\t0001\t0\t0\t0\t00F0FFFF\t0\t0\t0",
+			"br-1a779dae90ba\t00C0A00A\t00000000\t0001\t0\t0\t0\t00F0FFFF\t0\t0\t0",
+			"br-b2840ee8e1ec\t00A0A00A\t00000000\t0001\t0\t0\t0\t00F0FFFF\t0\t0\t0",
+		}, "\n"),
+		markerRoute6,
+		`[]`,
+		markerNeigh,
+		strings.Join([]string{
+			"IP address       HW type     Flags       HW address            Mask     Device",
+			"172.16.4.1       0x1         0x2         aa:bb:cc:dd:ee:01     *        ens192",
+		}, "\n"),
+		markerSS,
+		strings.Join([]string{
+			"tcp        0   3116 172.16.7.205:22         192.168.89.3:1786       ESTABLISHED -",
+			"tcp        0      0 172.16.7.205:3000       10.161.80.2:54764       ESTABLISHED -",
+			"tcp        0      0 10.160.160.1:40960      10.160.160.2:3000       TIME_WAIT   -",
+			"tcp        0      0 10.160.160.1:47884      10.160.160.2:3000       ESTABLISHED -",
+			"tcp        0      0 172.16.7.205:8080       10.160.192.2:40116      ESTABLISHED -",
+			"tcp        0      0 0.0.0.0:22              0.0.0.0:*               LISTEN      -",
+			"tcp6       0      0 :::22                   :::*                    LISTEN      -",
+			"tcp        0      0 0.0.0.0:3000            0.0.0.0:*               LISTEN      -",
+			"tcp6       0      0 :::3000                 :::*                    LISTEN      -",
+			"tcp        0      0 0.0.0.0:8080            0.0.0.0:*               LISTEN      -",
+			"tcp6       0      0 :::8080                 :::*                    LISTEN      -",
+			"tcp        0      0 0.0.0.0:80              0.0.0.0:*               LISTEN      -",
+			"tcp        0      0 0.0.0.0:2222            0.0.0.0:*               LISTEN      -",
+			"tcp        0      0 0.0.0.0:5672            0.0.0.0:*               LISTEN      -",
+			"tcp        0      0 0.0.0.0:9001            0.0.0.0:*               LISTEN      -",
+			"tcp        0      0 0.0.0.0:15672           0.0.0.0:*               LISTEN      -",
+		}, "\n"),
+		markerProcNet,
+		strings.Join([]string{
+			"__TCP4__",
+			"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+			"   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 10022 1 0 100 0 0 10 0",
+			"   1: 00000000:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 13000 1 0 100 0 0 10 0",
+			"   2: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 18080 1 0 100 0 0 10 0",
+			"   3: CD0710AC:0016 0359A8C0:06FA 01 00000000:00000000 00:00000000 00000000     0        0 20022 1 0 100 0 0 10 0",
+			"   4: CD0710AC:0BB8 0250A10A:D5EC 01 00000000:00000000 00:00000000 00000000  1000        0 23000 1 0 100 0 0 10 0",
+			"__TCP6__",
+			"  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+			"   0: 00000000000000000000000000000000:0016 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 10023 1 0 100 0 0 10 0",
+		}, "\n"),
+		markerProcFD,
+		strings.Join([]string{
+			"10022 892 sshd",
+			"13000 3100 node",
+			"18080 4200 java",
+			"20022 892 sshd",
+			"23000 3100 node",
+		}, "\n"),
+		markerPreflight,
+		"TCPDUMP=/usr/bin/tcpdump",
+		"HAS_SUDO=1",
+		"SUDO_NOPASS=0",
+		"NNP=0",
+		markerEnd,
+	}, "\n")
+
+	snap := ParseProbeOutput(raw, "172.16.7.205", nil, time.Now())
+
+	// 1. /proc/net/route + /proc/net/arp fallback resolved default gateway and MAC
+	if len(snap.Routes) != 4 {
+		t.Fatalf("expected 4 /proc routes, got %d: %+v", len(snap.Routes), snap.Routes)
+	}
+	if len(snap.Neighbors) != 1 || snap.Neighbors[0].LLAddr != "aa:bb:cc:dd:ee:01" {
+		t.Fatalf("expected /proc/net/arp gateway MAC, got %+v", snap.Neighbors)
+	}
+
+	// 2. Dual-stack 0.0.0.0 + :: listeners deduplicated (8 unique ports instead of 11 raw lines)
+	if len(snap.Listeners) != 8 {
+		t.Fatalf("expected 8 deduplicated listeners, got %d: %+v", len(snap.Listeners), snap.Listeners)
+	}
+	listenByPort := map[int]SocketListener{}
+	for _, ls := range snap.Listeners {
+		listenByPort[ls.Port] = ls
+	}
+	if ls := listenByPort[22]; ls.BindIP != "0.0.0.0 / ::" || ls.Process != "sshd" || ls.PID != 892 {
+		t.Fatalf("expected dual-stack sshd on :22 from /proc FD, got %+v", ls)
+	}
+	if ls := listenByPort[3000]; ls.BindIP != "0.0.0.0 / ::" || ls.Process != "node" || ls.PID != 3100 {
+		t.Fatalf("expected dual-stack node on :3000 from /proc FD, got %+v", ls)
+	}
+	if ls := listenByPort[8080]; ls.BindIP != "0.0.0.0 / ::" || ls.Process != "java" || ls.PID != 4200 {
+		t.Fatalf("expected dual-stack java on :8080 from /proc FD, got %+v", ls)
+	}
+
+	// 3. TIME_WAIT skipped, all 4 ESTABLISHED connections parsed with right direction, NIC & process
+	if len(snap.Connections) != 4 {
+		t.Fatalf("expected 4 active connections (TIME_WAIT excluded), got %d: %+v", len(snap.Connections), snap.Connections)
+	}
+	connByPeer := map[string]SocketConn{}
+	for _, c := range snap.Connections {
+		connByPeer[c.RemoteIP] = c
+	}
+	for _, tc := range []struct {
+		peer    string
+		dir     ConnDirection
+		nic     string
+		process string
+	}{
+		{"192.168.89.3", DirInbound, "ens192", "sshd"},
+		{"10.161.80.2", DirInbound, "ens192", "node"},
+		{"10.160.192.2", DirInbound, "ens192", "java"},
+		{"10.160.160.2", DirOutbound, "br-b2840ee8e1ec", ""},
+	} {
+		c, ok := connByPeer[tc.peer]
+		if !ok {
+			t.Fatalf("missing connection for peer %s", tc.peer)
+		}
+		if c.Direction != tc.dir || c.OutNIC != tc.nic || c.Process != tc.process {
+			t.Fatalf("peer %s: got dir=%s nic=%s proc=%q, want dir=%s nic=%s proc=%q",
+				tc.peer, c.Direction, c.OutNIC, c.Process, tc.dir, tc.nic, tc.process)
+		}
+	}
+
+	// 4. Topology tree attaches inbound peers directly under their promoted LISTEN :port nodes
+	g := BuildHostTopologyTree(snap, TreeFilterOptions{Collapsed: DefaultCollapsedNodes(snap)})
+	nodeByID := map[string]*TreeNode{}
+	for _, n := range g.Nodes {
+		nodeByID[n.ID] = n
+	}
+	for _, tc := range []struct {
+		port int
+		peer string
+	}{
+		{22, "192.168.89.3"},
+		{3000, "10.161.80.2"},
+		{8080, "10.160.192.2"},
+	} {
+		foundPeer := false
+		for _, n := range g.Nodes {
+			if n.Kind == NodeKindPeer && n.PeerIP == tc.peer {
+				parent := nodeByID[n.ParentID]
+				if parent == nil || parent.Kind != NodeKindListener || parent.Port != tc.port {
+					t.Fatalf("expected peer %s to attach under LISTEN :%d, got parent=%+v", tc.peer, tc.port, parent)
+				}
+				foundPeer = true
+			}
+		}
+		if !foundPeer {
+			t.Fatalf("inbound peer %s not rendered in topology tree", tc.peer)
+		}
+	}
+	if grp := nodeByID["listengrp:ens192"]; grp == nil || grp.Title != "Idle LISTEN · 5 Ports" || !grp.Collapsed {
+		t.Fatalf("expected collapsed 'Idle LISTEN · 5 Ports' group for remaining idle ports, got %+v", grp)
+	}
+}

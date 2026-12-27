@@ -355,6 +355,26 @@ func TestDisc33RemoteTopoScreenshots(t *testing.T) {
 	}
 	tt.Advance(100 * time.Millisecond)
 	saveDisc30Shot(t, tt, shotDir, "07_rtopo_floating_main_tab.png")
+
+	// 8. Unified Z-order: Open Floating Packet Analyzer ON TOP of Floating Main-View Topology Tab
+	app.OpenPacketAnalyzerWindow(nil)
+	tt.Advance(120 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "08_rtopo_zorder_packet_over_tab.png")
+	app.MovePanelToZone(PanelPacket, ZoneHidden)
+	for _, tab := range app.Tabs.Peek() {
+		if tab.Kind == TabKindRemoteTopo {
+			app.DockFloatingTabBack(tab.ID)
+			break
+		}
+	}
+
+	// 9. Catppuccin Latte Light Theme + Peer Inspector open (verifies contrast, localized direction, no stats/legend overlap)
+	app.ApplyBuiltinTheme("Catppuccin Latte")
+	st.SelectedNodeID.Set("peer:hop:eth1:gateway|10.10.0.254:10.20.8.15")
+	st.userPannedOrZoomed = false
+	st.lastFittedW = 0
+	tt.Advance(140 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "09_rtopo_light_theme_peer_inspector.png")
 }
 
 func TestDisc34Beta8FixesAndFloatingMainTabs(t *testing.T) {
@@ -415,3 +435,116 @@ func TestDisc34Beta8FixesAndFloatingMainTabs(t *testing.T) {
 	}
 }
 
+
+
+func TestDisc35AllAuditFixes(t *testing.T) {
+	app, tt := newIsolatedTestApp(t)
+	tt.Resize(1440, 900)
+	app.SetLanguage("zh-CN")
+
+	topoTab := app.OpenRemoteHostTopology(nil)
+	st := RemoteTopoState(app)
+	snap := nettopo.BuildSampleSnapshot()
+	for p := 8000; p < 8025; p++ {
+		snap.Listeners = append(snap.Listeners, nettopo.SocketListener{
+			Proto: "tcp", BindIP: "0.0.0.0", Port: p, NIC: "eth0",
+			Exposure: nettopo.ExposurePublic, PID: 1000 + p, Process: "svc", L7Proto: "TCP",
+		})
+	}
+	st.Snapshot.Set(&snap)
+	st.initialCollapseApplied = true
+	st.initialFitApplied = true
+
+	// 1. Unified Z-order: PanelPacket opened AFTER FloatTab(topoTab) must rise above the floating tab
+	_ = app.OpenLocalShellTab("172.16.7.205", "#10b981")
+	app.FloatTabAt(topoTab.ID, 180, 64)
+	app.OpenPacketAnalyzerWindow(nil)
+	zOrder := app.FloatingZOrder.Peek()
+	if len(zOrder) < 2 || zOrder[len(zOrder)-1] != "panel:"+string(PanelPacket) {
+		t.Fatalf("expected panel:packet at top of FloatingZOrder above floating tab, got %v", zOrder)
+	}
+	app.BringFloatingTabToFront(topoTab.ID)
+	zOrder = app.FloatingZOrder.Peek()
+	if zOrder[len(zOrder)-1] != "tab:"+topoTab.ID {
+		t.Fatalf("expected tab:%s at top of FloatingZOrder after BringFloatingTabToFront, got %v", topoTab.ID, zOrder)
+	}
+	app.MovePanelToZone(PanelPacket, ZoneHidden)
+	app.DockFloatingTabBack(topoTab.ID)
+
+	// 2. FitToTree allows zooming below 62% down to 35% on dense expanded graphs
+	fullTree := nettopo.BuildHostTopologyTree(snap, nettopo.TreeFilterOptions{Direction: "all", Collapsed: map[string]bool{}})
+	st.viewportW = 1000
+	st.viewportH = 720
+	st.FitToTree(fullTree, false)
+	if z := st.ZoomPercent.Peek(); z >= 62 || z < 35 {
+		t.Fatalf("expected dense expanded FitToTree zoom in [35, 61], got %d%%", z)
+	}
+
+	// 3. ApplyRemoteTopoFilterToNetDiag validates GatewayMAC & scopes aggregated listener group
+	badGw := &nettopo.TreeNode{
+		ID: "hop:bad", Kind: nettopo.NodeKindGateway, NICName: "eth0",
+		GatewayMAC: "not-a-mac; rm -rf /", RouteCIDR: "invalid-cidr",
+	}
+	app.ApplyRemoteTopoFilterToNetDiag(badGw, nettopo.CaptureSpec{Interface: "eth0"}, nil, false, "")
+	if got := app.NetDiag.CustomBPF.Peek(); got != "" {
+		t.Fatalf("expected invalid MAC/CIDR to produce empty CustomBPF, got %q", got)
+	}
+
+	grpListener := &nettopo.TreeNode{
+		ID: "listengrp:eth0", Kind: nettopo.NodeKindListener, NICName: "eth0", Port: 0,
+	}
+	app.ApplyRemoteTopoFilterToNetDiag(grpListener, nettopo.CaptureSpec{Interface: "eth0"}, nil, false, "")
+	if got := app.NetDiag.CustomBPF.Peek(); !strings.Contains(got, "port 443") || !strings.Contains(got, "port 8000") {
+		t.Fatalf("expected multi-port scoped BPF for aggregated listener group, got %q", got)
+	}
+
+	// 4. currentNetDiagCaptureOptions preserves ExcludeSSHPort even when targetTab == nil
+	app.NetDiag.ExcludeSSHPort.Set(true)
+	opts := app.currentNetDiagCaptureOptions(nil, false)
+	if opts.ExcludeSSHPort != 22 {
+		t.Fatalf("expected ExcludeSSHPort=22 fallback when targetTab is nil, got %d", opts.ExcludeSSHPort)
+	}
+
+	// 5. Render inbound-attached-to-listener topology (FakeServer) with active LISTEN :22/:3000/:8080 + idle group
+	if shotDir := strings.TrimSpace(os.Getenv("MYTERM_DISC33_SHOTS_DIR")); shotDir != "" {
+		app.ApplyBuiltinTheme("Catppuccin Mocha")
+		app.SetLanguage("zh-CN")
+		fakeSnap := nettopo.HostTopologySnapshot{
+			Hostname:    "FakeServer",
+			Username:    "r00t",
+			HostAddr:    "172.16.7.205",
+			SSHClientIP: "192.168.89.3",
+			SSHPort:     22,
+			OSFamily:    "linux",
+			NICs: []nettopo.NICInfo{
+				{Name: "ens192", Type: nettopo.NICTypeLAN, State: "UP", MAC: "00:0c:29:14:16:19", MTU: 1500, IPv4s: []string{"172.16.7.205/22"}, RxRateBps: 1800, TxRateBps: 18200},
+				{Name: "br-b2840ee8e1ec", Type: nettopo.NICTypeBridge, State: "UP", MTU: 1500, IPv4s: []string{"10.160.160.1/20"}, RxRateBps: 952, TxRateBps: 1024},
+				{Name: "lo", Type: nettopo.NICTypeLoopback, State: "UP", MTU: 65536, IPv4s: []string{"127.0.0.1/8"}},
+			},
+			Connections: []nettopo.SocketConn{
+				{Proto: "tcp", Direction: nettopo.DirInbound, LocalIP: "172.16.7.205", LocalPort: 22, RemoteIP: "192.168.89.3", RemotePort: 1786, State: "ESTAB", PID: 892, Process: "sshd", L7Proto: "SSH", OutNIC: "ens192", HopKind: nettopo.HopKindGateway, GatewayIP: "172.16.4.1", RouteCIDR: "0.0.0.0/0"},
+				{Proto: "tcp", Direction: nettopo.DirInbound, LocalIP: "172.16.7.205", LocalPort: 3000, RemoteIP: "10.161.80.2", RemotePort: 54764, State: "ESTAB", PID: 3100, Process: "node", L7Proto: "TCP", OutNIC: "ens192", HopKind: nettopo.HopKindBridge, RouteCIDR: "10.161.80.0/20"},
+				{Proto: "tcp", Direction: nettopo.DirInbound, LocalIP: "172.16.7.205", LocalPort: 8080, RemoteIP: "10.160.192.2", RemotePort: 40116, State: "ESTAB", PID: 4200, Process: "java", L7Proto: "HTTP", OutNIC: "ens192", HopKind: nettopo.HopKindBridge, RouteCIDR: "10.160.192.0/20"},
+				{Proto: "tcp", Direction: nettopo.DirOutbound, LocalIP: "10.160.160.1", LocalPort: 47884, RemoteIP: "10.160.160.2", RemotePort: 3000, State: "ESTAB", PID: 5100, Process: "nginx", L7Proto: "TCP", OutNIC: "br-b2840ee8e1ec", HopKind: nettopo.HopKindBridge, RouteCIDR: "10.160.160.0/20"},
+			},
+			Listeners: []nettopo.SocketListener{
+				{Proto: "tcp", BindIP: "0.0.0.0 / ::", Port: 22, NIC: "ens192", Exposure: nettopo.ExposureLAN, PID: 892, Process: "sshd", L7Proto: "SSH"},
+				{Proto: "tcp", BindIP: "0.0.0.0 / ::", Port: 3000, NIC: "ens192", Exposure: nettopo.ExposureLAN, PID: 3100, Process: "node", L7Proto: "TCP"},
+				{Proto: "tcp", BindIP: "0.0.0.0 / ::", Port: 8080, NIC: "ens192", Exposure: nettopo.ExposureLAN, PID: 4200, Process: "java", L7Proto: "HTTP"},
+				{Proto: "tcp", BindIP: "0.0.0.0 / ::", Port: 80, NIC: "ens192", Exposure: nettopo.ExposureLAN, PID: 5100, Process: "nginx", L7Proto: "HTTP"},
+				{Proto: "tcp", BindIP: "0.0.0.0 / ::", Port: 2222, NIC: "ens192", Exposure: nettopo.ExposureLAN, PID: 6100, Process: "gitea", L7Proto: "TCP"},
+				{Proto: "tcp", BindIP: "0.0.0.0 / ::", Port: 5672, NIC: "ens192", Exposure: nettopo.ExposureLAN, PID: 6200, Process: "beam.smp", L7Proto: "TCP"},
+				{Proto: "tcp", BindIP: "0.0.0.0 / ::", Port: 9001, NIC: "ens192", Exposure: nettopo.ExposureLAN, PID: 6300, Process: "minio", L7Proto: "TCP"},
+				{Proto: "tcp", BindIP: "0.0.0.0 / ::", Port: 15672, NIC: "ens192", Exposure: nettopo.ExposureLAN, PID: 6200, Process: "beam.smp", L7Proto: "TCP"},
+			},
+			Capture: nettopo.CaptureCapability{Mode: nettopo.CaptureModeNeedsSudoPassword, TcpdumpPath: "/usr/bin/tcpdump", TcpdumpVersion: "4.99.4", HasSudo: true},
+		}
+		st.Snapshot.Set(&fakeSnap)
+		st.CollapsedIDs.Set(nettopo.DefaultCollapsedNodes(fakeSnap))
+		st.SelectedNodeID.Set("listen:ens192:tcp:3000")
+		st.userPannedOrZoomed = false
+		st.lastFittedW = 0
+		tt.Advance(140 * time.Millisecond)
+		saveDisc30Shot(t, tt, shotDir, "10_rtopo_inbound_on_listener.png")
+	}
+}

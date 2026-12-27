@@ -140,6 +140,7 @@ func (a *AppState) FloatPanelAt(pid PanelID, x, y float32) *FloatingWindow {
 		rest = append(rest, existing)
 		a.FloatingWindows.Set(rest)
 	}
+	a.pushFloatingZKey("panel:" + string(pid))
 
 	a.DraggingPanel.Set("")
 	a.StatusBanner.Set(a.PanelTitlePeek(pid) + " → " + a.TP("zone.floating"))
@@ -165,6 +166,7 @@ func (a *AppState) DockFloatingPanelBack(pid PanelID) {
 		nextList = append(nextList, fw)
 	}
 	a.FloatingWindows.Set(nextList)
+	a.removeFloatingZKey("panel:" + string(pid))
 	a.MovePanelToZone(pid, target)
 }
 
@@ -178,11 +180,13 @@ func (a *AppState) CloseFloatingPanel(pid PanelID) {
 		}
 	}
 	a.FloatingWindows.Set(nextList)
+	a.removeFloatingZKey("panel:" + string(pid))
 	a.MovePanelToZone(pid, ZoneHidden)
 }
 
 // BringFloatingToFront raises pid to the top of the floating window z-order stack.
 func (a *AppState) BringFloatingToFront(pid PanelID) {
+	a.pushFloatingZKey("panel:" + string(pid))
 	curList := a.FloatingWindows.Peek()
 	if len(curList) <= 1 || curList[len(curList)-1].Panel == pid {
 		return
@@ -211,6 +215,46 @@ func (a *AppState) FindFloatingWindow(pid PanelID) *FloatingWindow {
 	}
 	return nil
 }
+func (a *AppState) pushFloatingZKey(key string) {
+	if a == nil || a.FloatingZOrder == nil || key == "" {
+		return
+	}
+	cur := a.FloatingZOrder.Peek()
+	if len(cur) > 0 && cur[len(cur)-1] == key {
+		return
+	}
+	next := make([]string, 0, len(cur)+1)
+	for _, k := range cur {
+		if k != key {
+			next = append(next, k)
+		}
+	}
+	next = append(next, key)
+	a.FloatingZOrder.Set(next)
+}
+
+func (a *AppState) removeFloatingZKey(key string) {
+	if a == nil || a.FloatingZOrder == nil || key == "" {
+		return
+	}
+	cur := a.FloatingZOrder.Peek()
+	if len(cur) == 0 {
+		return
+	}
+	next := make([]string, 0, len(cur))
+	removed := false
+	for _, k := range cur {
+		if k == key {
+			removed = true
+			continue
+		}
+		next = append(next, k)
+	}
+	if removed {
+		a.FloatingZOrder.Set(next)
+	}
+}
+
 
 // RenderFloatingSubWindowsLayer mounts the transparent pass-through overlay layer inside RenderRootView's ZStack,
 // rendering all capability-supported floating sub-windows with smooth pointer drag, corner resize, shade, and 1-click dock back.
@@ -222,17 +266,26 @@ func RenderFloatingSubWindowsLayer(app *AppState) {
 			s.Height(s.Fill),
 		).
 		Children(func() {
-			ui.For(app.FloatingWindows, func(fw *FloatingWindow) string { return string(fw.Panel) }, func(fw *FloatingWindow) {
-				ui.Show(func() bool {
-					return app.PanelZones.Get()[fw.Panel] == ZoneFloating && app.IsPanelSupportedForActiveTab(fw.Panel)
-				}, func() {
-					renderSingleFloatingWindow(app, fw)
-				})
-			})
-			if app.FloatingTabs != nil {
-				ui.For(app.FloatingTabs, func(ft *FloatingTabWindow) string { return ft.TabID }, func(ft *FloatingTabWindow) {
-					if tab := app.findTabByIDPeek(ft.TabID); tab != nil {
-						renderSingleFloatingTabWindow(app, ft, tab)
+			if app.FloatingZOrder != nil {
+				ui.For(app.FloatingZOrder, func(key string) string { return key }, func(key string) {
+					if len(key) > 6 && key[:6] == "panel:" {
+						pid := PanelID(key[6:])
+						fw := app.FindFloatingWindow(pid)
+						if fw != nil {
+							ui.Show(func() bool {
+								return app.PanelZones.Get()[fw.Panel] == ZoneFloating && app.IsPanelSupportedForActiveTab(fw.Panel)
+							}, func() {
+								renderSingleFloatingWindow(app, fw)
+							})
+						}
+					} else if len(key) > 4 && key[:4] == "tab:" {
+						tabID := key[4:]
+						ft := app.FindFloatingTabWindow(tabID)
+						if ft != nil {
+							if tab := app.findTabByIDPeek(tabID); tab != nil {
+								renderSingleFloatingTabWindow(app, ft, tab)
+							}
+						}
 					}
 				})
 			}
@@ -620,6 +673,7 @@ func (a *AppState) FloatTabAt(tabID string, x, y float32) *FloatingTabWindow {
 		rest = append(rest, existing)
 		a.FloatingTabs.Set(rest)
 	}
+	a.pushFloatingZKey("tab:" + tabID)
 
 	// If this tab was active in the main viewport, focus another docked tab so the main viewport stays useful.
 	if a.ActiveTabID.Peek() == tabID {
@@ -658,6 +712,7 @@ func (a *AppState) removeFloatingTabWindow(tabID string) {
 	if removed {
 		a.FloatingTabs.Set(next)
 	}
+	a.removeFloatingZKey("tab:" + tabID)
 }
 
 // DockFloatingTabBack docks a floating Main-View tab back into the main tab bar and activates it.
@@ -676,6 +731,7 @@ func (a *AppState) BringFloatingTabToFront(tabID string) {
 	if a == nil || a.FloatingTabs == nil {
 		return
 	}
+	a.pushFloatingZKey("tab:" + tabID)
 	cur := a.FloatingTabs.Peek()
 	if len(cur) <= 1 || cur[len(cur)-1].TabID == tabID {
 		return

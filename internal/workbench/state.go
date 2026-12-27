@@ -416,6 +416,7 @@ type AppState struct {
 	ZoneCollapsed          *ui.Signal[map[DockZone]bool]
 	FloatingWindows        *ui.Signal[[]*FloatingWindow]
 	FloatingTabs           *ui.Signal[[]*FloatingTabWindow]
+	FloatingZOrder         *ui.Signal[[]string]
 	DraggingPanel          *ui.Signal[string]
 	WindowMaximized        *ui.Signal[bool]
 	CompactHeaderMode      *ui.Signal[bool]
@@ -642,6 +643,7 @@ func NewAppState() *AppState {
 		ZoneCollapsed:          ui.NewSignalFunc(map[DockZone]bool{}, nil),
 		FloatingWindows:        ui.NewSignalFunc([]*FloatingWindow{}, nil),
 		FloatingTabs:           ui.NewSignalFunc([]*FloatingTabWindow{}, nil),
+		FloatingZOrder:         ui.NewSignalFunc([]string{}, nil),
 		DraggingPanel:          ui.NewSignal(""),
 		WindowMaximized:        ui.NewSignal(false),
 		CompactHeaderMode:      ui.NewSignal(false),

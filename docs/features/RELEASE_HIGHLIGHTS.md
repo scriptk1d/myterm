@@ -4,6 +4,13 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.3.5-beta.9 -- Inbound-on-Listener Topology, /proc Socket & Process Fallback, Unified Floating Z-Order & Discussion #35 Audit Fixes
+
+- **Inbound Connections Attached to Listening Ports & Dual-Stack Deduplication (`pkg/nettopo`)**: Active listening ports with live inbound traffic (e.g. `:22`, `:3000`, `:8080`) are promoted to Level 2 directly under their NIC with inbound remote peers attached at Level 3 (preserving return route/gateway metadata in the Inspector). Dual-stack wildcard listeners (`0.0.0.0` + `::`) merge into a single `0.0.0.0 / ::` card, while zero-connection listeners collapse cleanly into `Idle LISTEN` groups.
+- **Complete Socket & Process Parsing with `/proc` Fallback (`pkg/nettopo`)**: Added `/proc/net/{tcp,tcp6,udp,udp6}`, `/proc/<pid>/fd` socket-inode-to-PID/comm enrichment, `/proc/net/route`, and `/proc/net/arp` fallbacks, fixed `netstat -tunap` column parsing, switched to two-pass listener-first direction classification, and attributed inbound connections on local NIC IPs directly to the receiving NIC.
+- **Unified Floating Window Z-Order (`internal/workbench`)**: Unified floating tool windows (`FloatingWindows`) and floating main-view tabs (`FloatingTabs`) into a single `FloatingZOrder` stack so clicking or opening any floating window (such as the floating Packet Analyzer) cleanly brings it in front of floating topology or terminal tabs.
+- **Responsive Viewport Re-Fit, Light-Theme Contrast & Capture Handoff Fixes (Discussion #35)**: Lowered `FitToTree` minimum zoom to `35%` with explicit safe-area padding and automatic re-fit on Inspector toggle or floating-window resize; prevented stats bar/legend overlap below `780px`; replaced hardcoded dark-mode route colors with theme-aware `Palette.Accent`; fixed NIC state/type and localized peer direction labels, dynamic locale search placeholders, bordered filter chips, `sudo -S` non-sudoers downgrade handling, MAC/CIDR validation, and multi-port BPF scoping for aggregated listener groups.
+
 ## v2.3.5-beta.8 -- Locked-In Live Topology Edges, Collision-Free Auto-Layout, Context-Menu Stability & Floating Main-View Tabs
 
 - **Locked-In 120 FPS Topology Edges**: Explicitly repaints the topology Bezier/grid canvas via reactive `ui.Effect` on every pan, zoom, node drag, and selection change so edges never detach from nodes.

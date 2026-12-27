@@ -29,6 +29,8 @@ const (
 	markerRoute6    = "===MYTERM_NETTOPO_ROUTE6==="
 	markerNeigh     = "===MYTERM_NETTOPO_NEIGH==="
 	markerSS        = "===MYTERM_NETTOPO_SS==="
+	markerProcNet   = "===MYTERM_NETTOPO_PROCNET==="
+	markerProcFD    = "===MYTERM_NETTOPO_PROCFD==="
 	markerPreflight = "===MYTERM_NETTOPO_PREFLIGHT==="
 	markerEnd       = "===MYTERM_NETTOPO_END==="
 )
@@ -46,13 +48,20 @@ func BuildProbeCommand() string {
 		`printf '%s\n' '` + markerAddr + `'`,
 		`ip -j -s addr show 2>/dev/null || ifconfig -a 2>/dev/null || true`,
 		`printf '\n%s\n' '` + markerRoute4 + `'`,
-		`ip -j route show table all 2>/dev/null || ip -j route show 2>/dev/null || netstat -rn 2>/dev/null || true`,
+		`ip -j route show table all 2>/dev/null || ip -j route show 2>/dev/null || netstat -rn 2>/dev/null || cat /proc/net/route 2>/dev/null || true`,
 		`printf '\n%s\n' '` + markerRoute6 + `'`,
 		`ip -6 -j route show 2>/dev/null || true`,
 		`printf '\n%s\n' '` + markerNeigh + `'`,
-		`ip -j neigh show 2>/dev/null || arp -an 2>/dev/null || true`,
+		`ip -j neigh show 2>/dev/null || arp -an 2>/dev/null || cat /proc/net/arp 2>/dev/null || true`,
 		`printf '\n%s\n' '` + markerSS + `'`,
 		`ss -tunapH 2>/dev/null || ss -tunap 2>/dev/null || netstat -tunap 2>/dev/null || true`,
+		`printf '\n%s\n' '` + markerProcNet + `'`,
+		`if [ -r /proc/net/tcp ]; then printf '__TCP4__\n'; cat /proc/net/tcp 2>/dev/null; fi`,
+		`if [ -r /proc/net/tcp6 ]; then printf '__TCP6__\n'; cat /proc/net/tcp6 2>/dev/null; fi`,
+		`if [ -r /proc/net/udp ]; then printf '__UDP4__\n'; cat /proc/net/udp 2>/dev/null; fi`,
+		`if [ -r /proc/net/udp6 ]; then printf '__UDP6__\n'; cat /proc/net/udp6 2>/dev/null; fi`,
+		`printf '\n%s\n' '` + markerProcFD + `'`,
+		`if [ -d /proc ]; then ls -ln /proc/[0-9]*/fd 2>/dev/null | awk '/^\/proc\/[0-9]+\/fd:/{pid=$0;sub(/^\/proc\//,"",pid);sub(/\/fd:$/,"",pid);next}/socket:\[[0-9]+\]/{if(match($0,/socket:\[[0-9]+\]/)){ino=substr($0,RSTART+8,RLENGTH-9);if(!(ino in s)){s[ino]=1;c="";f="/proc/" pid "/comm";if((getline c < f)>0)close(f);print ino,pid,c}}}' 2>/dev/null || true; fi`,
 		`printf '\n%s\n' '` + markerPreflight + `'`,
 		`TD=$(command -v tcpdump 2>/dev/null || ([ -x /usr/sbin/tcpdump ] && echo /usr/sbin/tcpdump) || ([ -x /sbin/tcpdump ] && echo /sbin/tcpdump) || true)`,
 		`printf 'TCPDUMP=%s\n' "$TD"`,
@@ -135,10 +144,13 @@ func ParseProbeOutput(raw string, hostAddr string, prev *HostTopologySnapshot, n
 	}
 	snap.NICs = nics
 
-	// 2. Parse Routes (IPv4 + IPv6)
+	// 2. Parse Routes (IPv4 + IPv6, with netstat and /proc/net/route fallback)
 	r4, okR4 := parseIPRouteJSON(sections[markerRoute4], false)
 	if !okR4 {
-		r4 = parseNetstatRouteFallback(sections[markerRoute4])
+		r4 = parseProcRouteFallback(sections[markerRoute4])
+		if len(r4) == 0 {
+			r4 = parseNetstatRouteFallback(sections[markerRoute4])
+		}
 		if len(r4) > 0 {
 			snap.PartialTelemetry = true
 		}
@@ -146,15 +158,18 @@ func ParseProbeOutput(raw string, hostAddr string, prev *HostTopologySnapshot, n
 	r6, _ := parseIPRouteJSON(sections[markerRoute6], true)
 	snap.Routes = append(r4, r6...)
 
-	// 3. Parse Neighbors (ARP / NDP)
+	// 3. Parse Neighbors (ARP / NDP, with arp -an and /proc/net/arp fallback)
 	neigh, okN := parseIPNeighJSON(sections[markerNeigh])
 	if !okN {
 		neigh = parseArpFallback(sections[markerNeigh])
+		if len(neigh) == 0 {
+			neigh = parseProcArpFallback(sections[markerNeigh])
+		}
 	}
 	snap.Neighbors = neigh
 
-	// 4. Parse Sockets (ss -tunap / netstat fallback)
-	conns, listeners := parseSockets(sections[markerSS], snap.NICs)
+	// 4. Parse Sockets (ss -tunap / netstat -tunap merged with /proc/net/* & /proc/<pid>/fd)
+	conns, listeners := parseSocketsWithProc(sections[markerSS], sections[markerProcNet], sections[markerProcFD], snap.NICs)
 	// Resolve routes & next-hop gateways for every active connection
 	for i := range conns {
 		resolveConnectionRoute(&conns[i], snap.NICs, snap.Routes, snap.Neighbors)
@@ -169,7 +184,7 @@ func ParseProbeOutput(raw string, hostAddr string, prev *HostTopologySnapshot, n
 
 func splitMarkerSections(raw string) map[string]string {
 	markers := []string{
-		markerMeta, markerAddr, markerRoute4, markerRoute6, markerNeigh, markerSS, markerPreflight, markerEnd,
+		markerMeta, markerAddr, markerRoute4, markerRoute6, markerNeigh, markerSS, markerProcNet, markerProcFD, markerPreflight, markerEnd,
 	}
 	out := make(map[string]string, len(markers))
 	cur := ""
@@ -530,14 +545,321 @@ func parseArpFallback(raw string) []NeighborEntry {
 	return out
 }
 
-func parseSockets(raw string, nics []NICInfo) ([]SocketConn, []SocketListener) {
-	var conns []SocketConn
-	var listeners []SocketListener
-	listeningPorts := map[int]bool{}
-
+// parseProcRouteFallback parses Linux /proc/net/route hex entries when ip and netstat are unavailable.
+func parseProcRouteFallback(raw string) []RouteEntry {
 	lines := strings.Split(raw, "\n")
-	// First pass: collect listening sockets
-	for _, line := range lines {
+	if len(lines) < 2 || !strings.Contains(lines[0], "Iface") || !strings.Contains(lines[0], "Destination") {
+		return nil
+	}
+	var out []RouteEntry
+	for _, line := range lines[1:] {
+		fields := strings.Fields(line)
+		if len(fields) < 8 {
+			continue
+		}
+		dev := fields[0]
+		dstIP, okDst := parseProcHexIPv4(fields[1])
+		gwIP, okGW := parseProcHexIPv4(fields[2])
+		flags, errF := strconv.ParseUint(fields[3], 16, 32)
+		metric, _ := strconv.Atoi(fields[6])
+		maskIP, okMask := parseProcHexIPv4(fields[7])
+		if !okDst || !okGW || !okMask || errF != nil || (flags&0x1) == 0 {
+			continue
+		}
+		maskBytes := net.IPMask(net.ParseIP(maskIP).To4())
+		ones, _ := maskBytes.Size()
+		dst := fmt.Sprintf("%s/%d", dstIP, ones)
+		gw := gwIP
+		if gw == "0.0.0.0" || (flags&0x2) == 0 {
+			gw = ""
+		}
+		rawLine := dst
+		if gw != "" {
+			rawLine += " via " + gw
+		}
+		rawLine += " dev " + dev
+		if metric > 0 {
+			rawLine += fmt.Sprintf(" metric %d", metric)
+		}
+		out = append(out, RouteEntry{
+			Dst:     dst,
+			Gateway: gw,
+			Dev:     dev,
+			Metric:  metric,
+			Table:   "main",
+			RawLine: rawLine,
+		})
+	}
+	return out
+}
+
+// parseProcArpFallback parses Linux /proc/net/arp when ip neigh and arp -an are unavailable.
+func parseProcArpFallback(raw string) []NeighborEntry {
+	lines := strings.Split(raw, "\n")
+	if len(lines) < 2 || !strings.Contains(lines[0], "HW address") {
+		return nil
+	}
+	var out []NeighborEntry
+	for _, line := range lines[1:] {
+		fields := strings.Fields(line)
+		if len(fields) < 6 {
+			continue
+		}
+		ip := fields[0]
+		mac := strings.ToLower(fields[3])
+		dev := fields[5]
+		if ip != "" && mac != "" && mac != "00:00:00:00:00:00" {
+			out = append(out, NeighborEntry{Dst: ip, Dev: dev, LLAddr: mac, State: "REACHABLE"})
+		}
+	}
+	return out
+}
+
+type procFDInfo struct {
+	PID     int
+	Process string
+}
+
+type rawSocketRow struct {
+	Proto      string
+	State      string
+	LocalIP    string
+	LocalPort  int
+	RemoteIP   string
+	RemotePort int
+	PID        int
+	Process    string
+	IsListen   bool
+}
+
+func parseProcFDMap(raw string) map[string]procFDInfo {
+	out := map[string]procFDInfo{}
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, " ", 3)
+		if len(parts) < 2 {
+			continue
+		}
+		ino := strings.TrimSpace(parts[0])
+		pid, err := strconv.Atoi(strings.TrimSpace(parts[1]))
+		if ino == "" || err != nil || pid <= 0 {
+			continue
+		}
+		comm := ""
+		if len(parts) >= 3 {
+			comm = strings.TrimSpace(parts[2])
+		}
+		out[ino] = procFDInfo{PID: pid, Process: comm}
+	}
+	return out
+}
+
+func parseProcHexIPv4(hexStr string) (string, bool) {
+	if len(hexStr) != 8 {
+		return "", false
+	}
+	v, err := strconv.ParseUint(hexStr, 16, 32)
+	if err != nil {
+		return "", false
+	}
+	return fmt.Sprintf("%d.%d.%d.%d", byte(v), byte(v>>8), byte(v>>16), byte(v>>24)), true
+}
+
+func parseProcHexIPv6(hexStr string) (string, bool) {
+	if len(hexStr) != 32 {
+		return "", false
+	}
+	var b [16]byte
+	for w := 0; w < 4; w++ {
+		v, err := strconv.ParseUint(hexStr[w*8:(w+1)*8], 16, 32)
+		if err != nil {
+			return "", false
+		}
+		b[w*4+0] = byte(v)
+		b[w*4+1] = byte(v >> 8)
+		b[w*4+2] = byte(v >> 16)
+		b[w*4+3] = byte(v >> 24)
+	}
+	ip := net.IP(b[:])
+	if v4 := ip.To4(); v4 != nil {
+		return v4.String(), true
+	}
+	return ip.String(), true
+}
+
+func parseProcHexAddrPort(tok string, isV6 bool) (string, int, bool) {
+	ipHex, portHex, ok := strings.Cut(strings.TrimSpace(tok), ":")
+	if !ok {
+		return "", 0, false
+	}
+	portVal, err := strconv.ParseUint(portHex, 16, 16)
+	if err != nil {
+		return "", 0, false
+	}
+	if isV6 {
+		ip, okIP := parseProcHexIPv6(ipHex)
+		return ip, int(portVal), okIP
+	}
+	ip, okIP := parseProcHexIPv4(ipHex)
+	return ip, int(portVal), okIP
+}
+
+func decodeProcTCPState(hexState string) string {
+	switch strings.ToUpper(strings.TrimSpace(hexState)) {
+	case "01":
+		return "ESTAB"
+	case "02":
+		return "SYN-SENT"
+	case "03":
+		return "SYN-RECV"
+	case "04":
+		return "FIN-WAIT-1"
+	case "05":
+		return "FIN-WAIT-2"
+	case "06":
+		return "TIME-WAIT"
+	case "07":
+		return "CLOSE"
+	case "08":
+		return "CLOSE-WAIT"
+	case "09":
+		return "LAST-ACK"
+	case "0A":
+		return "LISTEN"
+	case "0B":
+		return "CLOSING"
+	default:
+		return "UNKNOWN"
+	}
+}
+
+func parseProcNetSockets(raw string, fdMap map[string]procFDInfo) []rawSocketRow {
+	var rows []rawSocketRow
+	curProto := ""
+	curV6 := false
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		switch trimmed {
+		case "__TCP4__":
+			curProto, curV6 = "tcp", false
+			continue
+		case "__TCP6__":
+			curProto, curV6 = "tcp", true
+			continue
+		case "__UDP4__":
+			curProto, curV6 = "udp", false
+			continue
+		case "__UDP6__":
+			curProto, curV6 = "udp", true
+			continue
+		}
+		if curProto == "" || strings.HasPrefix(trimmed, "sl ") {
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		if len(fields) < 10 {
+			continue
+		}
+		localIP, localPort, okL := parseProcHexAddrPort(fields[1], curV6)
+		remoteIP, remotePort, okR := parseProcHexAddrPort(fields[2], curV6)
+		if !okL || !okR {
+			continue
+		}
+		state := decodeProcTCPState(fields[3])
+		if curProto == "udp" && state == "CLOSE" {
+			state = "UNCONN"
+		}
+		ino := fields[9]
+		var pid int
+		var proc string
+		if info, ok := fdMap[ino]; ok {
+			pid = info.PID
+			proc = info.Process
+		}
+		isListen := state == "LISTEN" || (curProto == "udp" && (remotePort == 0 || remoteIP == "0.0.0.0" || remoteIP == "::"))
+		rows = append(rows, rawSocketRow{
+			Proto:      curProto,
+			State:      state,
+			LocalIP:    localIP,
+			LocalPort:  localPort,
+			RemoteIP:   remoteIP,
+			RemotePort: remotePort,
+			PID:        pid,
+			Process:    proc,
+			IsListen:   isListen,
+		})
+	}
+	return rows
+}
+
+func normalizeSocketState(st string) string {
+	switch strings.ToUpper(strings.TrimSpace(st)) {
+	case "ESTABLISHED", "ESTAB":
+		return "ESTAB"
+	case "LISTEN", "LISTENING":
+		return "LISTEN"
+	case "TIME_WAIT", "TIME-WAIT":
+		return "TIME-WAIT"
+	case "CLOSE_WAIT", "CLOSE-WAIT":
+		return "CLOSE-WAIT"
+	case "SYN_SENT", "SYN-SENT":
+		return "SYN-SENT"
+	case "SYN_RECV", "SYN-RECV":
+		return "SYN-RECV"
+	case "FIN_WAIT1", "FIN-WAIT-1":
+		return "FIN-WAIT-1"
+	case "FIN_WAIT2", "FIN-WAIT-2":
+		return "FIN-WAIT-2"
+	case "LAST_ACK", "LAST-ACK":
+		return "LAST-ACK"
+	case "CLOSE", "CLOSED":
+		return "CLOSE"
+	default:
+		return strings.ToUpper(strings.TrimSpace(st))
+	}
+}
+
+func parseNetstatProcess(tok string) (string, int) {
+	tok = strings.TrimSpace(tok)
+	if tok == "" || tok == "-" {
+		return "", 0
+	}
+	pidStr, proc, ok := strings.Cut(tok, "/")
+	if !ok {
+		return "", 0
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(pidStr))
+	if err != nil || pid <= 0 {
+		return "", 0
+	}
+	proc = strings.TrimSpace(proc)
+	if colon := strings.IndexByte(proc, ':'); colon > 0 {
+		proc = strings.TrimSpace(proc[:colon])
+	}
+	return proc, pid
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseSSOrNetstatLines(raw string) []rawSocketRow {
+	var rows []rawSocketRow
+	for _, line := range strings.Split(raw, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 5 {
 			continue
@@ -550,56 +872,195 @@ func parseSockets(raw string, nics []NICInfo) ([]SocketConn, []SocketListener) {
 		if strings.HasPrefix(proto, "udp") {
 			protoNorm = "udp"
 		}
-		state := strings.ToUpper(fields[1])
-		// ss -tunapH: Netid State Recv-Q Send-Q Local Peer [Process]
-		if len(fields) < 6 {
-			continue
-		}
-		localAddr, localPort := splitHostPortFlexible(fields[4])
-		remoteAddr, remotePort := splitHostPortFlexible(fields[5])
-		procName, pid := parseSSProcess(strings.Join(fields[6:], " "))
 
-		if state == "LISTEN" || (protoNorm == "udp" && (remotePort == 0 || remoteAddr == "*" || remoteAddr == "0.0.0.0" || remoteAddr == "::")) {
-			if localPort <= 0 {
+		var state, localAddr, remoteAddr, procName string
+		var localPort, remotePort, pid int
+
+		if isAllDigits(fields[1]) && isAllDigits(fields[2]) {
+			// netstat -tunap: Proto Recv-Q Send-Q Local Foreign [State] [PID/Program]
+			localAddr, localPort = splitHostPortFlexible(fields[3])
+			remoteAddr, remotePort = splitHostPortFlexible(fields[4])
+			if len(fields) >= 6 {
+				if strings.Contains(fields[5], "/") || fields[5] == "-" {
+					procName, pid = parseNetstatProcess(fields[5])
+					state = "UNCONN"
+				} else {
+					state = normalizeSocketState(fields[5])
+					if len(fields) >= 7 {
+						procName, pid = parseNetstatProcess(fields[6])
+					}
+				}
+			} else if protoNorm == "udp" {
+				state = "UNCONN"
+			}
+		} else {
+			// ss -tunapH: Netid State Recv-Q Send-Q Local Peer [Process]
+			if len(fields) < 6 {
 				continue
 			}
-			listeningPorts[localPort] = true
-			nicName, exp := resolveListenerNICAndExposure(localAddr, nics)
-			listeners = append(listeners, SocketListener{
-				Proto:    protoNorm,
-				BindIP:   localAddr,
-				Port:     localPort,
-				NIC:      nicName,
-				Exposure: exp,
-				PID:      pid,
-				Process:  procName,
-				L7Proto:  InferL7Protocol(protoNorm, localPort, procName),
-			})
-			continue
+			state = normalizeSocketState(fields[1])
+			localAddr, localPort = splitHostPortFlexible(fields[4])
+			remoteAddr, remotePort = splitHostPortFlexible(fields[5])
+			procName, pid = parseSSProcess(strings.Join(fields[6:], " "))
 		}
 
-		if remoteAddr == "" || remoteAddr == "*" || remoteAddr == "0.0.0.0" || remoteAddr == "::" || remotePort <= 0 {
-			continue
-		}
-		dir := DirOutbound
-		if listeningPorts[localPort] || (localPort < 1024 && remotePort >= 1024) {
-			dir = DirInbound
-		}
-		svcPort := remotePort
-		if dir == DirInbound {
-			svcPort = localPort
-		}
-		conns = append(conns, SocketConn{
+		isListen := state == "LISTEN" || (protoNorm == "udp" && (remotePort == 0 || remoteAddr == "*" || remoteAddr == "0.0.0.0" || remoteAddr == "::"))
+		rows = append(rows, rawSocketRow{
 			Proto:      protoNorm,
-			Direction:  dir,
+			State:      state,
 			LocalIP:    localAddr,
 			LocalPort:  localPort,
 			RemoteIP:   remoteAddr,
 			RemotePort: remotePort,
-			State:      state,
 			PID:        pid,
 			Process:    procName,
-			L7Proto:    InferL7Protocol(protoNorm, svcPort, procName),
+			IsListen:   isListen,
+		})
+	}
+	return rows
+}
+
+func normalizeWildcardIP(ip string) string {
+	ip = strings.TrimSpace(ip)
+	if ip == "*" || ip == "" {
+		return "0.0.0.0"
+	}
+	return ip
+}
+
+func parseSockets(raw string, nics []NICInfo) ([]SocketConn, []SocketListener) {
+	return parseSocketsWithProc(raw, "", "", nics)
+}
+
+func parseSocketsWithProc(ssRaw, procNetRaw, procFDRaw string, nics []NICInfo) ([]SocketConn, []SocketListener) {
+	ssRows := parseSSOrNetstatLines(ssRaw)
+	fdMap := parseProcFDMap(procFDRaw)
+	procRows := parseProcNetSockets(procNetRaw, fdMap)
+
+	// Merge ss/netstat rows with /proc/net/* rows, enriching missing PID/Process from /proc.
+	rowKey := func(r rawSocketRow) string {
+		lip := normalizeWildcardIP(r.LocalIP)
+		rip := normalizeWildcardIP(r.RemoteIP)
+		if r.IsListen {
+			return fmt.Sprintf("L|%s|%s|%d", r.Proto, lip, r.LocalPort)
+		}
+		return fmt.Sprintf("C|%s|%s|%d|%s|%d", r.Proto, lip, r.LocalPort, rip, r.RemotePort)
+	}
+	merged := make([]rawSocketRow, 0, len(ssRows)+len(procRows))
+	byKey := make(map[string]int, len(ssRows)+len(procRows))
+	for _, r := range ssRows {
+		k := rowKey(r)
+		if idx, ok := byKey[k]; ok {
+			if merged[idx].Process == "" && r.Process != "" {
+				merged[idx].Process = r.Process
+				merged[idx].PID = r.PID
+			}
+			continue
+		}
+		byKey[k] = len(merged)
+		merged = append(merged, r)
+	}
+	for _, r := range procRows {
+		k := rowKey(r)
+		if idx, ok := byKey[k]; ok {
+			if merged[idx].Process == "" && r.Process != "" {
+				merged[idx].Process = r.Process
+				merged[idx].PID = r.PID
+			} else if merged[idx].PID == 0 && r.PID > 0 {
+				merged[idx].PID = r.PID
+			}
+			continue
+		}
+		byKey[k] = len(merged)
+		merged = append(merged, r)
+	}
+
+	// Pass 1: collect all listeners, merge dual-stack wildcards (0.0.0.0 + ::), and index listening ports.
+	var listeners []SocketListener
+	listeningPorts := map[string]bool{}
+	listeningProc := map[string]procFDInfo{}
+	wildcardListenerIdx := map[string]int{}
+
+	for _, r := range merged {
+		if !r.IsListen || r.LocalPort <= 0 {
+			continue
+		}
+		pk := fmt.Sprintf("%s|%d", r.Proto, r.LocalPort)
+		listeningPorts[pk] = true
+		if r.Process != "" && listeningProc[pk].Process == "" {
+			listeningProc[pk] = procFDInfo{PID: r.PID, Process: r.Process}
+		}
+		nicName, exp := resolveListenerNICAndExposure(r.LocalIP, nics)
+		isWildcard := r.LocalIP == "0.0.0.0" || r.LocalIP == "::" || r.LocalIP == "*" || r.LocalIP == ""
+		if isWildcard {
+			wk := fmt.Sprintf("%s|%s|%d", nicName, r.Proto, r.LocalPort)
+			if idx, exists := wildcardListenerIdx[wk]; exists {
+				if listeners[idx].BindIP != r.LocalIP && !strings.Contains(listeners[idx].BindIP, "/") {
+					listeners[idx].BindIP = "0.0.0.0 / ::"
+				}
+				if listeners[idx].Process == "" && r.Process != "" {
+					listeners[idx].Process = r.Process
+					listeners[idx].PID = r.PID
+					listeners[idx].L7Proto = InferL7Protocol(r.Proto, r.LocalPort, r.Process)
+				}
+				continue
+			}
+			wildcardListenerIdx[wk] = len(listeners)
+		}
+		listeners = append(listeners, SocketListener{
+			Proto:    r.Proto,
+			BindIP:   r.LocalIP,
+			Port:     r.LocalPort,
+			NIC:      nicName,
+			Exposure: exp,
+			PID:      r.PID,
+			Process:  r.Process,
+			L7Proto:  InferL7Protocol(r.Proto, r.LocalPort, r.Process),
+		})
+	}
+
+	// Pass 2: classify all active connections with full knowledge of listening ports & processes.
+	var conns []SocketConn
+	for _, r := range merged {
+		if r.IsListen {
+			continue
+		}
+		if r.State == "TIME-WAIT" || r.State == "CLOSE" {
+			continue
+		}
+		if r.RemoteIP == "" || r.RemoteIP == "*" || r.RemoteIP == "0.0.0.0" || r.RemoteIP == "::" || r.RemotePort <= 0 {
+			continue
+		}
+		pk := fmt.Sprintf("%s|%d", r.Proto, r.LocalPort)
+		dir := DirOutbound
+		if listeningPorts[pk] || (r.LocalPort < 1024 && r.RemotePort >= 1024) {
+			dir = DirInbound
+		}
+		procName := r.Process
+		pid := r.PID
+		if dir == DirInbound && procName == "" {
+			if lp, ok := listeningProc[pk]; ok {
+				procName = lp.Process
+				if pid == 0 {
+					pid = lp.PID
+				}
+			}
+		}
+		svcPort := r.RemotePort
+		if dir == DirInbound {
+			svcPort = r.LocalPort
+		}
+		conns = append(conns, SocketConn{
+			Proto:      r.Proto,
+			Direction:  dir,
+			LocalIP:    r.LocalIP,
+			LocalPort:  r.LocalPort,
+			RemoteIP:   r.RemoteIP,
+			RemotePort: r.RemotePort,
+			State:      r.State,
+			PID:        pid,
+			Process:    procName,
+			L7Proto:    InferL7Protocol(r.Proto, svcPort, procName),
 		})
 	}
 	return conns, listeners
@@ -794,6 +1255,20 @@ func resolveConnectionRoute(c *SocketConn, nics []NICInfo, routes []RouteEntry, 
 		}
 	}
 
+	var localNIC, localCIDR string
+	for _, n := range nics {
+		for _, cidr := range append(append([]string(nil), n.IPv4s...), n.IPv6s...) {
+			nIP, _, _ := strings.Cut(cidr, "/")
+			if nIP == c.LocalIP {
+				localNIC = n.Name
+				localCIDR = cidr
+				break
+			}
+		}
+		if localNIC != "" {
+			break
+		}
+	}
 	if r, ok := ResolveRouteForIP(c.RemoteIP, routes); ok {
 		c.OutNIC = r.Dev
 		c.GatewayIP = r.Gateway
@@ -801,21 +1276,16 @@ func resolveConnectionRoute(c *SocketConn, nics []NICInfo, routes []RouteEntry, 
 		c.RouteRaw = r.RawLine
 		c.RouteMetric = r.Metric
 	}
-	if c.OutNIC == "" {
-		// Match local IP against NICs
-		for _, n := range nics {
-			for _, cidr := range append(append([]string(nil), n.IPv4s...), n.IPv6s...) {
-				nIP, _, _ := strings.Cut(cidr, "/")
-				if nIP == c.LocalIP {
-					c.OutNIC = n.Name
-					c.RouteCIDR = cidr
-					break
-				}
-			}
-			if c.OutNIC != "" {
-				break
-			}
+	// For inbound traffic accepted on a specific local NIC IP (e.g. ens192:3000 from a container subnet),
+	// attribute the connection to the receiving NIC while preserving the resolved return route metadata.
+	if c.Direction == DirInbound && localNIC != "" {
+		c.OutNIC = localNIC
+		if c.RouteCIDR == "" {
+			c.RouteCIDR = localCIDR
 		}
+	} else if c.OutNIC == "" && localNIC != "" {
+		c.OutNIC = localNIC
+		c.RouteCIDR = localCIDR
 	}
 	if c.OutNIC == "" {
 		c.OutNIC = firstNonLoopbackNIC(nics)
@@ -1160,7 +1630,11 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 		}
 	}
 	listByNIC := map[string][]SocketListener{}
+	allListByNIC := map[string][]SocketListener{}
 	for _, l := range snap.Listeners {
+		if opts.FocusNIC == "" || l.NIC == opts.FocusNIC {
+			allListByNIC[l.NIC] = append(allListByNIC[l.NIC], l)
+		}
 		if matchesListener(l) {
 			listByNIC[l.NIC] = append(listByNIC[l.NIC], l)
 		}
@@ -1240,7 +1714,53 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 			nicConns := connsByNIC[nic.Name]
 			nicLists := listByNIC[nic.Name]
 
-			// Group connections under this NIC into Level-2 hop buckets
+			// Match inbound connections to their corresponding listening port on this NIC
+			// so active listeners sit at Level 2 with inbound client peers attached at Level 3.
+			listenKey := func(proto string, port int) string {
+				return fmt.Sprintf("%s|%d", proto, port)
+			}
+			nicListenerByKey := map[string]SocketListener{}
+			nicListenerOrder := []string{}
+			for _, ls := range allListByNIC[nic.Name] {
+				lk := listenKey(ls.Proto, ls.Port)
+				if _, exists := nicListenerByKey[lk]; !exists {
+					nicListenerByKey[lk] = ls
+					nicListenerOrder = append(nicListenerOrder, lk)
+				}
+			}
+
+			inboundByListener := map[string][]SocketConn{}
+			var hopConns []SocketConn
+			for _, c := range nicConns {
+				if c.Direction == DirInbound {
+					lk := listenKey(c.Proto, c.LocalPort)
+					if _, hasListener := nicListenerByKey[lk]; hasListener {
+						inboundByListener[lk] = append(inboundByListener[lk], c)
+						continue
+					}
+				}
+				hopConns = append(hopConns, c)
+			}
+
+			var activeListeners []SocketListener
+			activeListenerKeys := map[string]bool{}
+			if !opts.FocusListenOnly && dirFilter != "listening" {
+				for _, lk := range nicListenerOrder {
+					if len(inboundByListener[lk]) > 0 {
+						activeListeners = append(activeListeners, nicListenerByKey[lk])
+						activeListenerKeys[lk] = true
+					}
+				}
+			}
+			var idleListeners []SocketListener
+			for _, ls := range nicLists {
+				if activeListenerKeys[listenKey(ls.Proto, ls.Port)] {
+					continue
+				}
+				idleListeners = append(idleListeners, ls)
+			}
+
+			// Group remaining connections under this NIC into Level-2 hop buckets
 			type hopBucket struct {
 				key       string
 				kind      HopKind
@@ -1253,7 +1773,7 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 			}
 			bucketOrder := []string{}
 			buckets := map[string]*hopBucket{}
-			for _, c := range nicConns {
+			for _, c := range hopConns {
 				hk := string(c.HopKind) + "|" + firstNonEmpty(c.GatewayIP, c.RouteCIDR)
 				b, ok := buckets[hk]
 				if !ok {
@@ -1272,7 +1792,7 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 				b.conns = append(b.conns, c)
 			}
 
-			childCount := len(bucketOrder) + len(nicLists)
+			childCount := len(bucketOrder) + len(activeListeners) + len(idleListeners)
 			nicCollapsed := opts.Collapsed[nicID]
 			rateStr := formatRateCompact(nic.RxRateBps, nic.TxRateBps)
 			nicNode := &TreeNode{
@@ -1307,7 +1827,7 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 				continue
 			}
 
-			// Level-2 Hop/Gateway nodes
+			// Level-2 Hop/Gateway nodes (outbound & unmatched-listener connections)
 			for _, hk := range bucketOrder {
 				b := buckets[hk]
 				hopID := fmt.Sprintf("hop:%s:%s", nic.Name, hk)
@@ -1423,8 +1943,128 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 				}
 			}
 
-			// Level-2 Listening Socket nodes (group dense >4 listeners into a collapsible node)
-			groupListeners := len(nicLists) > 4 && !opts.FocusListenOnly && query == "" && dirFilter != "listening"
+			// Level-2 Active Listening Socket nodes with their Level-3 Inbound Client Peers attached directly
+			for ai := range activeListeners {
+				ls := activeListeners[ai]
+				lsCopy := ls
+				lk := listenKey(ls.Proto, ls.Port)
+				inConns := inboundByListener[lk]
+				peerOrder := []string{}
+				peerConns := map[string][]SocketConn{}
+				for _, c := range inConns {
+					if _, ok := peerConns[c.RemoteIP]; !ok {
+						peerOrder = append(peerOrder, c.RemoteIP)
+					}
+					peerConns[c.RemoteIP] = append(peerConns[c.RemoteIP], c)
+				}
+				lid := fmt.Sprintf("listen:%s:%s:%d", nic.Name, ls.Proto, ls.Port)
+				lCollapsed := opts.Collapsed[lid]
+				procSub := ls.Process
+				if ls.PID > 0 && ls.Process != "" {
+					procSub = fmt.Sprintf("%s · PID %d", ls.Process, ls.PID)
+				}
+				listenNode := &TreeNode{
+					ID:          lid,
+					ParentID:    nicID,
+					Level:       2,
+					Kind:        NodeKindListener,
+					Title:       fmt.Sprintf("LISTEN :%d", ls.Port),
+					Subtitle:    firstNonEmpty(procSub, ls.BindIP),
+					MetaLine:    fmt.Sprintf("%d inbound · %s", len(inConns), ls.BindIP),
+					Badge:       ls.L7Proto,
+					AccentKind:  "listener",
+					Dashed:      true,
+					Collapsible: len(peerOrder) > 0,
+					Collapsed:   lCollapsed,
+					NICName:     nic.Name,
+					Direction:   DirListening,
+					Proto:       ls.Proto,
+					Port:        ls.Port,
+					PID:         ls.PID,
+					Process:     ls.Process,
+					L7Proto:     ls.L7Proto,
+					Exposure:    ls.Exposure,
+					NICRef:      &nicCopy,
+					Conns:       inConns,
+					Listener:    &lsCopy,
+					W:           204,
+					H:           64,
+				}
+				allNodes = append(allNodes, listenNode)
+				childrenOf[nicID] = append(childrenOf[nicID], listenNode)
+				edges = append(edges, TreeEdge{
+					ID:        nicID + "->" + lid,
+					FromID:    nicID,
+					ToID:      lid,
+					Direction: DirListening,
+					Dashed:    true,
+					Accent:    "listener",
+				})
+				if lCollapsed {
+					listenNode.HiddenChildren = len(peerOrder)
+					continue
+				}
+				for _, peerIP := range peerOrder {
+					pConns := peerConns[peerIP]
+					first := pConns[0]
+					peerID := fmt.Sprintf("peer:%s:%s", lid, peerIP)
+					edgeLbl := fmt.Sprintf("%s :%d", first.L7Proto, first.LocalPort)
+					if len(pConns) > 1 {
+						edgeLbl = fmt.Sprintf("%s +%d", edgeLbl, len(pConns)-1)
+					}
+					peerSub := firstNonEmpty(first.PeerHint, first.Process)
+					if first.GatewayIP != "" {
+						if peerSub != "" {
+							peerSub = fmt.Sprintf("%s · via %s", peerSub, first.GatewayIP)
+						} else {
+							peerSub = "via " + first.GatewayIP
+						}
+					} else if first.PID > 0 && first.Process != "" {
+						peerSub = fmt.Sprintf("%s [PID %d]", first.Process, first.PID)
+					}
+					peerNode := &TreeNode{
+						ID:         peerID,
+						ParentID:   lid,
+						Level:      3,
+						Kind:       NodeKindPeer,
+						Title:      peerIP,
+						Subtitle:   peerSub,
+						MetaLine:   fmt.Sprintf("%s :%d <- :%d", strings.ToUpper(first.Proto), first.LocalPort, first.RemotePort),
+						Badge:      first.L7Proto,
+						AccentKind: "inbound",
+						NICName:    nic.Name,
+						GatewayIP:  first.GatewayIP,
+						GatewayMAC: first.GatewayMAC,
+						RouteCIDR:  first.RouteCIDR,
+						RouteRaw:   first.RouteRaw,
+						HopKind:    first.HopKind,
+						PeerIP:     peerIP,
+						Direction:  DirInbound,
+						Proto:      first.Proto,
+						Port:       first.LocalPort,
+						PID:        first.PID,
+						Process:    first.Process,
+						L7Proto:    first.L7Proto,
+						NICRef:     &nicCopy,
+						Conns:      pConns,
+						W:          204,
+						H:          60,
+					}
+					allNodes = append(allNodes, peerNode)
+					childrenOf[lid] = append(childrenOf[lid], peerNode)
+					edges = append(edges, TreeEdge{
+						ID:        lid + "->" + peerID,
+						FromID:    lid,
+						ToID:      peerID,
+						Label:     abbreviateEdgeLabel(edgeLbl),
+						Direction: DirInbound,
+						Accent:    "inbound",
+					})
+				}
+			}
+
+			// Level-2 Idle Listening Socket nodes (group dense >4 idle listeners into a collapsible node)
+			groupListeners := len(idleListeners) > 4 && !opts.FocusListenOnly && query == "" && dirFilter != "listening"
 			listenParentID := nicID
 			listenLevel := 2
 			skipIndividualListeners := false
@@ -1432,19 +2072,23 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 				grpID := "listengrp:" + nic.Name
 				grpCollapsed := opts.Collapsed[grpID]
 				previewPorts := make([]string, 0, 4)
-				for li := 0; li < len(nicLists) && li < 4; li++ {
-					previewPorts = append(previewPorts, fmt.Sprintf(":%d", nicLists[li].Port))
+				for li := 0; li < len(idleListeners) && li < 4; li++ {
+					previewPorts = append(previewPorts, fmt.Sprintf(":%d", idleListeners[li].Port))
 				}
 				sub := strings.Join(previewPorts, ", ")
-				if len(nicLists) > 4 {
-					sub += fmt.Sprintf(" +%d", len(nicLists)-4)
+				if len(idleListeners) > 4 {
+					sub += fmt.Sprintf(" +%d", len(idleListeners)-4)
+				}
+				grpTitle := fmt.Sprintf("LISTEN · %d Ports", len(idleListeners))
+				if len(activeListeners) > 0 {
+					grpTitle = fmt.Sprintf("Idle LISTEN · %d Ports", len(idleListeners))
 				}
 				grpNode := &TreeNode{
 					ID:             grpID,
 					ParentID:       nicID,
 					Level:          2,
 					Kind:           NodeKindListener,
-					Title:          fmt.Sprintf("LISTEN · %d Ports", len(nicLists)),
+					Title:          grpTitle,
 					Subtitle:       sub,
 					MetaLine:       nic.Name + " · TCP/UDP",
 					Badge:          "LISTEN",
@@ -1452,7 +2096,7 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 					Dashed:         true,
 					Collapsible:    true,
 					Collapsed:      grpCollapsed,
-					HiddenChildren: len(nicLists),
+					HiddenChildren: len(idleListeners),
 					NICName:        nic.Name,
 					Direction:      DirListening,
 					NICRef:         &nicCopy,
@@ -1465,7 +2109,7 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 					ID:        nicID + "->" + grpID,
 					FromID:    nicID,
 					ToID:      grpID,
-					Label:     fmt.Sprintf("%d LISTEN", len(nicLists)),
+					Label:     fmt.Sprintf("%d LISTEN", len(idleListeners)),
 					Direction: DirListening,
 					Dashed:    true,
 					Accent:    "listener",
@@ -1479,8 +2123,8 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 				}
 			}
 			if !skipIndividualListeners {
-				for li := range nicLists {
-					ls := nicLists[li]
+				for li := range idleListeners {
+					ls := idleListeners[li]
 					lsCopy := ls
 					lid := fmt.Sprintf("listen:%s:%s:%s:%d:%d", nic.Name, ls.Proto, ls.BindIP, ls.Port, li)
 					procSub := ls.Process
@@ -1515,7 +2159,6 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 					childrenOf[listenParentID] = append(childrenOf[listenParentID], listenNode)
 					edgeLbl := fmt.Sprintf("%s :%d", abbreviateEdgeProto(ls.L7Proto), ls.Port)
 					if listenParentID != nicID {
-						// Grouped listener cards already show "LISTEN :port"; omit redundant pills on dense fan-out.
 						edgeLbl = ""
 					}
 					edges = append(edges, TreeEdge{
