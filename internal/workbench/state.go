@@ -2642,6 +2642,9 @@ func (a *AppState) CloseTab(tabID string) {
 			target.CryptoState.Open.Set(false)
 		}
 	}
+	if target != nil && target.Kind == TabKindRemoteTopo {
+		a.CleanupRemoteHostTopology()
+	}
 
 	if a.ActiveTabID.Peek() == tabID {
 		if len(next) == 0 {

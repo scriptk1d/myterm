@@ -323,6 +323,14 @@ func (t *TabSession) Capabilities() SessionCapabilities {
 	if t.Kind == TabKindTopology {
 		return SessionCapabilities{Scheme: "topology", AllowVFSFiler: true, AllowFind: false}
 	}
+	if t.Kind == TabKindRemoteTopo {
+		hasSrv := t.BoundServerTabID != ""
+		return SessionCapabilities{Scheme: "remote_topo", AllowVFSFiler: true, AllowFind: false, AllowOpsManager: hasSrv, AllowHostInfo: hasSrv}
+	}
+	if t.Kind == TabKindRemoteTopo {
+		hasSrv := t.BoundServerTabID != ""
+		return SessionCapabilities{Scheme: "remote_topo", AllowVFSFiler: true, AllowFind: false, AllowOpsManager: hasSrv, AllowHostInfo: hasSrv}
+	}
 	if t.SessionRev != nil {
 		_ = t.SessionRev.Get()
 	}

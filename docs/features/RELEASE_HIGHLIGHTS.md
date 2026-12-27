@@ -4,6 +4,12 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.3.5-beta.6 — SSH Remote Host Live NIC, Route-Gateway & Connection Topology + Scoped Packet Capture (Discussion #33)
+
+- **Read-Only SSH Network Stack Discovery & Longest-Prefix Route Resolution (`pkg/nettopo`)**: Single read-only SSH probe collecting NICs (`ip -j -s addr`), routing tables (`ip -j route show table all`, `ip -6 -j route`), ARP/NDP neighbors (`ip -j neigh`), and active sockets/listeners (`ss -tunapH`, with `ifconfig`/`netstat`/`arp` fallbacks), live RX/TX throughput deltas, and 4-level collapsible tree layout (`Host -> NIC -> Gateway/Hop/Listener -> Remote Peer IP`).
+- **8-Case Capture Privilege & Capability Matrix + Mandatory SSH Loopback Guard**: Read-only pre-flight detection supporting direct root, `cap_net_raw` / `pcap` group, passwordless `sudo -n`, interactive sudo elevation modal (one-shot `sudo -S` memory-only stdin vs least-privilege `setcap cap_net_raw,cap_net_admin=eip`), and non-silent diagnostic degradation for missing `tcpdump`, missing `sudo`, or `NoNewPrivs`/non-sudoers hosts. Automatically appends `and not (host <ssh_client_ip> and port <ssh_port>)` to prevent recursive SSH capture storms.
+- **Main-View Remote Topology Studio & Collapsible Packet Capture Analyzer (`TabKindRemoteTopo`)**: Single unified entry point from SSH session toolbar, Tools -> Network menu, and Command Palette (`Cmd/Ctrl+K`), featuring direction/protocol/search/tree-collapse/focus controls, dot-grid interactive Bezier canvas, Node Inspector (`KeepScrollbars(true)`), and live SSH PCAP streaming into `pkg/netdiag` with L2-L7 dissector, Hex dump, pause/clear, and `.pcap` export.
+
 ## v2.3.5-beta.5 — Pixel-Level UI Harmony, Unified Control Chrome & Persistent Scrollbars (Discussion #32)
 
 - **Unified Network Topology Control Harmony & Localized Node Types (`internal/workbench/topology_view.go`, `i18n_v234_topology.go`)**: Standardized top scope filters (`All`, `WireGuard`, `Bastion`, `Relay`) and saved-node toggles onto bordered `ChipButton` pills, upgraded zoom (`-` / `+`), `Refresh Status`, and `Close Inspector` controls to `SecondaryButtonSM`, elevated Node Inspector actions to full-width `PrimaryButton` + bordered `SecondaryButton` hierarchy, enabled persistent scrollbars, and localized all 13 `TopologyNodeKind` enums across `en`, `zh-CN`, `zh-TW`, and `ja`.

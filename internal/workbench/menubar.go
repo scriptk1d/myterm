@@ -737,6 +737,9 @@ func PopulateToolsMenu(m *ui.Menu, app *AppState) {
 		sub.Item(app.TP("topo.tab_title")).OnClick(func() {
 			app.OpenNetworkTopology("all")
 		})
+		sub.Item(app.TP("rtopo.menu_item")).OnClick(func() {
+			app.OpenRemoteHostTopology(cur)
+		})
 		sub.Separator()
 		sub.Item(app.TP("menu.remote_tcpdump")).OnClick(func() {
 			app.OpenRemoteTcpdumpDialog(cur)

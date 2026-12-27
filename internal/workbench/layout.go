@@ -626,6 +626,11 @@ func renderStatusBar(app *AppState) {
 					app.OpenRsyncModal(tab)
 				})
 			}
+			if tab.Kind == TabKindSession && !tab.IsLocalTerm && ExtractURIScheme(tab.RawURI) == "ssh" {
+				GhostPillButton(app.T("rtopo.tab_title"), app.TP("rtopo.toolbar_tip"), false, func() {
+					app.OpenRemoteHostTopology(tab)
+				})
+			}
 			if tab.Kind == TabKindSession && (tab.IsLocalTerm || ExtractURIScheme(tab.RawURI) == "ssh") {
 				GhostPillButton(app.T("netdiag.toolbar_btn"), app.TP("menu.remote_tcpdump"), false, func() {
 					app.OpenRemoteTcpdumpDialog(tab)
@@ -1175,6 +1180,12 @@ func mountCommandPalette(app *AppState) {
 				Keywords: "topology wireguard mesh relay bastion jump chain 拓扑 中继 组网 跳板 转发链",
 			},
 			command.Item{
+				ID:       "tools.remote_topo",
+				Title:    app.T("rtopo.menu_item"),
+				Detail:   app.T("rtopo.subtitle"),
+				Keywords: "remote host nic route gateway topology tcpdump capture 远端 网卡 路由 网关 拓扑 抓包",
+			},
+			command.Item{
 				ID:       "netdiag.path_tls_ssh_audit",
 				Title:    app.T("pdiag.menu"),
 				Detail:   app.T("pdiag.title"),
@@ -1276,6 +1287,8 @@ func mountCommandPalette(app *AppState) {
 			app.RefreshServerWorkloads(app.ActiveTab())
 		case "tools.topology":
 			app.OpenNetworkTopology("all")
+		case "tools.remote_topo":
+			app.OpenRemoteHostTopology(app.ActiveTab())
 		case "tools.cryptolab":
 			app.OpenCryptoLabStudio("")
 		case "terminal.selection_crypto":

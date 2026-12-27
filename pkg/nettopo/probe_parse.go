@@ -1,0 +1,1635 @@
+// SPDX-License-Identifier: LicenseRef-MIT-No-Anthropic AND LicenseRef-MITNC-1.1
+// Copyright (c) 2026 scriptk1d
+
+/**
+ * @file probe_parse.go
+ * @brief Read-only SSH telemetry & capture pre-flight probes, Linux/POSIX parsers
+ *        (`ip -j addr`, `ip -j route`, `ip -j neigh`, `ss -tunap`, `ifconfig`/`netstat` fallback),
+ *        longest-prefix-match route resolver, 4-level collapsible tree layout engine,
+ *        and safe scoped BPF / tcpdump command builder with SSH self-loopback guard.
+ * @ingroup nettopo
+ */
+package nettopo
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/netip"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	markerMeta      = "===MYTERM_NETTOPO_META==="
+	markerAddr      = "===MYTERM_NETTOPO_ADDR==="
+	markerRoute4    = "===MYTERM_NETTOPO_ROUTE4==="
+	markerRoute6    = "===MYTERM_NETTOPO_ROUTE6==="
+	markerNeigh     = "===MYTERM_NETTOPO_NEIGH==="
+	markerSS        = "===MYTERM_NETTOPO_SS==="
+	markerPreflight = "===MYTERM_NETTOPO_PREFLIGHT==="
+	markerEnd       = "===MYTERM_NETTOPO_END==="
+)
+
+// BuildProbeCommand returns a single self-contained, strictly read-only POSIX shell command
+// that gathers NICs, routes, neighbors, active sockets, and capture pre-flight telemetry.
+func BuildProbeCommand() string {
+	return strings.Join([]string{
+		`printf '%s\n' '` + markerMeta + `'`,
+		`printf 'HOST=%s\n' "$(hostname 2>/dev/null || uname -n 2>/dev/null || echo remote)"`,
+		`printf 'USER=%s\n' "$(id -un 2>/dev/null || whoami 2>/dev/null || echo user)"`,
+		`printf 'UID=%s\n' "$(id -u 2>/dev/null || echo 1000)"`,
+		`printf 'OS=%s\n' "$(uname -s 2>/dev/null || echo Linux)"`,
+		`printf 'SSH_CONN=%s\n' "${SSH_CONNECTION:-}"`,
+		`printf '%s\n' '` + markerAddr + `'`,
+		`ip -j -s addr show 2>/dev/null || ifconfig -a 2>/dev/null || true`,
+		`printf '\n%s\n' '` + markerRoute4 + `'`,
+		`ip -j route show table all 2>/dev/null || ip -j route show 2>/dev/null || netstat -rn 2>/dev/null || true`,
+		`printf '\n%s\n' '` + markerRoute6 + `'`,
+		`ip -6 -j route show 2>/dev/null || true`,
+		`printf '\n%s\n' '` + markerNeigh + `'`,
+		`ip -j neigh show 2>/dev/null || arp -an 2>/dev/null || true`,
+		`printf '\n%s\n' '` + markerSS + `'`,
+		`ss -tunapH 2>/dev/null || ss -tunap 2>/dev/null || netstat -tunap 2>/dev/null || true`,
+		`printf '\n%s\n' '` + markerPreflight + `'`,
+		`TD=$(command -v tcpdump 2>/dev/null || ([ -x /usr/sbin/tcpdump ] && echo /usr/sbin/tcpdump) || ([ -x /sbin/tcpdump ] && echo /sbin/tcpdump) || true)`,
+		`printf 'TCPDUMP=%s\n' "$TD"`,
+		`if [ -n "$TD" ]; then printf 'TDVER=%s\n' "$("$TD" --version 2>&1 | head -n 1)"; fi`,
+		`printf 'GROUPS=%s\n' "$(id -nG 2>/dev/null || true)"`,
+		`if [ -n "$TD" ] && command -v getcap >/dev/null 2>&1; then printf 'GETCAP=%s\n' "$(getcap "$TD" 2>/dev/null || true)"; fi`,
+		`if command -v sudo >/dev/null 2>&1; then printf 'HAS_SUDO=1\n'; else printf 'HAS_SUDO=0\n'; fi`,
+		`if [ -n "$TD" ] && command -v sudo >/dev/null 2>&1 && sudo -n "$TD" --version >/dev/null 2>&1; then printf 'SUDO_NOPASS=1\n'; else printf 'SUDO_NOPASS=0\n'; fi`,
+		`printf 'NNP=%s\n' "$(awk '/^NoNewPrivs:/{print $2}' /proc/self/status 2>/dev/null || echo 0)"`,
+		`printf 'DISTRO=%s\n' "$(awk -F= '/^ID=/{gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || echo unknown)"`,
+		`printf '%s\n' '` + markerEnd + `'`,
+	}, "; ")
+}
+
+// ParseProbeOutput parses the combined stdout produced by BuildProbeCommand into a HostTopologySnapshot.
+// If prev is non-nil and collected earlier, per-NIC RX/TX byte deltas are converted into live rates.
+func ParseProbeOutput(raw string, hostAddr string, prev *HostTopologySnapshot, now time.Time) HostTopologySnapshot {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	snap := HostTopologySnapshot{
+		HostAddr:    strings.TrimSpace(hostAddr),
+		CollectedAt: now,
+		OSFamily:    "linux",
+	}
+
+	sections := splitMarkerSections(raw)
+	metaKV := parseKVLines(sections[markerMeta])
+	snap.Hostname = firstNonEmpty(metaKV["HOST"], hostAddr, "remote-host")
+	snap.Username = firstNonEmpty(metaKV["USER"], "user")
+	uid, _ := strconv.Atoi(strings.TrimSpace(metaKV["UID"]))
+	osRaw := strings.ToLower(strings.TrimSpace(metaKV["OS"]))
+	switch {
+	case strings.Contains(osRaw, "darwin"):
+		snap.OSFamily = "darwin"
+	case strings.Contains(osRaw, "freebsd"), strings.Contains(osRaw, "openbsd"), strings.Contains(osRaw, "netbsd"):
+		snap.OSFamily = "bsd"
+	case osRaw != "":
+		snap.OSFamily = "linux"
+	}
+
+	// Parse SSH_CONNECTION="<client_ip> <client_port> <server_ip> <server_port>"
+	if sshConn := strings.Fields(metaKV["SSH_CONN"]); len(sshConn) >= 4 {
+		snap.SSHClientIP = sshConn[0]
+		if p, err := strconv.Atoi(sshConn[3]); err == nil && p > 0 && p <= 65535 {
+			snap.SSHPort = p
+		}
+	}
+	if snap.SSHPort == 0 {
+		snap.SSHPort = 22
+	}
+
+	// 1. Parse NICs
+	nics, okAddrJSON := parseIPAddrJSON(sections[markerAddr])
+	if !okAddrJSON {
+		nics = parseIfconfigFallback(sections[markerAddr])
+		if len(nics) > 0 {
+			snap.PartialTelemetry = true
+		}
+	}
+	// Compute live throughput rates against previous snapshot
+	if prev != nil && !prev.CollectedAt.IsZero() {
+		dt := now.Sub(prev.CollectedAt).Seconds()
+		if dt > 0.2 {
+			prevByName := make(map[string]NICInfo, len(prev.NICs))
+			for _, pn := range prev.NICs {
+				prevByName[pn.Name] = pn
+			}
+			for i := range nics {
+				if pn, ok := prevByName[nics[i].Name]; ok {
+					if nics[i].RxBytes >= pn.RxBytes {
+						nics[i].RxRateBps = float64(nics[i].RxBytes-pn.RxBytes) / dt
+					}
+					if nics[i].TxBytes >= pn.TxBytes {
+						nics[i].TxRateBps = float64(nics[i].TxBytes-pn.TxBytes) / dt
+					}
+				}
+			}
+		}
+	}
+	snap.NICs = nics
+
+	// 2. Parse Routes (IPv4 + IPv6)
+	r4, okR4 := parseIPRouteJSON(sections[markerRoute4], false)
+	if !okR4 {
+		r4 = parseNetstatRouteFallback(sections[markerRoute4])
+		if len(r4) > 0 {
+			snap.PartialTelemetry = true
+		}
+	}
+	r6, _ := parseIPRouteJSON(sections[markerRoute6], true)
+	snap.Routes = append(r4, r6...)
+
+	// 3. Parse Neighbors (ARP / NDP)
+	neigh, okN := parseIPNeighJSON(sections[markerNeigh])
+	if !okN {
+		neigh = parseArpFallback(sections[markerNeigh])
+	}
+	snap.Neighbors = neigh
+
+	// 4. Parse Sockets (ss -tunap / netstat fallback)
+	conns, listeners := parseSockets(sections[markerSS], snap.NICs)
+	// Resolve routes & next-hop gateways for every active connection
+	for i := range conns {
+		resolveConnectionRoute(&conns[i], snap.NICs, snap.Routes, snap.Neighbors)
+	}
+	snap.Connections = conns
+	snap.Listeners = listeners
+
+	// 5. Parse Capture Pre-Flight Capability Matrix
+	snap.Capture = parseCapturePreflight(parseKVLines(sections[markerPreflight]), uid, snap.Username)
+	return snap
+}
+
+func splitMarkerSections(raw string) map[string]string {
+	markers := []string{
+		markerMeta, markerAddr, markerRoute4, markerRoute6, markerNeigh, markerSS, markerPreflight, markerEnd,
+	}
+	out := make(map[string]string, len(markers))
+	cur := ""
+	var buf strings.Builder
+	flush := func() {
+		if cur != "" {
+			out[cur] = strings.TrimSpace(buf.String())
+		}
+		buf.Reset()
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		matched := false
+		for _, m := range markers {
+			if trimmed == m {
+				flush()
+				if m == markerEnd {
+					cur = ""
+				} else {
+					cur = m
+				}
+				matched = true
+				break
+			}
+		}
+		if !matched && cur != "" {
+			buf.WriteString(line)
+			buf.WriteByte('\n')
+		}
+	}
+	flush()
+	return out
+}
+
+func parseKVLines(block string) map[string]string {
+	m := map[string]string{}
+	for _, line := range strings.Split(block, "\n") {
+		line = strings.TrimSpace(line)
+		if idx := strings.IndexByte(line, '='); idx > 0 {
+			m[line[:idx]] = strings.TrimSpace(line[idx+1:])
+		}
+	}
+	return m
+}
+
+// ============================================================================
+// NIC, Route, Neighbor & Socket Parsers
+// ============================================================================
+
+type ipAddrJSONEntry struct {
+	IfName    string `json:"ifname"`
+	OperState string `json:"operstate"`
+	MTU       int    `json:"mtu"`
+	Address   string `json:"address"`
+	AddrInfo  []struct {
+		Family    string `json:"family"`
+		Local     string `json:"local"`
+		PrefixLen int    `json:"prefixlen"`
+	} `json:"addr_info"`
+	Stats64 *struct {
+		RX struct {
+			Bytes uint64 `json:"bytes"`
+		} `json:"rx"`
+		TX struct {
+			Bytes uint64 `json:"bytes"`
+		} `json:"tx"`
+	} `json:"stats64"`
+}
+
+func parseIPAddrJSON(raw string) ([]NICInfo, bool) {
+	raw = strings.TrimSpace(raw)
+	if !strings.HasPrefix(raw, "[") {
+		return nil, false
+	}
+	var entries []ipAddrJSONEntry
+	if err := json.Unmarshal([]byte(raw), &entries); err != nil {
+		return nil, false
+	}
+	out := make([]NICInfo, 0, len(entries))
+	for _, e := range entries {
+		name := strings.TrimSpace(e.IfName)
+		if name == "" {
+			continue
+		}
+		nic := NICInfo{
+			Name:  name,
+			State: strings.ToUpper(strings.TrimSpace(e.OperState)),
+			MAC:   strings.TrimSpace(e.Address),
+			MTU:   e.MTU,
+		}
+		if nic.State == "" || (nic.Name == "lo" && nic.State == "UNKNOWN") {
+			nic.State = "UP"
+		}
+		for _, ai := range e.AddrInfo {
+			if ai.Local == "" {
+				continue
+			}
+			cidr := fmt.Sprintf("%s/%d", ai.Local, ai.PrefixLen)
+			switch ai.Family {
+			case "inet":
+				nic.IPv4s = append(nic.IPv4s, cidr)
+			case "inet6":
+				if !strings.HasPrefix(strings.ToLower(ai.Local), "fe80:") {
+					nic.IPv6s = append(nic.IPv6s, cidr)
+				}
+			}
+		}
+		if e.Stats64 != nil {
+			nic.RxBytes = e.Stats64.RX.Bytes
+			nic.TxBytes = e.Stats64.TX.Bytes
+		}
+		nic.Type = classifyNIC(nic)
+		out = append(out, nic)
+	}
+	return out, true
+}
+
+func classifyNIC(nic NICInfo) NICType {
+	low := strings.ToLower(nic.Name)
+	switch {
+	case low == "lo" || strings.HasPrefix(low, "lo"):
+		return NICTypeLoopback
+	case strings.HasPrefix(low, "wg") || strings.Contains(low, "tailscale") || strings.Contains(low, "utun"):
+		return NICTypeWireGuard
+	case strings.HasPrefix(low, "docker") || strings.HasPrefix(low, "br-") || strings.HasPrefix(low, "virbr") || strings.HasPrefix(low, "cni") || strings.HasPrefix(low, "veth"):
+		return NICTypeBridge
+	case strings.HasPrefix(low, "tun") || strings.HasPrefix(low, "tap"):
+		return NICTypeTunnel
+	}
+	for _, cidr := range nic.IPv4s {
+		ipStr, _, _ := strings.Cut(cidr, "/")
+		if addr, err := netip.ParseAddr(ipStr); err == nil {
+			if isPublicIP(addr) {
+				return NICTypeWAN
+			}
+		}
+	}
+	if len(nic.IPv4s) > 0 || len(nic.IPv6s) > 0 {
+		return NICTypeLAN
+	}
+	return NICTypeOther
+}
+
+func isPublicIP(addr netip.Addr) bool {
+	if !addr.IsValid() || addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return false
+	}
+	// RFC 6598 CGNAT 100.64.0.0/10
+	cgnat := netip.MustParsePrefix("100.64.0.0/10")
+	if cgnat.Contains(addr) {
+		return false
+	}
+	return true
+}
+
+func parseIfconfigFallback(raw string) []NICInfo {
+	var out []NICInfo
+	var cur *NICInfo
+	for _, line := range strings.Split(raw, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") {
+			if cur != nil {
+				cur.Type = classifyNIC(*cur)
+				out = append(out, *cur)
+			}
+			fields := strings.Fields(line)
+			if len(fields) == 0 {
+				cur = nil
+				continue
+			}
+			name := strings.TrimSuffix(fields[0], ":")
+			state := "UP"
+			if !strings.Contains(line, "UP") {
+				state = "DOWN"
+			}
+			cur = &NICInfo{Name: name, State: state}
+		} else if cur != nil {
+			fields := strings.Fields(line)
+			for i := 0; i < len(fields); i++ {
+				if fields[i] == "inet" && i+1 < len(fields) {
+					ip := strings.TrimPrefix(fields[i+1], "addr:")
+					if net.ParseIP(ip) != nil {
+						cur.IPv4s = append(cur.IPv4s, ip+"/24")
+					}
+				} else if (fields[i] == "ether" || fields[i] == "HWaddr") && i+1 < len(fields) {
+					cur.MAC = fields[i+1]
+				}
+			}
+		}
+	}
+	if cur != nil {
+		cur.Type = classifyNIC(*cur)
+		out = append(out, *cur)
+	}
+	return out
+}
+
+type ipRouteJSONEntry struct {
+	Dst      string `json:"dst"`
+	Gateway  string `json:"gateway"`
+	Dev      string `json:"dev"`
+	Protocol string `json:"protocol"`
+	Scope    string `json:"scope"`
+	Metric   int    `json:"metric"`
+	Table    string `json:"table"`
+	PrefSrc  string `json:"prefsrc"`
+	Type     string `json:"type"`
+}
+
+func parseIPRouteJSON(raw string, isV6 bool) ([]RouteEntry, bool) {
+	raw = strings.TrimSpace(raw)
+	if !strings.HasPrefix(raw, "[") {
+		return nil, false
+	}
+	var entries []ipRouteJSONEntry
+	if err := json.Unmarshal([]byte(raw), &entries); err != nil {
+		return nil, false
+	}
+	out := make([]RouteEntry, 0, len(entries))
+	for _, e := range entries {
+		if e.Type == "local" || e.Type == "broadcast" || e.Type == "unreachable" || e.Type == "blackhole" {
+			continue
+		}
+		if e.Table == "local" {
+			continue
+		}
+		dst := strings.TrimSpace(e.Dst)
+		if dst == "" {
+			continue
+		}
+		if dst == "default" {
+			if isV6 {
+				dst = "::/0"
+			} else {
+				dst = "0.0.0.0/0"
+			}
+		} else if !strings.Contains(dst, "/") {
+			if isV6 {
+				dst += "/128"
+			} else {
+				dst += "/32"
+			}
+		}
+		rawLine := dst
+		if e.Gateway != "" {
+			rawLine += " via " + e.Gateway
+		}
+		if e.Dev != "" {
+			rawLine += " dev " + e.Dev
+		}
+		if e.Metric > 0 {
+			rawLine += fmt.Sprintf(" metric %d", e.Metric)
+		}
+		out = append(out, RouteEntry{
+			Dst:      dst,
+			Gateway:  strings.TrimSpace(e.Gateway),
+			Dev:      strings.TrimSpace(e.Dev),
+			Protocol: strings.TrimSpace(e.Protocol),
+			Scope:    strings.TrimSpace(e.Scope),
+			Metric:   e.Metric,
+			Table:    firstNonEmpty(e.Table, "main"),
+			PrefSrc:  strings.TrimSpace(e.PrefSrc),
+			IsIPv6:   isV6,
+			RawLine:  rawLine,
+		})
+	}
+	return out, true
+}
+
+func parseNetstatRouteFallback(raw string) []RouteEntry {
+	var out []RouteEntry
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 6 {
+			continue
+		}
+		if fields[0] == "Destination" || fields[0] == "Kernel" || fields[0] == "Routing" {
+			continue
+		}
+		dst := fields[0]
+		gw := fields[1]
+		dev := fields[len(fields)-1]
+		if dst == "default" || dst == "0.0.0.0" {
+			dst = "0.0.0.0/0"
+		} else if !strings.Contains(dst, "/") && net.ParseIP(dst) != nil {
+			dst += "/24"
+		}
+		if gw == "0.0.0.0" || gw == "*" {
+			gw = ""
+		}
+		out = append(out, RouteEntry{
+			Dst:     dst,
+			Gateway: gw,
+			Dev:     dev,
+			Table:   "main",
+			RawLine: strings.Join(fields, " "),
+		})
+	}
+	return out
+}
+
+type ipNeighJSONEntry struct {
+	Dst    string   `json:"dst"`
+	Dev    string   `json:"dev"`
+	LLAddr string   `json:"lladdr"`
+	State  []string `json:"state"`
+}
+
+func parseIPNeighJSON(raw string) ([]NeighborEntry, bool) {
+	raw = strings.TrimSpace(raw)
+	if !strings.HasPrefix(raw, "[") {
+		return nil, false
+	}
+	var entries []ipNeighJSONEntry
+	if err := json.Unmarshal([]byte(raw), &entries); err != nil {
+		return nil, false
+	}
+	out := make([]NeighborEntry, 0, len(entries))
+	for _, e := range entries {
+		if e.Dst == "" || e.LLAddr == "" {
+			continue
+		}
+		out = append(out, NeighborEntry{
+			Dst:    strings.TrimSpace(e.Dst),
+			Dev:    strings.TrimSpace(e.Dev),
+			LLAddr: strings.ToLower(strings.TrimSpace(e.LLAddr)),
+			State:  strings.Join(e.State, ","),
+		})
+	}
+	return out, true
+}
+
+func parseArpFallback(raw string) []NeighborEntry {
+	var out []NeighborEntry
+	for _, line := range strings.Split(raw, "\n") {
+		// ? (10.10.0.254) at ac:1f:6b:99:00:fe [ether] on eth1
+		s1 := strings.IndexByte(line, '(')
+		s2 := strings.IndexByte(line, ')')
+		if s1 < 0 || s2 <= s1 {
+			continue
+		}
+		ip := line[s1+1 : s2]
+		fields := strings.Fields(line[s2+1:])
+		var mac, dev string
+		for i := 0; i < len(fields); i++ {
+			if fields[i] == "at" && i+1 < len(fields) {
+				mac = strings.ToLower(fields[i+1])
+			} else if fields[i] == "on" && i+1 < len(fields) {
+				dev = fields[i+1]
+			}
+		}
+		if ip != "" && mac != "" && mac != "<incomplete>" {
+			out = append(out, NeighborEntry{Dst: ip, Dev: dev, LLAddr: mac})
+		}
+	}
+	return out
+}
+
+func parseSockets(raw string, nics []NICInfo) ([]SocketConn, []SocketListener) {
+	var conns []SocketConn
+	var listeners []SocketListener
+	listeningPorts := map[int]bool{}
+
+	lines := strings.Split(raw, "\n")
+	// First pass: collect listening sockets
+	for _, line := range lines {
+		fields := strings.Fields(line)
+		if len(fields) < 5 {
+			continue
+		}
+		proto := strings.ToLower(fields[0])
+		if !strings.HasPrefix(proto, "tcp") && !strings.HasPrefix(proto, "udp") {
+			continue
+		}
+		protoNorm := "tcp"
+		if strings.HasPrefix(proto, "udp") {
+			protoNorm = "udp"
+		}
+		state := strings.ToUpper(fields[1])
+		// ss -tunapH: Netid State Recv-Q Send-Q Local Peer [Process]
+		if len(fields) < 6 {
+			continue
+		}
+		localAddr, localPort := splitHostPortFlexible(fields[4])
+		remoteAddr, remotePort := splitHostPortFlexible(fields[5])
+		procName, pid := parseSSProcess(strings.Join(fields[6:], " "))
+
+		if state == "LISTEN" || (protoNorm == "udp" && (remotePort == 0 || remoteAddr == "*" || remoteAddr == "0.0.0.0" || remoteAddr == "::")) {
+			if localPort <= 0 {
+				continue
+			}
+			listeningPorts[localPort] = true
+			nicName, exp := resolveListenerNICAndExposure(localAddr, nics)
+			listeners = append(listeners, SocketListener{
+				Proto:    protoNorm,
+				BindIP:   localAddr,
+				Port:     localPort,
+				NIC:      nicName,
+				Exposure: exp,
+				PID:      pid,
+				Process:  procName,
+				L7Proto:  InferL7Protocol(protoNorm, localPort, procName),
+			})
+			continue
+		}
+
+		if remoteAddr == "" || remoteAddr == "*" || remoteAddr == "0.0.0.0" || remoteAddr == "::" || remotePort <= 0 {
+			continue
+		}
+		dir := DirOutbound
+		if listeningPorts[localPort] || (localPort < 1024 && remotePort >= 1024) {
+			dir = DirInbound
+		}
+		svcPort := remotePort
+		if dir == DirInbound {
+			svcPort = localPort
+		}
+		conns = append(conns, SocketConn{
+			Proto:      protoNorm,
+			Direction:  dir,
+			LocalIP:    localAddr,
+			LocalPort:  localPort,
+			RemoteIP:   remoteAddr,
+			RemotePort: remotePort,
+			State:      state,
+			PID:        pid,
+			Process:    procName,
+			L7Proto:    InferL7Protocol(protoNorm, svcPort, procName),
+		})
+	}
+	return conns, listeners
+}
+
+func splitHostPortFlexible(tok string) (string, int) {
+	tok = strings.TrimSpace(tok)
+	// Strip interface suffix like 10.0.0.1%eth0:22
+	idx := strings.LastIndexByte(tok, ':')
+	if idx < 0 {
+		return tok, 0
+	}
+	host := tok[:idx]
+	portStr := tok[idx+1:]
+	host = strings.TrimPrefix(host, "[")
+	host = strings.TrimSuffix(host, "]")
+	host = strings.TrimPrefix(host, "::ffff:")
+	if pct := strings.IndexByte(host, '%'); pct >= 0 {
+		host = host[:pct]
+	}
+	if portStr == "*" {
+		return host, 0
+	}
+	p, _ := strconv.Atoi(portStr)
+	return host, p
+}
+
+func parseSSProcess(tail string) (string, int) {
+	// users:(("nginx",pid=1042,fd=6))
+	var proc string
+	var pid int
+	if q1 := strings.IndexByte(tail, '"'); q1 >= 0 {
+		if q2 := strings.IndexByte(tail[q1+1:], '"'); q2 > 0 {
+			proc = tail[q1+1 : q1+1+q2]
+		}
+	}
+	if pIdx := strings.Index(tail, "pid="); pIdx >= 0 {
+		rest := tail[pIdx+4:]
+		end := strings.IndexAny(rest, ",) ")
+		if end > 0 {
+			rest = rest[:end]
+		}
+		pid, _ = strconv.Atoi(rest)
+	}
+	return proc, pid
+}
+
+func resolveListenerNICAndExposure(bindIP string, nics []NICInfo) (string, ExposureScope) {
+	ip := strings.TrimSpace(bindIP)
+	if ip == "127.0.0.1" || ip == "::1" || strings.HasPrefix(ip, "127.") {
+		return "lo", ExposureLoopback
+	}
+	if ip == "0.0.0.0" || ip == "::" || ip == "*" || ip == "" {
+		for _, n := range nics {
+			if n.Type == NICTypeWAN {
+				return n.Name, ExposurePublic
+			}
+		}
+		for _, n := range nics {
+			if n.Type != NICTypeLoopback {
+				return n.Name, ExposureLAN
+			}
+		}
+		return "lo", ExposureLoopback
+	}
+	for _, n := range nics {
+		for _, cidr := range append(append([]string(nil), n.IPv4s...), n.IPv6s...) {
+			nIP, _, _ := strings.Cut(cidr, "/")
+			if nIP == ip {
+				if n.Type == NICTypeWAN {
+					return n.Name, ExposurePublic
+				}
+				if n.Type == NICTypeLoopback {
+					return n.Name, ExposureLoopback
+				}
+				return n.Name, ExposureLAN
+			}
+		}
+	}
+	if addr, err := netip.ParseAddr(ip); err == nil && isPublicIP(addr) {
+		return firstNonLoopbackNIC(nics), ExposurePublic
+	}
+	return firstNonLoopbackNIC(nics), ExposureLAN
+}
+
+func firstNonLoopbackNIC(nics []NICInfo) string {
+	for _, n := range nics {
+		if n.Type != NICTypeLoopback {
+			return n.Name
+		}
+	}
+	if len(nics) > 0 {
+		return nics[0].Name
+	}
+	return "eth0"
+}
+
+// InferL7Protocol maps well-known port numbers and process names to clean L7 protocol labels.
+func InferL7Protocol(l4 string, port int, proc string) string {
+	lowProc := strings.ToLower(proc)
+	switch port {
+	case 22:
+		return "SSH"
+	case 53:
+		return "DNS"
+	case 80, 8081:
+		return "HTTP"
+	case 443, 8443:
+		return "HTTPS"
+	case 5432:
+		return "PostgreSQL"
+	case 6379:
+		return "Redis"
+	case 3306:
+		return "MySQL"
+	case 8080, 50051:
+		if strings.Contains(lowProc, "grpc") || strings.Contains(lowProc, "gateway") || strings.Contains(lowProc, "worker") {
+			return "gRPC"
+		}
+		return "HTTP"
+	case 9090, 9100:
+		return "Metrics"
+	case 51820:
+		return "WireGuard"
+	case 3389:
+		return "RDP"
+	case 5900:
+		return "VNC"
+	case 445:
+		return "SMB"
+	case 21118:
+		return "MyDesk"
+	}
+	switch {
+	case strings.Contains(lowProc, "sshd"):
+		return "SSH"
+	case strings.Contains(lowProc, "postgres"):
+		return "PostgreSQL"
+	case strings.Contains(lowProc, "redis"):
+		return "Redis"
+	case strings.Contains(lowProc, "nginx"), strings.Contains(lowProc, "caddy"), strings.Contains(lowProc, "envoy"):
+		return "HTTPS"
+	case strings.Contains(lowProc, "prometheus"):
+		return "Metrics"
+	}
+	return strings.ToUpper(firstNonEmpty(l4, "TCP"))
+}
+
+// ResolveRouteForIP performs longest-prefix-match routing lookup (breaking ties by lowest metric).
+func ResolveRouteForIP(ipStr string, routes []RouteEntry) (RouteEntry, bool) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
+	if err != nil {
+		return RouteEntry{}, false
+	}
+	var best RouteEntry
+	bestBits := -1
+	bestMetric := int(^uint(0) >> 1)
+	found := false
+
+	for _, r := range routes {
+		pfx, err := netip.ParsePrefix(r.Dst)
+		if err != nil {
+			continue
+		}
+		if pfx.Addr().Is4() != addr.Is4() {
+			continue
+		}
+		if !pfx.Contains(addr) {
+			continue
+		}
+		bits := pfx.Bits()
+		if !found || bits > bestBits || (bits == bestBits && r.Metric < bestMetric) {
+			best = r
+			bestBits = bits
+			bestMetric = r.Metric
+			found = true
+		}
+	}
+	return best, found
+}
+
+func resolveConnectionRoute(c *SocketConn, nics []NICInfo, routes []RouteEntry, neighbors []NeighborEntry) {
+	nicByName := make(map[string]NICInfo, len(nics))
+	for _, n := range nics {
+		nicByName[n.Name] = n
+	}
+	neighByKey := make(map[string]string, len(neighbors))
+	for _, nb := range neighbors {
+		neighByKey[nb.Dev+"|"+nb.Dst] = nb.LLAddr
+		if _, ok := neighByKey["|"+nb.Dst]; !ok {
+			neighByKey["|"+nb.Dst] = nb.LLAddr
+		}
+	}
+
+	if r, ok := ResolveRouteForIP(c.RemoteIP, routes); ok {
+		c.OutNIC = r.Dev
+		c.GatewayIP = r.Gateway
+		c.RouteCIDR = r.Dst
+		c.RouteRaw = r.RawLine
+		c.RouteMetric = r.Metric
+	}
+	if c.OutNIC == "" {
+		// Match local IP against NICs
+		for _, n := range nics {
+			for _, cidr := range append(append([]string(nil), n.IPv4s...), n.IPv6s...) {
+				nIP, _, _ := strings.Cut(cidr, "/")
+				if nIP == c.LocalIP {
+					c.OutNIC = n.Name
+					c.RouteCIDR = cidr
+					break
+				}
+			}
+			if c.OutNIC != "" {
+				break
+			}
+		}
+	}
+	if c.OutNIC == "" {
+		c.OutNIC = firstNonLoopbackNIC(nics)
+	}
+	nic := nicByName[c.OutNIC]
+	switch {
+	case c.GatewayIP != "":
+		c.HopKind = HopKindGateway
+		if mac := neighByKey[c.OutNIC+"|"+c.GatewayIP]; mac != "" {
+			c.GatewayMAC = mac
+		} else {
+			c.GatewayMAC = neighByKey["|"+c.GatewayIP]
+		}
+	case nic.Type == NICTypeWireGuard:
+		c.HopKind = HopKindWGTunnel
+	case nic.Type == NICTypeBridge:
+		c.HopKind = HopKindBridge
+	default:
+		c.HopKind = HopKindOnLink
+	}
+}
+
+// ============================================================================
+// 8-Case Remote Packet Capture Privilege & Capability Matrix
+// ============================================================================
+
+func parseCapturePreflight(kv map[string]string, uid int, username string) CaptureCapability {
+	capInfo := CaptureCapability{
+		TcpdumpPath:    strings.TrimSpace(kv["TCPDUMP"]),
+		TcpdumpVersion: parseTcpdumpVersionShort(kv["TDVER"]),
+		UID:            uid,
+		Username:       username,
+		HasSudo:        kv["HAS_SUDO"] == "1",
+		SudoNOPASSWD:   kv["SUDO_NOPASS"] == "1",
+		NoNewPrivs:     kv["NNP"] == "1",
+		DistroID:       strings.ToLower(strings.TrimSpace(kv["DISTRO"])),
+	}
+	capInfo.InstallHint = distroTcpdumpInstallCommand(capInfo.DistroID)
+
+	getcapOut := strings.ToLower(kv["GETCAP"])
+	capInfo.HasCapNetRaw = strings.Contains(getcapOut, "cap_net_raw")
+
+	for _, g := range strings.Fields(kv["GROUPS"]) {
+		lg := strings.ToLower(g)
+		if lg == "pcap" || lg == "wireshark" || lg == "tcpdump" {
+			capInfo.InCaptureGroup = true
+			break
+		}
+	}
+
+	// Evaluate the exact 8-case decision matrix
+	switch {
+	case capInfo.TcpdumpPath == "":
+		capInfo.Mode = CaptureModeUnsupportedNoTool
+		capInfo.Reason = "tcpdump is not installed on the remote host"
+	case uid == 0:
+		capInfo.Mode = CaptureModeDirectRoot
+		capInfo.Reason = "Running as root (uid 0)"
+	case capInfo.HasCapNetRaw || capInfo.InCaptureGroup:
+		capInfo.Mode = CaptureModeDirectCap
+		capInfo.Reason = "cap_net_raw / capture group ready (rootless)"
+	case capInfo.HasSudo && capInfo.SudoNOPASSWD:
+		capInfo.Mode = CaptureModeDirectSudoNOPASSWD
+		capInfo.Reason = "Passwordless sudo available"
+	case !capInfo.HasSudo:
+		capInfo.Mode = CaptureModeUnsupportedNoSudo
+		capInfo.Reason = "Non-root, no cap_net_raw, and sudo is not installed"
+	case capInfo.NoNewPrivs:
+		capInfo.Mode = CaptureModeUnsupportedNoPrivs
+		capInfo.Reason = "Kernel NoNewPrivs=1 blocks privilege elevation"
+	default:
+		capInfo.Mode = CaptureModeNeedsSudoPassword
+		capInfo.Reason = "Requires sudo elevation or least-privilege setcap"
+	}
+	return capInfo
+}
+
+func parseTcpdumpVersionShort(line string) string {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return ""
+	}
+	fields := strings.Fields(line)
+	for i := 0; i < len(fields)-1; i++ {
+		if strings.EqualFold(fields[i], "version") {
+			return fields[i+1]
+		}
+	}
+	if len(fields) >= 2 {
+		return fields[1]
+	}
+	return line
+}
+
+func distroTcpdumpInstallCommand(distro string) string {
+	switch distro {
+	case "ubuntu", "debian", "kali", "raspbian", "linuxmint", "pop":
+		return "sudo apt-get update && sudo apt-get install -y tcpdump"
+	case "fedora", "rhel", "centos", "rocky", "almalinux", "ol":
+		return "sudo dnf install -y tcpdump"
+	case "alpine":
+		return "apk add --no-cache tcpdump"
+	case "arch", "manjaro", "endeavouros":
+		return "sudo pacman -S --noconfirm tcpdump"
+	case "opensuse", "opensuse-leap", "opensuse-tumbleweed", "sles":
+		return "sudo zypper install -y tcpdump"
+	default:
+		return "sudo apt-get install -y tcpdump  # or: sudo dnf install -y tcpdump / apk add tcpdump"
+	}
+}
+
+// ============================================================================
+// Scoped BPF & Safe Command Builder (Zero Shell Injection + SSH Loopback Guard)
+// ============================================================================
+
+// BuildScopedCaptureSpec builds a validated BPF expression and command previews for any topology node.
+func BuildScopedCaptureSpec(snap HostTopologySnapshot, node *TreeNode, excludeSSH bool) CaptureSpec {
+	spec := CaptureSpec{
+		Interface:       "any",
+		ExcludeSSHGuard: excludeSSH,
+		SSHClientIP:     strings.TrimSpace(snap.SSHClientIP),
+		SSHPort:         snap.SSHPort,
+	}
+	if spec.SSHPort <= 0 || spec.SSHPort > 65535 {
+		spec.SSHPort = 22
+	}
+
+	var coreBPF string
+	if node != nil {
+		if isSafeIface(node.NICName) {
+			spec.Interface = node.NICName
+		}
+		switch node.Kind {
+		case NodeKindHost:
+			spec.Interface = "any"
+			spec.TargetDescription = snap.Hostname
+		case NodeKindNIC:
+			spec.TargetDescription = node.NICName
+		case NodeKindGateway:
+			spec.TargetDescription = node.Title
+			if isSafeMAC(node.GatewayMAC) {
+				coreBPF = fmt.Sprintf("ether host %s", node.GatewayMAC)
+			} else if isSafeCIDR(node.RouteCIDR) && node.RouteCIDR != "0.0.0.0/0" && node.RouteCIDR != "::/0" {
+				coreBPF = fmt.Sprintf("net %s", node.RouteCIDR)
+			}
+		case NodeKindPeer:
+			spec.TargetDescription = node.PeerIP
+			if isSafeIP(node.PeerIP) {
+				coreBPF = fmt.Sprintf("host %s", node.PeerIP)
+				if node.Port > 0 && node.Port <= 65535 && (node.Proto == "tcp" || node.Proto == "udp") {
+					coreBPF = fmt.Sprintf("host %s and %s port %d", node.PeerIP, node.Proto, node.Port)
+				}
+			}
+		case NodeKindListener:
+			spec.TargetDescription = fmt.Sprintf("LISTEN :%d", node.Port)
+			if node.Port > 0 && node.Port <= 65535 {
+				p := "tcp"
+				if node.Proto == "udp" {
+					p = "udp"
+				}
+				coreBPF = fmt.Sprintf("%s port %d", p, node.Port)
+			}
+		}
+	}
+
+	// Mandatory SSH Self-Loopback Guard (Default ON)
+	var guardExpr string
+	if excludeSSH && isSafeIP(spec.SSHClientIP) {
+		guardExpr = fmt.Sprintf("not (host %s and port %d)", spec.SSHClientIP, spec.SSHPort)
+	} else if excludeSSH {
+		guardExpr = fmt.Sprintf("not port %d", spec.SSHPort)
+	}
+
+	switch {
+	case coreBPF != "" && guardExpr != "":
+		spec.BPF = fmt.Sprintf("(%s) and %s", coreBPF, guardExpr)
+	case coreBPF != "":
+		spec.BPF = coreBPF
+	case guardExpr != "":
+		spec.BPF = guardExpr
+	}
+
+	tdPath := firstNonEmpty(snap.Capture.TcpdumpPath, "tcpdump")
+	if !isSafePathToken(tdPath) {
+		tdPath = "tcpdump"
+	}
+
+	baseArgs := fmt.Sprintf("%s -i %s -nn -U -s 0 -w -", tdPath, spec.Interface)
+	if spec.BPF != "" {
+		baseArgs += fmt.Sprintf(" '%s'", spec.BPF)
+	}
+	spec.DirectCmd = baseArgs
+	spec.SudoOneShotCmd = "sudo -S -p '' " + baseArgs
+	spec.SetcapCmd = fmt.Sprintf("sudo -S -p '' setcap cap_net_raw,cap_net_admin=eip %s", tdPath)
+	return spec
+}
+
+func isSafeIface(s string) bool {
+	if s == "" || len(s) > 32 {
+		return false
+	}
+	for _, r := range s {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' || r == ':') {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeIP(s string) bool {
+	_, err := netip.ParseAddr(strings.TrimSpace(s))
+	return err == nil
+}
+
+func isSafeCIDR(s string) bool {
+	_, err := netip.ParsePrefix(strings.TrimSpace(s))
+	return err == nil
+}
+
+func isSafeMAC(s string) bool {
+	_, err := net.ParseMAC(strings.TrimSpace(s))
+	return err == nil
+}
+
+func isSafePathToken(s string) bool {
+	if s == "" || len(s) > 128 {
+		return false
+	}
+	for _, r := range s {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '/' || r == '_' || r == '-' || r == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+// ============================================================================
+// 4-Level Collapsible Tree Graph Builder & Layout Engine
+// ============================================================================
+
+// BuildHostTopologyTree constructs the filtered, collapsed, and laid-out 4-column visual tree.
+func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) TreeGraph {
+	graph := TreeGraph{
+		NICCount:      len(snap.NICs),
+		ActiveConnCnt: len(snap.Connections),
+		ListenerCount: len(snap.Listeners),
+	}
+
+	protoSet := map[string]bool{}
+	for _, c := range snap.Connections {
+		graph.CountAll++
+		if c.Direction == DirInbound {
+			graph.CountInbound++
+		} else {
+			graph.CountOutbound++
+		}
+		if c.L7Proto != "" {
+			protoSet[c.L7Proto] = true
+		}
+	}
+	for _, l := range snap.Listeners {
+		graph.CountAll++
+		graph.CountListening++
+		if l.L7Proto != "" {
+			protoSet[l.L7Proto] = true
+		}
+	}
+	for p := range protoSet {
+		graph.Protocols = append(graph.Protocols, p)
+	}
+	sort.Strings(graph.Protocols)
+
+	dirFilter := strings.ToLower(strings.TrimSpace(opts.Direction))
+	if dirFilter == "" {
+		dirFilter = "all"
+	}
+	protoFilter := strings.ToLower(strings.TrimSpace(opts.Protocol))
+	if protoFilter == "" {
+		protoFilter = "all"
+	}
+	query := strings.ToLower(strings.TrimSpace(opts.SearchQuery))
+
+	matchesConn := func(c SocketConn) bool {
+		if opts.FocusListenOnly {
+			return false
+		}
+		if opts.FocusNIC != "" && c.OutNIC != opts.FocusNIC {
+			return false
+		}
+		if opts.FocusRemoteIP != "" && c.RemoteIP != opts.FocusRemoteIP {
+			return false
+		}
+		if dirFilter == "listening" {
+			return false
+		}
+		if dirFilter == "outbound" && c.Direction != DirOutbound {
+			return false
+		}
+		if dirFilter == "inbound" && c.Direction != DirInbound {
+			return false
+		}
+		if protoFilter != "all" && !strings.EqualFold(c.L7Proto, protoFilter) && !strings.EqualFold(c.Proto, protoFilter) {
+			return false
+		}
+		if query != "" {
+			hay := strings.ToLower(fmt.Sprintf("%s %s %s %s %d %d %s %s %s",
+				c.OutNIC, c.GatewayIP, c.RemoteIP, c.RouteCIDR, c.LocalPort, c.RemotePort, c.Process, c.L7Proto, c.PeerHint))
+			if !strings.Contains(hay, query) {
+				return false
+			}
+		}
+		return true
+	}
+
+	matchesListener := func(l SocketListener) bool {
+		if opts.FocusRemoteIP != "" {
+			return false
+		}
+		if opts.FocusNIC != "" && l.NIC != opts.FocusNIC {
+			return false
+		}
+		if dirFilter == "outbound" || dirFilter == "inbound" {
+			return false
+		}
+		if protoFilter != "all" && !strings.EqualFold(l.L7Proto, protoFilter) && !strings.EqualFold(l.Proto, protoFilter) {
+			return false
+		}
+		if query != "" {
+			hay := strings.ToLower(fmt.Sprintf("%s %s %d %s %s listen", l.NIC, l.BindIP, l.Port, l.Process, l.L7Proto))
+			if !strings.Contains(hay, query) {
+				return false
+			}
+		}
+		return true
+	}
+
+	// Group filtered connections and listeners by NIC
+	connsByNIC := map[string][]SocketConn{}
+	for _, c := range snap.Connections {
+		if matchesConn(c) {
+			connsByNIC[c.OutNIC] = append(connsByNIC[c.OutNIC], c)
+		}
+	}
+	listByNIC := map[string][]SocketListener{}
+	for _, l := range snap.Listeners {
+		if matchesListener(l) {
+			listByNIC[l.NIC] = append(listByNIC[l.NIC], l)
+		}
+	}
+
+	// Count distinct gateways across snapshot
+	gwSet := map[string]bool{}
+	for _, c := range snap.Connections {
+		key := c.OutNIC + "|" + string(c.HopKind) + "|" + firstNonEmpty(c.GatewayIP, c.RouteCIDR)
+		gwSet[key] = true
+	}
+	graph.GatewayCount = len(gwSet)
+
+	// Root Host Node (Level 0)
+	hostID := "host:root"
+	hostCollapsed := opts.Collapsed[hostID]
+	hostNode := &TreeNode{
+		ID:          hostID,
+		Level:       0,
+		Kind:        NodeKindHost,
+		Title:       snap.Hostname,
+		Subtitle:    fmt.Sprintf("%s@%s", snap.Username, firstNonEmpty(snap.HostAddr, snap.Hostname)),
+		MetaLine:    fmt.Sprintf("SSH · %d NICs", len(snap.NICs)),
+		Badge:       "HOST",
+		AccentKind:  "host",
+		Collapsible: len(snap.NICs) > 0,
+		Collapsed:   hostCollapsed,
+		W:           224,
+		H:           84,
+	}
+
+	// Build hierarchical child lists for tidy tree layout
+	childrenOf := map[string][]*TreeNode{}
+	allNodes := []*TreeNode{hostNode}
+	var edges []TreeEdge
+
+	visibleNICs := make([]NICInfo, 0, len(snap.NICs))
+	for _, nic := range snap.NICs {
+		if opts.FocusNIC != "" && nic.Name != opts.FocusNIC {
+			continue
+		}
+		if query != "" || dirFilter != "all" || protoFilter != "all" || opts.FocusListenOnly || opts.FocusRemoteIP != "" {
+			nicMatch := query != "" && strings.Contains(strings.ToLower(nic.Name+" "+nic.PrimaryCIDR()), query)
+			if !nicMatch && len(connsByNIC[nic.Name]) == 0 && len(listByNIC[nic.Name]) == 0 {
+				continue
+			}
+		}
+		visibleNICs = append(visibleNICs, nic)
+	}
+	if hostCollapsed {
+		hostNode.HiddenChildren = len(visibleNICs)
+	} else {
+		for idx := range visibleNICs {
+			nic := visibleNICs[idx]
+			nicCopy := nic
+			nicID := "nic:" + nic.Name
+			nicConns := connsByNIC[nic.Name]
+			nicLists := listByNIC[nic.Name]
+
+			// Group connections under this NIC into Level-2 hop buckets
+			type hopBucket struct {
+				key       string
+				kind      HopKind
+				gwIP      string
+				gwMAC     string
+				routeCIDR string
+				routeRaw  string
+				metric    int
+				conns     []SocketConn
+			}
+			bucketOrder := []string{}
+			buckets := map[string]*hopBucket{}
+			for _, c := range nicConns {
+				hk := string(c.HopKind) + "|" + firstNonEmpty(c.GatewayIP, c.RouteCIDR)
+				b, ok := buckets[hk]
+				if !ok {
+					b = &hopBucket{
+						key:       hk,
+						kind:      c.HopKind,
+						gwIP:      c.GatewayIP,
+						gwMAC:     c.GatewayMAC,
+						routeCIDR: c.RouteCIDR,
+						routeRaw:  c.RouteRaw,
+						metric:    c.RouteMetric,
+					}
+					buckets[hk] = b
+					bucketOrder = append(bucketOrder, hk)
+				}
+				b.conns = append(b.conns, c)
+			}
+
+			childCount := len(bucketOrder) + len(nicLists)
+			nicCollapsed := opts.Collapsed[nicID]
+			rateStr := formatRateCompact(nic.RxRateBps, nic.TxRateBps)
+			nicNode := &TreeNode{
+				ID:             nicID,
+				ParentID:       hostID,
+				Level:          1,
+				Kind:           NodeKindNIC,
+				Title:          nic.Name,
+				Subtitle:       firstNonEmpty(nic.PrimaryCIDR(), nic.MAC),
+				MetaLine:       rateStr,
+				Badge:          strings.ToUpper(string(nic.Type)),
+				AccentKind:     string(nic.Type),
+				Collapsible:    childCount > 0,
+				Collapsed:      nicCollapsed,
+				NICName:        nic.Name,
+				NICRef:         &nicCopy,
+				Conns:          nicConns,
+				W:              220,
+				H:              82,
+			}
+			allNodes = append(allNodes, nicNode)
+			childrenOf[hostID] = append(childrenOf[hostID], nicNode)
+			edges = append(edges, TreeEdge{
+				ID:     hostID + "->" + nicID,
+				FromID: hostID,
+				ToID:   nicID,
+				Accent: string(nic.Type),
+			})
+
+			if nicCollapsed {
+				nicNode.HiddenChildren = childCount
+				continue
+			}
+
+			// Level-2 Hop/Gateway nodes
+			for _, hk := range bucketOrder {
+				b := buckets[hk]
+				hopID := fmt.Sprintf("hop:%s:%s", nic.Name, hk)
+				hopTitle, hopSub, hopBadge, hopAccent := formatHopPresentation(b.kind, b.gwIP, b.routeCIDR, b.metric)
+
+				// Group peers by RemoteIP under this hop
+				peerOrder := []string{}
+				peerConns := map[string][]SocketConn{}
+				for _, c := range b.conns {
+					if _, ok := peerConns[c.RemoteIP]; !ok {
+						peerOrder = append(peerOrder, c.RemoteIP)
+					}
+					peerConns[c.RemoteIP] = append(peerConns[c.RemoteIP], c)
+				}
+
+				hopCollapsed := opts.Collapsed[hopID]
+				hopNode := &TreeNode{
+					ID:          hopID,
+					ParentID:    nicID,
+					Level:       2,
+					Kind:        NodeKindGateway,
+					Title:       hopTitle,
+					Subtitle:    hopSub,
+					MetaLine:    b.gwMAC,
+					Badge:       hopBadge,
+					AccentKind:  hopAccent,
+					Collapsible: len(peerOrder) > 0,
+					Collapsed:   hopCollapsed,
+					NICName:     nic.Name,
+					GatewayIP:   b.gwIP,
+					GatewayMAC:  b.gwMAC,
+					RouteCIDR:   b.routeCIDR,
+					RouteRaw:    b.routeRaw,
+					HopKind:     b.kind,
+					NICRef:      &nicCopy,
+					Conns:       b.conns,
+					W:           224,
+					H:           80,
+				}
+				allNodes = append(allNodes, hopNode)
+				childrenOf[nicID] = append(childrenOf[nicID], hopNode)
+				edges = append(edges, TreeEdge{
+					ID:     nicID + "->" + hopID,
+					FromID: nicID,
+					ToID:   hopID,
+					Accent: hopAccent,
+				})
+
+				if hopCollapsed {
+					hopNode.HiddenChildren = len(peerOrder)
+					continue
+				}
+
+				// Level-3 Remote Peer IP nodes
+				for _, peerIP := range peerOrder {
+					pConns := peerConns[peerIP]
+					first := pConns[0]
+					peerID := fmt.Sprintf("peer:%s:%s", hopID, peerIP)
+					svcPort := first.RemotePort
+					if first.Direction == DirInbound {
+						svcPort = first.LocalPort
+					}
+					edgeLbl := fmt.Sprintf("%s :%d", first.L7Proto, svcPort)
+					if len(pConns) > 1 {
+						edgeLbl = fmt.Sprintf("%s +%d", edgeLbl, len(pConns)-1)
+					}
+					peerSub := firstNonEmpty(first.PeerHint, first.Process)
+					if first.PID > 0 && first.Process != "" {
+						peerSub = fmt.Sprintf("%s [PID %d]", first.Process, first.PID)
+					}
+					accent := "outbound"
+					if first.Direction == DirInbound {
+						accent = "inbound"
+					}
+					peerNode := &TreeNode{
+						ID:         peerID,
+						ParentID:   hopID,
+						Level:      3,
+						Kind:       NodeKindPeer,
+						Title:      peerIP,
+						Subtitle:   peerSub,
+						MetaLine:   fmt.Sprintf("%s :%d -> :%d", strings.ToUpper(first.Proto), first.LocalPort, first.RemotePort),
+						Badge:      first.L7Proto,
+						AccentKind: accent,
+						NICName:    nic.Name,
+						GatewayIP:  b.gwIP,
+						GatewayMAC: b.gwMAC,
+						RouteCIDR:  b.routeCIDR,
+						RouteRaw:   b.routeRaw,
+						HopKind:    b.kind,
+						PeerIP:     peerIP,
+						Direction:  first.Direction,
+						Proto:      first.Proto,
+						Port:       svcPort,
+						PID:        first.PID,
+						Process:    first.Process,
+						L7Proto:    first.L7Proto,
+						NICRef:     &nicCopy,
+						Conns:      pConns,
+						W:          226,
+						H:          78,
+					}
+					allNodes = append(allNodes, peerNode)
+					childrenOf[hopID] = append(childrenOf[hopID], peerNode)
+					edges = append(edges, TreeEdge{
+						ID:        hopID + "->" + peerID,
+						FromID:    hopID,
+						ToID:      peerID,
+						Label:     edgeLbl,
+						Direction: first.Direction,
+						Accent:    accent,
+					})
+				}
+			}
+
+			// Level-2 Listening Socket nodes (dashed amber border & edge)
+			for li := range nicLists {
+				ls := nicLists[li]
+				lsCopy := ls
+				lid := fmt.Sprintf("listen:%s:%s:%d", nic.Name, ls.Proto, ls.Port)
+				procSub := ls.Process
+				if ls.PID > 0 && ls.Process != "" {
+					procSub = fmt.Sprintf("%s · PID %d", ls.Process, ls.PID)
+				}
+				listenNode := &TreeNode{
+					ID:         lid,
+					ParentID:   nicID,
+					Level:      2,
+					Kind:       NodeKindListener,
+					Title:      fmt.Sprintf("LISTEN :%d", ls.Port),
+					Subtitle:   firstNonEmpty(procSub, ls.BindIP),
+					MetaLine:   fmt.Sprintf("%s · %s", ls.BindIP, strings.ToUpper(ls.Proto)),
+					Badge:      ls.L7Proto,
+					AccentKind: "listener",
+					Dashed:     true,
+					NICName:    nic.Name,
+					Direction:  DirListening,
+					Proto:      ls.Proto,
+					Port:       ls.Port,
+					PID:        ls.PID,
+					Process:    ls.Process,
+					L7Proto:    ls.L7Proto,
+					Exposure:   ls.Exposure,
+					NICRef:     &nicCopy,
+					Listener:   &lsCopy,
+					W:          224,
+					H:          76,
+				}
+				allNodes = append(allNodes, listenNode)
+				childrenOf[nicID] = append(childrenOf[nicID], listenNode)
+				edges = append(edges, TreeEdge{
+					ID:        nicID + "->" + lid,
+					FromID:    nicID,
+					ToID:      lid,
+					Label:     fmt.Sprintf("%s :%d", ls.L7Proto, ls.Port),
+					Direction: DirListening,
+					Dashed:    true,
+					Accent:    "listener",
+				})
+			}
+		}
+	}
+
+	// Tidy horizontal tree layout (left-to-right 4 columns, centered parent Y over its subtree)
+	const (
+		colStartX float32 = 34
+		colGapX   float32 = 96
+		colStepX  float32 = 226 + colGapX
+		rowGapY   float32 = 22
+		topPadY   float32 = 64
+	)
+	nextY := topPadY
+	var layoutSubtree func(n *TreeNode) (minY, maxY float32)
+	layoutSubtree = func(n *TreeNode) (float32, float32) {
+		n.X = colStartX + float32(n.Level)*colStepX
+		kids := childrenOf[n.ID]
+		if len(kids) == 0 {
+			n.Y = nextY
+			nextY += n.H + rowGapY
+			return n.Y, n.Y + n.H
+		}
+		var firstMin, lastMax float32
+		for i, k := range kids {
+			mn, mx := layoutSubtree(k)
+			if i == 0 {
+				firstMin = mn
+			}
+			lastMax = mx
+		}
+		mid := (firstMin + lastMax) * 0.5
+		n.Y = mid - n.H*0.5
+		if n.Y < topPadY {
+			n.Y = topPadY
+		}
+		return firstMin, lastMax
+	}
+	_, maxY := layoutSubtree(hostNode)
+
+	var maxX float32 = 960
+	for _, n := range allNodes {
+		if right := n.X + n.W + 80; right > maxX {
+			maxX = right
+		}
+	}
+	graph.Nodes = allNodes
+	graph.Edges = edges
+	graph.CanvasW = maxX
+	graph.CanvasH = maxY + 90
+	if graph.CanvasH < 520 {
+		graph.CanvasH = 520
+	}
+	return graph
+}
+
+func formatHopPresentation(kind HopKind, gwIP, cidr string, metric int) (title, sub, badge, accent string) {
+	switch kind {
+	case HopKindGateway:
+		title = "GW " + gwIP
+		if cidr == "0.0.0.0/0" || cidr == "::/0" {
+			sub = "Default Route · " + cidr
+		} else {
+			sub = "Route · " + cidr
+		}
+		if metric > 0 {
+			sub += fmt.Sprintf(" · m%d", metric)
+		}
+		return title, sub, "GATEWAY", "gateway"
+	case HopKindWGTunnel:
+		return "WG Tunnel", firstNonEmpty(cidr, "WireGuard Mesh"), "WG", "wireguard"
+	case HopKindBridge:
+		return "Bridge Subnet", firstNonEmpty(cidr, "Container Bridge"), "BRIDGE", "bridge"
+	default:
+		return "Direct On-Link", firstNonEmpty(cidr, "Local Subnet"), "ON-LINK", "onlink"
+	}
+}
+
+func formatRateCompact(rxBps, txBps float64) string {
+	total := rxBps + txBps
+	if total <= 0 {
+		return "Idle · 0 B/s"
+	}
+	return fmt.Sprintf("RX %s/s · TX %s/s", humanBytesShort(rxBps), humanBytesShort(txBps))
+}
+
+func humanBytesShort(b float64) string {
+	switch {
+	case b >= 1024*1024*1024:
+		return fmt.Sprintf("%.1f GB", b/(1024*1024*1024))
+	case b >= 1024*1024:
+		return fmt.Sprintf("%.1f MB", b/(1024*1024))
+	case b >= 1024:
+		return fmt.Sprintf("%.1f KB", b/1024)
+	default:
+		return fmt.Sprintf("%.0f B", b)
+	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// DefaultCollapsedNodes returns the default collapse map matching the prototype:
+// when a host has >2 NICs, keep the first 2 primary NICs expanded and collapse secondary NICs (wg/docker/lo).
+func DefaultCollapsedNodes(snap HostTopologySnapshot) map[string]bool {
+	out := map[string]bool{}
+	if len(snap.NICs) <= 2 {
+		return out
+	}
+	expanded := 0
+	for _, nic := range snap.NICs {
+		if (nic.Type == NICTypeWAN || nic.Type == NICTypeLAN) && expanded < 2 {
+			expanded++
+			continue
+		}
+		out["nic:"+nic.Name] = true
+	}
+	return out
+}
+
+// BuildSampleSnapshot creates a realistic prod-gateway-01 snapshot matching the Discussion #33 prototype
+// for deterministic unit tests and real 1440x900 GUI verification.
+func BuildSampleSnapshot() HostTopologySnapshot {
+	return HostTopologySnapshot{
+		Hostname:    "prod-gateway-01",
+		Username:    "ops",
+		HostAddr:    "10.10.0.12",
+		SSHClientIP: "198.51.100.77",
+		SSHPort:     22,
+		OSFamily:    "linux",
+		CollectedAt: time.Now(),
+		NICs: []NICInfo{
+			{Name: "eth0", Type: NICTypeWAN, State: "UP", MAC: "52:54:00:1a:2b:3c", MTU: 1500, IPv4s: []string{"203.0.113.18/24"}, RxRateBps: 42.6 * 1024 * 1024, TxRateBps: 18.2 * 1024 * 1024},
+			{Name: "eth1", Type: NICTypeLAN, State: "UP", MAC: "52:54:00:1a:2b:3d", MTU: 1500, IPv4s: []string{"10.10.0.12/24"}, RxRateBps: 118.4 * 1024 * 1024, TxRateBps: 94.1 * 1024 * 1024},
+			{Name: "wg0", Type: NICTypeWireGuard, State: "UP", MTU: 1420, IPv4s: []string{"10.88.0.1/24"}, RxRateBps: 8.2 * 1024 * 1024, TxRateBps: 6.4 * 1024 * 1024},
+			{Name: "docker0", Type: NICTypeBridge, State: "UP", MAC: "02:42:ac:11:00:01", MTU: 1500, IPv4s: []string{"172.17.0.1/16"}, RxRateBps: 24.5 * 1024 * 1024, TxRateBps: 12.1 * 1024 * 1024},
+			{Name: "lo", Type: NICTypeLoopback, State: "UP", MTU: 65536, IPv4s: []string{"127.0.0.1/8"}, RxRateBps: 4.1 * 1024 * 1024, TxRateBps: 4.1 * 1024 * 1024},
+		},
+		Routes: []RouteEntry{
+			{Dst: "0.0.0.0/0", Gateway: "203.0.113.1", Dev: "eth0", Metric: 100, Table: "main", RawLine: "default via 203.0.113.1 dev eth0 metric 100"},
+			{Dst: "203.0.113.0/24", Dev: "eth0", Scope: "link", Table: "main", RawLine: "203.0.113.0/24 dev eth0 proto kernel scope link"},
+			{Dst: "10.10.0.0/24", Dev: "eth1", Scope: "link", Table: "main", RawLine: "10.10.0.0/24 dev eth1 proto kernel scope link"},
+			{Dst: "10.20.0.0/16", Gateway: "10.10.0.254", Dev: "eth1", Metric: 50, Table: "main", RawLine: "10.20.0.0/16 via 10.10.0.254 dev eth1 metric 50"},
+			{Dst: "10.88.0.0/24", Dev: "wg0", Scope: "link", Table: "main", RawLine: "10.88.0.0/24 dev wg0 scope link"},
+			{Dst: "172.17.0.0/16", Dev: "docker0", Scope: "link", Table: "main", RawLine: "172.17.0.0/16 dev docker0 scope link"},
+		},
+		Neighbors: []NeighborEntry{
+			{Dst: "203.0.113.1", Dev: "eth0", LLAddr: "aa:bb:cc:11:22:33", State: "REACHABLE"},
+			{Dst: "10.10.0.254", Dev: "eth1", LLAddr: "ac:1f:6b:99:00:fe", State: "REACHABLE"},
+		},
+		Connections: []SocketConn{
+			{Proto: "tcp", Direction: DirOutbound, LocalIP: "203.0.113.18", LocalPort: 51422, RemoteIP: "140.82.121.4", RemotePort: 443, State: "ESTAB", PID: 3104, Process: "webhook-sync", L7Proto: "HTTPS", PeerHint: "GitHub API", OutNIC: "eth0", HopKind: HopKindGateway, GatewayIP: "203.0.113.1", GatewayMAC: "aa:bb:cc:11:22:33", RouteCIDR: "0.0.0.0/0", RouteRaw: "default via 203.0.113.1 dev eth0 metric 100", RouteMetric: 100},
+			{Proto: "udp", Direction: DirOutbound, LocalIP: "203.0.113.18", LocalPort: 49210, RemoteIP: "1.1.1.1", RemotePort: 53, State: "ESTAB", PID: 612, Process: "systemd-resolved", L7Proto: "DNS", PeerHint: "Cloudflare DNS", OutNIC: "eth0", HopKind: HopKindGateway, GatewayIP: "203.0.113.1", GatewayMAC: "aa:bb:cc:11:22:33", RouteCIDR: "0.0.0.0/0", RouteRaw: "default via 203.0.113.1 dev eth0 metric 100", RouteMetric: 100},
+			{Proto: "tcp", Direction: DirInbound, LocalIP: "203.0.113.18", LocalPort: 22, RemoteIP: "198.51.100.77", RemotePort: 58314, State: "ESTAB", PID: 4210, Process: "sshd", L7Proto: "SSH", PeerHint: "Current SSH Client", OutNIC: "eth0", HopKind: HopKindOnLink, RouteCIDR: "203.0.113.0/24", RouteRaw: "203.0.113.0/24 dev eth0 proto kernel scope link"},
+			{Proto: "tcp", Direction: DirOutbound, LocalIP: "10.10.0.12", LocalPort: 44120, RemoteIP: "10.10.0.45", RemotePort: 5432, State: "ESTAB", PID: 2184, Process: "gateway-svc", L7Proto: "PostgreSQL", PeerHint: "db-primary", OutNIC: "eth1", HopKind: HopKindOnLink, RouteCIDR: "10.10.0.0/24", RouteRaw: "10.10.0.0/24 dev eth1 proto kernel scope link"},
+			{Proto: "tcp", Direction: DirOutbound, LocalIP: "10.10.0.12", LocalPort: 44128, RemoteIP: "10.10.0.52", RemotePort: 6379, State: "ESTAB", PID: 2184, Process: "gateway-svc", L7Proto: "Redis", PeerHint: "redis-cluster-01", OutNIC: "eth1", HopKind: HopKindOnLink, RouteCIDR: "10.10.0.0/24", RouteRaw: "10.10.0.0/24 dev eth1 proto kernel scope link"},
+			{Proto: "tcp", Direction: DirOutbound, LocalIP: "10.10.0.12", LocalPort: 52804, RemoteIP: "10.20.8.15", RemotePort: 8443, State: "ESTAB", PID: 2184, Process: "gateway-svc", L7Proto: "HTTPS", PeerHint: "payment-core", OutNIC: "eth1", HopKind: HopKindGateway, GatewayIP: "10.10.0.254", GatewayMAC: "ac:1f:6b:99:00:fe", RouteCIDR: "10.20.0.0/16", RouteRaw: "10.20.0.0/16 via 10.10.0.254 dev eth1 metric 50", RouteMetric: 50},
+			{Proto: "tcp", Direction: DirOutbound, LocalIP: "10.88.0.1", LocalPort: 38210, RemoteIP: "10.88.0.9", RemotePort: 8080, State: "ESTAB", PID: 2184, Process: "gateway-svc", L7Proto: "gRPC", PeerHint: "edge-tokyo", OutNIC: "wg0", HopKind: HopKindWGTunnel, RouteCIDR: "10.88.0.0/24", RouteRaw: "10.88.0.0/24 dev wg0 scope link"},
+			{Proto: "tcp", Direction: DirOutbound, LocalIP: "172.17.0.1", LocalPort: 39100, RemoteIP: "172.17.0.3", RemotePort: 8080, State: "ESTAB", PID: 2184, Process: "gateway-svc", L7Proto: "gRPC", PeerHint: "api-worker-01", OutNIC: "docker0", HopKind: HopKindBridge, RouteCIDR: "172.17.0.0/16", RouteRaw: "172.17.0.0/16 dev docker0 scope link"},
+			{Proto: "tcp", Direction: DirInbound, LocalIP: "172.17.0.1", LocalPort: 9100, RemoteIP: "172.17.0.5", RemotePort: 46112, State: "ESTAB", PID: 1120, Process: "node_exporter", L7Proto: "Metrics", PeerHint: "prometheus", OutNIC: "docker0", HopKind: HopKindBridge, RouteCIDR: "172.17.0.0/16", RouteRaw: "172.17.0.0/16 dev docker0 scope link"},
+		},
+		Listeners: []SocketListener{
+			{Proto: "tcp", BindIP: "0.0.0.0", Port: 443, NIC: "eth0", Exposure: ExposurePublic, PID: 1042, Process: "nginx", L7Proto: "HTTPS"},
+			{Proto: "tcp", BindIP: "10.10.0.12", Port: 8080, NIC: "eth1", Exposure: ExposureLAN, PID: 2184, Process: "gateway-svc", L7Proto: "gRPC"},
+			{Proto: "udp", BindIP: "0.0.0.0", Port: 51820, NIC: "wg0", Exposure: ExposurePublic, PID: 0, Process: "wireguard-kernel", L7Proto: "WireGuard"},
+			{Proto: "tcp", BindIP: "127.0.0.1", Port: 22, NIC: "lo", Exposure: ExposureLoopback, PID: 892, Process: "sshd", L7Proto: "SSH"},
+			{Proto: "tcp", BindIP: "127.0.0.1", Port: 6379, NIC: "lo", Exposure: ExposureLoopback, PID: 904, Process: "redis-server", L7Proto: "Redis"},
+		},
+		Capture: CaptureCapability{
+			Mode:           CaptureModeNeedsSudoPassword,
+			TcpdumpPath:    "/usr/bin/tcpdump",
+			TcpdumpVersion: "4.99.4",
+			UID:            1000,
+			Username:       "ops",
+			HasSudo:        true,
+			DistroID:       "ubuntu",
+			InstallHint:    "sudo apt-get update && sudo apt-get install -y tcpdump",
+			Reason:         "Requires sudo elevation or least-privilege setcap",
+		},
+	}
+}
