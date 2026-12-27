@@ -73,3 +73,36 @@
 | `telnet://` | 传统 Telnet 终端与网络设备控制台 | `telnet://192.168.1.1:23` |
 | `tcp://` / `udp://` | 原始流与数据报 Hex 报文分析器 / 收发器 | `udp://10.24.8.15:2405` |
 | `ws://` / `wss://` | WebSocket 二进制/文本流与 Cloudflare Access 桥接 | `wss://ssh-tunnel.example.com` |
+## 支持平台与发布产物
+
+每次发布标签都会通过 GitHub Actions 自动构建并发布预编译二进制与安装包：
+
+| 平台 | 架构 | 发布产物 |
+| :--- | :--- | :--- |
+| **Linux** | `amd64`、`arm64`、`riscv64`、`loong64`、`386` | `.deb`、`.rpm`、`.tar.gz`、`PKGBUILD`、独立零 CGO 压缩包 |
+| **Windows** | `amd64`、`arm64`、`386` | `myterm-setup-*.exe`（NSIS）、`*-portable.zip`、独立零 CGO 压缩包 |
+| **macOS** | `arm64`（Apple Silicon）、`amd64`（Intel）、`universal` | `.dmg`、`.app.zip` |
+| **`mydeskd`（C11）** | `linux-{amd64,arm64,riscv64}`、`windows-amd64`、`darwin-{arm64,amd64,universal}` | 零外部依赖独立中继与被控端守护进程 |
+| **Remote Agent** | 17 种 OS/CPU 目标 | `myterm-agent-<os>-<arch>.gz` + `SHA256SUMS.txt` |
+
+## 源码编译与测试验证
+
+编译 `myterm` 本体仅需 **Go 1.27+**（`CGO_ENABLED=0`，无需 C 编译器）：
+
+```bash
+# 编译单文件原生可执行程序
+./build.sh
+# 或直接执行：
+CGO_ENABLED=0 go build -trimpath -o myterm .
+
+# 可选：编译并测试独立 C11 mydeskd 中继 / 被控端守护进程
+make -C mydesk-c CC=clang
+make -C mydesk-c CC=clang test
+
+# 静态检查与全量 Go 竞态测试
+CGO_ENABLED=0 go vet ./...
+go test -count=1 -race ./...
+
+# 交叉编译全部 17 种无文件远端 Agent 目标
+CGO_ENABLED=0 go run ./scripts/build_agents.go -tier all -out /tmp/myterm-agents
+```

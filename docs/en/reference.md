@@ -73,3 +73,36 @@ These technical references are maintained directly in the upstream repository al
 | `telnet://` | Legacy Telnet Terminal & Equipment Console | `telnet://192.168.1.1:23` |
 | `tcp://` / `udp://` | Raw Stream & Datagram Hex Packet Analyzer / Transmitter | `udp://10.24.8.15:2405` |
 | `ws://` / `wss://` | WebSocket Binary/Text Stream & Cloudflare Access Bridge | `wss://ssh-tunnel.example.com` |
+## Supported Platforms & Release Artifacts
+
+Prebuilt binaries and installers are published automatically via GitHub Actions on every release tag:
+
+| Platform | Architectures | Artifacts |
+| :--- | :--- | :--- |
+| **Linux** | `amd64`, `arm64`, `riscv64`, `loong64`, `386` | `.deb`, `.rpm`, `.tar.gz`, `PKGBUILD`, standalone zero-CGO archives |
+| **Windows** | `amd64`, `arm64`, `386` | `myterm-setup-*.exe` (NSIS), `*-portable.zip`, standalone zero-CGO archives |
+| **macOS** | `arm64` (Apple Silicon), `amd64` (Intel), `universal` | `.dmg`, `.app.zip` |
+| **`mydeskd` (C11)** | `linux-{amd64,arm64,riscv64}`, `windows-amd64`, `darwin-{arm64,amd64,universal}` | Zero-dependency standalone relay & host daemons |
+| **Remote Agent** | 17 OS/CPU targets | `myterm-agent-<os>-<arch>.gz` + `SHA256SUMS.txt` |
+
+## Building from Source & Testing
+
+Requires **Go 1.27+** (no C compiler needed for `myterm` itself; `CGO_ENABLED=0`).
+
+```bash
+# Build single self-contained binary
+./build.sh
+# Or directly:
+CGO_ENABLED=0 go build -trimpath -o myterm .
+
+# Optional: build standalone C11 mydeskd relay / host daemon
+make -C mydesk-c CC=clang
+make -C mydesk-c CC=clang test
+
+# Static analysis & full Go race test suite
+CGO_ENABLED=0 go vet ./...
+go test -count=1 -race ./...
+
+# Cross-compile all 17 fileless remote agent targets
+CGO_ENABLED=0 go run ./scripts/build_agents.go -tier all -out /tmp/myterm-agents
+```

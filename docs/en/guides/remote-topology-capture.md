@@ -20,6 +20,8 @@ In `v2.3.5-beta.9+`, inbound connections attach cleanly to their matching listen
 
 ![SSH Remote Host Live Network Topology](../../images/manual/23_remote_host_topology_live.png)
 
+![Inbound-on-Listener Topology & Dual-Stack Deduplication](../../images/manual/29_remote_topo_inbound_on_listener.png)
+
 ## 2. Navigate, Filter & Focus Dense Hosts
 
 - **Pan, Zoom & Arrange**: Drag blank canvas to pan, drag any node freely in 2D (Bezier curves and protocol pills stay locked at 120 FPS), and use `Ctrl+Wheel` for cursor-anchored canvas-only zoom. Pan, zoom, node offsets, and collapse state persist across 5-second auto-refreshes.

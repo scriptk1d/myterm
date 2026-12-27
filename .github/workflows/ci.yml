@@ -107,7 +107,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Verify version sync and zero CJK in docs/ and YAML
+      - name: Verify version sync, YAML zero-CJK, bilingual docs parity & links
         run: |
           python3 - << 'PY'
           import json, pathlib, re, sys
@@ -122,22 +122,99 @@ jobs:
               sys.exit(f"Version mismatch: about_view.go={app_ver!r} mygo.json={mygo_ver!r}")
 
           cjk_re = re.compile(r'[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]')
+          localized_dirs = {"zh-CN", "zh-TW", "ja", "ko"}
+          localized_suffixes = (".zh-cn.md", ".zh-tw.md", ".ja.md", ".ko.md")
+          # Allowed CJK language-switcher / UI locale tokens in English docs (ASCII escapes keep YAML 0-CJK)
+          allowed_en_cjk_tokens = (
+              "\u7b80\u4f53\u4e2d\u6587",
+              "\u7e41\u9ad4\u4e2d\u6587",
+              "\u65e5\u672c\u8a9e",
+              "\u4e2d\u6587\u6587\u6863\u76ee\u5f55",
+              "\u4e2d\u6587\u6587\u6863",
+              "\u4e2d\u6587 Wiki",
+          )
+
+          def is_localized_md(p: pathlib.Path) -> bool:
+              name_l = p.name.lower()
+              if any(name_l.endswith(sfx) for sfx in localized_suffixes):
+                  return True
+              return any(part in localized_dirs for part in p.parts)
+
           violations = []
           for base in [pathlib.Path("docs"), pathlib.Path(".github")]:
               if not base.exists():
                   continue
-              for p in base.rglob("*"):
-                  if p.is_file() and p.suffix.lower() in {".md", ".yml", ".yaml"}:
-                      if p.name.endswith(".zh-CN.md") or "zh-CN" in p.parts:
+              for p in sorted(base.rglob("*")):
+                  if not p.is_file():
+                      continue
+                  ext = p.suffix.lower()
+                  if ext in {".yml", ".yaml"}:
+                      for idx, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                          if cjk_re.search(line):
+                              violations.append(f"{p}:{idx} (YAML)")
+                  elif ext == ".md":
+                      if is_localized_md(p):
                           continue
                       for idx, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-                          if "**Language**:" in line and ".zh-CN.md" in line:
-                              continue
-                          if cjk_re.search(line):
-                              violations.append(f"{p}:{idx}")
+                          scrubbed = line
+                          for tok in allowed_en_cjk_tokens:
+                              scrubbed = scrubbed.replace(tok, "")
+                          if cjk_re.search(scrubbed):
+                              violations.append(f"{p}:{idx} (EN doc)")
           if violations:
-              sys.exit("CJK characters found in docs/YAML:\n" + "\n".join(violations[:20]))
-          print(f"Docs hygiene OK (version={app_ver})")
+              sys.exit("Unexpected CJK characters found in English docs/YAML:\n" + "\n".join(violations[:20]))
+
+          # Verify EN <-> zh-CN modular documentation structural parity
+          en_root = pathlib.Path("docs/en")
+          zh_root = pathlib.Path("docs/zh-CN")
+          if en_root.exists() and zh_root.exists():
+              en_files = {p.relative_to(en_root).as_posix() for p in en_root.rglob("*.md")}
+              zh_files = {p.relative_to(zh_root).as_posix() for p in zh_root.rglob("*.md")}
+              missing_zh = sorted(en_files - zh_files)
+              missing_en = sorted(zh_files - en_files)
+              if missing_zh or missing_en:
+                  msg = []
+                  if missing_zh:
+                      msg.append("Missing in docs/zh-CN/: " + ", ".join(missing_zh))
+                  if missing_en:
+                      msg.append("Missing in docs/en/: " + ", ".join(missing_en))
+                  sys.exit("Bilingual docs parity mismatch:\n" + "\n".join(msg))
+
+          # Verify relative Markdown links and HTML img src paths in READMEs and docs/
+          link_re = re.compile(r'!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)|<img[^>]+src="([^"]+)"')
+          md_files = []
+          for root_md in ("README.md", "README.zh-CN.md"):
+              rp = pathlib.Path(root_md)
+              if rp.exists():
+                  md_files.append(rp)
+          if pathlib.Path("docs").exists():
+              md_files.extend(sorted(pathlib.Path("docs").rglob("*.md")))
+
+          broken_links = []
+          total_links = 0
+          for md in md_files:
+              in_fence = False
+              for idx, line in enumerate(md.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                  if line.lstrip().startswith("```"):
+                      in_fence = not in_fence
+                      continue
+                  if in_fence:
+                      continue
+                  for m_link in link_re.finditer(line):
+                      raw = m_link.group(1) or m_link.group(2)
+                      if not raw or raw.startswith(("http://", "https://", "mailto:", "#")):
+                          continue
+                      target = raw.split("#", 1)[0].split("?", 1)[0]
+                      if not target:
+                          continue
+                      total_links += 1
+                      resolved = (md.parent / target).resolve()
+                      if not resolved.exists():
+                          broken_links.append(f"{md}:{idx} -> {raw}")
+          if broken_links:
+              sys.exit("Broken relative docs links/images:\n" + "\n".join(broken_links[:20]))
+
+          print(f"Docs hygiene OK (version={app_ver}, files={len(md_files)}, links={total_links})")
           PY
 
   dependency-upgrade-gate:

@@ -4,6 +4,10 @@
 
 Welcome to the official **MyTerm** documentation (`v2.3.5`). MyTerm is a single-binary, zero-CGO (`CGO_ENABLED=0`) native GPU operations and connectivity workbench built with Go and MyGo.
 
+![MyTerm GPU Workbench Overview (v2.3.5-beta.10)](../images/manual/01_workbench_overview.png)
+
+![SSH Remote Host Live Topology — Inbound-on-Listener (v2.3.5-beta.10)](../images/manual/29_remote_topo_inbound_on_listener.png)
+
 ## Choose Your Path
 
 | Section | Best For | Start Here |

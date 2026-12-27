@@ -20,6 +20,8 @@ MyTerm 通过单次**只读** SSH 探测（`ip -j -s addr`、`ip -j route show t
 
 ![SSH 远端主机实时网络拓扑](../../images/manual/23_remote_host_topology_live.png)
 
+![监听端口入站连接聚合与双栈合并拓扑](../../images/manual/29_remote_topo_inbound_on_listener.png)
+
 ## 2. 画布交互、筛选与高密主机聚焦
 
 - **自由平移、缩放与拖拽**：拖拽空白处平移画布，任意 2D 拖拽节点（贝塞尔连线与协议标签 120 FPS 紧跟锁定），使用 `Ctrl+滚轮` 以光标为锚点仅缩放画布；5 秒自动轮询会保留当前平移、缩放、节点偏移与折叠状态。

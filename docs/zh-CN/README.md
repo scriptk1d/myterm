@@ -4,6 +4,10 @@
 
 欢迎来到 **MyTerm** 官方文档（`v2.3.5`）。MyTerm 是基于 Go 与 MyGo 构建的单文件、零 CGO（`CGO_ENABLED=0`）跨平台原生 GPU 运维与连接工作台。
 
+![MyTerm GPU 工作台全景（v2.3.5-beta.10）](../images/manual/01_workbench_overview.png)
+
+![SSH 远端实时网络拓扑 — 监听端口入站聚合（v2.3.5-beta.10）](../images/manual/29_remote_topo_inbound_on_listener.png)
+
 ## 按你的目标开始阅读
 
 | 栏目 | 适合人群与场景 | 入口 |
