@@ -920,6 +920,35 @@ func (a *AppState) SetLanguage(tag string) {
 	norm := NormalizeSupportedLanguage(tag)
 	a.Locale.Set(norm)
 	a.CommandPalette.Label = a.TP("menu.cmd_palette")
+	for _, tb := range a.Tabs.Peek() {
+		if tb == nil {
+			continue
+		}
+		locked := tb.CustomTitleLocked != nil && tb.CustomTitleLocked.Peek()
+		switch tb.Kind {
+		case TabKindRemoteTopo:
+			if !locked && tb.Title != nil {
+				tb.Title.Set(a.TP("rtopo.tab_title"))
+			}
+			if tb.Subtitle != nil {
+				tb.Subtitle.Set(a.TP("rtopo.subtitle"))
+			}
+		case TabKindTopology:
+			if !locked && tb.Title != nil {
+				tb.Title.Set(a.TP("topo.tab_title"))
+			}
+			if tb.Subtitle != nil {
+				tb.Subtitle.Set(a.TP("topo.subtitle"))
+			}
+		case TabKindPacket:
+			if !locked && tb.Title != nil {
+				tb.Title.Set(a.TP("netdiag.tab_title"))
+			}
+			if tb.Subtitle != nil {
+				tb.Subtitle.Set(a.TP("netdiag.title"))
+			}
+		}
+	}
 	if w := a.Window(); w != nil {
 		mygo.App.SetLocale(norm)
 		w.SetTitle(a.TP("app.window_title"))

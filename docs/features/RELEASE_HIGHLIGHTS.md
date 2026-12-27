@@ -4,6 +4,14 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.3.5-beta.7 — ReactFlow-Style Remote Host Topology, Dockable/Floating Packet Analyzer Window & Discussion #34 Fixes
+
+- **ReactFlow-Style Infinite Topology Canvas**: Replaced the scrolling swimlane viewport with a smooth infinite dot-grid canvas supporting blank-space drag-to-pan, free 2D node dragging with live Bezier curve & protocol badge tracking, and cursor-anchored `Ctrl+Wheel` canvas-only zoom (never mutating global workbench UI scale). Manual and 5-second auto-poll refreshes now preserve pan, zoom, node offsets, collapse state, and selection.
+- **Prototype-Faithful Visuals & High-Density Host Decluttering**: Removed rigid `0/1/2/3` swimlane headers and overlapping corner badges, added capsule amber dashed listener cards, top-right legend, and consolidated top controls into a single native toolbar. Hosts with >4 listeners per NIC automatically group ports into collapsible `LISTEN` cards, and hosts with >8 NICs group idle virtual NICs cleanly.
+- **Node & Canvas Context Menus**: Right-clicking any node provides Inspect, Expand/Collapse, Focus NIC / Peer / Listening, Scoped Capture, Open in Floating Packet Window, Open in Standalone Analyzer, Copy Address / Capture Command, and Reset Position.
+- **Unified Native Packet Analyzer Window ("Everything is a Window")**: Registered `PanelPacket` in the 5-zone workbench docking & floating sub-window engine so the built-in Wireshark-grade Packet Analyzer opens as a draggable, resizable, dockable/floatable window with full filter parameter transfer (`Interface`, `Host`, `Port`, `Protocol`, `CustomBPF`, `ExcludeSSHPort`, `UseSudo`).
+- **Try-First Capture Escalation & Discussion #34 Fixes**: Scoped capture now attempts cached credentials, direct non-privileged `tcpdump`, or passwordless `sudo -n` before prompting for a sudo password; added automatic `sudo -S` fallback on `nosuid`/read-only `setcap` filesystems, graceful `SIGINT -> 80ms -> SIGTERM` cleanup for remote `tcpdump` streams, full dynamic English tab/subtitle localization on `SetLanguage`, and zero raw `ui.Button`/`ui.ButtonBase` calls in `remote_topo_view.go`.
+
 ## v2.3.5-beta.6 — SSH Remote Host Live NIC, Route-Gateway & Connection Topology + Scoped Packet Capture (Discussion #33)
 
 - **Read-Only SSH Network Stack Discovery & Longest-Prefix Route Resolution (`pkg/nettopo`)**: Single read-only SSH probe collecting NICs (`ip -j -s addr`), routing tables (`ip -j route show table all`, `ip -6 -j route`), ARP/NDP neighbors (`ip -j neigh`), and active sockets/listeners (`ss -tunapH`, with `ifconfig`/`netstat`/`arp` fallbacks), live RX/TX throughput deltas, and 4-level collapsible tree layout (`Host -> NIC -> Gateway/Hop/Listener -> Remote Peer IP`).

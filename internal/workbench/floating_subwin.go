@@ -39,6 +39,8 @@ func defaultFloatingSize(pid PanelID) (w, h float32) {
 		return 400, 430
 	case PanelExplorer:
 		return 340, 430
+	case PanelPacket:
+		return 880, 460
 	default:
 		return 380, 360
 	}

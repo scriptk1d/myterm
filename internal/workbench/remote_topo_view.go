@@ -14,9 +14,7 @@ package workbench
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/url"
 	"os"
@@ -63,6 +61,9 @@ type RemoteTopoUIState struct {
 	FocusPeerIP     *ui.Signal[string]
 	FocusListenOnly *ui.Signal[bool]
 	ZoomPercent     *ui.Signal[int]
+	PanX            *ui.Signal[float32]
+	PanY            *ui.Signal[float32]
+	NodeOffsets     *ui.Signal[map[string]topoPoint]
 	SelectedNodeID  *ui.Signal[string]
 	Revision        *ui.Signal[int]
 
@@ -85,13 +86,23 @@ type RemoteTopoUIState struct {
 	ElevPassword      *ui.Signal[string]
 	ElevError         *ui.Signal[string]
 	PendingCaptureSpec *ui.Signal[nettopo.CaptureSpec]
-	UnsupModalOpen    *ui.Signal[bool]
+	PendingCaptureNode *ui.Signal[*nettopo.TreeNode]
+	UnsupModalOpen     *ui.Signal[bool]
 
-	mu         sync.Mutex
-	pollCancel context.CancelFunc
-	capCancel  context.CancelFunc
-	capRunSeq  atomic.Uint64
-	prevSnap   *nettopo.HostTopologySnapshot
+	mu                     sync.Mutex
+	pollCancel             context.CancelFunc
+	capCancel              context.CancelFunc
+	capRunSeq              atomic.Uint64
+	prevSnap               *nettopo.HostTopologySnapshot
+	initialCollapseApplied bool
+	initialFitApplied      bool
+	viewportW              float32
+	viewportH              float32
+}
+
+type topoPoint struct {
+	DX float32
+	DY float32
 }
 
 var (
@@ -121,7 +132,10 @@ func RemoteTopoState(app *AppState) *RemoteTopoUIState {
 		FocusNIC:           ui.NewSignal(""),
 		FocusPeerIP:        ui.NewSignal(""),
 		FocusListenOnly:    ui.NewSignal(false),
-		ZoomPercent:        ui.NewSignal(70),
+		ZoomPercent:        ui.NewSignal(90),
+		PanX:               ui.NewSignal[float32](36),
+		PanY:               ui.NewSignal[float32](44),
+		NodeOffsets:        ui.NewSignalFunc(map[string]topoPoint{}, nil),
 		SelectedNodeID:     ui.NewSignal(""),
 		Revision:           ui.NewSignal(0),
 		DrawerOpen:         ui.NewSignal(false),
@@ -140,7 +154,10 @@ func RemoteTopoState(app *AppState) *RemoteTopoUIState {
 		ElevPassword:       ui.NewSignal(""),
 		ElevError:          ui.NewSignal(""),
 		PendingCaptureSpec: ui.NewSignalFunc(nettopo.CaptureSpec{}, nil),
+		PendingCaptureNode: ui.NewSignalFunc[*nettopo.TreeNode](nil, nil),
 		UnsupModalOpen:     ui.NewSignal(false),
+		viewportW:          840,
+		viewportH:          720,
 	}
 	rtopoUIMap[app] = st
 	return st
@@ -349,8 +366,17 @@ func (a *AppState) RefreshRemoteHostTopology() {
 
 			st.Snapshot.Set(snapPtr)
 			st.StatusNote.Set("")
-			if st.SelectedNodeID.Peek() == "" {
-				st.SelectedNodeID.Set(defaultInitialRemoteTopoSelection(snapPtr))
+			if !st.initialCollapseApplied {
+				st.initialCollapseApplied = true
+				st.CollapsedIDs.Set(nettopo.DefaultCollapsedNodes(*snapPtr))
+			}
+			if !st.initialFitApplied {
+				st.initialFitApplied = true
+				tree := nettopo.BuildHostTopologyTree(*snapPtr, nettopo.TreeFilterOptions{
+					Direction: st.DirFilter.Peek(),
+					Collapsed: st.CollapsedIDs.Peek(),
+				})
+				st.FitToTree(tree, st.SelectedNodeID.Peek() != "")
 			}
 			st.bump()
 		})
@@ -405,6 +431,7 @@ func (a *AppState) TriggerRemoteTopoCaptureForNode(node *nettopo.TreeNode) {
 	}
 	spec := nettopo.BuildScopedCaptureSpec(*snap, node, st.ExcludeSSHLoopback.Peek())
 	st.PendingCaptureSpec.Set(spec)
+	st.PendingCaptureNode.Set(node)
 	st.CaptureScopeLabel.Set(node.Title)
 	st.CaptureBPFPreview.Set(spec.BPF)
 
@@ -415,10 +442,44 @@ func (a *AppState) TriggerRemoteTopoCaptureForNode(node *nettopo.TreeNode) {
 	case nettopo.CaptureModeDirectSudoNOPASSWD:
 		a.startRemoteTopoCaptureExec(spec, true, "")
 	case nettopo.CaptureModeNeedsSudoPassword:
-		st.ElevError.Set("")
-		if cached := a.CachedSessionSudoPassword(a.resolveRemoteTopoTargetTab()); cached != "" && st.ElevPassword.Peek() == "" {
-			st.ElevPassword.Set(cached)
+		target := a.resolveRemoteTopoTargetTab()
+		if cached := a.CachedSessionSudoPassword(target); cached != "" {
+			a.startRemoteTopoCaptureExec(spec, true, cached)
+			return
 		}
+		// Try-first escalation: attempt non-privileged capture or passwordless sudo timestamp
+		// before ever interrupting the user with a sudo password prompt.
+		if target != nil {
+			if sshSess, ok := target.Session().(*protocol.SSHSession); ok && sshSess != nil {
+				iface := spec.Interface
+				if iface == "" {
+					iface = "any"
+				}
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+					defer cancel()
+					probe := fmt.Sprintf("if tcpdump -i %s -c 0 >/dev/null 2>&1; then echo DIRECT_OK; elif sudo -n true >/dev/null 2>&1; then echo SUDO_NP_OK; else echo NEED_PASS; fi", iface)
+					out, _ := sshSess.ExecCommand(ctx, probe)
+					a.PostUI(func() {
+						switch {
+						case strings.Contains(out, "DIRECT_OK"):
+							if cur := st.Snapshot.Peek(); cur != nil {
+								cur.Capture.Mode = nettopo.CaptureModeDirectCap
+								st.Snapshot.Set(cur)
+							}
+							a.startRemoteTopoCaptureExec(spec, false, "")
+						case strings.Contains(out, "SUDO_NP_OK"):
+							a.startRemoteTopoCaptureExec(spec, true, "")
+						default:
+							st.ElevError.Set("")
+							st.ElevModalOpen.Set(true)
+						}
+					})
+				}()
+				return
+			}
+		}
+		st.ElevError.Set("")
 		st.ElevModalOpen.Set(true)
 	default:
 		st.UnsupModalOpen.Set(true)
@@ -460,6 +521,14 @@ func (a *AppState) ConfirmRemoteTopoElevation() {
 							st.UnsupModalOpen.Set(true)
 							return
 						}
+						if isSetcapUnsupportedFSError(errText) {
+							st.ElevPassword.Set("")
+							st.ElevModalOpen.Set(false)
+							a.startRemoteTopoCaptureExec(spec, true, pass)
+							st.CaptureStatusOK.Set(true)
+							st.CaptureStatusText.Set(a.TP("rtopo.elev_setcap_fallback"))
+							return
+						}
 						st.ElevError.Set(firstNonEmptyLine(errText, err.Error()))
 						return
 					}
@@ -480,6 +549,16 @@ func (a *AppState) ConfirmRemoteTopoElevation() {
 	st.ElevModalOpen.Set(false)
 	st.ElevPassword.Set("")
 	a.startRemoteTopoCaptureExec(spec, true, pass)
+}
+
+func isSetcapUnsupportedFSError(stderr string) bool {
+	low := strings.ToLower(stderr)
+	return strings.Contains(low, "operation not supported") ||
+		strings.Contains(low, "read-only file system") ||
+		strings.Contains(low, "failed to set capabilities") ||
+		strings.Contains(low, "setcap: command not found") ||
+		strings.Contains(low, "setcap: not found") ||
+		strings.Contains(low, "eopnotsupp")
 }
 
 func isSudoersOrNoPrivsError(stderr string) bool {
@@ -514,147 +593,132 @@ func (a *AppState) downgradeRemoteTopoToNoPrivs(reason string) {
 	st.bump()
 }
 
+// ApplyRemoteTopoFilterToNetDiag transfers the scoped interface, host, port, protocol,
+// custom BPF, SSH loopback guard, and privilege settings from Remote Host Topology into
+// the unified built-in Wireshark Packet Analyzer (`app.NetDiag`).
+func (a *AppState) ApplyRemoteTopoFilterToNetDiag(node *nettopo.TreeNode, spec nettopo.CaptureSpec, target *TabSession, useSudo bool, sudoPass string) {
+	if a == nil || a.NetDiag == nil {
+		return
+	}
+	st := RemoteTopoState(a)
+	nd := a.NetDiag
+	if target != nil {
+		nd.TargetTabID.Set(target.ID)
+	}
+	iface := strings.TrimSpace(spec.Interface)
+	if iface == "" {
+		iface = "any"
+	}
+	nd.Interface.Set(iface)
+	nd.ExcludeSSHPort.Set(st.ExcludeSSHLoopback.Peek())
+	nd.UseSudo.Set(useSudo)
+	if sudoPass != "" {
+		nd.SudoPass.Set(sudoPass)
+	}
+
+	proto := "all"
+	hostFilter := ""
+	portFilter := ""
+	customBPF := ""
+
+	if node != nil {
+		switch node.Kind {
+		case nettopo.NodeKindPeer:
+			hostFilter = strings.TrimSpace(node.PeerIP)
+			if node.Proto == "tcp" || node.Proto == "udp" {
+				proto = node.Proto
+			}
+			if node.Port > 0 && node.Port <= 65535 {
+				portFilter = strconv.Itoa(node.Port)
+			}
+		case nettopo.NodeKindListener:
+			if node.Proto == "tcp" || node.Proto == "udp" {
+				proto = node.Proto
+			}
+			if node.Port > 0 && node.Port <= 65535 {
+				portFilter = strconv.Itoa(node.Port)
+			}
+		case nettopo.NodeKindGateway:
+			if mac := strings.TrimSpace(node.GatewayMAC); mac != "" {
+				customBPF = "ether host " + mac
+			} else if cidr := strings.TrimSpace(node.RouteCIDR); cidr != "" && cidr != "0.0.0.0/0" && cidr != "::/0" {
+				customBPF = "net " + cidr
+			}
+		}
+	} else if rawBPF := strings.TrimSpace(spec.BPF); rawBPF != "" {
+		customBPF = rawBPF
+	}
+
+	nd.Proto.Set(proto)
+	nd.HostFilter.Set(hostFilter)
+	nd.PortFilter.Set(portFilter)
+	nd.CustomBPF.Set(customBPF)
+}
+
+// OpenPacketAnalyzerWindow opens the native Packet Analyzer (`PanelPacket`) as a draggable,
+// resizable, dockable/floatable workbench window (or focuses its existing dock/float slot).
+func (a *AppState) OpenPacketAnalyzerWindow(target *TabSession) {
+	if a == nil || a.NetDiag == nil {
+		return
+	}
+	if target != nil && isConnectedSSHTab(target) {
+		a.NetDiag.TargetTabID.Set(target.ID)
+	}
+	zone := a.PanelZones.Peek()[PanelPacket]
+	if zone == "" || zone == ZoneHidden {
+		fw := a.FloatPanelAt(PanelPacket, 240, 380)
+		if fw != nil {
+			fw.Width.Set(900)
+			fw.Height.Set(440)
+		}
+		return
+	}
+	if zone == ZoneFloating {
+		a.BringFloatingToFront(PanelPacket)
+		return
+	}
+	a.MovePanelToZone(PanelPacket, zone)
+}
+
+// OpenRemoteTopoInStandaloneAnalyzer transfers the current node/scope filter parameters into
+// the full-screen Main-View Packet Analyzer tab (`TabKindPacket`).
+func (a *AppState) OpenRemoteTopoInStandaloneAnalyzer(node *nettopo.TreeNode) {
+	if a == nil {
+		return
+	}
+	st := RemoteTopoState(a)
+	target := a.resolveRemoteTopoTargetTab()
+	snap := st.Snapshot.Peek()
+	var spec nettopo.CaptureSpec
+	if snap != nil {
+		spec = nettopo.BuildScopedCaptureSpec(*snap, node, st.ExcludeSSHLoopback.Peek())
+	}
+	useSudo := false
+	if snap != nil && (snap.Capture.Mode == nettopo.CaptureModeDirectSudoNOPASSWD || snap.Capture.Mode == nettopo.CaptureModeNeedsSudoPassword) {
+		useSudo = true
+	}
+	a.ApplyRemoteTopoFilterToNetDiag(node, spec, target, useSudo, "")
+	a.OpenRemoteTcpdumpDialog(target)
+}
+
 func (a *AppState) startRemoteTopoCaptureExec(spec nettopo.CaptureSpec, useSudo bool, sudoPass string) {
 	if a == nil {
 		return
 	}
 	st := RemoteTopoState(a)
-	a.StopRemoteTopoCapture()
-
 	target := a.resolveRemoteTopoTargetTab()
 	if target == nil {
-		st.DrawerOpen.Set(true)
 		st.CaptureStatusOK.Set(false)
 		st.CaptureStatusText.Set(a.TP("rtopo.host_disconnected"))
 		return
 	}
-	sshSess, ok := target.Session().(*protocol.SSHSession)
-	if !ok || sshSess == nil {
-		return
-	}
-
-	remoteCmd := spec.DirectCmd
-	if useSudo {
-		if sudoPass != "" {
-			remoteCmd = spec.SudoOneShotCmd
-		} else {
-			remoteCmd = "sudo -n " + spec.DirectCmd
-		}
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	runID := st.capRunSeq.Add(1)
-	st.mu.Lock()
-	st.capCancel = cancel
-	st.mu.Unlock()
-
-	st.DrawerOpen.Set(true)
-	st.Capturing.Set(true)
-	st.Paused.Set(false)
-	st.Packets.Set([]netdiag.DiagPacketRow{})
-	st.SelectedPacketSeq.Set(0)
-	st.TotalCaptureBytes.Set(0)
+	a.ApplyRemoteTopoFilterToNetDiag(st.PendingCaptureNode.Peek(), spec, target, useSudo, sudoPass)
+	a.OpenPacketAnalyzerWindow(target)
+	a.StartRemoteTcpdumpDiagnostic()
+	st.Capturing.Set(a.NetDiag != nil && a.NetDiag.Running.Peek())
 	st.CaptureBPFPreview.Set(spec.BPF)
 	st.CaptureStatusOK.Set(true)
 	st.CaptureStatusText.Set(a.TP("rtopo.status_live"))
-
-	var stdinReader io.Reader
-	if useSudo && sudoPass != "" {
-		stdinReader = strings.NewReader(sudoPass + "\n")
-	}
-
-	pr, pw := io.Pipe()
-	var stderrBuf bytes.Buffer
-	var readerDone sync.WaitGroup
-	readerDone.Add(1)
-
-	go func() {
-		defer readerDone.Done()
-		defer pr.Close()
-
-		var batchMu sync.Mutex
-		var pending []netdiag.DiagPacketRow
-		var pendingBytes uint64
-		var flushScheduled atomic.Bool
-
-		flushNow := func() {
-			batchMu.Lock()
-			chunk := pending
-			addBytes := pendingBytes
-			pending = nil
-			pendingBytes = 0
-			batchMu.Unlock()
-			if len(chunk) == 0 {
-				return
-			}
-			a.PostUI(func() {
-				if st.capRunSeq.Load() != runID || st.Paused.Peek() {
-					return
-				}
-				cur := st.Packets.Peek()
-				combined := make([]netdiag.DiagPacketRow, 0, len(cur)+len(chunk))
-				combined = append(combined, cur...)
-				combined = append(combined, chunk...)
-				if len(combined) > 5000 {
-					combined = combined[len(combined)-5000:]
-				}
-				st.Packets.Set(combined)
-				st.TotalCaptureBytes.Set(st.TotalCaptureBytes.Peek() + addBytes)
-				if st.SelectedPacketSeq.Peek() == 0 && len(combined) > 0 {
-					st.SelectedPacketSeq.Set(combined[0].Seq)
-				}
-			})
-		}
-
-		_, _ = netdiag.ReadCaptureStream(pr, func(pkt netdiag.DiagPacketRow) {
-			batchMu.Lock()
-			pending = append(pending, pkt)
-			if pkt.Length > 0 {
-				pendingBytes += uint64(pkt.Length)
-			}
-			batchMu.Unlock()
-			if flushScheduled.CompareAndSwap(false, true) {
-				go func() {
-					time.Sleep(35 * time.Millisecond)
-					flushScheduled.Store(false)
-					flushNow()
-				}()
-			}
-		})
-		flushNow()
-	}()
-
-	go func() {
-		execErr := sshSess.ExecStream(ctx, remoteCmd, stdinReader, pw, &stderrBuf)
-		_ = pw.Close()
-		readerDone.Wait()
-		cancel()
-
-		a.PostUI(func() {
-			if st.capRunSeq.Load() != runID {
-				return
-			}
-			st.Capturing.Set(false)
-			st.mu.Lock()
-			st.capCancel = nil
-			st.mu.Unlock()
-
-			errDetail := strings.TrimSpace(stderrBuf.String())
-			captured := len(st.Packets.Peek())
-			if execErr != nil && !errors.Is(execErr, context.Canceled) && captured == 0 {
-				if isSudoersOrNoPrivsError(errDetail) {
-					a.downgradeRemoteTopoToNoPrivs(errDetail)
-					st.UnsupModalOpen.Set(true)
-					return
-				}
-				st.CaptureStatusOK.Set(false)
-				st.CaptureStatusText.Set(firstNonEmptyLine(errDetail, execErr.Error()))
-				return
-			}
-			st.CaptureStatusOK.Set(true)
-			st.CaptureStatusText.Set(a.TP("rtopo.status_idle"))
-		})
-	}()
 }
 
 // StopRemoteTopoCapture cleanly cancels the active SSH tcpdump channel.
@@ -673,6 +737,9 @@ func (a *AppState) StopRemoteTopoCapture() {
 	}
 	st.Capturing.Set(false)
 	st.CaptureStatusText.Set(a.TP("rtopo.status_idle"))
+	if a.NetDiag != nil && a.NetDiag.Running.Peek() {
+		a.StopRemoteTcpdumpDiagnostic()
+	}
 }
 
 // ExportRemoteTopoPCAP writes the currently captured packets to a local .pcap file.
@@ -720,13 +787,10 @@ func RenderRemoteHostTopologyTab(app *AppState, _ *TabSession) {
 		s.Background(s.Palette.Background), s.Overflow(s.Clip),
 	).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
-			// Row 1: Primary Header Bar
-			renderRemoteTopoHeaderBar(app, st)
+			// Unified Single-Row Native Toolbar (host badge, direction filters, search, Packet Analyzer & refresh)
+			renderRemoteTopoToolbar(app, st)
 
-			// Row 2: Filter, Tree Collapse & Analyzer Toggle Bar
-			renderRemoteTopoFilterBar(app, st)
-
-			// Row 3: Main Canvas + Right Inspector
+			// Row 3: Main ReactFlow-style Interactive Canvas + Collapsible Right Inspector
 			ui.Dynamic(func() {
 				_ = st.Revision.Get()
 				snap := st.Snapshot.Get()
@@ -737,8 +801,6 @@ func RenderRemoteHostTopologyTab(app *AppState, _ *TabSession) {
 				focusNIC := st.FocusNIC.Get()
 				focusPeer := st.FocusPeerIP.Get()
 				focusListen := st.FocusListenOnly.Get()
-				zoomPct := st.ZoomPercent.Get()
-				selectedID := st.SelectedNodeID.Get()
 
 				var tree nettopo.TreeGraph
 				if snap != nil {
@@ -753,29 +815,28 @@ func RenderRemoteHostTopologyTab(app *AppState, _ *TabSession) {
 					})
 				}
 
-				var selectedNode *nettopo.TreeNode
-				for _, n := range tree.Nodes {
-					if n != nil && n.ID == selectedID {
-						selectedNode = n
-						break
-					}
-				}
-
 				ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(0)).Children(func() {
-					// Left ~72%: Dot-Grid Interactive Topology Canvas
-					renderRemoteTopoCanvas(app, st, snap, tree, zoomPct, selectedID)
+					// Left: Infinite Pannable, Zoomable, Draggable-Node Topology Canvas
+					renderRemoteTopoCanvas(app, st, snap, tree)
 
-					// Right 332px: Node Inspector Panel
-					renderRemoteTopoInspector(app, st, snap, selectedNode)
+					// Right 268px: Collapsible Node Inspector Panel (isolated Dynamic so selection never remounts canvas)
+					ui.Dynamic(func() {
+						selectedID := st.SelectedNodeID.Get()
+						if selectedID == "" {
+							return
+						}
+						var selectedNode *nettopo.TreeNode
+						for _, n := range tree.Nodes {
+							if n != nil && n.ID == selectedID {
+								selectedNode = n
+								break
+							}
+						}
+						if selectedNode != nil {
+							renderRemoteTopoInspector(app, st, snap, selectedNode)
+						}
+					})
 				})
-			})
-
-			// Row 4: Collapsible Bottom Packet Capture Analyzer Drawer
-			ui.Dynamic(func() {
-				if !st.DrawerOpen.Get() {
-					return
-				}
-				renderRemoteTopoCaptureDrawer(app, st)
 			})
 		})
 
@@ -797,93 +858,43 @@ func RenderRemoteHostTopologyTab(app *AppState, _ *TabSession) {
 	})
 }
 
-func renderRemoteTopoHeaderBar(app *AppState, st *RemoteTopoUIState) {
+func renderRemoteTopoToolbar(app *AppState, st *RemoteTopoUIState) {
 	ui.Row().Style(
-		s.Width(s.Fill), s.Height(46), s.Shrink(0), s.Padding(0, 14),
-		s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+		s.Width(s.Fill), s.Height(42), s.Shrink(0), s.Padding(0, 12),
+		s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
 		s.Background(s.Palette.Surface),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border),
 	).Children(func() {
-		// Left: Blue Icon + Title + Online Host Pill
-		ui.Row().Style(s.Align(s.Center), s.Gap(10), s.MinWidth(0)).Children(func() {
-			ui.Box().Style(
-				s.Width(28), s.Height(28), s.Radius(6), s.Shrink(0),
-				s.Background(s.Hex("#3b82f6").Alpha(0.18)),
-				s.BorderWidth(1), s.BorderColor(s.Hex("#3b82f6").Alpha(0.45)),
-				s.Align(s.Center), s.Justify(s.Center),
-			).Children(func() {
-				ui.Icon(IconRelay).Style(s.Width(14), s.Height(14), s.TextColor(s.Hex("#60a5fa")))
-			})
-
-			ui.Text(app.T("rtopo.title")).Style(
-				s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.NoWrap(true),
-			)
-
+		// Left: Host status badge + compact Direction filter chips + active Focus chip
+		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
 			ui.Dynamic(func() {
 				snap := st.Snapshot.Get()
+				hostLabel := app.TP("rtopo.title")
+				online := false
 				if snap != nil && snap.Hostname != "" {
-					hostLabel := snap.Hostname
+					online = true
+					hostLabel = snap.Hostname
 					if snap.Username != "" {
 						hostLabel = snap.Username + "@" + snap.Hostname
 					}
-					ui.Row().Style(
-						s.Height(22), s.Padding(0, 8), s.Radius(11), s.Align(s.Center), s.Gap(6),
-						s.Background(s.Hex("#10b981").Alpha(0.14)),
-						s.BorderWidth(1), s.BorderColor(s.Hex("#10b981").Alpha(0.4)),
-					).Children(func() {
-						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.Hex("#34d399")))
-						ui.Text(hostLabel).Style(s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(s.Hex("#6ee7b7")), s.NoWrap(true))
-					})
-					if snap.PartialTelemetry {
-						ui.Text(app.T("rtopo.partial_telemetry")).Style(
-							s.FontSize(10), s.TextColor(s.Hex("#fbbf24")),
-							s.Padding(2, 6), s.Radius(4), s.Background(s.Hex("#f59e0b").Alpha(0.12)),
-						)
-					}
-				} else {
-					ui.Row().Style(
-						s.Height(22), s.Padding(0, 8), s.Radius(11), s.Align(s.Center), s.Gap(6),
-						s.Background(s.Palette.SurfaceHover),
-						s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-					).Children(func() {
-						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.Palette.TextMuted))
-						ui.Text(app.T("rtopo.host_disconnected")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
-					})
 				}
-			})
-		})
-
-		// Right: Auto-poll 5s toggle + Refresh button
-		ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Shrink(0)).Children(func() {
-			ui.Dynamic(func() {
-				auto := st.AutoPoll.Get()
-				lbl := app.TP("rtopo.auto_poll_off")
-				if auto {
-					lbl = app.TP("rtopo.auto_poll_5s")
+				dotCol := s.Palette.TextMuted
+				if online {
+					dotCol = s.Hex("#34d399")
 				}
-				ChipButton(lbl, lbl, auto, func() {
-					st.AutoPoll.Set(!auto)
-					if !auto {
-						app.ensureRemoteTopoAutoPoll()
-					}
+				ui.Row().Style(
+					s.Height(24), s.Padding(0, 8), s.Radius(4), s.Shrink(0),
+					s.Align(s.Center), s.Gap(5),
+					s.Background(s.Palette.Background),
+					s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+				).Children(func() {
+					ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(dotCol))
+					ui.Text(hostLabel).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.NoWrap(true))
 				})
 			})
-			SecondaryButtonSM(app.T("rtopo.refresh"), func() {
-				app.RefreshRemoteHostTopology()
-			})
-		})
-	})
-}
 
-func renderRemoteTopoFilterBar(app *AppState, st *RemoteTopoUIState) {
-	ui.Row().Style(
-		s.Width(s.Fill), s.MinHeight(38), s.Shrink(0), s.Padding(6, 12),
-		s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6), s.Wrap(true),
-		s.Background(s.Palette.Surface),
-		s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border),
-	).Children(func() {
-		// Left group: Direction filter chips + Tree collapse buttons
-		ui.Row().Style(s.Align(s.Center), s.Gap(5), s.Wrap(true), s.MinWidth(0)).Children(func() {
+			ui.Box().Style(s.Width(1), s.Height(16), s.Background(s.Palette.Border), s.Shrink(0))
+
 			ui.Dynamic(func() {
 				snap := st.Snapshot.Get()
 				curDir := st.DirFilter.Get()
@@ -904,45 +915,26 @@ func renderRemoteTopoFilterBar(app *AppState, st *RemoteTopoUIState) {
 				}
 				allCnt := outCnt + inCnt + listenCnt
 
-				dirChip := func(key, label string, count int, dotColor s.Color, showDot bool) {
+				dirChip := func(key, label string, count int) {
 					active := !focusListen && curDir == key
 					if key == "listening" && focusListen {
 						active = true
 					}
-					bg := s.Palette.Background
-					bd := s.Palette.Border
-					fg := s.Palette.TextMuted
-					if active {
-						bg = s.Palette.Accent.Alpha(0.18)
-						bd = s.Palette.Accent.Alpha(0.6)
-						fg = s.Palette.Text
-					}
-					ui.ButtonBase().OnClick(func() {
+					lbl := fmt.Sprintf("%s %d", label, count)
+					ChipButton(lbl, lbl, active, func() {
 						st.FocusListenOnly.Set(false)
 						st.DirFilter.Set(key)
 						st.bump()
-					}).Style(
-						s.Height(24), s.Padding(0, 8), s.Radius(4), s.Align(s.Center), s.Gap(5),
-						s.Background(bg), s.BorderWidth(1), s.BorderColor(bd),
-						s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
-						s.Cursor(s.CursorPointer), s.Shrink(0),
-					).Children(func() {
-						if showDot {
-							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(dotColor))
-						}
-						ui.Text(fmt.Sprintf("%s %d", label, count)).Style(
-							s.FontSize(10.5), s.FontWeight(s.Medium), s.TextColor(fg), s.NoWrap(true),
-						)
 					})
 				}
 
-				dirChip("all", app.TP("rtopo.dir_all"), allCnt, s.Palette.Accent, false)
-				dirChip("outbound", app.TP("rtopo.dir_outbound"), outCnt, s.Hex("#22d3ee"), true)
-				dirChip("inbound", app.TP("rtopo.dir_inbound"), inCnt, s.Hex("#a78bfa"), true)
-				dirChip("listening", app.TP("rtopo.dir_listening"), listenCnt, s.Hex("#fbbf24"), true)
+				dirChip("all", app.T("rtopo.dir_all"), allCnt)
+				dirChip("outbound", app.T("rtopo.dir_outbound"), outCnt)
+				dirChip("inbound", app.T("rtopo.dir_inbound"), inCnt)
+				dirChip("listening", app.T("rtopo.dir_listening"), listenCnt)
 
 				if focusNIC != "" || focusPeer != "" || focusListen {
-					ChipButton(app.TP("rtopo.focus_clear"), app.TP("rtopo.focus_clear"), true, func() {
+					ChipButton(app.T("rtopo.focus_clear"), app.T("rtopo.focus_clear"), true, func() {
 						st.FocusNIC.Set("")
 						st.FocusPeerIP.Set("")
 						st.FocusListenOnly.Set(false)
@@ -950,327 +942,799 @@ func renderRemoteTopoFilterBar(app *AppState, st *RemoteTopoUIState) {
 					})
 				}
 			})
-
-			ui.Box().Style(s.Width(1), s.Height(16), s.Background(s.Palette.Border), s.Shrink(0))
-
-			SecondaryButtonSM(app.T("rtopo.expand_all"), func() {
-				st.CollapsedIDs.Set(map[string]bool{})
-				st.bump()
-			})
-			SecondaryButtonSM(app.T("rtopo.collapse_gw"), func() {
-				snap := st.Snapshot.Peek()
-				m := map[string]bool{}
-				if snap != nil {
-					m = nettopo.DefaultCollapsedNodes(*snap)
-				}
-				st.CollapsedIDs.Set(m)
-				st.bump()
-			})
-			SecondaryButtonSM(app.T("rtopo.collapse_nic"), func() {
-				snap := st.Snapshot.Peek()
-				m := map[string]bool{}
-				if snap != nil {
-					for _, nic := range snap.NICs {
-						m["nic:"+nic.Name] = true
-					}
-				}
-				st.CollapsedIDs.Set(m)
-				st.bump()
-			})
 		})
 
-		// Right group: Protocol filter + Search input + Packet Analyzer drawer toggle
+		// Right: Search + Packet Analyzer Window Toggle + 5s Auto-Poll + Refresh
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
-			protoVals := []string{"all", "HTTPS", "HTTP", "SSH", "DNS", "PostgreSQL", "Redis", "gRPC", "TCP", "UDP"}
-			ui.SelectNamed(st.ProtoFilter, protoVals, func(v string) string {
-				if v == "all" {
-					return app.TP("rtopo.proto_all")
-				}
-				return v
-			}).Style(
-				s.Width(104), s.Height(24), s.FontSize(10.5), s.Radius(4),
-			)
-
 			ui.TextInput(st.SearchQuery).
 				Placeholder(app.TP("rtopo.search_ph")).
 				Style(
-					s.Width(160), s.Height(24), s.FontSize(10.5), s.Radius(4), s.Padding(0, 8),
+					s.Width(172), s.Height(24), s.FontSize(10.5), s.Radius(4), s.Padding(0, 8),
 				)
 
 			ui.Dynamic(func() {
-				open := st.DrawerOpen.Get()
-				capturing := st.Capturing.Get()
-				lbl := app.TP("rtopo.drawer_toggle")
+				zone := app.PanelZones.Get()[PanelPacket]
+				open := zone != "" && zone != ZoneHidden
+				capturing := app.NetDiag != nil && app.NetDiag.Running.Get()
+				lbl := app.T("rtopo.drawer_toggle")
 				if capturing {
 					lbl = "● " + lbl
 				}
 				ChipButton(lbl, lbl, open || capturing, func() {
-					st.DrawerOpen.Set(!open)
+					if open {
+						app.MovePanelToZone(PanelPacket, ZoneHidden)
+						return
+					}
+					target := app.resolveRemoteTopoTargetTab()
+					if snap := st.Snapshot.Peek(); snap != nil {
+						var selNode *nettopo.TreeNode
+						if selID := st.SelectedNodeID.Peek(); selID != "" {
+							t := nettopo.BuildHostTopologyTree(*snap, nettopo.TreeFilterOptions{Direction: st.DirFilter.Peek(), Collapsed: st.CollapsedIDs.Peek()})
+							for _, n := range t.Nodes {
+								if n != nil && n.ID == selID {
+									selNode = n
+									break
+								}
+							}
+						}
+						spec := nettopo.BuildScopedCaptureSpec(*snap, selNode, st.ExcludeSSHLoopback.Peek())
+						useSudo := snap.Capture.Mode == nettopo.CaptureModeDirectSudoNOPASSWD || snap.Capture.Mode == nettopo.CaptureModeNeedsSudoPassword
+						app.ApplyRemoteTopoFilterToNetDiag(selNode, spec, target, useSudo, "")
+					}
+					app.OpenPacketAnalyzerWindow(target)
 				})
+			})
+
+			ui.Dynamic(func() {
+				auto := st.AutoPoll.Get()
+				lbl := app.T("rtopo.auto_poll_5s")
+				if !auto {
+					lbl = app.T("rtopo.auto_poll_off")
+				}
+				ChipButton(lbl, lbl, auto, func() {
+					st.AutoPoll.Set(!auto)
+				})
+			})
+
+			GhostIconButton(IconRefresh, app.TP("rtopo.refresh"), false, func() {
+				app.RefreshRemoteHostTopology()
 			})
 		})
 	})
 }
 
-func renderRemoteTopoCanvas(app *AppState, st *RemoteTopoUIState, snap *nettopo.HostTopologySnapshot, tree nettopo.TreeGraph, zoomPct int, selectedID string) {
-	scale := float32(zoomPct) / 100.0
-	if scale < 0.55 {
-		scale = 0.55
-	} else if scale > 1.35 {
-		scale = 1.35
+func computeRemoteTopoFitZoom(tree nettopo.TreeGraph, inspectorOpen bool) int {
+	availW := float32(1060)
+	if inspectorOpen {
+		availW = 790
 	}
-	const topOffset float32 = 28
+	if tree.CanvasW <= 0 {
+		return 90
+	}
+	z := int((availW / tree.CanvasW) * 100.0)
+	if z < 50 {
+		z = 50
+	} else if z > 105 {
+		z = 105
+	}
+	return z
+}
 
-	ui.Box().Style(
+// FitToTree computes an ergonomic zoom and pan offset that frames all visible nodes
+// (including any manual node offsets) inside the current canvas viewport.
+func (st *RemoteTopoUIState) FitToTree(tree nettopo.TreeGraph, inspectorOpen bool) {
+	if st == nil || len(tree.Nodes) == 0 {
+		return
+	}
+	viewW := st.viewportW
+	viewH := st.viewportH
+	if viewW < 320 {
+		viewW = 840
+		if inspectorOpen {
+			viewW = 572
+		}
+	}
+	if viewH < 240 {
+		viewH = 660
+	}
+	offs := st.NodeOffsets.Peek()
+	minX, minY := float32(1e9), float32(1e9)
+	maxX, maxY := float32(-1e9), float32(-1e9)
+	for _, n := range tree.Nodes {
+		if n == nil {
+			continue
+		}
+		off := offs[n.ID]
+		x1 := n.X + off.DX
+		y1 := n.Y + off.DY
+		x2 := x1 + n.W
+		y2 := y1 + n.H
+		if x1 < minX {
+			minX = x1
+		}
+		if y1 < minY {
+			minY = y1
+		}
+		if x2 > maxX {
+			maxX = x2
+		}
+		if y2 > maxY {
+			maxY = y2
+		}
+	}
+	graphW := maxX - minX
+	graphH := maxY - minY
+	if graphW < 100 {
+		graphW = 100
+	}
+	if graphH < 100 {
+		graphH = 100
+	}
+	const padX float32 = 44
+	const padTop float32 = 52
+	const padBottom float32 = 58
+	usableW := viewW - padX*2
+	usableH := viewH - padTop - padBottom
+	if usableW < 200 {
+		usableW = 200
+	}
+	if usableH < 160 {
+		usableH = 160
+	}
+	scaleX := usableW / graphW
+	scaleY := usableH / graphH
+	scale := scaleX
+	if scaleY < scale {
+		scale = scaleY
+	}
+	z := int(scale * 100.0)
+	if z < 62 {
+		z = 62
+	} else if z > 105 {
+		z = 105
+	}
+	scale = float32(z) / 100.0
+	panX := padX + (usableW-graphW*scale)*0.5 - minX*scale
+	panY := padTop + (usableH-graphH*scale)*0.5 - minY*scale
+	st.ZoomPercent.Set(z)
+	st.PanX.Set(panX)
+	st.PanY.Set(panY)
+}
+
+// ZoomCanvasAt adjusts ONLY the topology canvas zoom around pointer coordinates (anchorX, anchorY)
+// without affecting the global workbench UI zoom scale.
+func (st *RemoteTopoUIState) ZoomCanvasAt(deltaPct int, anchorX, anchorY float32) {
+	if st == nil || deltaPct == 0 {
+		return
+	}
+	oldPct := st.ZoomPercent.Peek()
+	newPct := oldPct + deltaPct
+	if newPct < 35 {
+		newPct = 35
+	} else if newPct > 180 {
+		newPct = 180
+	}
+	if newPct == oldPct {
+		return
+	}
+	oldScale := float32(oldPct) / 100.0
+	newScale := float32(newPct) / 100.0
+	if oldScale <= 0 {
+		oldScale = 1.0
+	}
+	panX := st.PanX.Peek()
+	panY := st.PanY.Peek()
+	// Keep the graph coordinate under (anchorX, anchorY) stationary during zoom.
+	graphX := (anchorX - panX) / oldScale
+	graphY := (anchorY - panY) / oldScale
+	st.ZoomPercent.Set(newPct)
+	st.PanX.Set(anchorX - graphX*newScale)
+	st.PanY.Set(anchorY - graphY*newScale)
+}
+
+func renderRemoteTopoCanvas(app *AppState, st *RemoteTopoUIState, snap *nettopo.HostTopologySnapshot, tree nettopo.TreeGraph) {
+	nodeByID := make(map[string]*nettopo.TreeNode, len(tree.Nodes))
+	for _, n := range tree.Nodes {
+		if n != nil {
+			nodeByID[n.ID] = n
+		}
+	}
+
+	// Pre-compute fan-out / fan-in slot maps for smooth ReactFlow Bezier port distribution
+	outSlots := make(map[string][]int)
+	inSlots := make(map[string][]int)
+	for idx, e := range tree.Edges {
+		if _, ok1 := nodeByID[e.FromID]; !ok1 {
+			continue
+		}
+		if _, ok2 := nodeByID[e.ToID]; !ok2 {
+			continue
+		}
+		outSlots[e.FromID] = append(outSlots[e.FromID], idx)
+		inSlots[e.ToID] = append(inSlots[e.ToID], idx)
+	}
+	portYFrac := func(slots []int, edgeIdx int) float32 {
+		n := len(slots)
+		if n <= 1 {
+			return 0.5
+		}
+		for pos, id := range slots {
+			if id == edgeIdx {
+				return 0.24 + 0.52*float32(pos)/float32(n-1)
+			}
+		}
+		return 0.5
+	}
+
+	var panDragging bool
+	var panStartX, panStartY float32
+	var panOrigX, panOrigY float32
+	var panMoved bool
+
+	ui.Box().OnScroll(func(se ui.ScrollEvent) bool {
+		// Ctrl/Cmd + Wheel zooms ONLY the topology canvas (never global workbench UI zoom)
+		if (se.Mods&ui.Ctrl != 0 || se.Mods&ui.Cmd != 0) && se.DY != 0 {
+			step := 8
+			if se.DY > 0 {
+				step = -8
+			}
+			ax, ay := se.X, se.Y
+			if ax <= 0 && ay <= 0 {
+				ax = st.viewportW * 0.5
+				ay = st.viewportH * 0.5
+			}
+			st.ZoomCanvasAt(step, ax, ay)
+			return true
+		}
+		// Plain scroll / trackpad gesture pans the infinite canvas smoothly
+		if se.DX != 0 || se.DY != 0 {
+			dx, dy := se.DX, se.DY
+			if se.Mods&ui.Shift != 0 && dx == 0 {
+				dx, dy = dy, 0
+			}
+			st.PanX.Set(st.PanX.Peek() - dx)
+			st.PanY.Set(st.PanY.Peek() - dy)
+			return true
+		}
+		return false
+	}).Style(
 		s.Grow(1), s.Height(s.Fill), s.MinWidth(0), s.MinHeight(0),
 		s.Position(s.Relative), s.Background(s.Palette.Background),
 		s.Overflow(s.Clip),
 	).Children(func() {
-		// Scrollable dot-grid topology viewport
-		ui.Box().Style(
-			s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.ScrollBoth),
-		).Children(func() {
-			cw := tree.CanvasW * scale
-			ch := (tree.CanvasH + topOffset + 40) * scale
-			if cw < 960 {
-				cw = 960
+		// Layer 1: Infinite dot-grid + Bezier edges + blank-canvas drag-to-pan surface
+		ui.Box().OnPointer(func(ev ui.PointerEvent) {
+			switch ev.Kind {
+			case ui.PointerPress:
+				if ev.Button == 0 || ev.Button == 2 {
+					panDragging = true
+					panMoved = false
+					panStartX = ev.Window.X
+					panStartY = ev.Window.Y
+					panOrigX = st.PanX.Peek()
+					panOrigY = st.PanY.Peek()
+				}
+			case ui.PointerMove:
+				if panDragging {
+					dx := ev.Window.X - panStartX
+					dy := ev.Window.Y - panStartY
+					if math.Abs(float64(dx)) > 3 || math.Abs(float64(dy)) > 3 {
+						panMoved = true
+					}
+					st.PanX.Set(panOrigX + dx)
+					st.PanY.Set(panOrigY + dy)
+				}
+			case ui.PointerRelease, ui.PointerCancel:
+				if panDragging && !panMoved && ev.Kind == ui.PointerRelease && ev.Button == 0 {
+					// Clicking empty canvas deselects the node (closes Inspector), matching ReactFlow
+					st.SelectedNodeID.Set("")
+				}
+				panDragging = false
 			}
-			if ch < 520 {
-				ch = 520
-			}
-
-			nodeByID := make(map[string]*nettopo.TreeNode, len(tree.Nodes))
-			for _, n := range tree.Nodes {
-				if n != nil {
-					nodeByID[n.ID] = n
-				}
-			}
-
-			ui.Box().Style(
-				s.Width(cw), s.Height(ch), s.Shrink(0), s.Position(s.Relative),
-			).Draw(func(p *ui.Painter, r ui.Rect) {
-				// Dot-grid background
-				step := float32(26) * scale
-				if step < 14 {
-					step = 14
-				}
-				gridDot := s.RGBA(128, 138, 168, 0.20)
-				for gx := r.X + step; gx < r.X+r.W; gx += step {
-					for gy := r.Y + step; gy < r.Y+r.H; gy += step {
-						p.Fill(ui.Rect{X: gx, Y: gy, W: 1.5, H: 1.5}, gridDot, 1)
-					}
-				}
-
-				// Distribute fan-out & fan-in edge ports cleanly
-				outSlots := make(map[string][]int)
-				inSlots := make(map[string][]int)
-				for idx, e := range tree.Edges {
-					if _, ok1 := nodeByID[e.FromID]; !ok1 {
-						continue
-					}
-					if _, ok2 := nodeByID[e.ToID]; !ok2 {
-						continue
-					}
-					outSlots[e.FromID] = append(outSlots[e.FromID], idx)
-					inSlots[e.ToID] = append(inSlots[e.ToID], idx)
-				}
-				portYFrac := func(slots []int, edgeIdx int) float32 {
-					n := len(slots)
-					if n <= 1 {
-						return 0.5
-					}
-					for pos, id := range slots {
-						if id == edgeIdx {
-							return 0.26 + 0.48*float32(pos)/float32(n-1)
-						}
-					}
-					return 0.5
-				}
-
-				for idx, e := range tree.Edges {
-					fn, ok1 := nodeByID[e.FromID]
-					tn, ok2 := nodeByID[e.ToID]
-					if !ok1 || !ok2 {
-						continue
-					}
-					x1 := r.X + (fn.X+fn.W)*scale
-					y1 := r.Y + (fn.Y+topOffset+fn.H*portYFrac(outSlots[e.FromID], idx))*scale
-					x2 := r.X + tn.X*scale
-					y2 := r.Y + (tn.Y+topOffset+tn.H*portYFrac(inSlots[e.ToID], idx))*scale
-					midX := (x1 + x2) * 0.5
-
-					col := rtopoAccentColor(e.Accent)
-					width := float32(1.7)
-					incident := selectedID != "" && (e.FromID == selectedID || e.ToID == selectedID)
-					if selectedID != "" {
-						if incident {
-							width = 2.4
-						} else {
-							col = col.Alpha(0.28)
-						}
-					}
-
-					var path ui.Path
-					path.MoveTo(x1, y1)
-					path.CubeTo(midX, y1, midX, y2, x2, y2)
-					if e.Dashed {
-						path.Dash(0, 6*scale, 4*scale)
-					}
-					p.StrokePath(&path, width, col)
-
-					// Source port dot & destination arrowhead
-					dotD := float32(4.5) * scale
-					p.Fill(ui.Rect{X: x1 - dotD*0.5, Y: y1 - dotD*0.5, W: dotD, H: dotD}, col, dotD*0.5)
-
-					aw := float32(6.5) * scale
-					ah := float32(4.0) * scale
-					var arrow ui.Path
-					arrow.MoveTo(x2, y2)
-					arrow.LineTo(x2-aw, y2-ah)
-					arrow.LineTo(x2-aw, y2+ah)
-					arrow.Close()
-					p.FillPath(&arrow, col)
-				}
-			}).Children(func() {
-				// Column headers above the 4 tree levels (shifted below top-left floating stats)
-				colLabels := [4]string{
-					app.TP("rtopo.col_host"),
-					app.TP("rtopo.col_nic"),
-					app.TP("rtopo.col_hop"),
-					app.TP("rtopo.col_peer"),
-				}
-				var colXs [4]float32
-				colXs = [4]float32{28, 286, 566, 868}
-				for _, n := range tree.Nodes {
-					if n != nil && n.Level >= 0 && n.Level < 4 {
-						colXs[n.Level] = n.X
-					}
-				}
-				for i, lbl := range colLabels {
-					ui.Text(lbl).Style(
-						s.Position(s.Absolute),
-						s.Left(colXs[i]*scale), s.Top(46*scale),
-						s.FontSize(10.5), s.FontWeight(s.Semibold),
-						s.TextColor(s.Palette.TextMuted), s.NoWrap(true),
-					)
-				}
-
-				// Mid-edge protocol + port badges
-				for _, e := range tree.Edges {
-					if e.Label == "" {
-						continue
-					}
-					fn, ok1 := nodeByID[e.FromID]
-					tn, ok2 := nodeByID[e.ToID]
-					if !ok1 || !ok2 {
-						continue
-					}
-					midX := ((fn.X + fn.W + tn.X) * 0.5) * scale
-					midY := ((fn.Y + topOffset + fn.H*0.5 + tn.Y + topOffset + tn.H*0.5) * 0.5) * scale
-					col := rtopoAccentColor(e.Accent)
-					ui.Box().Style(
-						s.Position(s.Absolute),
-						s.Left(midX-34*scale), s.Top(midY-9*scale),
-						s.Height(18), s.Padding(0, 6), s.Radius(4),
-						s.Background(s.Palette.Surface),
-						s.BorderWidth(1), s.BorderColor(col.Alpha(0.55)),
-						s.Align(s.Center), s.Justify(s.Center),
-					).Children(func() {
-						ui.Text(e.Label).Style(
-							s.FontSize(9.5), s.FontWeight(s.Semibold), s.TextColor(col), s.NoWrap(true),
-						)
-					})
-				}
-
-				// 4-Level interactive node cards with collapse/expand handles
-				for _, nodeItem := range tree.Nodes {
-					if nodeItem == nil {
-						continue
-					}
-					n := nodeItem
-					renderRemoteTopoNodeCard(st, n, scale, topOffset, n.ID == selectedID)
+		}).ContextMenu(func(m *ui.Menu) {
+			m.Item(app.TP("rtopo.expand_all")).OnClick(func() {
+				st.CollapsedIDs.Set(map[string]bool{})
+				st.bump()
+			})
+			m.Item(app.TP("rtopo.collapse_gw")).OnClick(func() {
+				if cur := st.Snapshot.Peek(); cur != nil {
+					st.CollapsedIDs.Set(nettopo.DefaultCollapsedNodes(*cur))
+					st.bump()
 				}
 			})
+			m.Item(app.TP("rtopo.collapse_nic")).OnClick(func() {
+				if cur := st.Snapshot.Peek(); cur != nil {
+					cm := map[string]bool{}
+					for _, nic := range cur.NICs {
+						cm["nic:"+nic.Name] = true
+					}
+					st.CollapsedIDs.Set(cm)
+					st.bump()
+				}
+			})
+			m.Separator()
+			m.Item(app.TP("rtopo.fit_canvas")).OnClick(func() {
+				st.FitToTree(tree, st.SelectedNodeID.Peek() != "")
+			})
+			m.Item(app.TP("rtopo.reset_layout")).OnClick(func() {
+				st.NodeOffsets.Set(map[string]topoPoint{})
+				st.FocusNIC.Set("")
+				st.FocusPeerIP.Set("")
+				st.FocusListenOnly.Set(false)
+				st.DirFilter.Set("all")
+				st.ProtoFilter.Set("all")
+				st.SearchQuery.Set("")
+				if cur := st.Snapshot.Peek(); cur != nil {
+					defCol := nettopo.DefaultCollapsedNodes(*cur)
+					st.CollapsedIDs.Set(defCol)
+					fresh := nettopo.BuildHostTopologyTree(*cur, nettopo.TreeFilterOptions{Direction: "all", Collapsed: defCol})
+					st.FitToTree(fresh, st.SelectedNodeID.Peek() != "")
+				}
+				st.bump()
+			})
+			m.Item(app.TP("rtopo.refresh")).OnClick(func() {
+				app.RefreshRemoteHostTopology()
+			})
+		}).Style(
+			s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill),
+			s.Cursor(s.CursorGrab),
+		).Draw(func(p *ui.Painter, r ui.Rect) {
+			st.viewportW = r.W
+			st.viewportH = r.H
+
+			zoomPct := st.ZoomPercent.Get()
+			scale := float32(zoomPct) / 100.0
+			if scale < 0.35 {
+				scale = 0.35
+			}
+			panX := st.PanX.Get()
+			panY := st.PanY.Get()
+			offs := st.NodeOffsets.Get()
+			selectedID := st.SelectedNodeID.Get()
+
+			// Panning & zooming dot-grid background (ReactFlow style)
+			step := float32(26) * scale
+			if step < 12 {
+				step = 12
+			}
+			offX := float32(math.Mod(float64(panX), float64(step)))
+			if offX < 0 {
+				offX += step
+			}
+			offY := float32(math.Mod(float64(panY), float64(step)))
+			if offY < 0 {
+				offY += step
+			}
+			gridDot := s.RGBA(128, 138, 168, 0.22)
+			for gx := r.X + offX; gx < r.X+r.W; gx += step {
+				for gy := r.Y + offY; gy < r.Y+r.H; gy += step {
+					p.Fill(ui.Rect{X: gx, Y: gy, W: 1.5, H: 1.5}, gridDot, 1)
+				}
+			}
+
+			// Smooth cubic Bezier edges following live node drag offsets, pan & zoom
+			for idx, e := range tree.Edges {
+				fn, ok1 := nodeByID[e.FromID]
+				tn, ok2 := nodeByID[e.ToID]
+				if !ok1 || !ok2 {
+					continue
+				}
+				fo := offs[fn.ID]
+				to := offs[tn.ID]
+				x1 := r.X + (fn.X+fo.DX+fn.W)*scale + panX
+				y1 := r.Y + (fn.Y+fo.DY+fn.H*portYFrac(outSlots[e.FromID], idx))*scale + panY
+				x2 := r.X + (tn.X+to.DX)*scale + panX
+				y2 := r.Y + (tn.Y+to.DY+tn.H*portYFrac(inSlots[e.ToID], idx))*scale + panY
+
+				dx := float32(math.Abs(float64(x2 - x1)))
+				ctrlOffset := dx * 0.48
+				if ctrlOffset < 42*scale {
+					ctrlOffset = 42 * scale
+				}
+
+				col := rtopoAccentColor(e.Accent)
+				width := float32(1.8)
+				incident := selectedID != "" && (e.FromID == selectedID || e.ToID == selectedID)
+				if selectedID != "" {
+					if incident {
+						width = 2.6
+					} else {
+						col = col.Alpha(0.28)
+					}
+				}
+
+				var path ui.Path
+				path.MoveTo(x1, y1)
+				path.CubeTo(x1+ctrlOffset, y1, x2-ctrlOffset, y2, x2, y2)
+				if e.Dashed {
+					path.Dash(0, 6*scale, 4*scale)
+				}
+				p.StrokePath(&path, width, col)
+
+				// Source port dot & destination arrowhead
+				dotD := float32(4.5) * scale
+				if dotD < 3 {
+					dotD = 3
+				}
+				p.Fill(ui.Rect{X: x1 - dotD*0.5, Y: y1 - dotD*0.5, W: dotD, H: dotD}, col, dotD*0.5)
+
+				aw := float32(6.5) * scale
+				ah := float32(4.0) * scale
+				var arrow ui.Path
+				arrow.MoveTo(x2, y2)
+				arrow.LineTo(x2-aw, y2-ah)
+				arrow.LineTo(x2-aw, y2+ah)
+				arrow.Close()
+				p.FillPath(&arrow, col)
+			}
 		})
 
-		// Top-Left Floating Stats Bar
-		renderRemoteTopoFloatingStats(app, st, snap, tree)
+		// Layer 2: Mid-edge protocol + port pill badges (follow live pan, zoom & node drags)
+		for edgeIdx, edgeItem := range tree.Edges {
+			e := edgeItem
+			if e.Label == "" {
+				continue
+			}
+			fn, ok1 := nodeByID[e.FromID]
+			tn, ok2 := nodeByID[e.ToID]
+			if !ok1 || !ok2 {
+				continue
+			}
+			col := rtopoAccentColor(e.Accent)
+			fFrac := portYFrac(outSlots[e.FromID], edgeIdx)
+			tFrac := portYFrac(inSlots[e.ToID], edgeIdx)
 
-		// Bottom-Left Floating Zoom & Layout Controls
-		renderRemoteTopoFloatingZoom(app, st, zoomPct)
+			ui.Row().Style(
+				s.Position(s.Absolute),
+				s.Height(18),
+				s.Align(s.Center), s.Justify(s.Center),
+				s.Dynamic(func() s.Attr {
+					scale := float32(st.ZoomPercent.Get()) / 100.0
+					if scale < 0.35 {
+						scale = 0.35
+					}
+					panX := st.PanX.Get()
+					panY := st.PanY.Get()
+					offs := st.NodeOffsets.Get()
+					fo := offs[fn.ID]
+					to := offs[tn.ID]
+					x1 := (fn.X+fo.DX+fn.W)*scale + panX
+					y1 := (fn.Y+fo.DY+fn.H*fFrac)*scale + panY
+					x2 := (tn.X+to.DX)*scale + panX
+					y2 := (tn.Y+to.DY+tn.H*tFrac)*scale + panY
+					midX := (x1 + x2) * 0.5
+					midY := (y1 + y2) * 0.5
+					boxW := float32(96)
+					return s.Of(
+						s.Left(midX-boxW*0.5),
+						s.Top(midY-9),
+						s.Width(boxW),
+					)
+				}),
+			).Children(func() {
+				ui.Box().Style(
+					s.Height(18), s.Padding(0, 6), s.Radius(4),
+					s.Background(s.Palette.Surface),
+					s.BorderWidth(1), s.BorderColor(col.Alpha(0.65)),
+					s.Align(s.Center), s.Justify(s.Center),
+				).Children(func() {
+					ui.Text(e.Label).Style(
+						s.FontSize(9), s.FontWeight(s.Semibold), s.TextColor(col), s.NoWrap(true),
+					)
+				})
+			})
+		}
+
+		// Layer 3: Draggable Interactive Node Cards with ContextMenu & Collapse/Expand handles
+		for _, nodeItem := range tree.Nodes {
+			if nodeItem == nil {
+				continue
+			}
+			n := nodeItem
+			renderRemoteTopoNodeCard(app, st, snap, n)
+		}
+
+		// Layer 4: Top-Left Floating Stats Bar & Top-Right Legend (prototype layout)
+		renderRemoteTopoFloatingStats(app, st, snap, tree)
+		renderRemoteTopoFloatingLegend(app)
+
+		// Layer 5: Bottom-Left Floating Zoom, Fit, Reset & Interaction Hint Bar
+		renderRemoteTopoFloatingZoom(app, st, tree)
 	})
 }
 
-func renderRemoteTopoNodeCard(st *RemoteTopoUIState, n *nettopo.TreeNode, scale float32, topOffset float32, selected bool) {
-	accent := rtopoAccentColor(n.AccentKind)
-	bg := s.Palette.Surface
-	borderCol := accent.Alpha(0.45)
-	borderW := float32(1)
-	if n.Dashed {
-		bg = s.Hex("#f59e0b").Alpha(0.08)
-		borderCol = s.Hex("#fbbf24").Alpha(0.75)
+func buildRemoteTopoNodeContextMenu(m *ui.Menu, app *AppState, st *RemoteTopoUIState, snap *nettopo.HostTopologySnapshot, n *nettopo.TreeNode) {
+	if m == nil || app == nil || st == nil || n == nil {
+		return
 	}
-	if selected {
-		bg = accent.Alpha(0.14)
-		borderCol = accent
-		borderW = 2
-	}
-
-	x := n.X * scale
-	y := (n.Y + topOffset) * scale
-	w := n.W * scale
-	h := n.H * scale
-
-	ui.Box().Style(
-		s.Position(s.Absolute),
-		s.Left(x), s.Top(y), s.Width(w), s.Height(h),
-		s.Radius(8), s.Background(bg),
-		s.BorderWidth(borderW), s.BorderColor(borderCol),
-		s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: s.RGBA(0, 0, 0, 0.28)}),
-		s.Cursor(s.CursorPointer),
-	).OnClick(func() {
+	m.Item(app.TP("rtopo.ctx_inspect")).OnClick(func() {
 		st.SelectedNodeID.Set(n.ID)
-	}).Children(func() {
-		// Left semantic accent stripe
-		ui.Box().Style(
-			s.Position(s.Absolute), s.Left(0), s.Top(6), s.Bottom(6),
-			s.Width(3), s.Radius(2), s.Background(accent),
-		)
+	})
+	if n.Collapsible {
+		lbl := app.TP("rtopo.ctx_collapse")
+		if n.Collapsed {
+			lbl = app.TP("rtopo.ctx_expand")
+		}
+		m.Item(lbl).OnClick(func() {
+			cur := st.CollapsedIDs.Peek()
+			next := make(map[string]bool, len(cur)+1)
+			for k, v := range cur {
+				next[k] = v
+			}
+			if next[n.ID] {
+				delete(next, n.ID)
+			} else {
+				next[n.ID] = true
+			}
+			st.CollapsedIDs.Set(next)
+			st.bump()
+		})
+	}
+	m.Separator()
+	if n.NICName != "" {
+		m.Item(fmt.Sprintf("%s (%s)", app.TP("rtopo.ctx_focus_nic"), n.NICName)).OnClick(func() {
+			st.FocusListenOnly.Set(false)
+			st.FocusPeerIP.Set("")
+			st.FocusNIC.Set(n.NICName)
+			st.bump()
+		})
+	}
+	if n.PeerIP != "" {
+		m.Item(fmt.Sprintf("%s (%s)", app.TP("rtopo.ctx_focus_peer"), n.PeerIP)).OnClick(func() {
+			st.FocusListenOnly.Set(false)
+			st.FocusNIC.Set("")
+			st.FocusPeerIP.Set(n.PeerIP)
+			st.bump()
+		})
+	}
+	if n.Kind == nettopo.NodeKindListener {
+		m.Item(app.TP("rtopo.ctx_focus_listen")).OnClick(func() {
+			st.FocusNIC.Set("")
+			st.FocusPeerIP.Set("")
+			st.FocusListenOnly.Set(true)
+			st.bump()
+		})
+	}
+	if st.FocusNIC.Peek() != "" || st.FocusPeerIP.Peek() != "" || st.FocusListenOnly.Peek() {
+		m.Item(app.TP("rtopo.focus_clear")).OnClick(func() {
+			st.FocusNIC.Set("")
+			st.FocusPeerIP.Set("")
+			st.FocusListenOnly.Set(false)
+			st.bump()
+		})
+	}
+	m.Separator()
+	m.Item(app.TP("rtopo.ctx_capture")).OnClick(func() {
+		app.TriggerRemoteTopoCaptureForNode(n)
+	})
+	m.Item(app.TP("rtopo.ctx_open_float")).OnClick(func() {
+		target := app.resolveRemoteTopoTargetTab()
+		if snap != nil {
+			spec := nettopo.BuildScopedCaptureSpec(*snap, n, st.ExcludeSSHLoopback.Peek())
+			useSudo := snap.Capture.Mode == nettopo.CaptureModeDirectSudoNOPASSWD || snap.Capture.Mode == nettopo.CaptureModeNeedsSudoPassword
+			app.ApplyRemoteTopoFilterToNetDiag(n, spec, target, useSudo, "")
+		}
+		app.OpenPacketAnalyzerWindow(target)
+	})
+	m.Item(app.TP("rtopo.btn_open_full_pcap")).OnClick(func() {
+		app.OpenRemoteTopoInStandaloneAnalyzer(n)
+	})
+	m.Separator()
+	copyTarget := n.Title
+	if n.PeerIP != "" {
+		copyTarget = n.PeerIP
+	} else if n.GatewayIP != "" {
+		copyTarget = n.GatewayIP
+	} else if n.NICRef != nil && n.NICRef.PrimaryCIDR() != "" {
+		copyTarget = n.NICRef.PrimaryCIDR()
+	}
+	m.Item(app.TP("rtopo.ctx_copy_addr")).OnClick(func() {
+		app.CopyTextToClipboard(copyTarget)
+	})
+	if snap != nil {
+		spec := nettopo.BuildScopedCaptureSpec(*snap, n, st.ExcludeSSHLoopback.Peek())
+		m.Item(app.TP("rtopo.btn_copy_cmd")).OnClick(func() {
+			cmdStr := spec.DirectCmd
+			if snap.Capture.Mode == nettopo.CaptureModeDirectSudoNOPASSWD || snap.Capture.Mode == nettopo.CaptureModeNeedsSudoPassword {
+				cmdStr = "sudo " + spec.DirectCmd
+			}
+			app.CopyTextToClipboard(cmdStr)
+		})
+	}
+	if off, moved := st.NodeOffsets.Peek()[n.ID]; moved && (off.DX != 0 || off.DY != 0) {
+		m.Separator()
+		m.Item(app.TP("rtopo.ctx_reset_pos")).OnClick(func() {
+			cur := st.NodeOffsets.Peek()
+			next := make(map[string]topoPoint, len(cur))
+			for k, v := range cur {
+				if k != n.ID {
+					next[k] = v
+				}
+			}
+			st.NodeOffsets.Set(next)
+		})
+	}
+}
+
+func renderRemoteTopoNodeCard(app *AppState, st *RemoteTopoUIState, snap *nettopo.HostTopologySnapshot, n *nettopo.TreeNode) {
+	accent := rtopoAccentColor(n.AccentKind)
+	centered := n.Kind == nettopo.NodeKindHost || n.Kind == nettopo.NodeKindPeer || n.Kind == nettopo.NodeKindListener
+	cardRadius := float32(10)
+	if n.Dashed {
+		cardRadius = 22
+	}
+
+	var dragging bool
+	var dragMoved bool
+	var startMouseX, startMouseY float32
+	var origDX, origDY float32
+
+	ui.Box().OnPointer(func(ev ui.PointerEvent) {
+		switch ev.Kind {
+		case ui.PointerPress:
+			if ev.Button == 0 {
+				dragging = true
+				dragMoved = false
+				startMouseX = ev.Window.X
+				startMouseY = ev.Window.Y
+				off := st.NodeOffsets.Peek()[n.ID]
+				origDX = off.DX
+				origDY = off.DY
+			}
+		case ui.PointerMove:
+			if dragging {
+				dxPx := ev.Window.X - startMouseX
+				dyPx := ev.Window.Y - startMouseY
+				if math.Abs(float64(dxPx)) > 3 || math.Abs(float64(dyPx)) > 3 {
+					dragMoved = true
+				}
+				if dragMoved {
+					scale := float32(st.ZoomPercent.Peek()) / 100.0
+					if scale < 0.35 {
+						scale = 0.35
+					}
+					cur := st.NodeOffsets.Peek()
+					next := make(map[string]topoPoint, len(cur)+1)
+					for k, v := range cur {
+						next[k] = v
+					}
+					next[n.ID] = topoPoint{
+						DX: origDX + dxPx/scale,
+						DY: origDY + dyPx/scale,
+					}
+					st.NodeOffsets.Set(next)
+				}
+			}
+		case ui.PointerRelease, ui.PointerCancel:
+			if dragging && !dragMoved && ev.Kind == ui.PointerRelease && ev.Button == 0 {
+				st.SelectedNodeID.Set(n.ID)
+			}
+			dragging = false
+		}
+	}).ContextMenu(func(m *ui.Menu) {
+		buildRemoteTopoNodeContextMenu(m, app, st, snap, n)
+	}).Style(
+		s.Position(s.Absolute),
+		s.Radius(cardRadius),
+		s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: s.RGBA(0, 0, 0, 0.28)}),
+		s.Cursor(s.CursorGrab),
+		s.Dynamic(func() s.Attr {
+			scale := float32(st.ZoomPercent.Get()) / 100.0
+			if scale < 0.35 {
+				scale = 0.35
+			}
+			panX := st.PanX.Get()
+			panY := st.PanY.Get()
+			off := st.NodeOffsets.Get()[n.ID]
+			selected := st.SelectedNodeID.Get() == n.ID
+
+			bg := s.Palette.Surface
+			borderCol := accent.Alpha(0.55)
+			borderW := float32(1.2)
+			if n.Kind == nettopo.NodeKindHost {
+				bg = accent.Alpha(0.10)
+				borderCol = accent.Alpha(0.85)
+				borderW = 1.5
+			} else if n.Dashed {
+				bg = s.Hex("#f59e0b").Alpha(0.08)
+				borderCol = s.Hex("#fbbf24").Alpha(0.80)
+			} else if n.Kind == nettopo.NodeKindPeer {
+				borderCol = s.Palette.BorderStrong
+			}
+			if selected {
+				bg = accent.Alpha(0.16)
+				borderCol = accent
+				borderW = 2
+			}
+
+			x := (n.X+off.DX)*scale + panX
+			y := (n.Y+off.DY)*scale + panY
+			w := n.W * scale
+			h := n.H * scale
+
+			return s.Of(
+				s.Left(x), s.Top(y), s.Width(w), s.Height(h),
+				s.Background(bg),
+				s.BorderWidth(borderW), s.BorderColor(borderCol),
+			)
+		}),
+	).Children(func() {
+		// Left semantic accent stripe on NIC cards (matching prototype)
+		if n.Kind == nettopo.NodeKindNIC {
+			ui.Box().Style(
+				s.Position(s.Absolute), s.Left(0), s.Top(5), s.Bottom(5),
+				s.Width(4), s.Radius(2), s.Background(accent),
+			)
+		}
+
+		alignItems := s.Start
+		padLeft := float32(12)
+		if centered {
+			alignItems = s.Center
+			padLeft = 10
+		} else if n.Kind == nettopo.NodeKindNIC {
+			padLeft = 14
+		}
 
 		ui.Column().Style(
-			s.Width(s.Fill), s.Height(s.Fill), s.Padding(7, 10, 7, 12),
-			s.Justify(s.Center), s.Gap(2), s.Overflow(s.Clip),
+			s.Width(s.Fill), s.Height(s.Fill), s.Padding(6, 12, 6, padLeft),
+			s.Align(alignItems), s.Justify(s.Center), s.Gap(2), s.Overflow(s.Clip),
 		).Children(func() {
-			// Line 1: Title + Semantic Badge
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(4)).Children(func() {
-				ui.Text(n.Title).Style(
-					s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
-					s.NoWrap(true), s.Overflow(s.Clip), s.Grow(1), s.MinWidth(0),
-				)
-				if n.Badge != "" {
-					ui.Box().Style(
-						s.Height(16), s.Padding(0, 5), s.Radius(3), s.Shrink(0),
-						s.Background(accent.Alpha(0.18)),
-						s.Align(s.Center), s.Justify(s.Center),
-					).Children(func() {
-						ui.Text(n.Badge).Style(s.FontSize(9), s.FontWeight(s.Semibold), s.TextColor(accent), s.NoWrap(true))
-					})
-				}
-			})
+			// Line 1: Clean Title (no cramped overlapping corner badge)
+			titleCol := s.Palette.Text
+			if n.Dashed {
+				titleCol = s.Hex("#fbbf24")
+			}
+			ui.Text(n.Title).Style(
+				s.FontWeight(s.Semibold), s.TextColor(titleCol),
+				s.NoWrap(true), s.Overflow(s.Clip),
+				s.Dynamic(func() s.Attr {
+					scale := float32(st.ZoomPercent.Get()) / 100.0
+					fs := 12.0 * scale
+					if fs < 8.5 {
+						fs = 8.5
+					} else if fs > 15 {
+						fs = 15
+					}
+					return s.FontSize(fs)
+				}),
+			)
 
-			// Line 2: Subtitle (IP/CIDR/Gateway/Bind)
+			// Line 2: Subtitle (IP/CIDR/Gateway/Service)
 			if n.Subtitle != "" {
+				subCol := s.Palette.TextMuted
+				if n.Kind == nettopo.NodeKindHost {
+					subCol = accent
+				}
 				ui.Text(n.Subtitle).Style(
-					s.FontSize(9.5), s.TextColor(s.Palette.TextMuted),
-					s.NoWrap(true), s.Overflow(s.Clip),
+					s.TextColor(subCol), s.NoWrap(true), s.Overflow(s.Clip),
+					s.Dynamic(func() s.Attr {
+						scale := float32(st.ZoomPercent.Get()) / 100.0
+						fs := 10.0 * scale
+						if fs < 7.5 {
+							fs = 7.5
+						} else if fs > 12.5 {
+							fs = 12.5
+						}
+						return s.FontSize(fs)
+					}),
 				)
 			}
 
-			// Line 3: MetaLine (Throughput / MAC / Process / Port)
-			if n.MetaLine != "" {
+			// Line 3: MetaLine (Throughput / NIC count — omit on Peer/Listener for prototype cleanliness)
+			if n.MetaLine != "" && (n.Kind == nettopo.NodeKindNIC || n.Kind == nettopo.NodeKindHost) {
 				ui.Text(n.MetaLine).Style(
-					s.FontSize(9), s.TextColor(accent.Alpha(0.92)),
-					s.NoWrap(true), s.Overflow(s.Clip),
+					s.TextColor(s.Palette.TextMuted), s.NoWrap(true), s.Overflow(s.Clip),
+					s.Dynamic(func() s.Attr {
+						scale := float32(st.ZoomPercent.Get()) / 100.0
+						fs := 9.2 * scale
+						if fs < 7.0 {
+							fs = 7.0
+						} else if fs > 11.5 {
+							fs = 11.5
+						}
+						return s.FontSize(fs)
+					}),
 				)
 			}
 		})
@@ -1278,41 +1742,79 @@ func renderRemoteTopoNodeCard(st *RemoteTopoUIState, n *nettopo.TreeNode, scale 
 		// Right-edge Collapse / Expand Handle ("-" or "+N")
 		if n.Collapsible {
 			handleLabel := "-"
-			handleW := float32(18)
+			handleW := float32(20)
+			handleBg := s.Palette.Surface
+			handleText := s.Palette.Text
 			if n.Collapsed {
+				handleBg = s.Palette.Accent
+				handleText = s.Hex("#ffffff")
 				if n.HiddenChildren > 0 {
 					handleLabel = fmt.Sprintf("+%d", n.HiddenChildren)
-					handleW = 26
+					handleW = 28
 				} else {
 					handleLabel = "+"
 				}
 			}
-			ui.ButtonBase().OnClick(func() {
-				cur := st.CollapsedIDs.Peek()
-				next := make(map[string]bool, len(cur)+1)
-				for k, v := range cur {
-					next[k] = v
+			ui.Box().OnPointer(func(ev ui.PointerEvent) {
+				if ev.Kind == ui.PointerRelease && ev.Button == 0 {
+					cur := st.CollapsedIDs.Peek()
+					next := make(map[string]bool, len(cur)+1)
+					for k, v := range cur {
+						next[k] = v
+					}
+					if next[n.ID] {
+						delete(next, n.ID)
+					} else {
+						next[n.ID] = true
+					}
+					st.CollapsedIDs.Set(next)
+					st.bump()
 				}
-				if next[n.ID] {
-					delete(next, n.ID)
-				} else {
-					next[n.ID] = true
-				}
-				st.CollapsedIDs.Set(next)
-				st.bump()
 			}).Style(
 				s.Position(s.Absolute),
-				s.Right(-handleW*0.5), s.Top(h*0.5-9),
-				s.Width(handleW), s.Height(18), s.Radius(9),
-				s.Background(s.Palette.Surface),
-				s.BorderWidth(1), s.BorderColor(accent),
+				s.Right(-handleW*0.5),
+				s.Width(handleW), s.Height(20), s.Radius(10),
+				s.Background(handleBg),
+				s.BorderWidth(1), s.BorderColor(accent.Alpha(0.8)),
 				s.Align(s.Center), s.Justify(s.Center),
-				s.Hover(s.Background(accent), s.TextColor(s.Hex("#0f172a"))),
 				s.Cursor(s.CursorPointer),
+				s.Dynamic(func() s.Attr {
+					scale := float32(st.ZoomPercent.Get()) / 100.0
+					if scale < 0.35 {
+						scale = 0.35
+					}
+					return s.Top(n.H*scale*0.5 - 10)
+				}),
 			).Children(func() {
-				ui.Text(handleLabel).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(accent), s.NoWrap(true))
+				ui.Text(handleLabel).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(handleText), s.NoWrap(true))
 			})
 		}
+	})
+}
+
+func renderRemoteTopoFloatingLegend(app *AppState) {
+	ui.Row().Style(
+		s.Position(s.Absolute), s.Right(10), s.Top(8),
+		s.Height(26), s.Padding(0, 10), s.Radius(6),
+		s.Align(s.Center), s.Gap(10),
+		s.Background(s.Palette.Surface.Alpha(0.94)),
+		s.BorderWidth(1), s.BorderColor(s.Palette.BorderStrong),
+		s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: s.RGBA(0, 0, 0, 0.24)}),
+	).Children(func() {
+		item := func(col s.Color, label string, dashed bool) {
+			ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+				h := float32(2)
+				if dashed {
+					h = 2
+				}
+				ui.Box().Style(s.Width(10), s.Height(h), s.Radius(1), s.Background(col))
+				ui.Text(label).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+			})
+		}
+		item(s.Hex("#60a5fa"), app.TP("rtopo.legend_gw"), false)
+		item(s.Hex("#22d3ee"), app.TP("rtopo.legend_out"), false)
+		item(s.Hex("#a78bfa"), app.TP("rtopo.legend_in"), false)
+		item(s.Hex("#fbbf24"), app.TP("rtopo.legend_listen"), true)
 	})
 }
 
@@ -1341,7 +1843,7 @@ func renderRemoteTopoFloatingStats(app *AppState, st *RemoteTopoUIState, snap *n
 		statItem(app.TP("rtopo.stat_listeners"), tree.ListenerCount)
 		ui.Text("|").Style(s.FontSize(10), s.TextColor(s.Palette.BorderStrong))
 
-		ui.ButtonBase().OnClick(func() {
+		ui.Row().OnClick(func() {
 			if snap != nil && !snap.Capture.Mode.IsSupported() {
 				st.UnsupModalOpen.Set(true)
 			}
@@ -1354,9 +1856,9 @@ func renderRemoteTopoFloatingStats(app *AppState, st *RemoteTopoUIState, snap *n
 	})
 }
 
-func renderRemoteTopoFloatingZoom(app *AppState, st *RemoteTopoUIState, zoomPct int) {
+func renderRemoteTopoFloatingZoom(app *AppState, st *RemoteTopoUIState, tree nettopo.TreeGraph) {
 	ui.Row().Style(
-		s.Position(s.Absolute), s.Left(14), s.Bottom(12),
+		s.Position(s.Absolute), s.Left(10), s.Bottom(10),
 		s.Height(28), s.Padding(0, 8), s.Radius(6),
 		s.Align(s.Center), s.Gap(6),
 		s.Background(s.Palette.Surface.Alpha(0.94)),
@@ -1364,40 +1866,47 @@ func renderRemoteTopoFloatingZoom(app *AppState, st *RemoteTopoUIState, zoomPct 
 		s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: s.RGBA(0, 0, 0, 0.28)}),
 	).Children(func() {
 		SecondaryButtonSM("-", func() {
-			if z := st.ZoomPercent.Peek() - 10; z >= 60 {
-				st.ZoomPercent.Set(z)
-			}
+			st.ZoomCanvasAt(-10, st.viewportW*0.5, st.viewportH*0.5)
 		})
-		ui.Text(fmt.Sprintf("%d%%", zoomPct)).Style(
-			s.Width(36), s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
+		ui.Text(func() string {
+			return fmt.Sprintf("%d%%", st.ZoomPercent.Get())
+		}).Style(
+			s.Width(38), s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text),
 			s.NoWrap(true),
 		)
 		SecondaryButtonSM("+", func() {
-			if z := st.ZoomPercent.Peek() + 10; z <= 130 {
-				st.ZoomPercent.Set(z)
-			}
+			st.ZoomCanvasAt(10, st.viewportW*0.5, st.viewportH*0.5)
 		})
 		ui.Box().Style(s.Width(1), s.Height(14), s.Background(s.Palette.Border))
 		SecondaryButtonSM(app.T("rtopo.fit_canvas"), func() {
-			st.ZoomPercent.Set(65)
+			st.FitToTree(tree, st.SelectedNodeID.Peek() != "")
 		})
 		SecondaryButtonSM(app.T("rtopo.reset_layout"), func() {
-			st.ZoomPercent.Set(70)
-			st.CollapsedIDs.Set(map[string]bool{})
+			st.NodeOffsets.Set(map[string]topoPoint{})
 			st.FocusNIC.Set("")
 			st.FocusPeerIP.Set("")
 			st.FocusListenOnly.Set(false)
 			st.DirFilter.Set("all")
 			st.ProtoFilter.Set("all")
 			st.SearchQuery.Set("")
+			if snap := st.Snapshot.Peek(); snap != nil {
+				defCol := nettopo.DefaultCollapsedNodes(*snap)
+				st.CollapsedIDs.Set(defCol)
+				freshTree := nettopo.BuildHostTopologyTree(*snap, nettopo.TreeFilterOptions{Direction: "all", Collapsed: defCol})
+				st.FitToTree(freshTree, st.SelectedNodeID.Peek() != "")
+			}
 			st.bump()
 		})
+		ui.Box().Style(s.Width(1), s.Height(14), s.Background(s.Palette.Border))
+		ui.Text(app.T("rtopo.pan_hint")).Style(
+			s.FontSize(9.5), s.TextColor(s.Palette.TextMuted), s.NoWrap(true),
+		)
 	})
 }
 
 func renderRemoteTopoInspector(app *AppState, st *RemoteTopoUIState, snap *nettopo.HostTopologySnapshot, node *nettopo.TreeNode) {
 	ui.Column().Style(
-		s.Width(286), s.Shrink(0), s.Height(s.Fill), s.MinHeight(0),
+		s.Width(268), s.Shrink(0), s.Height(s.Fill), s.MinHeight(0), s.Overflow(s.Clip),
 		s.Background(s.Palette.Surface),
 		s.BorderWidth(0, 0, 0, 1), s.BorderColor(s.Palette.Border),
 	).Children(func() {
@@ -1422,14 +1931,8 @@ func renderRemoteTopoInspector(app *AppState, st *RemoteTopoUIState, snap *netto
 						s.NoWrap(true), s.Overflow(s.Clip),
 					)
 				})
-				ui.ButtonBase().OnClick(func() {
+				GhostIconButton(IconClose, app.TP("win.close"), false, func() {
 					st.SelectedNodeID.Set("")
-				}).Style(
-					s.Width(22), s.Height(22), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
-					s.TextColor(s.Palette.TextMuted), s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
-					s.Cursor(s.CursorPointer),
-				).Children(func() {
-					ui.Icon(IconClose).Style(s.Width(11), s.Height(11))
 				})
 			} else {
 				ui.Text(app.T("rtopo.inspector_title")).Style(
@@ -1451,7 +1954,7 @@ func renderRemoteTopoInspector(app *AppState, st *RemoteTopoUIState, snap *netto
 		ui.ScrollView().KeepScrollbars(true).Style(
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
 		).Children(func() {
-			ui.Column().Style(s.Width(s.Fill), s.Padding(12, 14), s.Gap(12)).Children(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Padding(10, 12, 18, 12), s.Gap(10)).Children(func() {
 				// Structured KV Metadata Card
 				ui.Column().Style(
 					s.Width(s.Fill), s.Padding(10, 12), s.Radius(6), s.Gap(6),
@@ -1615,13 +2118,7 @@ func renderRemoteTopoInspector(app *AppState, st *RemoteTopoUIState, snap *netto
 			s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border),
 			s.Background(s.Palette.Surface),
 		).Children(func() {
-			ui.Button(ctaLabel).Style(
-				s.Width(s.Fill), s.Height(30), s.Radius(6),
-				s.FontSize(11.5), s.FontWeight(s.Semibold),
-				s.Background(s.Hex("#2563eb")), s.TextColor(s.Hex("#ffffff")),
-				s.Hover(s.Background(s.Hex("#1d4ed8"))),
-				s.Cursor(s.CursorPointer),
-			).OnClick(func() {
+			ui.PrimaryButton(ctaLabel).Style(s.Width(s.Fill)).OnClick(func() {
 				app.TriggerRemoteTopoCaptureForNode(node)
 			})
 
@@ -1636,239 +2133,7 @@ func renderRemoteTopoInspector(app *AppState, st *RemoteTopoUIState, snap *netto
 					st.CaptureStatusText.Set(app.TP("rtopo.copied_cmd"))
 				})
 				SecondaryButtonSM(app.T("rtopo.btn_open_full_pcap"), func() {
-					app.OpenRemoteTcpdumpDialog(app.resolveRemoteTopoTargetTab())
-				})
-			})
-		})
-	})
-}
-
-func renderRemoteTopoCaptureDrawer(app *AppState, st *RemoteTopoUIState) {
-	ui.Column().Style(
-		s.Width(s.Fill), s.Height(236), s.Shrink(0),
-		s.Background(s.Palette.Surface),
-		s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.BorderStrong),
-	).Children(func() {
-		// Drawer Header Toolbar
-		ui.Row().Style(
-			s.Width(s.Fill), s.Height(36), s.Shrink(0), s.Padding(0, 14),
-			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
-			s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border),
-		).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.MinWidth(0)).Children(func() {
-				ui.Icon(IconBolt).Style(s.Width(13), s.Height(13), s.TextColor(s.Hex("#38bdf8")))
-				ui.Text(app.T("rtopo.drawer_title")).Style(
-					s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.NoWrap(true),
-				)
-
-				ui.Dynamic(func() {
-					capturing := st.Capturing.Get()
-					paused := st.Paused.Get()
-					pkts := st.Packets.Get()
-					totalBytes := st.TotalCaptureBytes.Get()
-
-					badgeText := app.TP("rtopo.status_idle")
-					badgeCol := s.Palette.TextMuted
-					if capturing && paused {
-						badgeText = app.TP("rtopo.status_paused")
-						badgeCol = s.Hex("#fbbf24")
-					} else if capturing {
-						badgeText = app.TP("rtopo.status_live")
-						badgeCol = s.Hex("#34d399")
-					}
-					ui.Box().Style(
-						s.Height(18), s.Padding(0, 7), s.Radius(9),
-						s.Background(badgeCol.Alpha(0.16)),
-						s.Align(s.Center), s.Justify(s.Center),
-					).Children(func() {
-						ui.Text(badgeText).Style(s.FontSize(9.5), s.FontWeight(s.Semibold), s.TextColor(badgeCol), s.NoWrap(true))
-					})
-
-					ui.Text(fmt.Sprintf("%d pkts · %s", len(pkts), formatShortBytes(totalBytes))).Style(
-						s.FontSize(10.5), s.Font("monospace"), s.TextColor(s.Palette.TextMuted), s.NoWrap(true),
-					)
-				})
-			})
-
-			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
-				ui.Dynamic(func() {
-					paused := st.Paused.Get()
-					lbl := app.T("rtopo.btn_pause")
-					if paused {
-						lbl = app.T("rtopo.btn_resume")
-					}
-					SecondaryButtonSM(lbl, func() {
-						st.Paused.Set(!paused)
-					})
-				})
-				SecondaryButtonSM(app.T("rtopo.btn_clear"), func() {
-					st.Packets.Set([]netdiag.DiagPacketRow{})
-					st.SelectedPacketSeq.Set(0)
-					st.TotalCaptureBytes.Set(0)
-				})
-				SecondaryButtonSM(app.T("rtopo.btn_export_pcap"), func() {
-					app.ExportRemoteTopoPCAP()
-				})
-				DangerButtonSM(app.T("rtopo.btn_stop"), func() {
-					app.StopRemoteTopoCapture()
-				})
-				ui.ButtonBase().OnClick(func() {
-					st.DrawerOpen.Set(false)
-				}).Style(
-					s.Width(22), s.Height(22), s.Radius(4), s.Align(s.Center), s.Justify(s.Center),
-					s.TextColor(s.Palette.TextMuted), s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
-					s.Cursor(s.CursorPointer),
-				).Children(func() {
-					ui.Icon(IconClose).Style(s.Width(11), s.Height(11))
-				})
-			})
-		})
-
-		// Drawer Split Body: Left 70% Packet Table | Right 30% Protocol Dissector & Hex View
-		ui.Dynamic(func() {
-			rows := st.Packets.Get()
-			selSeq := st.SelectedPacketSeq.Get()
-			var selRow *netdiag.DiagPacketRow
-			for i := range rows {
-				if rows[i].Seq == selSeq {
-					selRow = &rows[i]
-					break
-				}
-			}
-
-			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-				// Left 70%: Packet Table
-				ui.Column().Style(
-					s.Grow(7), s.Height(s.Fill), s.MinWidth(0), s.MinHeight(0),
-					s.BorderWidth(0, 1, 0, 0), s.BorderColor(s.Palette.Border),
-				).Children(func() {
-					// Table Header
-					ui.Row().Style(
-						s.Width(s.Fill), s.Height(24), s.Shrink(0), s.Padding(0, 10),
-						s.Align(s.Center), s.Gap(8),
-						s.Background(s.Palette.Background),
-						s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border),
-					).Children(func() {
-						hdrCell := func(lbl string, w float32, grow float32) {
-							stList := []s.Attr{s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted), s.NoWrap(true)}
-							if w > 0 {
-								stList = append(stList, s.Width(w), s.Shrink(0))
-							}
-							if grow > 0 {
-								stList = append(stList, s.Grow(grow), s.MinWidth(0))
-							}
-							ui.Text(lbl).Style(stList...)
-						}
-						hdrCell("#", 26, 0)
-						hdrCell("Time", 52, 0)
-						hdrCell("Source", 118, 0)
-						hdrCell("Destination", 118, 0)
-						hdrCell("Proto", 42, 0)
-						hdrCell("Len", 34, 0)
-						hdrCell("Info", 0, 1)
-					})
-
-					if len(rows) == 0 {
-						ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.Padding(16), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-							ui.Text(app.T("rtopo.drawer_empty")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						})
-					} else {
-						ui.ScrollView().KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-							ui.Column().Style(s.Width(s.Fill)).Children(func() {
-								for i := range rows {
-									r := rows[i]
-									isSel := r.Seq == selSeq
-									rowBg := s.Palette.Surface
-									if i%2 == 1 {
-										rowBg = s.Palette.Background.Alpha(0.45)
-									}
-									if isSel {
-										rowBg = s.Palette.Accent.Alpha(0.18)
-									}
-									protoCol := rtopoProtoColor(r.Proto)
-									ui.Row().OnClick(func() {
-										st.SelectedPacketSeq.Set(r.Seq)
-									}).Style(
-										s.Width(s.Fill), s.Height(23), s.Padding(0, 10),
-										s.Align(s.Center), s.Gap(8), s.Background(rowBg),
-										s.Hover(s.Background(s.Palette.SurfaceHover)),
-										s.Cursor(s.CursorPointer),
-									).Children(func() {
-										ui.Text(strconv.FormatUint(r.Seq, 10)).Style(s.Width(26), s.Shrink(0), s.FontSize(10), s.Font("monospace"), s.TextColor(s.Palette.TextMuted))
-										tTxt := r.TimeText
-										if tTxt == "" {
-											tTxt = fmt.Sprintf("%.3fs", r.RelSec)
-										}
-										ui.Text(tTxt).Style(s.Width(52), s.Shrink(0), s.FontSize(10), s.Font("monospace"), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
-										ui.Text(r.Source).Style(s.Width(118), s.Shrink(0), s.FontSize(10), s.Font("monospace"), s.TextColor(s.Palette.Text), s.NoWrap(true), s.Overflow(s.Clip))
-										ui.Text(r.Dest).Style(s.Width(118), s.Shrink(0), s.FontSize(10), s.Font("monospace"), s.TextColor(s.Palette.Text), s.NoWrap(true), s.Overflow(s.Clip))
-										ui.Text(r.Proto).Style(s.Width(34), s.Shrink(0), s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(protoCol), s.NoWrap(true))
-										ui.Text(strconv.Itoa(r.Length)).Style(s.Width(34), s.Shrink(0), s.FontSize(10), s.Font("monospace"), s.TextColor(s.Palette.TextMuted))
-										ui.Text(r.Summary).Style(s.Grow(1), s.MinWidth(0), s.FontSize(10), s.TextColor(s.Palette.Text), s.NoWrap(true), s.Overflow(s.Clip))
-									})
-								}
-							})
-						})
-					}
-				})
-
-				// Right 30%: L2-L7 Dissector & Hex Dump
-				ui.Column().Style(
-					s.Width(248), s.Shrink(0), s.Height(s.Fill), s.MinHeight(0),
-					s.Background(s.Palette.Background),
-				).Children(func() {
-					ui.Row().Style(
-						s.Width(s.Fill), s.Height(24), s.Shrink(0), s.Padding(0, 10),
-						s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border),
-					).Children(func() {
-						ui.Text(app.T("rtopo.dissector_title")).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
-					})
-
-					if selRow == nil {
-						ui.Box().Style(s.Width(s.Fill), s.Grow(1), s.Padding(12)).Children(func() {
-							ui.Text(app.T("rtopo.dissector_empty")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5))
-						})
-					} else {
-						ui.ScrollView().KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-							ui.Column().Style(s.Width(s.Fill), s.Padding(8, 10), s.Gap(6)).Children(func() {
-								for _, layer := range selRow.Layers {
-									ui.Column().Style(
-										s.Width(s.Fill), s.Padding(5, 7), s.Radius(4), s.Gap(2),
-										s.Background(s.Palette.Surface),
-										s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-									).Children(func() {
-										ui.Text(layer.Title).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#93c5fd")))
-										for fi, fld := range layer.Fields {
-											if fi >= 3 {
-												break
-											}
-											ui.Text(fld.Key + ": " + fld.Value).Style(s.FontSize(9.5), s.TextColor(s.Palette.TextMuted), s.NoWrap(true), s.Overflow(s.Clip))
-										}
-									})
-								}
-								if len(selRow.RawBytes) > 0 {
-									hexLines := netdiag.FormatHexASCIIDump(selRow.RawBytes, -1, -1)
-									var sb strings.Builder
-									for i, hl := range hexLines {
-										if i >= 8 {
-											break
-										}
-										fmt.Fprintf(&sb, "%s  %-23s  %-23s  %s\n", hl.OffsetText, hl.HexLeft, hl.HexRight, hl.ASCIIText)
-									}
-									ui.Box().Style(
-										s.Width(s.Fill), s.Padding(6, 8), s.Radius(4),
-										s.Background(s.Palette.Surface),
-										s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-									).Children(func() {
-										ui.Text(strings.TrimRight(sb.String(), "\n")).Style(
-											s.FontSize(9.5), s.Font("monospace"), s.TextColor(s.Palette.Text),
-											s.LineHeight(1.35),
-										)
-									})
-								}
-							})
-						})
-					}
+					app.OpenRemoteTopoInStandaloneAnalyzer(node)
 				})
 			})
 		})
@@ -1909,10 +2174,8 @@ func renderRemoteTopoElevationModal(app *AppState, st *RemoteTopoUIState) {
 						ui.Text(fmt.Sprintf(app.TP("rtopo.elev_subtitle"), userName)).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
 					})
 				})
-				ui.ButtonBase().OnClick(func() {
+				GhostIconButton(IconClose, app.TP("win.close"), false, func() {
 					st.ElevModalOpen.Set(false)
-				}).Style(s.Width(24), s.Height(24), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).Children(func() {
-					ui.Icon(IconClose).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
 				})
 			})
 
@@ -1983,13 +2246,7 @@ func renderRemoteTopoElevationModal(app *AppState, st *RemoteTopoUIState) {
 					st.ElevPassword.Set("")
 					st.ElevModalOpen.Set(false)
 				})
-				ui.Button(app.T("rtopo.elev_confirm")).Style(
-					s.Height(28), s.Padding(0, 14), s.Radius(5),
-					s.FontSize(11), s.FontWeight(s.Semibold),
-					s.Background(s.Hex("#2563eb")), s.TextColor(s.Hex("#ffffff")),
-					s.Hover(s.Background(s.Hex("#1d4ed8"))),
-					s.Cursor(s.CursorPointer),
-				).OnClick(func() {
+				ui.PrimaryButton(app.T("rtopo.elev_confirm")).OnClick(func() {
 					app.ConfirmRemoteTopoElevation()
 				})
 			})
@@ -2037,10 +2294,8 @@ func renderRemoteTopoUnsupportedModal(app *AppState, st *RemoteTopoUIState) {
 					})
 					ui.Text(app.T("rtopo.unsup_title")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 				})
-				ui.ButtonBase().OnClick(func() {
+				GhostIconButton(IconClose, app.TP("win.close"), false, func() {
 					st.UnsupModalOpen.Set(false)
-				}).Style(s.Width(24), s.Height(24), s.Radius(4), s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer)).Children(func() {
-					ui.Icon(IconClose).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
 				})
 			})
 
@@ -2068,12 +2323,7 @@ func renderRemoteTopoUnsupportedModal(app *AppState, st *RemoteTopoUIState) {
 					st.UnsupModalOpen.Set(false)
 					app.RefreshRemoteHostTopology()
 				})
-				ui.Button(app.T("rtopo.unsup_close")).Style(
-					s.Height(28), s.Padding(0, 14), s.Radius(5),
-					s.FontSize(11), s.FontWeight(s.Semibold),
-					s.Background(s.Hex("#2563eb")), s.TextColor(s.Hex("#ffffff")), s.Hover(s.Background(s.Hex("#1d4ed8"))),
-					s.Cursor(s.CursorPointer),
-				).OnClick(func() {
+				ui.PrimaryButton(app.T("rtopo.unsup_close")).OnClick(func() {
 					st.UnsupModalOpen.Set(false)
 				})
 			})

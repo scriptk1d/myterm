@@ -1142,8 +1142,15 @@ func (s *SSHSession) ExecCommand(ctx context.Context, command string) (string, e
 	if err != nil {
 		return "", fmt.Errorf("ssh exec session: %w", err)
 	}
-	closeAsync := func() {
-		go func(es *ssh.Session) { _ = es.Close() }(execSess)
+	closeAsync := func(sendSignals bool) {
+		go func(es *ssh.Session, sig bool) {
+			if sig {
+				_ = es.Signal(ssh.SIGINT)
+				time.Sleep(80 * time.Millisecond)
+				_ = es.Signal(ssh.SIGTERM)
+			}
+			_ = es.Close()
+		}(execSess, sendSignals)
 	}
 
 	type execRes struct {
@@ -1158,13 +1165,13 @@ func (s *SSHSession) ExecCommand(ctx context.Context, command string) (string, e
 
 	select {
 	case <-s.closeCh:
-		closeAsync()
+		closeAsync(true)
 		return "", ErrSessionClosed
 	case <-ctx.Done():
-		closeAsync()
+		closeAsync(true)
 		return "", ctx.Err()
 	case r := <-done:
-		closeAsync()
+		closeAsync(false)
 		if r.err != nil && len(r.out) == 0 {
 			return "", r.err
 		}
@@ -1245,8 +1252,15 @@ func (s *SSHSession) ExecStream(ctx context.Context, command string, stdin io.Re
 	if err != nil {
 		return fmt.Errorf("ssh stream session: %w", err)
 	}
-	closeAsync := func() {
-		go func(es *ssh.Session) { _ = es.Close() }(execSess)
+	closeAsync := func(sendSignals bool) {
+		go func(es *ssh.Session, sig bool) {
+			if sig {
+				_ = es.Signal(ssh.SIGINT)
+				time.Sleep(80 * time.Millisecond)
+				_ = es.Signal(ssh.SIGTERM)
+			}
+			_ = es.Close()
+		}(execSess, sendSignals)
 	}
 
 	execSess.Stdin = stdin
@@ -1260,13 +1274,13 @@ func (s *SSHSession) ExecStream(ctx context.Context, command string, stdin io.Re
 
 	select {
 	case <-s.closeCh:
-		closeAsync()
+		closeAsync(true)
 		return ErrSessionClosed
 	case <-ctx.Done():
-		closeAsync()
+		closeAsync(true)
 		return ctx.Err()
 	case rErr := <-done:
-		closeAsync()
+		closeAsync(false)
 		return rErr
 	}
 }

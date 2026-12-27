@@ -1210,8 +1210,28 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 		}
 		visibleNICs = append(visibleNICs, nic)
 	}
+	// On high-density hosts (>8 NICs), group completely idle non-primary NICs (0 conns & 0 listeners)
+	// into a single collapsible "Idle NICs" node so container/veth interfaces do not flood the canvas.
+	var idleNICs []NICInfo
+	if !hostCollapsed && len(visibleNICs) > 8 && opts.FocusNIC == "" && query == "" {
+		activeNICs := make([]NICInfo, 0, len(visibleNICs))
+		for _, nic := range visibleNICs {
+			hasTraffic := len(connsByNIC[nic.Name]) > 0 || len(listByNIC[nic.Name]) > 0
+			if !hasTraffic && nic.Type != NICTypeWAN && nic.Type != NICTypeLAN {
+				idleNICs = append(idleNICs, nic)
+				continue
+			}
+			activeNICs = append(activeNICs, nic)
+		}
+		if len(idleNICs) >= 3 {
+			visibleNICs = activeNICs
+		} else {
+			idleNICs = nil
+		}
+	}
+
 	if hostCollapsed {
-		hostNode.HiddenChildren = len(visibleNICs)
+		hostNode.HiddenChildren = len(visibleNICs) + len(idleNICs)
 	} else {
 		for idx := range visibleNICs {
 			nic := visibleNICs[idx]
@@ -1270,8 +1290,8 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 				NICName:        nic.Name,
 				NICRef:         &nicCopy,
 				Conns:          nicConns,
-				W:              220,
-				H:              82,
+				W:              202,
+				H:              68,
 			}
 			allNodes = append(allNodes, nicNode)
 			childrenOf[hostID] = append(childrenOf[hostID], nicNode)
@@ -1324,8 +1344,8 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 					HopKind:     b.kind,
 					NICRef:      &nicCopy,
 					Conns:       b.conns,
-					W:           224,
-					H:           80,
+					W:           204,
+					H:           64,
 				}
 				allNodes = append(allNodes, hopNode)
 				childrenOf[nicID] = append(childrenOf[nicID], hopNode)
@@ -1387,8 +1407,8 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 						L7Proto:    first.L7Proto,
 						NICRef:     &nicCopy,
 						Conns:      pConns,
-						W:          226,
-						H:          78,
+						W:          204,
+						H:          60,
 					}
 					allNodes = append(allNodes, peerNode)
 					childrenOf[hopID] = append(childrenOf[hopID], peerNode)
@@ -1396,68 +1416,192 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 						ID:        hopID + "->" + peerID,
 						FromID:    hopID,
 						ToID:      peerID,
-						Label:     edgeLbl,
+						Label:     abbreviateEdgeLabel(edgeLbl),
 						Direction: first.Direction,
 						Accent:    accent,
 					})
 				}
 			}
 
-			// Level-2 Listening Socket nodes (dashed amber border & edge)
-			for li := range nicLists {
-				ls := nicLists[li]
-				lsCopy := ls
-				lid := fmt.Sprintf("listen:%s:%s:%d", nic.Name, ls.Proto, ls.Port)
-				procSub := ls.Process
-				if ls.PID > 0 && ls.Process != "" {
-					procSub = fmt.Sprintf("%s · PID %d", ls.Process, ls.PID)
+			// Level-2 Listening Socket nodes (group dense >4 listeners into a collapsible node)
+			groupListeners := len(nicLists) > 4 && !opts.FocusListenOnly && query == "" && dirFilter != "listening"
+			listenParentID := nicID
+			listenLevel := 2
+			skipIndividualListeners := false
+			if groupListeners {
+				grpID := "listengrp:" + nic.Name
+				grpCollapsed := opts.Collapsed[grpID]
+				previewPorts := make([]string, 0, 4)
+				for li := 0; li < len(nicLists) && li < 4; li++ {
+					previewPorts = append(previewPorts, fmt.Sprintf(":%d", nicLists[li].Port))
 				}
-				listenNode := &TreeNode{
-					ID:         lid,
-					ParentID:   nicID,
-					Level:      2,
-					Kind:       NodeKindListener,
-					Title:      fmt.Sprintf("LISTEN :%d", ls.Port),
-					Subtitle:   firstNonEmpty(procSub, ls.BindIP),
-					MetaLine:   fmt.Sprintf("%s · %s", ls.BindIP, strings.ToUpper(ls.Proto)),
-					Badge:      ls.L7Proto,
-					AccentKind: "listener",
-					Dashed:     true,
-					NICName:    nic.Name,
-					Direction:  DirListening,
-					Proto:      ls.Proto,
-					Port:       ls.Port,
-					PID:        ls.PID,
-					Process:    ls.Process,
-					L7Proto:    ls.L7Proto,
-					Exposure:   ls.Exposure,
-					NICRef:     &nicCopy,
-					Listener:   &lsCopy,
-					W:          224,
-					H:          76,
+				sub := strings.Join(previewPorts, ", ")
+				if len(nicLists) > 4 {
+					sub += fmt.Sprintf(" +%d", len(nicLists)-4)
 				}
-				allNodes = append(allNodes, listenNode)
-				childrenOf[nicID] = append(childrenOf[nicID], listenNode)
+				grpNode := &TreeNode{
+					ID:             grpID,
+					ParentID:       nicID,
+					Level:          2,
+					Kind:           NodeKindListener,
+					Title:          fmt.Sprintf("LISTEN · %d Ports", len(nicLists)),
+					Subtitle:       sub,
+					MetaLine:       nic.Name + " · TCP/UDP",
+					Badge:          "LISTEN",
+					AccentKind:     "listener",
+					Dashed:         true,
+					Collapsible:    true,
+					Collapsed:      grpCollapsed,
+					HiddenChildren: len(nicLists),
+					NICName:        nic.Name,
+					Direction:      DirListening,
+					NICRef:         &nicCopy,
+					W:              202,
+					H:              60,
+				}
+				allNodes = append(allNodes, grpNode)
+				childrenOf[nicID] = append(childrenOf[nicID], grpNode)
 				edges = append(edges, TreeEdge{
-					ID:        nicID + "->" + lid,
+					ID:        nicID + "->" + grpID,
 					FromID:    nicID,
-					ToID:      lid,
-					Label:     fmt.Sprintf("%s :%d", ls.L7Proto, ls.Port),
+					ToID:      grpID,
+					Label:     fmt.Sprintf("%d LISTEN", len(nicLists)),
 					Direction: DirListening,
 					Dashed:    true,
 					Accent:    "listener",
 				})
+				if grpCollapsed {
+					skipIndividualListeners = true
+				} else {
+					grpNode.HiddenChildren = 0
+					listenParentID = grpID
+					listenLevel = 3
+				}
+			}
+			if !skipIndividualListeners {
+				for li := range nicLists {
+					ls := nicLists[li]
+					lsCopy := ls
+					lid := fmt.Sprintf("listen:%s:%s:%d", nic.Name, ls.Proto, ls.Port)
+					procSub := ls.Process
+					if ls.PID > 0 && ls.Process != "" {
+						procSub = fmt.Sprintf("%s · PID %d", ls.Process, ls.PID)
+					}
+					listenNode := &TreeNode{
+						ID:         lid,
+						ParentID:   listenParentID,
+						Level:      listenLevel,
+						Kind:       NodeKindListener,
+						Title:      fmt.Sprintf("LISTEN :%d", ls.Port),
+						Subtitle:   firstNonEmpty(procSub, ls.BindIP),
+						MetaLine:   fmt.Sprintf("%s · %s", ls.BindIP, strings.ToUpper(ls.Proto)),
+						Badge:      ls.L7Proto,
+						AccentKind: "listener",
+						Dashed:     true,
+						NICName:    nic.Name,
+						Direction:  DirListening,
+						Proto:      ls.Proto,
+						Port:       ls.Port,
+						PID:        ls.PID,
+						Process:    ls.Process,
+						L7Proto:    ls.L7Proto,
+						Exposure:   ls.Exposure,
+						NICRef:     &nicCopy,
+						Listener:   &lsCopy,
+						W:          202,
+						H:          60,
+					}
+					allNodes = append(allNodes, listenNode)
+					childrenOf[listenParentID] = append(childrenOf[listenParentID], listenNode)
+					edges = append(edges, TreeEdge{
+						ID:        listenParentID + "->" + lid,
+						FromID:    listenParentID,
+						ToID:      lid,
+						Label:     fmt.Sprintf("%s :%d", abbreviateEdgeProto(ls.L7Proto), ls.Port),
+						Direction: DirListening,
+						Dashed:    true,
+						Accent:    "listener",
+					})
+				}
+			}
+		}
+
+		if len(idleNICs) > 0 {
+			grpID := "nicgrp:idle"
+			grpCollapsed := opts.Collapsed[grpID]
+			names := make([]string, 0, 3)
+			for i := 0; i < len(idleNICs) && i < 3; i++ {
+				names = append(names, idleNICs[i].Name)
+			}
+			sub := strings.Join(names, ", ")
+			if len(idleNICs) > 3 {
+				sub += fmt.Sprintf(" +%d", len(idleNICs)-3)
+			}
+			grpNode := &TreeNode{
+				ID:             grpID,
+				ParentID:       hostID,
+				Level:          1,
+				Kind:           NodeKindNIC,
+				Title:          fmt.Sprintf("Idle NICs (%d)", len(idleNICs)),
+				Subtitle:       sub,
+				MetaLine:       "0 active conns · 0 listeners",
+				AccentKind:     string(NICTypeOther),
+				Collapsible:    true,
+				Collapsed:      grpCollapsed,
+				HiddenChildren: len(idleNICs),
+				W:              220,
+				H:              76,
+			}
+			allNodes = append(allNodes, grpNode)
+			childrenOf[hostID] = append(childrenOf[hostID], grpNode)
+			edges = append(edges, TreeEdge{
+				ID:     hostID + "->" + grpID,
+				FromID: hostID,
+				ToID:   grpID,
+				Accent: string(NICTypeOther),
+			})
+			if !grpCollapsed {
+				grpNode.HiddenChildren = 0
+				for i := range idleNICs {
+					nic := idleNICs[i]
+					nicCopy := nic
+					nid := "nic:" + nic.Name
+					nNode := &TreeNode{
+						ID:         nid,
+						ParentID:   grpID,
+						Level:      2,
+						Kind:       NodeKindNIC,
+						Title:      nic.Name,
+						Subtitle:   firstNonEmpty(nic.PrimaryCIDR(), nic.MAC),
+						MetaLine:   formatRateCompact(nic.RxRateBps, nic.TxRateBps),
+						AccentKind: string(nic.Type),
+						NICName:    nic.Name,
+						NICRef:     &nicCopy,
+						W:          210,
+						H:          72,
+					}
+					allNodes = append(allNodes, nNode)
+					childrenOf[grpID] = append(childrenOf[grpID], nNode)
+					edges = append(edges, TreeEdge{
+						ID:     grpID + "->" + nid,
+						FromID: grpID,
+						ToID:   nid,
+						Accent: string(nic.Type),
+					})
+				}
 			}
 		}
 	}
 
-	// Tidy horizontal tree layout (left-to-right 4 columns, centered parent Y over its subtree)
+	// Breathable ReactFlow-style horizontal tree layout (centered parent Y over its subtree,
+	// generous inter-column gutter for curved edges and mid-edge protocol badges)
 	const (
-		colStartX float32 = 34
-		colGapX   float32 = 96
-		colStepX  float32 = 226 + colGapX
-		rowGapY   float32 = 22
-		topPadY   float32 = 64
+		colStartX   float32 = 40
+		colGapX     float32 = 104
+		colStepX    float32 = 204 + colGapX
+		rowGapY     float32 = 18
+		subtreeGapY float32 = 16
+		topPadY     float32 = 48
 	)
 	nextY := topPadY
 	var layoutSubtree func(n *TreeNode) (minY, maxY float32)
@@ -1471,6 +1615,9 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 		}
 		var firstMin, lastMax float32
 		for i, k := range kids {
+			if i > 0 && n.Level <= 1 {
+				nextY += subtreeGapY
+			}
 			mn, mx := layoutSubtree(k)
 			if i == 0 {
 				firstMin = mn
@@ -1555,15 +1702,32 @@ func firstNonEmpty(vals ...string) string {
 }
 
 // DefaultCollapsedNodes returns the default collapse map matching the prototype:
-// when a host has >2 NICs, keep the first 2 primary NICs expanded and collapse secondary NICs (wg/docker/lo).
+// keep up to 2 primary active NICs expanded, collapse secondary NICs, and collapse dense (>4) listener groups.
 func DefaultCollapsedNodes(snap HostTopologySnapshot) map[string]bool {
 	out := map[string]bool{}
+	listenCount := map[string]int{}
+	connCount := map[string]int{}
+	for _, l := range snap.Listeners {
+		listenCount[l.NIC]++
+	}
+	for _, c := range snap.Connections {
+		connCount[c.OutNIC]++
+	}
+	for nicName, cnt := range listenCount {
+		if cnt > 4 {
+			out["listengrp:"+nicName] = true
+		}
+	}
+	if len(snap.NICs) > 8 {
+		out["nicgrp:idle"] = true
+	}
 	if len(snap.NICs) <= 2 {
 		return out
 	}
 	expanded := 0
 	for _, nic := range snap.NICs {
-		if (nic.Type == NICTypeWAN || nic.Type == NICTypeLAN) && expanded < 2 {
+		active := connCount[nic.Name] > 0 || listenCount[nic.Name] > 0
+		if (nic.Type == NICTypeWAN || nic.Type == NICTypeLAN) && active && expanded < 2 {
 			expanded++
 			continue
 		}
@@ -1632,4 +1796,28 @@ func BuildSampleSnapshot() HostTopologySnapshot {
 			Reason:         "Requires sudo elevation or least-privilege setcap",
 		},
 	}
+}
+
+// abbreviateEdgeProto shortens verbose L7 protocol names for compact mid-edge badges.
+func abbreviateEdgeProto(proto string) string {
+	switch strings.ToLower(strings.TrimSpace(proto)) {
+	case "wireguard":
+		return "WG"
+	case "postgresql":
+		return "PG"
+	case "metrics":
+		return "Prom"
+	case "elasticsearch":
+		return "ES"
+	default:
+		return proto
+	}
+}
+
+func abbreviateEdgeLabel(lbl string) string {
+	parts := strings.SplitN(strings.TrimSpace(lbl), " ", 2)
+	if len(parts) == 2 {
+		return abbreviateEdgeProto(parts[0]) + " " + parts[1]
+	}
+	return abbreviateEdgeProto(lbl)
 }

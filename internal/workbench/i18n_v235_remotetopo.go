@@ -12,6 +12,23 @@ package workbench
 func init() {
 	rows := map[string][4]string{
 		// Entry points & tab metadata
+		"panel.packet":          {"抓包分析器", "封包分析器", "Packet Analyzer", "パケット解析"},
+		"rtopo.ctx_inspect":     {"查看节点详情", "檢視節點詳情", "Inspect Node Details", "ノード詳細を表示"},
+		"rtopo.ctx_expand":      {"展开子节点", "展開子節點", "Expand Children", "子ノードを展開"},
+		"rtopo.ctx_collapse":    {"折叠子节点", "折疊子節點", "Collapse Children", "子ノードを折りたたむ"},
+		"rtopo.ctx_focus_nic":   {"聚焦此网卡", "聚焦此網卡", "Focus This NIC", "この NIC にフォーカス"},
+		"rtopo.ctx_focus_peer":  {"聚焦此对端 IP", "聚焦此對端 IP", "Focus This Peer IP", "この接続先 IP にフォーカス"},
+		"rtopo.ctx_focus_listen":{"仅看监听端口", "僅看監聽埠", "Focus Listening Ports", "リッスンポートのみ表示"},
+		"rtopo.ctx_capture":     {"对此节点抓包", "對此節點抓包", "Capture This Node", "このノードをキャプチャ"},
+		"rtopo.ctx_open_float":  {"在悬浮抓包窗口中打开", "在懸浮抓包視窗中開啟", "Open in Floating Packet Window", "フローティングパケット画面で開く"},
+		"rtopo.ctx_copy_addr":   {"复制地址 / 标识", "複製位址 / 識別", "Copy Address / ID", "アドレス / ID をコピー"},
+		"rtopo.ctx_reset_pos":   {"重置此节点位置", "重設此節點位置", "Reset Node Position", "ノード位置をリセット"},
+		"rtopo.legend_gw":       {"路由网关/跳点", "路由閘道/跳點", "Gateway / Hop", "ゲートウェイ"},
+		"rtopo.legend_out":      {"对外", "對外", "Outbound", "送信"},
+		"rtopo.legend_in":       {"入站", "入站", "Inbound", "受信"},
+		"rtopo.legend_listen":   {"监听", "監聽", "Listening", "待受"},
+		"rtopo.view_menu":       {"视图", "檢視", "View", "表示"},
+		"rtopo.pan_hint":        {"拖拽空白平移 · 拖拽节点调整 · Ctrl+滚轮缩放画布", "拖曳空白平移 · 拖曳節點調整 · Ctrl+滾輪縮放畫布", "Drag canvas to pan · Drag nodes · Ctrl+Wheel to zoom", "空白ドラッグで移動 · ノード移動 · Ctrl+ホイールで拡大縮小"},
 		"rtopo.tab_title":       {"远端网络拓扑", "遠端網路拓撲", "Remote Host Topology", "リモートホストトポロジー"},
 		"rtopo.title":           {"远端网卡与路由拓扑", "遠端網卡與路由拓撲", "Remote NIC & Route Topology", "リモート NIC・ルートトポロジー"},
 		"rtopo.subtitle":        {"远端 SSH 实时网卡、网关路由与连接抓包", "遠端 SSH 即時網卡、閘道路由與連線封包擷取", "Live SSH NICs, Gateways, Connections & Capture", "SSH リモート NIC・ゲートウェイ・接続トポロジー"},
@@ -62,14 +79,14 @@ func init() {
 		// Node Inspector
 		"rtopo.inspector_title": {"节点详情检查器", "節點詳情檢查器", "Node Inspector", "ノード詳細"},
 		"rtopo.inspector_empty": {"点击拓扑图中的主机、网卡、网关、监听端口或对端 IP 查看路由与连接详情，并支持一键作用域抓包。", "點擊拓撲圖中的主機、網卡、閘道、監聽連接埠或對端 IP 檢視路由與連線詳情，並支援一鍵作用域擷取。", "Select any host, NIC, gateway, listener, or remote IP to inspect routes and launch scoped packet capture.", "ホスト・NIC・GW・待受・対向 IP を選択してルート詳細やスコープ指定キャプチャを実行できます。"},
-		"rtopo.kind_host":       {"远端主机", "遠端主機", "REMOTE HOST", "リモートホスト"},
-		"rtopo.kind_nic":        {"网络接口", "網路介面", "INTERFACE", "ネットワーク I/F"},
-		"rtopo.kind_gateway":    {"路由网关", "路由閘道", "GATEWAY", "ゲートウェイ"},
-		"rtopo.kind_onlink":     {"直连网段", "直連網段", "DIRECT ON-LINK", "直接リンク"},
-		"rtopo.kind_wg_tunnel":  {"WireGuard 隧道", "WireGuard 隧道", "WG TUNNEL", "WG トンネル"},
-		"rtopo.kind_bridge":     {"网桥子网", "橋接子網", "BRIDGE SUBNET", "ブリッジ"},
-		"rtopo.kind_listener":   {"监听端口", "監聽連接埠", "LISTENER", "待受ポート"},
-		"rtopo.kind_peer":       {"对端节点", "對端節點", "REMOTE PEER", "リモート対向"},
+		"rtopo.kind_host":       {"远端主机", "遠端主機", "Remote Host", "リモートホスト"},
+		"rtopo.kind_nic":        {"网络接口", "網路介面", "Interface", "ネットワーク I/F"},
+		"rtopo.kind_gateway":    {"路由网关", "路由閘道", "Route Gateway", "ゲートウェイ"},
+		"rtopo.kind_onlink":     {"直连网段", "直連網段", "Direct On-Link", "直接リンク"},
+		"rtopo.kind_wg_tunnel":  {"WireGuard 隧道", "WireGuard 隧道", "WG Tunnel", "WG トンネル"},
+		"rtopo.kind_bridge":     {"网桥子网", "橋接子網", "Bridge Subnet", "ブリッジ"},
+		"rtopo.kind_listener":   {"监听端口", "監聽連接埠", "Listener", "待受ポート"},
+		"rtopo.kind_peer":       {"对端节点", "對端節點", "Remote Peer", "リモート対向"},
 
 		// Inspector KV fields
 		"rtopo.kv_out_nic":      {"所属出站网卡", "所屬出站網卡", "Outgoing NIC", "出力 NIC"},
@@ -138,6 +155,7 @@ func init() {
 		"rtopo.elev_confirm":    {"授权并启动抓包", "授權並啟動擷取", "Authorize & Start Capture", "認証してキャプチャ開始"},
 		"rtopo.elev_err_empty":  {"请输入 sudo 密码以继续。", "請輸入 sudo 密碼以繼續。", "Please enter the sudo password to continue.", "続行するには sudo パスワードを入力してください。"},
 		"rtopo.elev_err_not_sudoer": {"当前账户不在 sudoers 中，无法通过 sudo 提权。拓扑只读视图仍可正常使用。", "目前帳戶不在 sudoers 中，無法透過 sudo 提權。拓撲唯讀檢視仍可正常使用。", "Account is not in sudoers. Sudo elevation is unavailable; read-only topology remains active.", "このアカウントは sudoers に含まれていません。トポロジー表示のみ利用可能です。"},
+		"rtopo.elev_setcap_fallback": {"远端文件系统不支持 setcap，已自动回退为单次 sudo 抓包", "遠端檔案系統不支援 setcap，已自動回退為單次 sudo 擷取", "setcap unsupported on remote FS; fell back to one-shot sudo capture", "リモート FS が setcap 非対応のため単発 sudo へ自動切替しました"},
 
 		// Unsupported Diagnostic Modal
 		"rtopo.unsup_title":     {"当前远端环境不支持实时抓包", "目前遠端環境不支援即時擷取", "Live Packet Capture Unavailable on Remote Host", "リモート環境でキャプチャを利用できません"},

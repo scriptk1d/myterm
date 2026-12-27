@@ -24,6 +24,7 @@ const (
 	PanelQuickBar   PanelID = "quickbar"
 	PanelTunnels    PanelID = "tunnels"
 	PanelPeers      PanelID = "peers"
+	PanelPacket     PanelID = "packet"
 )
 
 // AllPanelIDs defines the canonical display order of tool panels.
@@ -36,6 +37,7 @@ var AllPanelIDs = []PanelID{
 	PanelQuickBar,
 	PanelTunnels,
 	PanelPeers,
+	PanelPacket,
 }
 
 // DockZone identifies one of the 5 flexible IDE docking slots (plus ZoneFloating and ZoneHidden).
@@ -94,6 +96,8 @@ func PanelMetaFor(id PanelID) PanelMeta {
 		return PanelMeta{ID: PanelTunnels, TitleKey: "panel.tunnels", Fallback: "Toolkit", Icon: IconTunnel}
 	case PanelPeers:
 		return PanelMeta{ID: PanelPeers, TitleKey: "panel.peers", Fallback: "Peers", Icon: IconPeers}
+	case PanelPacket:
+		return PanelMeta{ID: PanelPacket, TitleKey: "panel.packet", Fallback: "Packet Analyzer", Icon: IconSearch}
 	default:
 		return PanelMeta{ID: id, TitleKey: string(id), Fallback: string(id), Icon: IconExplorer}
 	}
@@ -151,6 +155,7 @@ func DefaultPanelZones() map[PanelID]DockZone {
 		PanelOutline:    ZoneRightTop,
 		PanelTunnels:    ZoneRightBottom,
 		PanelPeers:      ZoneRightBottom,
+		PanelPacket:     ZoneHidden,
 	}
 }
 
@@ -882,6 +887,8 @@ func renderPanelBodyByID(app *AppState, activePID PanelID, horizontal bool) {
 		renderTunnelsPanelBody(app)
 	case PanelPeers:
 		renderPeersPanelBody(app)
+	case PanelPacket:
+		RenderPacketAnalyzerTab(app, nil)
 	}
 }
 
@@ -931,6 +938,8 @@ func renderPanelHeaderActions(app *AppState, activePID PanelID) {
 		GhostIconButton(IconPlus, app.TP("snippet.new_item"), false, func() { app.OpenSnippetEditorModal(nil, "", "") })
 	case PanelContainers:
 		GhostIconButton(IconRefresh, app.TP("ui.refresh"), false, func() { app.RefreshAllOpsWorkloadsAndCounts(app.ResolveOpsTargetTab()) })
+	case PanelPacket:
+		GhostIconButton(IconMaximize, app.TP("rtopo.open_standalone"), false, func() { app.OpenRemoteTcpdumpDialog(nil) })
 	case PanelTunnels:
 		GhostIconButton(IconRelay, app.TP("menu.tunnel_chain"), false, func() {
 			app.RelayDraft.StudioTab.Set("chain")

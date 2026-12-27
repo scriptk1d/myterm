@@ -149,6 +149,82 @@ func TestDisc33RemoteTopoTabLifecycleAndI18n(t *testing.T) {
 	}
 	st.UnsupModalOpen.Set(false)
 
+	// Verify SetLanguage dynamically updates TabKindRemoteTopo Title & Subtitle (Discussion #34 #3).
+	app.SetLanguage("en")
+	if gotTitle := t1.Title.Peek(); gotTitle != "Remote Host Topology" {
+		t.Fatalf("expected English tab title after SetLanguage(en), got %q", gotTitle)
+	}
+	if hasCJKRunes(t1.Subtitle.Peek()) {
+		t.Fatalf("expected English tab subtitle after SetLanguage(en), got %q", t1.Subtitle.Peek())
+	}
+	if gotKind := uiCatalogs["en"]["rtopo.kind_gateway"]; gotKind != "Route Gateway" {
+		t.Fatalf("expected localized Route Gateway label, got %q", gotKind)
+	}
+
+	// Verify setcap unsupported FS error classification (Discussion #34 #6).
+	for _, msg := range []string{
+		"Failed to set capabilities on file '/usr/bin/tcpdump' (Operation not supported)",
+		"Read-only file system",
+		"sh: setcap: command not found",
+	} {
+		if !isSetcapUnsupportedFSError(msg) {
+			t.Fatalf("expected isSetcapUnsupportedFSError(%q) = true", msg)
+		}
+	}
+
+	// Verify filter transfer into native Packet Analyzer (TabKindPacket & PanelPacket window).
+	var peerNode *nettopo.TreeNode
+	for _, n := range tree.Nodes {
+		if n.Kind == nettopo.NodeKindPeer && n.PeerIP == "10.20.8.15" {
+			peerNode = n
+			break
+		}
+	}
+	if peerNode == nil {
+		t.Fatal("expected peer node 10.20.8.15 in sample tree")
+	}
+	app.OpenRemoteTopoInStandaloneAnalyzer(peerNode)
+	if app.NetDiag.Interface.Peek() != "eth1" {
+		t.Fatalf("expected NetDiag.Interface=eth1, got %q", app.NetDiag.Interface.Peek())
+	}
+	if app.NetDiag.HostFilter.Peek() != "10.20.8.15" {
+		t.Fatalf("expected NetDiag.HostFilter=10.20.8.15, got %q", app.NetDiag.HostFilter.Peek())
+	}
+	if app.NetDiag.PortFilter.Peek() != "8443" {
+		t.Fatalf("expected NetDiag.PortFilter=8443, got %q", app.NetDiag.PortFilter.Peek())
+	}
+	if app.NetDiag.Proto.Peek() != "tcp" {
+		t.Fatalf("expected NetDiag.Proto=tcp, got %q", app.NetDiag.Proto.Peek())
+	}
+
+	// Verify PanelPacket opens as a draggable, resizable floating sub-window and can be docked.
+	app.OpenPacketAnalyzerWindow(nil)
+	if !app.IsPanelFloatingPeek(PanelPacket) {
+		t.Fatalf("expected PanelPacket to open in ZoneFloating, got %q", app.PanelZones.Peek()[PanelPacket])
+	}
+	app.MovePanelToZone(PanelPacket, ZoneBottom)
+	if app.PanelZones.Peek()[PanelPacket] != ZoneBottom {
+		t.Fatalf("expected PanelPacket to dock to ZoneBottom, got %q", app.PanelZones.Peek()[PanelPacket])
+	}
+	app.MovePanelToZone(PanelPacket, ZoneHidden)
+
+	// Verify canvas-only zoom does not mutate global UIZoom, and pan/drag offsets persist.
+	origGlobalZoom := app.UIZoomPctPeek()
+	st.PanX.Set(142)
+	st.PanY.Set(-88)
+	st.ZoomPercent.Set(90)
+	st.NodeOffsets.Set(map[string]topoPoint{"nic:eth0": {DX: 45, DY: -30}})
+	st.ZoomCanvasAt(10, 400, 300)
+	if st.ZoomPercent.Peek() != 100 {
+		t.Fatalf("expected canvas zoom 100%%, got %d%%", st.ZoomPercent.Peek())
+	}
+	if app.UIZoomPctPeek() != origGlobalZoom {
+		t.Fatalf("expected global UIZoom unchanged (%d%%), got %d%%", origGlobalZoom, app.UIZoomPctPeek())
+	}
+	if st.NodeOffsets.Peek()["nic:eth0"].DX != 45 {
+		t.Fatalf("expected node offset preserved, got %+v", st.NodeOffsets.Peek()["nic:eth0"])
+	}
+
 	// Closing the tab must cleanly reset capture state.
 	app.CloseTab(t1.ID)
 	if st.Capturing.Peek() {
@@ -171,69 +247,91 @@ func TestDisc33RemoteTopoScreenshots(t *testing.T) {
 	snap := nettopo.BuildSampleSnapshot()
 	snap.Capture.Mode = nettopo.CaptureModeNeedsSudoPassword
 	st.Snapshot.Set(&snap)
-	st.ZoomPercent.Set(70)
+	st.initialCollapseApplied = true
+	st.initialFitApplied = true
+	st.CollapsedIDs.Set(nettopo.DefaultCollapsedNodes(snap))
+	tree := nettopo.BuildHostTopologyTree(snap, nettopo.TreeFilterOptions{Direction: "all", Collapsed: st.CollapsedIDs.Peek()})
+	st.FitToTree(tree, false)
+	st.bump()
+	tt.Advance(100 * time.Millisecond)
 
-	tree := nettopo.BuildHostTopologyTree(snap, nettopo.TreeFilterOptions{Direction: "all"})
+	// 1. Clean ReactFlow-style topology (zh-CN): no 0/1/2/3 swimlanes, generous spacing, native software controls
+	saveDisc30Shot(t, tt, shotDir, "01_rtopo_reactflow_zh.png")
+
+	// 2. Native Floating Resizable Packet Analyzer Window (en) with filter parameters transferred from node
+	app.SetLanguage("en")
+	var peerNode *nettopo.TreeNode
+	for _, n := range tree.Nodes {
+		if n.Kind == nettopo.NodeKindPeer && n.PeerIP == "10.20.8.15" {
+			peerNode = n
+			break
+		}
+	}
+	spec := nettopo.BuildScopedCaptureSpec(snap, peerNode, true)
+	app.ApplyRemoteTopoFilterToNetDiag(peerNode, spec, nil, true, "")
+	app.NetDiag.Rows.Set(buildSampleDissectedPackets())
+	app.NetDiag.SelectedSeq.Set(1)
+	app.NetDiag.Running.Set(true)
+	app.OpenPacketAnalyzerWindow(nil)
+	st.bump()
+	tt.Advance(100 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "02_rtopo_packet_float_en.png")
+	app.MovePanelToZone(PanelPacket, ZoneHidden)
+	app.NetDiag.Running.Set(false)
+
+	// 3. Dragged node + panned/zoomed canvas (zh-CN): Bezier edges & protocol pills follow dragged node smoothly
+	app.SetLanguage("zh-CN")
+	st.NodeOffsets.Set(map[string]topoPoint{
+		"nic:eth0": {DX: 28, DY: -36},
+		"nic:eth1": {DX: -18, DY: 34},
+	})
+	st.PanX.Set(st.PanX.Peek() + 24)
+	st.PanY.Set(st.PanY.Peek() + 14)
+	st.bump()
+	tt.Advance(100 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "03_rtopo_dragged_panned_zh.png")
+	st.NodeOffsets.Set(map[string]topoPoint{})
+
+	// 4. Dense production host (14 NICs, 24 listeners on ens192): listeners group cleanly instead of spaghetti
+	dense := nettopo.BuildSampleSnapshot()
+	dense.Hostname = "prod-k8s-node-07"
+	for i := 0; i < 10; i++ {
+		dense.NICs = append(dense.NICs, nettopo.NICInfo{
+			Name:  "veth" + string(rune('a'+i)) + "01",
+			Type:  nettopo.NICTypeOther,
+			State: "UP",
+		})
+	}
+	for p := 8000; p < 8024; p++ {
+		dense.Listeners = append(dense.Listeners, nettopo.SocketListener{
+			Proto: "tcp", BindIP: "0.0.0.0", Port: p, NIC: "eth0",
+			Exposure: nettopo.ExposurePublic, PID: 1000 + p, Process: "svc-worker", L7Proto: "TCP",
+		})
+	}
+	st.Snapshot.Set(&dense)
+	defDense := nettopo.DefaultCollapsedNodes(dense)
+	st.CollapsedIDs.Set(defDense)
+	denseTree := nettopo.BuildHostTopologyTree(dense, nettopo.TreeFilterOptions{Direction: "all", Collapsed: defDense})
+	st.FitToTree(denseTree, false)
+	st.bump()
+	tt.Advance(100 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "04_rtopo_dense_host_zh.png")
+
+	// 5. Elevation Modal (zh-CN)
+	st.Snapshot.Set(&snap)
+	st.CollapsedIDs.Set(nettopo.DefaultCollapsedNodes(snap))
+	st.FitToTree(tree, false)
 	var gwNode *nettopo.TreeNode
 	for _, n := range tree.Nodes {
-		if n.Kind == nettopo.NodeKindGateway && n.GatewayIP == "203.0.113.1" {
+		if n.Kind == nettopo.NodeKindGateway {
 			gwNode = n
 			break
 		}
 	}
 	if gwNode != nil {
-		st.SelectedNodeID.Set(gwNode.ID)
-	}
-	st.bump()
-	tt.Advance(90 * time.Millisecond)
-
-	// 1. Main view (zh-CN): 4-level topology + Gateway Inspector
-	saveDisc30Shot(t, tt, shotDir, "01_rtopo_main_zh.png")
-
-	// 2. Bottom Capture Analyzer Drawer open (en): dissected packets + Hex view
-	app.SetLanguage("en")
-	pkts := buildSampleDissectedPackets()
-	st.Packets.Set(pkts)
-	st.SelectedPacketSeq.Set(1)
-	st.TotalCaptureBytes.Set(933)
-	st.Capturing.Set(true)
-	st.DrawerOpen.Set(true)
-	st.bump()
-	tt.Advance(90 * time.Millisecond)
-	saveDisc30Shot(t, tt, shotDir, "02_rtopo_drawer_en.png")
-
-	// 3. Elevation Modal (zh-CN): sudo vs setcap + SSH loopback guard command preview
-	app.SetLanguage("zh-CN")
-	st.DrawerOpen.Set(false)
-	st.Capturing.Set(false)
-	if gwNode != nil {
 		app.TriggerRemoteTopoCaptureForNode(gwNode)
 	}
-	tt.Advance(90 * time.Millisecond)
-	saveDisc30Shot(t, tt, shotDir, "03_rtopo_elevate_zh.png")
+	tt.Advance(100 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "05_rtopo_elevate_zh.png")
 	st.ElevModalOpen.Set(false)
-
-	// 4. Unsupported Diagnostic Modal (en): missing tcpdump on Alpine
-	app.SetLanguage("en")
-	unsupSnap := nettopo.BuildSampleSnapshot()
-	unsupSnap.Capture.Mode = nettopo.CaptureModeUnsupportedNoTool
-	unsupSnap.Capture.TcpdumpPath = ""
-	unsupSnap.Capture.TcpdumpVersion = ""
-	unsupSnap.Capture.DistroID = "alpine"
-	unsupSnap.Capture.InstallHint = "apk add tcpdump"
-	st.Snapshot.Set(&unsupSnap)
-	if gwNode != nil {
-		app.TriggerRemoteTopoCaptureForNode(gwNode)
-	}
-	tt.Advance(90 * time.Millisecond)
-	saveDisc30Shot(t, tt, shotDir, "04_rtopo_unsupported_en.png")
-	st.UnsupModalOpen.Set(false)
-
-	// 5. Focus Listening Ports Only (zh-CN): dashed amber LISTEN nodes & edges
-	app.SetLanguage("zh-CN")
-	st.Snapshot.Set(&snap)
-	st.FocusListenOnly.Set(true)
-	st.bump()
-	tt.Advance(90 * time.Millisecond)
-	saveDisc30Shot(t, tt, shotDir, "05_rtopo_focus_listen_zh.png")
 }
