@@ -1,5 +1,8 @@
 # myterm v2.2.0 User Manual
 
+> **Updated Modular Documentation (`v2.3.5`)**: Browse the split, bilingual documentation hub in [English](./en/README.md) or [简体中文](./zh-CN/README.md) (including Remote Host Topology, Floating Main Tabs, WireGuard Mesh, and Least-Privilege Security Matrix).
+
+
 Complete feature-by-feature operational guide for `myterm` (`v2.2.0`) — a 100% pure-Go, zero-CGO (`CGO_ENABLED=0`), single-binary multi-protocol terminal, zero-trust E2EE remote desktop suite (`MyDesk`), multi-vendor S3 object storage browser, live packet dissector, and cross-platform systems engineering workbench.
 
 ![Main 5-Zone Workbench Overview](images/manual/01_workbench_overview.png)

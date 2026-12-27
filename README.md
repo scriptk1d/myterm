@@ -12,7 +12,7 @@
 [![CGO](https://img.shields.io/badge/CGO-0%20(Pure%20Go)-2ea44f)](./build.sh)
 [![License](https://img.shields.io/badge/License-MIT%20NO%20Anthropic%20%26%20MITNC--1.1-red)](./LICENSE)
 
-[User Manual](./docs/USER_MANUAL.md) · [Feature Guide](./docs/features/KEY_CAPABILITIES.md) · [Architecture](./docs/ARCHITECTURE.md) · [P2P Protocol](./docs/P2P_TRAVERSAL_AND_RELAY_PROTOCOL.md) · [`mydesk-c/` Daemon](./mydesk-c/README.md) · [Releases](https://github.com/scriptk1d/myterm/releases)
+[Documentation (EN)](./docs/en/README.md) · [中文文档](./docs/zh-CN/README.md) · [User Manual](./docs/USER_MANUAL.md) · [Feature Guide](./docs/features/KEY_CAPABILITIES.md) · [Architecture](./docs/ARCHITECTURE.md) · [P2P Protocol](./docs/P2P_TRAVERSAL_AND_RELAY_PROTOCOL.md) · [`mydesk-c/` Daemon](./mydesk-c/README.md) · [Releases](https://github.com/scriptk1d/myterm/releases)
 
 </div>
 
