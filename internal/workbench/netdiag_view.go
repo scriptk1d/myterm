@@ -812,6 +812,15 @@ func (a *AppState) RequestClosePacketAnalyzer(onConfirm func()) {
 	nd := a.NetDiag
 	a.StopRemoteTcpdumpDiagnostic()
 	if len(nd.Rows.Peek()) > 0 && !nd.SavedToPCAP.Peek() {
+		// Ensure the modal host is visible even when closing an inactive tab or a shaded floating window.
+		if a.IsPanelFloatingPeek(PanelPacket) {
+			if fw := a.FindFloatingWindow(PanelPacket); fw != nil && fw.Shaded != nil {
+				fw.Shaded.Set(false)
+			}
+			a.BringFloatingToFront(PanelPacket)
+		} else if pktTab := a.findOpenPacketAnalyzerTab(); pktTab != nil {
+			a.SetActiveTab(pktTab.ID)
+		}
 		nd.mu.Lock()
 		nd.pendingCloseAction = onConfirm
 		nd.mu.Unlock()
@@ -1054,9 +1063,10 @@ func renderPacketAnalyzerHeader(app *AppState, nd *NetDiagUIState, filteredRows 
 		s.Width(s.Fill),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
-		s.Gap(10),
+		s.Wrap(true),
+		s.Gap(8),
 	).Children(func() {
-		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.MinWidth(0)).Children(func() {
 			ui.Icon(IconServer).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Accent), s.Shrink(0))
 			ui.Text(func() string {
 				if nd.TargetTabID.Get() == netDiagLocalTargetID {
@@ -1090,7 +1100,7 @@ func renderPacketAnalyzerHeader(app *AppState, nd *NetDiagUIState, filteredRows 
 			})
 		})
 
-		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Shrink(0)).Children(func() {
+		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true), s.MinWidth(0)).Children(func() {
 			// Primary Capture Start / Stop Action + Live Indicator (always visible even when config is collapsed)
 			ui.Dynamic(func() {
 				running := nd.Running.Get()
@@ -1415,6 +1425,14 @@ func renderPacketCaptureConfigCard(app *AppState, nd *NetDiagUIState) {
 				})
 
 			})
+
+			if !isLocal && isWinTarget {
+				ui.Text(app.T("netdiag.win_pktmon_notice")).Style(
+					s.FontSize(10.5),
+					s.TextColor(s.Hex("#f59e0b")),
+					s.Padding(2, 4),
+				)
+			}
 
 			// 1-Click Capture BPF Preset Chips (supports Replace or AND-combine mode)
 			ui.Dynamic(func() {

@@ -932,3 +932,70 @@ func TestDisc38SetLanguagePreservesLocalTopoAndPacketSubtitles(t *testing.T) {
 		t.Fatalf("expected local packet analyzer subtitle %q after SetLanguage, got %q", app.TP("netdiag.title_local"), ptab.Subtitle.Peek())
 	}
 }
+
+func TestDisc39CloseInactiveTabAndShadedFloatingRevealsSaveModalAndFirstOpenSubtitle(t *testing.T) {
+	app, _ := newIsolatedTestApp(t)
+	app.SetLanguage("zh-CN")
+
+	// P2 #2: First-open Local Network Topology must set local subtitle immediately.
+	topoTab := app.OpenRemoteHostTopology(nil)
+	if topoTab == nil {
+		t.Fatal("expected local topology tab")
+	}
+	if topoTab.Subtitle.Peek() != app.TP("rtopo.subtitle_local") {
+		t.Fatalf("expected first-open local topology subtitle %q, got %q", app.TP("rtopo.subtitle_local"), topoTab.Subtitle.Peek())
+	}
+
+	// P1 #1a: Closing a background (inactive) TabKindPacket with unsaved rows activates it so the modal is visible.
+	app.OpenRemoteTcpdumpDialog(nil)
+	pktTab := app.findOpenPacketAnalyzerTab()
+	if pktTab == nil {
+		t.Fatal("expected packet analyzer tab")
+	}
+	app.NetDiag.Rows.Set([]netdiag.DiagPacketRow{{Seq: 1, Proto: "TCP", Length: 64}})
+	app.NetDiag.SavedToPCAP.Set(false)
+	app.SetActiveTab(topoTab.ID)
+	if app.ActiveTabID.Peek() == pktTab.ID {
+		t.Fatal("expected topology tab to be active before closing background packet tab")
+	}
+	app.CloseTab(pktTab.ID)
+	if !app.NetDiag.CloseSaveModalOpen.Peek() {
+		t.Fatal("expected CloseSaveModalOpen=true")
+	}
+	if app.ActiveTabID.Peek() != pktTab.ID {
+		t.Fatalf("expected closing background packet tab to activate %q so save modal is visible, got %q", pktTab.ID, app.ActiveTabID.Peek())
+	}
+	app.ConfirmDiscardAndClosePacketAnalyzer()
+
+	// P1 #1b: Closing a shaded floating PanelPacket un-shades it so the save modal is visible.
+	app.OpenPacketAnalyzerWindow(nil)
+	fw := app.FindFloatingWindow(PanelPacket)
+	if fw == nil {
+		t.Fatal("expected floating PanelPacket")
+	}
+	fw.Shaded.Set(true)
+	app.NetDiag.Rows.Set([]netdiag.DiagPacketRow{{Seq: 1, Proto: "UDP", Length: 72}})
+	app.NetDiag.SavedToPCAP.Set(false)
+	app.CloseFloatingPanel(PanelPacket)
+	if !app.NetDiag.CloseSaveModalOpen.Peek() {
+		t.Fatal("expected CloseSaveModalOpen=true for shaded floating PanelPacket")
+	}
+	if fw.Shaded.Peek() {
+		t.Fatal("expected shaded floating PanelPacket to un-shade so save modal is visible")
+	}
+	app.ConfirmDiscardAndClosePacketAnalyzer()
+}
+
+func TestDisc39NarrowSplitPacketHeaderScreenshot(t *testing.T) {
+	shotDir := strings.TrimSpace(os.Getenv("MYTERM_DISC39_SHOTS_DIR"))
+	if shotDir == "" {
+		t.Skip("set MYTERM_DISC39_SHOTS_DIR to render Discussion #39 narrow split screenshot")
+	}
+	app, tt := newIsolatedTestApp(t)
+	tt.Resize(1280, 820)
+	app.SetLanguage("zh-CN")
+	app.OpenRemoteTcpdumpDialog(nil)
+	app.TogglePacketAnalyzerSideSplit()
+	tt.Advance(100 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "disc39_narrow_split_packet.png")
+}

@@ -129,6 +129,7 @@ func init() {
 		"netdiag.close_save_desc":    {"抓包已停止，当前缓存了 %d 条尚未保存的报文。关闭前是否导出为 .pcap 文件？", "擷取已停止，目前快取了 %d 筆尚未儲存的封包。關閉前是否匯出為 .pcap 檔案？", "Capture has stopped with %d unsaved packet(s). Export as a .pcap file before closing?", "キャプチャを停止しました。未保存のパケットが %d 件あります。閉じる前に .pcap で保存しますか？"},
 		"netdiag.close_save_btn":     {"保存 .pcap 并关闭", "儲存 .pcap 並關閉", "Save .pcap & Close", ".pcap を保存して閉じる"},
 		"netdiag.close_discard_btn":  {"丢弃并关闭", "捨棄並關閉", "Discard & Close", "破棄して閉じる"},
+		"netdiag.win_pktmon_notice":  {"提示：远端 Windows 未安装 Wireshark/dumpcap 时将回退至 pktmon，无法在源端排除 SSH 自身流量（仅本地过滤显示），建议安装 Wireshark 以获得完整 BPF 与二进制 PCAP。", "提示：遠端 Windows 未安裝 Wireshark/dumpcap 時將回退至 pktmon，無法在源端排除 SSH 自身流量（僅本地過濾顯示），建議安裝 Wireshark 以獲得完整 BPF 與二進位 PCAP。", "Note: Without Wireshark/dumpcap on remote Windows, pktmon fallback cannot exclude self-SSH traffic at the source (filtered client-side only). Install Wireshark for full BPF & binary PCAP.", "注：リモート Windows に Wireshark/dumpcap がない場合、pktmon は送信元で SSH 自身の通信を除外できません（クライアント側のみフィルタ）。完全な BPF/PCAP には Wireshark を推奨します。"},
 		"tab.floating_notice":   {"该标签页正在悬浮窗口中运行", "該分頁正在懸浮視窗中執行", "This tab is currently running in a floating window", "このタブはフローティングウィンドウで表示中です"},
 		"rtopo.focus_nic":       {"仅看此网卡", "僅看此網卡", "Focus NIC", "この NIC のみ"},
 		"rtopo.focus_listening": {"仅看监听端口", "僅看監聽連接埠", "Listeners Only", "待受のみ表示"},

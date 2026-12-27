@@ -356,10 +356,12 @@ func (a *AppState) OpenRemoteHostTopology(preferredTab *TabSession) *TabSession 
 	}
 
 	initTitle := a.TP("rtopo.tab_title")
+	initSub := a.TP("rtopo.subtitle")
 	if newTargetID == rtopoLocalTargetID {
 		initTitle = a.TP("rtopo.title_local")
+		initSub = a.TP("rtopo.subtitle_local")
 	}
-	tab := a.newBlankTab(initTitle, a.TP("rtopo.subtitle"), "remote-topo://host", "#3b82f6", ViewModeVT)
+	tab := a.newBlankTab(initTitle, initSub, "remote-topo://host", "#3b82f6", ViewModeVT)
 	tab.Kind = TabKindRemoteTopo
 	if target != nil {
 		tab.BoundServerTabID = target.ID
@@ -480,6 +482,9 @@ func (a *AppState) ensureRemoteTopoAutoPoll() {
 				return
 			case <-ticker.C:
 				if !st.AutoPoll.Peek() {
+					continue
+				}
+				if st.ViewMode != nil && st.ViewMode.Peek() == "fabric" {
 					continue
 				}
 				tabOpen := false

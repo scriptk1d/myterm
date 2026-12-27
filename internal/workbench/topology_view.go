@@ -1050,7 +1050,9 @@ func RenderNetworkTopologyModalOrPane(app *AppState) {
 								rst.ViewMode.Set("host")
 							}
 							if cur := app.ActiveTab(); cur != nil && cur.Kind == TabKindTopology {
+								legacyID := cur.ID
 								app.OpenRemoteHostTopology(nil)
+								app.CloseTab(legacyID)
 							}
 						}
 					})
