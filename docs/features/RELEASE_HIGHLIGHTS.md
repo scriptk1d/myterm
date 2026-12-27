@@ -4,7 +4,7 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
-## v2.3.5-beta.10 -- Floating Session & Right-Sidebar Focus Sync and Bilingual Docs CI Support
+## v2.3.5-beta.11 -- Floating Session & Right-Sidebar Focus Sync and Bilingual Docs CI Support
 
 - **Floating Session & Right-Sidebar Context Focus Sync (`internal/workbench`)**: Added dedicated `FocusedTabID` and `LastFocusedSessionTabID` tracking alongside unified `ResolveOpsTargetTab` / `ResolveOpsTargetTabPeek` resolution across Host Monitor, Containers & VMs, Filer VFS, Outline, and Dock header actions. Floating an SSH tab or clicking inside a floating session window immediately binds the right sidebar and Filer VFS to that session; clicking the docked workspace, shading, or closing the floating window cleanly returns focus to the active docked tab or local host.
 - **Bilingual Documentation CI Hygiene (`.github/workflows/ci.yml`)**: Updated the docs hygiene gate to recognize intentional `*.zh-CN.md` / `zh-CN/` bilingual documentation and top language switcher links while keeping strict English-only enforcement on all other docs and workflow YAML files.
