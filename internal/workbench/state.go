@@ -1485,7 +1485,7 @@ func (a *AppState) FocusedTab() *TabSession {
 	if a.FloatingTabs != nil {
 		_ = a.FloatingTabs.Get()
 	}
-	if focusID != "" && !a.isFloatingTabShadedPeek(focusID) {
+	if focusID != "" && a.IsTabFloatingPeek(focusID) && !a.isFloatingTabShadedPeek(focusID) {
 		for _, t := range a.Tabs.Get() {
 			if t != nil && t.ID == focusID {
 				return t
@@ -1501,7 +1501,7 @@ func (a *AppState) FocusedTabPeek() *TabSession {
 		return nil
 	}
 	if a.FocusedTabID != nil {
-		if focusID := a.FocusedTabID.Peek(); focusID != "" && !a.isFloatingTabShadedPeek(focusID) {
+		if focusID := a.FocusedTabID.Peek(); focusID != "" && a.IsTabFloatingPeek(focusID) && !a.isFloatingTabShadedPeek(focusID) {
 			for _, t := range a.Tabs.Peek() {
 				if t != nil && t.ID == focusID {
 					return t
