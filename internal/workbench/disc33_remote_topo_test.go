@@ -548,3 +548,53 @@ func TestDisc35AllAuditFixes(t *testing.T) {
 		saveDisc30Shot(t, tt, shotDir, "10_rtopo_inbound_on_listener.png")
 	}
 }
+
+
+func TestFloatingSessionSidebarFocusAssociation(t *testing.T) {
+	app, tt := newIsolatedTestApp(t)
+	tt.Resize(1440, 900)
+	app.SetLanguage("zh-CN")
+
+	localTab := app.OpenLocalShellTab("Local Shell", "#10b981")
+	sshTab := app.OpenLocalShellTab("172.16.7.205", "#3b82f6")
+	topoTab := app.OpenRemoteHostTopology(nil)
+	topoTab.BoundServerTabID = sshTab.ID
+
+	// 1. Float sshTab while topoTab / localTab remain docked:
+	//    sidebar context must stay bound to the newly floated sshTab.
+	app.SetActiveTab(sshTab.ID)
+	app.FloatTabAt(sshTab.ID, 120, 80)
+	if got := app.FocusedTabPeek(); got == nil || got.ID != sshTab.ID {
+		t.Fatalf("expected FocusedTabPeek to stay on floated sshTab %q, got %+v", sshTab.ID, got)
+	}
+	if got := app.ResolveOpsTargetTabPeek(); got == nil || got.ID != sshTab.ID {
+		t.Fatalf("expected ResolveOpsTargetTabPeek to stay on floated sshTab %q, got %+v", sshTab.ID, got)
+	}
+
+	// 2. Focus docked localTab (floating sshTab loses focus):
+	//    sidebar context must immediately switch back to localTab.
+	app.SetActiveTab(localTab.ID)
+	if got := app.ResolveOpsTargetTabPeek(); got == nil || got.ID != localTab.ID {
+		t.Fatalf("expected ResolveOpsTargetTabPeek to switch to localTab %q on focus loss, got %+v", localTab.ID, got)
+	}
+
+	// 3. Click floating sshTab again:
+	//    sidebar context must immediately switch back to sshTab.
+	app.BringFloatingTabToFront(sshTab.ID)
+	if got := app.ResolveOpsTargetTabPeek(); got == nil || got.ID != sshTab.ID {
+		t.Fatalf("expected ResolveOpsTargetTabPeek to follow BringFloatingTabToFront(%q), got %+v", sshTab.ID, got)
+	}
+
+	// 4. Focus docked topoTab (bound to sshTab):
+	//    ResolveOpsTargetTabPeek resolves through BoundServerTabID to sshTab.
+	app.SetActiveTab(topoTab.ID)
+	if got := app.ResolveOpsTargetTabPeek(); got == nil || got.ID != sshTab.ID {
+		t.Fatalf("expected topoTab to resolve sidebar target to bound sshTab %q, got %+v", sshTab.ID, got)
+	}
+
+	// 5. Close sshTab: sidebar context must not dangle.
+	app.CloseTab(sshTab.ID)
+	if got := app.ResolveOpsTargetTabPeek(); got != nil && got.ID == sshTab.ID {
+		t.Fatalf("expected closed sshTab %q to be cleared from sidebar context", sshTab.ID)
+	}
+}

@@ -247,17 +247,73 @@ func HandleTreeKey(
 
 // ResolveOpsTargetTab returns the active server/terminal tab, or the bound parent server tab when the active tab
 // is a Main-View `TabKindInspector` or `TabKindPacket` diagnostic tab, keeping sidebar panels alive and interactive.
+// ResolveOpsTargetTab returns the focused server/terminal tab (supporting floating tabs),
+// or the bound parent server tab when focused on a diagnostic/topology tab, or the last focused
+// live session tab when focused on a non-session tool tab (falling back cleanly to nil/local).
 func (a *AppState) ResolveOpsTargetTab() *TabSession {
 	if a == nil {
 		return nil
 	}
-	cur := a.ActiveTab()
-	if cur == nil {
+	cur := a.FocusedTab()
+	if cur != nil {
+		if (cur.Kind == TabKindInspector || cur.Kind == TabKindPacket || cur.Kind == TabKindRemoteTopo) && cur.BoundServerTabID != "" {
+			if parent := a.findTabByID(cur.BoundServerTabID); parent != nil {
+				return parent
+			}
+		}
+		if cur.Kind == TabKindRemoteTopo {
+			if st := RemoteTopoState(a); st != nil {
+				if tid := st.TargetTabID.Get(); tid != "" {
+					if parent := a.findTabByID(tid); parent != nil {
+						return parent
+					}
+				}
+			}
+		}
+		if cur.Kind == TabKindSession || cur.Kind == TabKindKVM {
+			return cur
+		}
+	}
+	if a.LastFocusedSessionTabID != nil {
+		if lastID := a.LastFocusedSessionTabID.Get(); lastID != "" && !a.isFloatingTabShadedPeek(lastID) {
+			if last := a.findTabByID(lastID); last != nil {
+				return last
+			}
+		}
+	}
+	return cur
+}
+
+// ResolveOpsTargetTabPeek is the non-reactive snapshot variant of ResolveOpsTargetTab.
+func (a *AppState) ResolveOpsTargetTabPeek() *TabSession {
+	if a == nil {
 		return nil
 	}
-	if (cur.Kind == TabKindInspector || cur.Kind == TabKindPacket) && cur.BoundServerTabID != "" {
-		if parent := a.findTabByID(cur.BoundServerTabID); parent != nil {
-			return parent
+	cur := a.FocusedTabPeek()
+	if cur != nil {
+		if (cur.Kind == TabKindInspector || cur.Kind == TabKindPacket || cur.Kind == TabKindRemoteTopo) && cur.BoundServerTabID != "" {
+			if parent := a.findTabByIDPeek(cur.BoundServerTabID); parent != nil {
+				return parent
+			}
+		}
+		if cur.Kind == TabKindRemoteTopo {
+			if st := RemoteTopoState(a); st != nil {
+				if tid := st.TargetTabID.Peek(); tid != "" {
+					if parent := a.findTabByIDPeek(tid); parent != nil {
+						return parent
+					}
+				}
+			}
+		}
+		if cur.Kind == TabKindSession || cur.Kind == TabKindKVM {
+			return cur
+		}
+	}
+	if a.LastFocusedSessionTabID != nil {
+		if lastID := a.LastFocusedSessionTabID.Peek(); lastID != "" && !a.isFloatingTabShadedPeek(lastID) {
+			if last := a.findTabByIDPeek(lastID); last != nil {
+				return last
+			}
 		}
 	}
 	return cur

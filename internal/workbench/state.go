@@ -493,6 +493,8 @@ type AppState struct {
 	// Open tabs & Multi-Pane Center Split Workspace
 	Tabs                    *ui.Signal[[]*TabSession]
 	ActiveTabID             *ui.Signal[string]
+	FocusedTabID            *ui.Signal[string]
+	LastFocusedSessionTabID *ui.Signal[string]
 	SplitRoot               *ui.Signal[*SplitNode]
 	PrimaryTabID            *ui.Signal[string]
 	SecondaryTabID          *ui.Signal[string]
@@ -704,6 +706,8 @@ func NewAppState() *AppState {
 
 		Tabs:                    ui.NewSignalFunc([]*TabSession{}, nil),
 		ActiveTabID:             ui.NewSignal(""),
+		FocusedTabID:            ui.NewSignal(""),
+		LastFocusedSessionTabID: ui.NewSignal(""),
 		SplitRoot:               ui.NewSignalFunc[*SplitNode](nil, nil),
 		PrimaryTabID:            ui.NewSignal(""),
 		SecondaryTabID:          ui.NewSignal(""),
@@ -1455,6 +1459,92 @@ func (a *AppState) ActiveTabPeek() *TabSession {
 	return nil
 }
 
+// isFloatingTabShadedPeek reports whether tabID is currently floated and rolled-up (shaded).
+func (a *AppState) isFloatingTabShadedPeek(tabID string) bool {
+	if a == nil || a.FloatingTabs == nil || tabID == "" {
+		return false
+	}
+	for _, ft := range a.FloatingTabs.Peek() {
+		if ft != nil && ft.TabID == tabID {
+			return ft.Shaded != nil && ft.Shaded.Peek()
+		}
+	}
+	return false
+}
+
+// FocusedTab returns the currently focused tab (either a floating tab or the active docked tab) reactively.
+func (a *AppState) FocusedTab() *TabSession {
+	if a == nil || a.Tabs == nil {
+		return nil
+	}
+	var focusID string
+	if a.FocusedTabID != nil {
+		focusID = a.FocusedTabID.Get()
+	}
+	_ = a.ActiveTabID.Get()
+	if a.FloatingTabs != nil {
+		_ = a.FloatingTabs.Get()
+	}
+	if focusID != "" && !a.isFloatingTabShadedPeek(focusID) {
+		for _, t := range a.Tabs.Get() {
+			if t != nil && t.ID == focusID {
+				return t
+			}
+		}
+	}
+	return a.ActiveTab()
+}
+
+// FocusedTabPeek is the non-reactive snapshot variant of FocusedTab.
+func (a *AppState) FocusedTabPeek() *TabSession {
+	if a == nil || a.Tabs == nil {
+		return nil
+	}
+	if a.FocusedTabID != nil {
+		if focusID := a.FocusedTabID.Peek(); focusID != "" && !a.isFloatingTabShadedPeek(focusID) {
+			for _, t := range a.Tabs.Peek() {
+				if t != nil && t.ID == focusID {
+					return t
+				}
+			}
+		}
+	}
+	return a.ActiveTabPeek()
+}
+
+// SetFocusedTab updates the focused tab used to drive right-sidebar panels (Host Info, Containers/VMs,
+// Outline) and Filer VFS binding, supporting both docked tabs and floating Main-View windows.
+func (a *AppState) SetFocusedTab(tabID string) {
+	if a == nil {
+		return
+	}
+	if a.FocusedTabID != nil && a.FocusedTabID.Peek() != tabID {
+		a.FocusedTabID.Set(tabID)
+	}
+	if tab := a.findTabByIDPeek(tabID); tab != nil && (tab.Kind == TabKindSession || tab.Kind == TabKindKVM) {
+		if a.LastFocusedSessionTabID != nil && a.LastFocusedSessionTabID.Peek() != tabID {
+			a.LastFocusedSessionTabID.Set(tabID)
+		}
+	}
+	a.syncFilerToContextTab()
+}
+
+func (a *AppState) syncFilerToContextTab() {
+	if a == nil {
+		return
+	}
+	target := a.ResolveOpsTargetTabPeek()
+	if target != nil {
+		if vfs := a.resolveTabVFS(target); vfs != nil {
+			if a.activeVFS != vfs {
+				a.BindFilerToVFS(vfs, "")
+			}
+			return
+		}
+	}
+	a.BindFilerToLocal("")
+}
+
 func (a *AppState) SetActiveTab(tabID string) {
 	prevActive := a.ActiveTabID.Peek()
 	a.ActiveTabID.Set(tabID)
@@ -1495,16 +1585,10 @@ func (a *AppState) SetActiveTab(tabID string) {
 			if t.Kind == TabKindRemoteTopo && a.RightDockOpen != nil {
 				a.RightDockOpen.Set(false)
 			}
-			if vfs := a.resolveTabVFS(t); vfs != nil {
-				if a.activeVFS != vfs {
-					a.BindFilerToVFS(vfs, "")
-				}
-				return
-			}
-			a.BindFilerToLocal("")
-			return
+			break
 		}
 	}
+	a.SetFocusedTab(tabID)
 }
 
 func (a *AppState) resolveNamedTheme(name string) (*ui.Theme, *terminal.Theme, bool) {
@@ -2683,15 +2767,21 @@ func (a *AppState) CloseTab(tabID string) {
 	}
 	a.removeFloatingTabWindow(tabID)
 
+	if a.LastFocusedSessionTabID != nil && a.LastFocusedSessionTabID.Peek() == tabID {
+		a.LastFocusedSessionTabID.Set("")
+	}
 	if a.ActiveTabID.Peek() == tabID {
 		if len(next) == 0 {
 			a.ActiveTabID.Set("")
 			a.PrimaryTabID.Set("")
+			a.SetFocusedTab("")
 		} else if idx < len(next) {
 			a.SetActiveTab(next[idx].ID)
 		} else {
 			a.SetActiveTab(next[len(next)-1].ID)
 		}
+	} else if a.FocusedTabID != nil && a.FocusedTabID.Peek() == tabID {
+		a.SetFocusedTab(a.ActiveTabID.Peek())
 	}
 }
 

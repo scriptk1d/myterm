@@ -684,6 +684,8 @@ func (a *AppState) FloatTabAt(tabID string, x, y float32) *FloatingTabWindow {
 			}
 		}
 	}
+	// Keep sidebar context bound to the newly floated tab since it is now frontmost and focused.
+	a.SetFocusedTab(tabID)
 	if a.StatusBanner != nil {
 		a.StatusBanner.Set(tab.Title.Peek() + " -> " + a.TP("zone.floating"))
 	}
@@ -732,6 +734,9 @@ func (a *AppState) BringFloatingTabToFront(tabID string) {
 		return
 	}
 	a.pushFloatingZKey("tab:" + tabID)
+	if !a.isFloatingTabShadedPeek(tabID) {
+		a.SetFocusedTab(tabID)
+	}
 	cur := a.FloatingTabs.Peek()
 	if len(cur) <= 1 || cur[len(cur)-1].TabID == tabID {
 		return
@@ -879,7 +884,15 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 						Label("Shade floating tab " + tabID).
 						Tooltip(app.TP("float.shade_tip")).
 						OnClick(func() {
-							ft.Shaded.Update(func(v bool) bool { return !v })
+							nowShaded := !ft.Shaded.Peek()
+							ft.Shaded.Set(nowShaded)
+							if nowShaded {
+								if app.FocusedTabID != nil && app.FocusedTabID.Peek() == tabID {
+									app.SetFocusedTab(app.ActiveTabID.Peek())
+								}
+							} else {
+								app.BringFloatingTabToFront(tabID)
+							}
 						}).
 						Style(
 							s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.Radius(4),

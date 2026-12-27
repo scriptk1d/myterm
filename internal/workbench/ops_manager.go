@@ -2667,8 +2667,7 @@ func renderWorkloadCard(app *AppState, tab *TabSession, item ServerWorkloadItem)
 // RenderContainerTarAndActionModal mounts the modal for local .tar container Export/Import, Image Commit, and Container Rename.
 func RenderContainerTarAndActionModal(app *AppState) {
 	ui.Dynamic(func() {
-		_ = app.ActiveTabID.Get()
-		tab := app.ActiveTab()
+		tab := app.ResolveOpsTargetTab()
 		if tab == nil || tab.OpsState == nil {
 			return
 		}

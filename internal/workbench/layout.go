@@ -315,7 +315,14 @@ func RenderRootView(app *AppState) {
 								func() {
 									ui.SplitVertical(app.BottomDockHeight,
 										func() {
-											RenderCenterWorkspace(app)
+											ui.Column().
+												OnPressInside(func() {
+													app.SetFocusedTab(app.ActiveTabID.Peek())
+												}).
+												Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).
+												Children(func() {
+													RenderCenterWorkspace(app)
+												})
 										},
 										func() {
 											RenderDockZone(app, ZoneBottom)

@@ -269,8 +269,10 @@ func (a *AppState) IsPanelSupportedForActiveTab(pid PanelID) bool {
 	if pid == PanelExplorer {
 		return true
 	}
-	_ = a.ActiveTabID.Get()
-	tab := a.ActiveTab()
+	tab := a.ResolveOpsTargetTab()
+	if pid == PanelOutline {
+		tab = a.FocusedTab()
+	}
 	if tab == nil {
 		return pid != PanelHost && pid != PanelContainers && pid != PanelPeers
 	}
@@ -304,7 +306,10 @@ func (a *AppState) IsPanelSupportedForActiveTabPeek(pid PanelID) bool {
 	if pid == PanelExplorer {
 		return true
 	}
-	tab := a.ActiveTabPeek()
+	tab := a.ResolveOpsTargetTabPeek()
+	if pid == PanelOutline {
+		tab = a.FocusedTabPeek()
+	}
 	if tab == nil {
 		return pid != PanelHost && pid != PanelContainers && pid != PanelPeers
 	}
@@ -900,8 +905,7 @@ func renderPanelHeaderActions(app *AppState, activePID PanelID) {
 		GhostIconButton(IconPlus, app.TP("menu.new_conn"), false, func() { app.OpenNewConnectionDialog() })
 	case PanelFiler:
 		ui.Dynamic(func() {
-			_ = app.ActiveTabID.Get()
-			tab := app.ActiveTab()
+			tab := app.ResolveOpsTargetTab()
 			if tab != nil && tab.Capabilities().AllowSerialVFS {
 				mounted := app.FilerModeLabel.Get() == "SERIAL"
 				lbl := app.T("serial.vfs_mount")
@@ -922,9 +926,9 @@ func renderPanelHeaderActions(app *AppState, activePID PanelID) {
 		})
 
 	case PanelHost:
-		GhostIconButton(IconBolt, app.TP("menu.proc_manager"), false, func() { app.OpenProcessManagerDialog(app.ActiveTab()) })
-		GhostIconButton(IconSearch, app.TP("menu.remote_tcpdump"), false, func() { app.OpenRemoteTcpdumpDialog(app.ActiveTab()) })
-		GhostIconButton(IconRefresh, app.TP("host.refresh"), false, func() { app.RefreshActiveHostTelemetry(app.ActiveTab()) })
+		GhostIconButton(IconBolt, app.TP("menu.proc_manager"), false, func() { app.OpenProcessManagerDialog(app.ResolveOpsTargetTabPeek()) })
+		GhostIconButton(IconSearch, app.TP("menu.remote_tcpdump"), false, func() { app.OpenRemoteTcpdumpDialog(app.ResolveOpsTargetTabPeek()) })
+		GhostIconButton(IconRefresh, app.TP("host.refresh"), false, func() { app.RefreshActiveHostTelemetry(app.ResolveOpsTargetTabPeek()) })
 	case PanelQuickBar:
 		GhostIconButton(IconRefresh, app.TP("snippet.restore_builtins"), false, func() {
 			app.SyncOrOpenOfficialQuickCommandsSubscription()

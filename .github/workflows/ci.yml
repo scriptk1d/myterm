@@ -128,7 +128,11 @@ jobs:
                   continue
               for p in base.rglob("*"):
                   if p.is_file() and p.suffix.lower() in {".md", ".yml", ".yaml"}:
+                      if p.name.endswith(".zh-CN.md") or "zh-CN" in p.parts:
+                          continue
                       for idx, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                          if "**Language**:" in line and ".zh-CN.md" in line:
+                              continue
                           if cjk_re.search(line):
                               violations.append(f"{p}:{idx}")
           if violations:

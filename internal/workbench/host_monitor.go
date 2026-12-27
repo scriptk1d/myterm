@@ -1179,7 +1179,7 @@ func renderHostMonitorPanelBody(app *AppState) {
 		}
 		stopTimer = c.After(dur, func() {
 			if app.HostAutoRefresh.Peek() {
-				if tab := app.ActiveTab(); tab != nil && tab.CapabilitiesPeek().AllowHostInfo {
+				if tab := app.ResolveOpsTargetTabPeek(); tab != nil && tab.CapabilitiesPeek().AllowHostInfo {
 					app.RefreshActiveHostTelemetry(tab)
 				}
 			}
@@ -1195,7 +1195,7 @@ func renderHostMonitorPanelBody(app *AppState) {
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).Children(func() {
 		ui.Dynamic(func() {
-			tab := app.ActiveTab()
+			tab := app.ResolveOpsTargetTab()
 			if tab == nil || (tab.Kind != TabKindSession && tab.Kind != TabKindKVM) {
 				ui.Column().Style(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Padding(16)).Children(func() {
 					ui.Text(func() string { return app.T("outline.no_session") }).
