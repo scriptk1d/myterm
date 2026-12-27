@@ -337,20 +337,7 @@ func (a *AppState) OpenRemoteHostTopology(preferredTab *TabSession) *TabSession 
 		} else {
 			existingTab.BoundServerTabID = ""
 		}
-		if existingTab.Title != nil && (existingTab.CustomTitleLocked == nil || !existingTab.CustomTitleLocked.Peek()) {
-			if newTargetID == rtopoLocalTargetID {
-				existingTab.Title.Set(a.TP("rtopo.title_local"))
-			} else {
-				existingTab.Title.Set(a.TP("rtopo.tab_title"))
-			}
-		}
-		if existingTab.Subtitle != nil {
-			if newTargetID == rtopoLocalTargetID {
-				existingTab.Subtitle.Set(a.TP("rtopo.subtitle_local"))
-			} else {
-				existingTab.Subtitle.Set(a.TP("rtopo.subtitle"))
-			}
-		}
+		a.syncRemoteTopoTabTitleAndSubtitle()
 		if a.RightDockOpen != nil {
 			a.RightDockOpen.Set(false)
 		}
@@ -365,7 +352,10 @@ func (a *AppState) OpenRemoteHostTopology(preferredTab *TabSession) *TabSession 
 
 	initTitle := a.TP("rtopo.tab_title")
 	initSub := a.TP("rtopo.subtitle")
-	if newTargetID == rtopoLocalTargetID {
+	if st.ViewMode != nil && st.ViewMode.Peek() == "fabric" {
+		initTitle = a.TP("topo.tab_title")
+		initSub = a.TP("topo.subtitle")
+	} else if newTargetID == rtopoLocalTargetID {
 		initTitle = a.TP("rtopo.title_local")
 		initSub = a.TP("rtopo.subtitle_local")
 	}
@@ -1089,6 +1079,84 @@ func (a *AppState) StopRemoteTopoCapture() {
 	}
 }
 
+// findOpenTopologyTabPeek locates the open Topology workspace tab (preferring preferKind) without relying on ActiveTab,
+// so split-pane and floating Topology views always act on their own tab rather than an active terminal tab.
+func (a *AppState) findOpenTopologyTabPeek(preferKind TabKind) *TabSession {
+	if a == nil {
+		return nil
+	}
+	if preferKind == TabKindRemoteTopo {
+		st := RemoteTopoState(a)
+		if tid := st.TabID.Peek(); tid != "" {
+			if t := a.findTabByIDPeek(tid); t != nil && t.Kind == TabKindRemoteTopo {
+				return t
+			}
+		}
+	}
+	for _, t := range a.Tabs.Peek() {
+		if t != nil && t.Kind == preferKind {
+			return t
+		}
+	}
+	for _, t := range a.Tabs.Peek() {
+		if t != nil && (t.Kind == TabKindRemoteTopo || t.Kind == TabKindTopology) {
+			return t
+		}
+	}
+	return nil
+}
+
+func (a *AppState) findOpenTopologyTabReactive(preferKind TabKind) *TabSession {
+	if a == nil {
+		return nil
+	}
+	tabs := a.Tabs.Get()
+	for _, t := range tabs {
+		if t != nil && t.Kind == preferKind {
+			return t
+		}
+	}
+	for _, t := range tabs {
+		if t != nil && (t.Kind == TabKindRemoteTopo || t.Kind == TabKindTopology) {
+			return t
+		}
+	}
+	return nil
+}
+
+// syncRemoteTopoTabTitleAndSubtitle keeps TabKindRemoteTopo's Title and status-bar Subtitle aligned
+// with the active ViewMode ("host" vs "fabric"), local/remote target, and UI language.
+func (a *AppState) syncRemoteTopoTabTitleAndSubtitle() {
+	if a == nil {
+		return
+	}
+	st := RemoteTopoState(a)
+	isFabric := st.ViewMode != nil && st.ViewMode.Peek() == "fabric"
+	isLocal := a.isRemoteTopoLocalTarget()
+
+	titleKey := "rtopo.tab_title"
+	subKey := "rtopo.subtitle"
+	if isFabric {
+		titleKey = "topo.tab_title"
+		subKey = "topo.subtitle"
+	} else if isLocal {
+		titleKey = "rtopo.title_local"
+		subKey = "rtopo.subtitle_local"
+	}
+
+	for _, t := range a.Tabs.Peek() {
+		if t != nil && t.Kind == TabKindRemoteTopo {
+			locked := t.CustomTitleLocked != nil && t.CustomTitleLocked.Peek()
+			if !locked && t.Title != nil {
+				t.Title.Set(a.TP(titleKey))
+			}
+			if t.Subtitle != nil {
+				t.Subtitle.Set(a.TP(subKey))
+			}
+		}
+	}
+}
+
 // OpenUnifiedTopologyFabric opens the single unified Topology tab in "Tunnels & Mesh" (fabric) mode
 // and applies the requested focusScope (e.g. TopoScopeAll, TopoScopeWireGuard).
 func (a *AppState) OpenUnifiedTopologyFabric(focusScope string) *TabSession {
@@ -1298,6 +1366,7 @@ func renderRemoteTopoToolbar(app *AppState, st *RemoteTopoUIState) {
 					if st.ViewMode != nil {
 						st.ViewMode.Set(mode)
 					}
+					app.syncRemoteTopoTabTitleAndSubtitle()
 				})
 			})
 			ui.Box().Style(s.Width(1), s.Height(16), s.Background(s.Palette.Border), s.Shrink(0))
@@ -1345,27 +1414,15 @@ func renderRemoteTopoToolbar(app *AppState, st *RemoteTopoUIState) {
 						st.resetForTargetSwitch()
 						for _, t := range app.Tabs.Peek() {
 							if t != nil && t.Kind == TabKindRemoteTopo {
-								locked := t.CustomTitleLocked != nil && t.CustomTitleLocked.Peek()
 								if newID == rtopoLocalTargetID {
 									t.BoundServerTabID = ""
-									if !locked && t.Title != nil {
-										t.Title.Set(app.TP("rtopo.title_local"))
-									}
-									if t.Subtitle != nil {
-										t.Subtitle.Set(app.TP("rtopo.subtitle_local"))
-									}
 								} else {
 									t.BoundServerTabID = newID
-									if !locked && t.Title != nil {
-										t.Title.Set(app.TP("rtopo.tab_title"))
-									}
-									if t.Subtitle != nil {
-										t.Subtitle.Set(app.TP("rtopo.subtitle"))
-									}
 								}
 								break
 							}
 						}
+						app.syncRemoteTopoTabTitleAndSubtitle()
 						app.RefreshRemoteHostTopology()
 					}).Style(s.Width(196), s.Height(24), s.FontSize(11))
 				})
@@ -1495,12 +1552,12 @@ func renderRemoteTopoToolbar(app *AppState, st *RemoteTopoUIState) {
 			})
 
 			ui.Dynamic(func() {
-				cur := app.ActiveTab()
-				if cur == nil || app.IsTabDetachedOS(cur.ID) {
+				topoTab := app.findOpenTopologyTabReactive(TabKindRemoteTopo)
+				if topoTab == nil || app.IsTabDetachedOS(topoTab.ID) {
 					return
 				}
 				ChipButton(app.T("float.os_win_btn"), app.TP("float.os_win_menu"), false, func() {
-					if t := app.ActiveTab(); t != nil {
+					if t := app.findOpenTopologyTabPeek(TabKindRemoteTopo); t != nil {
 						app.DetachTabToOSWindow(t.ID)
 					}
 				})

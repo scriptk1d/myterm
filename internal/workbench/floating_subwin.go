@@ -412,63 +412,76 @@ func snapFloatingResize8Way(
 // and all 4 corners (NW, NE, SW, SE) of a floating window so every border and corner can resize smoothly.
 func renderFloatingEightWayResizeHandles(
 	labelPrefix string,
+	seLabel string,
 	shaded *ui.Signal[bool],
+	maximized *ui.Signal[bool],
 	onBegin func(),
 	onDrag func(dir string, dx, dy float32),
 	onEnd func(),
 ) {
-	makeHandle := func(dir string, cursor s.CursorShape, posAttr s.Attr, allowWhenShaded bool) {
-		var active bool
-		var startX, startY float32
-		ui.Box().
-			PassThrough(false).
-			Label(labelPrefix + " resize " + dir).
-			OnPointer(func(ev ui.PointerEvent) {
-				if !allowWhenShaded && shaded != nil && shaded.Peek() {
-					return
-				}
-				switch ev.Kind {
-				case ui.PointerPress:
-					if ev.Button == 0 {
-						active = true
-						startX = ev.Window.X
-						startY = ev.Window.Y
-						if onBegin != nil {
-							onBegin()
+	ui.Show(func() bool {
+		return maximized == nil || !maximized.Get()
+	}, func() {
+		makeHandle := func(dir string, customLbl string, cursor s.CursorShape, posAttr s.Attr, allowWhenShaded bool) {
+			var active bool
+			var startX, startY float32
+			lbl := customLbl
+			if lbl == "" {
+				lbl = labelPrefix + " resize " + dir
+			}
+			ui.Box().
+				PassThrough(false).
+				Label(lbl).
+				OnPointer(func(ev ui.PointerEvent) {
+					if maximized != nil && maximized.Peek() {
+						return
+					}
+					if !allowWhenShaded && shaded != nil && shaded.Peek() {
+						return
+					}
+					switch ev.Kind {
+					case ui.PointerPress:
+						if ev.Button == 0 {
+							active = true
+							startX = ev.Window.X
+							startY = ev.Window.Y
+							if onBegin != nil {
+								onBegin()
+							}
 						}
+					case ui.PointerMove:
+						if active && onDrag != nil {
+							onDrag(dir, ev.Window.X-startX, ev.Window.Y-startY)
+						}
+					case ui.PointerRelease, ui.PointerCancel:
+						if active && onEnd != nil {
+							onEnd()
+						}
+						active = false
 					}
-				case ui.PointerMove:
-					if active && onDrag != nil {
-						onDrag(dir, ev.Window.X-startX, ev.Window.Y-startY)
-					}
-				case ui.PointerRelease, ui.PointerCancel:
-					if active && onEnd != nil {
-						onEnd()
-					}
-					active = false
-				}
-			}).
-			Style(
-				s.Position(s.Absolute),
-				s.Cursor(cursor),
-				posAttr,
-			)
-	}
+				}).
+				Style(
+					s.Position(s.Absolute),
+					s.Cursor(cursor),
+					posAttr,
+				)
+		}
 
-	// 4 Edges
-	makeHandle("n", s.CursorResizeNS, s.Of(s.Left(11), s.Right(11), s.Top(0), s.Height(5)), false)
-	makeHandle("s", s.CursorResizeNS, s.Of(s.Left(11), s.Right(11), s.Bottom(0), s.Height(6)), false)
-	makeHandle("w", s.CursorResizeEW, s.Of(s.Left(0), s.Top(11), s.Bottom(11), s.Width(6)), true)
-	makeHandle("e", s.CursorResizeEW, s.Of(s.Right(0), s.Top(11), s.Bottom(11), s.Width(6)), true)
+		// 4 Edges (top rim kept at 4px and right-top corner at 5x4px so it never overlaps the 22x22 Close [x] button at Right 6..28, Top 4..26)
+		makeHandle("n", "", s.CursorResizeNS, s.Of(s.Left(10), s.Right(28), s.Top(0), s.Height(4)), false)
+		makeHandle("s", "", s.CursorResizeNS, s.Of(s.Left(11), s.Right(15), s.Bottom(0), s.Height(6)), false)
+		makeHandle("w", "", s.CursorResizeEW, s.Of(s.Left(0), s.Top(8), s.Bottom(11), s.Width(5)), true)
+		makeHandle("e", "", s.CursorResizeEW, s.Of(s.Right(0), s.Top(28), s.Bottom(15), s.Width(5)), true)
 
-	// 4 Corners (with subtle visual grip on bottom-right)
-	makeHandle("nw", s.CursorResizeNWSE, s.Of(s.Left(0), s.Top(0), s.Width(11), s.Height(11)), false)
-	makeHandle("ne", s.CursorResizeNESW, s.Of(s.Right(0), s.Top(0), s.Width(11), s.Height(11)), false)
-	makeHandle("sw", s.CursorResizeNESW, s.Of(s.Left(0), s.Bottom(0), s.Width(11), s.Height(11)), false)
-	makeHandle("se", s.CursorResizeNWSE, s.Of(
-		s.Right(0), s.Bottom(0), s.Width(13), s.Height(13),
-		s.BorderWidth(0, 2, 2, 0), s.BorderColor(s.Palette.BorderStrong),
-	), false)
+		// 4 Corners (ne stays strictly in the outer 5x4px corner clear of the Close button; se preserves legacy accessibility label)
+		makeHandle("nw", "", s.CursorResizeNWSE, s.Of(s.Left(0), s.Top(0), s.Width(10), s.Height(8)), false)
+		makeHandle("ne", "", s.CursorResizeNESW, s.Of(s.Right(0), s.Top(0), s.Width(5), s.Height(4)), false)
+		makeHandle("sw", "", s.CursorResizeNESW, s.Of(s.Left(0), s.Bottom(0), s.Width(11), s.Height(11)), false)
+		makeHandle("se", seLabel, s.CursorResizeNWSE, s.Of(
+			s.Right(0), s.Bottom(0), s.Width(15), s.Height(15),
+			s.BorderWidth(0, 2, 2, 0), s.BorderColor(s.Palette.BorderStrong),
+		), false)
+	})
 }
 
 // snapFloatingResize applies magnetic edge snapping to the right/bottom resize edges against viewport and peer windows.
@@ -1181,7 +1194,9 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 			// All 4 Edges + All 4 Corners (8-Way) Resize Handles
 			renderFloatingEightWayResizeHandles(
 				"Floating panel "+string(pid),
+				"Resize floating "+string(pid),
 				fw.Shaded,
+				fw.Maximized,
 				func() {
 					app.BringFloatingToFront(pid)
 					if fw.Maximized != nil && fw.Maximized.Peek() {
@@ -1731,7 +1746,9 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 			// All 4 Edges + All 4 Corners (8-Way) Resize Handles
 			renderFloatingEightWayResizeHandles(
 				"Floating tab "+tabID,
+				"Resize floating tab "+tabID,
 				ft.Shaded,
+				ft.Maximized,
 				func() {
 					app.BringFloatingTabToFront(tabID)
 					if ft.Maximized != nil && ft.Maximized.Peek() {

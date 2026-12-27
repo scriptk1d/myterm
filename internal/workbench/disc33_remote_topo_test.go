@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
+
 	"myterm/pkg/netdiag"
 	"myterm/pkg/nettopo"
 	"myterm/pkg/vault"
@@ -1341,4 +1343,200 @@ func TestDisc40AllFindingsRegression(t *testing.T) {
 	wg.Wait()
 	tt.Advance(20 * time.Millisecond)
 	app.CloseAllDetachedOSWindows()
+}
+
+func TestDisc41AllFindingsRegression(t *testing.T) {
+	app, tt := newIsolatedTestApp(t)
+	tt.Resize(1440, 900)
+	app.SetLanguage("zh-CN")
+
+	// Finding #3: Aero-Snap preview signal is embedded directly on AppState (no package-level map leak).
+	if app.floatingSnapSig == nil || floatingSnapPreviewSignal(app) != app.floatingSnapSig {
+		t.Fatal("expected floatingSnapSig embedded directly on AppState")
+	}
+
+	// Finding #1: 8-way resize hit strips never overlap the top-right 22x22 Close [x] button,
+	// preserve the bottom-right "Resize floating <panel>" accessibility handle, and unmount when maximized.
+	app.OpenPacketAnalyzerWindow(nil)
+	fw := app.FindFloatingWindow(PanelPacket)
+	if fw == nil {
+		t.Fatal("expected floating PanelPacket")
+	}
+	fw.X.Set(260)
+	fw.Y.Set(120)
+	fw.Width.Set(760)
+	fw.Height.Set(480)
+	tt.Advance(40 * time.Millisecond)
+
+	resizeRect, ok := tt.Find("Resize floating packet")
+	if !ok {
+		t.Fatal("expected bottom-right 'Resize floating packet' handle mounted when unmaximized")
+	}
+	rStart := ui.Point{X: resizeRect.X + resizeRect.W/2, Y: resizeRect.Y + resizeRect.H/2}
+	tt.Drag(rStart, ui.Point{X: rStart.X + 36, Y: rStart.Y + 28})
+	tt.Advance(30 * time.Millisecond)
+	if fw.Width.Peek() <= 760 || fw.Height.Peek() <= 480 {
+		t.Fatalf("expected dragging 'Resize floating packet' to enlarge window, got (%.0f, %.0f)", fw.Width.Peek(), fw.Height.Peek())
+	}
+
+	// Clicking the top-right quadrant of the Close [x] button (previously overlapped by 10x10 "ne" resize corner)
+	// must trigger CloseFloatingPanel rather than being swallowed by the resize strip.
+	closeRect, ok := tt.Find("Close floating packet")
+	if !ok {
+		t.Fatal("expected 'Close floating packet' button mounted")
+	}
+	tt.ClickAt(ui.Point{X: closeRect.X + closeRect.W - 2, Y: closeRect.Y + 2})
+	tt.Advance(30 * time.Millisecond)
+	if app.IsPanelFloatingPeek(PanelPacket) {
+		t.Fatal("expected clicking top-right edge of Close [x] button to close floating PanelPacket without resize-strip interception")
+	}
+
+	// Reopen and maximize: all 8 resize handles must unmount and dragging corners must not mutate stored pre-max geometry.
+	app.OpenPacketAnalyzerWindow(nil)
+	fw = app.FindFloatingWindow(PanelPacket)
+	if fw == nil {
+		t.Fatal("expected reopened floating PanelPacket")
+	}
+	preW, preH := fw.Width.Peek(), fw.Height.Peek()
+	fw.Maximized.Set(true)
+	tt.Advance(40 * time.Millisecond)
+	if _, ok := tt.Find("Resize floating packet"); ok {
+		t.Fatal("expected resize handles to unmount while floating window is maximized")
+	}
+	tt.Drag(ui.Point{X: 1435, Y: 895}, ui.Point{X: 1200, Y: 700})
+	tt.Advance(30 * time.Millisecond)
+	if fw.Width.Peek() != preW || fw.Height.Peek() != preH {
+		t.Fatalf("expected maximized drag not to mutate stored pre-max dimensions (%.0f, %.0f), got (%.0f, %.0f)", preW, preH, fw.Width.Peek(), fw.Height.Peek())
+	}
+	app.CloseFloatingPanel(PanelPacket)
+	tt.Advance(20 * time.Millisecond)
+
+	// Finding #4: Unified Topology opened directly in "fabric" mode displays fabric tab Title & status-bar Subtitle,
+	// updates across language switches, and updates dynamically when switching between "fabric" and "host" modes.
+	t1 := app.newBlankTab("Shell One", "local", "local://shell-1", "#10b981", ViewModeVT)
+	t1.Kind = TabKindSession
+	app.mountTab(t1)
+	t2 := app.newBlankTab("Shell Two", "local", "local://shell-2", "#3b82f6", ViewModeVT)
+	t2.Kind = TabKindSession
+	app.mountTab(t2)
+
+	uTab := app.OpenUnifiedTopologyFabric(TopoScopeAll)
+	if uTab == nil {
+		t.Fatal("expected OpenUnifiedTopologyFabric to return unified topology tab")
+	}
+	tt.Advance(40 * time.Millisecond)
+	if uTab.Title.Peek() != app.TP("topo.tab_title") {
+		t.Fatalf("expected fabric-mode tab title %q, got %q", app.TP("topo.tab_title"), uTab.Title.Peek())
+	}
+	if uTab.Subtitle.Peek() != app.TP("topo.subtitle") {
+		t.Fatalf("expected fabric-mode subtitle %q, got %q", app.TP("topo.subtitle"), uTab.Subtitle.Peek())
+	}
+	if !tt.HasText(app.TP("topo.tab_title")) || !tt.HasText(app.TP("topo.subtitle")) {
+		t.Fatalf("expected rendered GUI to display fabric title %q and status-bar subtitle %q", app.TP("topo.tab_title"), app.TP("topo.subtitle"))
+	}
+
+	app.SetLanguage("en")
+	tt.Advance(30 * time.Millisecond)
+	if uTab.Title.Peek() != app.TP("topo.tab_title") || uTab.Subtitle.Peek() != app.TP("topo.subtitle") {
+		t.Fatalf("expected SetLanguage('en') in fabric mode to localize fabric title/subtitle, got title=%q sub=%q", uTab.Title.Peek(), uTab.Subtitle.Peek())
+	}
+	app.SetLanguage("zh-CN")
+	tt.Advance(30 * time.Millisecond)
+
+	if err := tt.Click(app.TP("topo.mode_host")); err != nil {
+		t.Fatalf("click host mode switcher failed: %v", err)
+	}
+	tt.Advance(40 * time.Millisecond)
+	if uTab.Title.Peek() != app.TP("rtopo.title_local") || uTab.Subtitle.Peek() != app.TP("rtopo.subtitle_local") {
+		t.Fatalf("expected switching to host mode to set local host title/subtitle, got title=%q sub=%q", uTab.Title.Peek(), uTab.Subtitle.Peek())
+	}
+
+	if err := tt.Click(app.TP("topo.mode_fabric")); err != nil {
+		t.Fatalf("click fabric mode switcher failed: %v", err)
+	}
+	tt.Advance(40 * time.Millisecond)
+	if uTab.Title.Peek() != app.TP("topo.tab_title") || uTab.Subtitle.Peek() != app.TP("topo.subtitle") {
+		t.Fatalf("expected switching back to fabric mode to restore fabric title/subtitle, got title=%q sub=%q", uTab.Title.Peek(), uTab.Subtitle.Peek())
+	}
+
+	// Finding #2: Clicking Topology toolbar's "OS Window" button in split-pane or floating view
+	// while another terminal tab (t2) is ActiveTabID must detach the Topology tab (uTab), never t2!
+	app.SplitRoot.Set(&SplitNode{
+		ID:     "sp-disc41-verify",
+		Axis:   "horizontal",
+		Pct:    ui.NewSignal[float32](50),
+		First:  newSplitLeaf(t2.ID),
+		Second: newSplitLeaf(uTab.ID),
+	})
+	app.SetActiveTab(t2.ID)
+	app.syncLegacySplitSignals()
+	tt.Advance(40 * time.Millisecond)
+	if app.ActiveTabID.Peek() != t2.ID {
+		t.Fatalf("expected t2 active before clicking Topology toolbar OS Window button, got %q", app.ActiveTabID.Peek())
+	}
+
+	if err := tt.Click(app.TP("float.os_win_btn")); err != nil {
+		t.Fatalf("click Topology toolbar OS Window button in split view failed: %v", err)
+	}
+	tt.Advance(40 * time.Millisecond)
+	if !app.IsTabDetachedOSPeek(uTab.ID) {
+		t.Fatal("expected Topology tab uTab to be detached to OS window from split view")
+	}
+	if app.IsTabDetachedOSPeek(t2.ID) || app.ActiveTabID.Peek() != t2.ID {
+		t.Fatalf("expected active terminal tab t2 to remain docked and active in main window, detached=%v active=%q", app.IsTabDetachedOSPeek(t2.ID), app.ActiveTabID.Peek())
+	}
+
+	// Also verify floating Topology tab in "host" mode preserves t2 as ActiveTabID when detached to OS window.
+	app.ReattachTabFromOSWindow(uTab.ID, false)
+	RemoteTopoState(app).ViewMode.Set("host")
+	app.syncRemoteTopoTabTitleAndSubtitle()
+	app.SetActiveTab(t2.ID)
+	tt.Advance(40 * time.Millisecond)
+	if !app.IsTabFloatingPeek(uTab.ID) || app.ActiveTabID.Peek() != t2.ID {
+		t.Fatalf("expected uTab floating while t2 is active, floating=%v active=%q", app.IsTabFloatingPeek(uTab.ID), app.ActiveTabID.Peek())
+	}
+	if own := app.findOpenTopologyTabPeek(TabKindRemoteTopo); own == nil || own.ID != uTab.ID {
+		t.Fatalf("expected findOpenTopologyTabPeek to return uTab %q, got %+v", uTab.ID, own)
+	}
+	app.DetachTabToOSWindow(uTab.ID)
+	tt.Advance(30 * time.Millisecond)
+	if !app.IsTabDetachedOSPeek(uTab.ID) || app.IsTabFloatingPeek(uTab.ID) {
+		t.Fatal("expected floating uTab transferred cleanly to OS window")
+	}
+	if app.ActiveTabID.Peek() != t2.ID {
+		t.Fatalf("expected detaching floating uTab not to clobber ActiveTabID t2 (%q), got %q", t2.ID, app.ActiveTabID.Peek())
+	}
+	app.CloseAllDetachedOSWindows()
+}
+
+func TestDisc41Screenshots(t *testing.T) {
+	shotDir := strings.TrimSpace(os.Getenv("MYTERM_DISC41_SHOTS_DIR"))
+	if shotDir == "" {
+		t.Skip("set MYTERM_DISC41_SHOTS_DIR to render Discussion #41 verification screenshots")
+	}
+	app, tt := newIsolatedTestApp(t)
+	tt.Resize(1440, 900)
+	app.SetLanguage("zh-CN")
+
+	mgr := wireguard.DefaultManager
+	profID := "wg-disc41"
+	mgr.UpsertProfile(wireguard.ClientProfileConfig{
+		ID:       profID,
+		Name:     "wg-disc41",
+		Scope:    "app",
+		Endpoint: "10.66.66.2:51820",
+	})
+	defer mgr.RemoveProfile(profID)
+
+	app.Bookmarks.Set([]Bookmark{
+		{
+			ID:   "bm-disc41-ssh",
+			Name: "10.192.168.139",
+			URI:  "ssh://kali@10.192.168.139:22?jump_host=wg://wg-disc41",
+		},
+	})
+
+	app.OpenUnifiedTopologyFabric(TopoScopeAll)
+	tt.Advance(120 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "disc41_01_fabric_title_and_subtitle.png")
 }

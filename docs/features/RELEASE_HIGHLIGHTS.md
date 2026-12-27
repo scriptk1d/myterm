@@ -4,6 +4,12 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.3.5-beta.15 -- Detached OS Window Scoping, 8-Way Resize Hit-Strip Precision & Unified Topology Polish (Discussions #40 & #41)
+
+- **8-Way Resize Hit-Strip Precision & Maximized Guard (`internal/workbench/floating_subwin.go`)**: Kept the top-right `ne` corner (`5x4px`), top `n` rim (`Height(4), Right(28)`), and right `e` edge (`Top(28)`) strictly clear of the `22x22` titlebar Close `[x]` button (`Right: 6..28, Top: 4..26`), preserved the bottom-right `Resize floating <panel>` accessibility grip, and unmounted all 8 resize strips whenever a floating window is maximized so dragging edges cannot jump back to stale pre-maximized geometry.
+- **Self-Scoped Topology Toolbar Detach & Dynamic Mode Titles (`internal/workbench/remote_topo_view.go`, `topology_view.go`, `state.go`)**: Replaced `app.ActiveTab()` in both Host and Fabric Topology toolbars with `findOpenTopologyTab*` so clicking `OS Window` from a split-pane or floating Topology view always detaches the Topology tab rather than an active terminal tab, and dynamically synchronized tab Title and status-bar Subtitle across `fabric` vs. `host` (local/remote) mode switches and live UI language changes.
+- **Canonical Detached OS Window Lifecycle & Per-Window Modal Scoping (`internal/workbench/detached_os_win.go`, `filepicker_modal.go`, `sudo_modal.go`)**: Canonicalized Packet Analyzer OS-window detachment onto `PanelPacket`, scoped FilePicker and Sudo password modals to the originating native OS window via `HostWindowKey` with automatic fallback on reattach, synchronized `FocusedTab` / right-sidebar context with detached session windows, skipped eager host probes when opening Topology directly in `fabric` mode, and embedded both `detachedOS` and `floatingSnapSig` directly on `AppState` with mutex-guarded `ctrl.Win` access (zero package-level `AppState` retention).
+
 ## v2.3.5-beta.14 -- Native OS Window Detachment, Unified ReactFlow Fabric Topology, 8-Way Resize & Aero-Snap Tiling
 
 - **Independent Native OS System Windows (`mygo.NewWindow`)**: Floating panels and Main-View tabs can now detach out of the main window into native OS windows across monitors, complete with Always-on-Top pinning, 1-click float-back/dock-back, and Save-PCAP close protection.

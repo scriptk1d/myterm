@@ -1374,9 +1374,10 @@ func renderFabricTopoToolbar(app *AppState, st *TopologyUIState) {
 						if rst.ViewMode != nil {
 							rst.ViewMode.Set("host")
 						}
-						if cur := app.ActiveTab(); cur != nil && cur.Kind == TabKindTopology {
+						if own := app.findOpenTopologyTabPeek(TabKindTopology); own != nil && own.Kind == TabKindTopology {
 							app.OpenRemoteHostTopology(nil)
 						} else {
+							app.syncRemoteTopoTabTitleAndSubtitle()
 							app.RefreshRemoteHostTopology()
 						}
 					}
@@ -1447,12 +1448,12 @@ func renderFabricTopoToolbar(app *AppState, st *TopologyUIState) {
 			})
 
 			ui.Dynamic(func() {
-				cur := app.ActiveTab()
-				if cur == nil || app.IsTabDetachedOS(cur.ID) {
+				topoTab := app.findOpenTopologyTabReactive(TabKindTopology)
+				if topoTab == nil || app.IsTabDetachedOS(topoTab.ID) {
 					return
 				}
 				ChipButton(app.T("float.os_win_btn"), app.TP("float.os_win_menu"), false, func() {
-					if t := app.ActiveTab(); t != nil {
+					if t := app.findOpenTopologyTabPeek(TabKindTopology); t != nil {
 						app.DetachTabToOSWindow(t.ID)
 					}
 				})

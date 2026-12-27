@@ -511,7 +511,13 @@ func (a *AppState) DetachTabToOSWindow(tabID string) {
 		if ft.Height != nil && ft.Height.Peek() >= 260 {
 			h = ft.Height.Peek()
 		}
-		a.DockFloatingTabBack(tabID)
+		if ft.Maximized != nil {
+			ft.Maximized.Set(false)
+		}
+		if ft.Shaded != nil {
+			ft.Shaded.Set(false)
+		}
+		a.removeFloatingTabWindow(tabID)
 	}
 	if a.SplitRoot != nil && a.SplitRoot.Peek() != nil {
 		a.CloseSplitPane(tabID)

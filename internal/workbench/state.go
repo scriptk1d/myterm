@@ -939,21 +939,7 @@ func (a *AppState) SetLanguage(tag string) {
 		locked := tb.CustomTitleLocked != nil && tb.CustomTitleLocked.Peek()
 		switch tb.Kind {
 		case TabKindRemoteTopo:
-			isLocalTopo := a.isRemoteTopoLocalTarget()
-			if !locked && tb.Title != nil {
-				if isLocalTopo {
-					tb.Title.Set(a.TP("rtopo.title_local"))
-				} else {
-					tb.Title.Set(a.TP("rtopo.tab_title"))
-				}
-			}
-			if tb.Subtitle != nil {
-				if isLocalTopo {
-					tb.Subtitle.Set(a.TP("rtopo.subtitle_local"))
-				} else {
-					tb.Subtitle.Set(a.TP("rtopo.subtitle"))
-				}
-			}
+			a.syncRemoteTopoTabTitleAndSubtitle()
 		case TabKindTopology:
 			if !locked && tb.Title != nil {
 				tb.Title.Set(a.TP("topo.tab_title"))
