@@ -1540,3 +1540,222 @@ func TestDisc41Screenshots(t *testing.T) {
 	tt.Advance(120 * time.Millisecond)
 	saveDisc30Shot(t, tt, shotDir, "disc41_01_fabric_title_and_subtitle.png")
 }
+
+func TestFloatingSnapAllEightZonesAndMainWindowResizeReflow(t *testing.T) {
+	app, tt := newIsolatedTestApp(t)
+	tt.Resize(1440, 900)
+	app.SetLanguage("zh-CN")
+
+	// 1. Verify all 8 desktop Aero-Snap zones (Left, Right, Top, Bottom + 4 Corners)
+	snapCases := []struct {
+		cx, cy float32
+		want   FloatingSnapZone
+	}{
+		{8, 450, SnapLeft},
+		{1432, 450, SnapRight},
+		{720, 36, SnapTop},
+		{720, 880, SnapBottom},
+		{8, 50, SnapTopLeft},
+		{8, 860, SnapBottomLeft},
+		{1432, 50, SnapTopRight},
+		{1432, 860, SnapBottomRight},
+		{720, 450, SnapNone},
+	}
+	for _, tc := range snapCases {
+		if got := detectFloatingSnapZone(tc.cx, tc.cy, 1440, 900); got != tc.want {
+			t.Fatalf("detectFloatingSnapZone(%v, %v) = %q, want %q", tc.cx, tc.cy, got, tc.want)
+		}
+	}
+
+	// 2. Real GUI Drag to SnapRight -> Resize Main Window Larger (1800x1080) & Smaller (1120x720)
+	app.OpenPacketAnalyzerWindow(nil)
+	fw := app.FindFloatingWindow(PanelPacket)
+	if fw == nil {
+		t.Fatal("expected floating PanelPacket")
+	}
+	fw.X.Set(260)
+	fw.Y.Set(140)
+	fw.Width.Set(780)
+	fw.Height.Set(440)
+	tt.Advance(40 * time.Millisecond)
+
+	// Drag titlebar to right edge (X=1434, Y=450 -> SnapRight)
+	tt.Drag(ui.Point{X: 380, Y: 155}, ui.Point{X: 1434, Y: 450})
+	tt.Advance(40 * time.Millisecond)
+	if fw.SnapZone != SnapRight {
+		t.Fatalf("expected SnapRight after dragging titlebar to right edge, got %q", fw.SnapZone)
+	}
+	wantX, wantY, wantW, wantH, _ := computeFloatingSnapRect(SnapRight, 1440, 900)
+	if fw.X.Peek() != wantX || fw.Y.Peek() != wantY || fw.Width.Peek() != wantW || fw.Height.Peek() != wantH {
+		t.Fatalf("1440x900 SnapRight rect mismatch: got (%v,%v,%v,%v), want (%v,%v,%v,%v)",
+			fw.X.Peek(), fw.Y.Peek(), fw.Width.Peek(), fw.Height.Peek(), wantX, wantY, wantW, wantH)
+	}
+
+	// Enlarge main window to 1800x1080: SnapRight floating window MUST dynamically resize & reposition!
+	tt.Resize(1800, 1080)
+	tt.Advance(30 * time.Millisecond)
+	wantX, wantY, wantW, wantH, _ = computeFloatingSnapRect(SnapRight, 1800, 1080)
+	if fw.X.Peek() != wantX || fw.Y.Peek() != wantY || fw.Width.Peek() != wantW || fw.Height.Peek() != wantH {
+		t.Fatalf("1800x1080 SnapRight reflow mismatch: got (%v,%v,%v,%v), want (%v,%v,%v,%v)",
+			fw.X.Peek(), fw.Y.Peek(), fw.Width.Peek(), fw.Height.Peek(), wantX, wantY, wantW, wantH)
+	}
+
+	// Shrink main window to 1120x720: SnapRight floating window MUST shrink & shift in lockstep!
+	tt.Resize(1120, 720)
+	tt.Advance(30 * time.Millisecond)
+	wantX, wantY, wantW, wantH, _ = computeFloatingSnapRect(SnapRight, 1120, 720)
+	if fw.X.Peek() != wantX || fw.Y.Peek() != wantY || fw.Width.Peek() != wantW || fw.Height.Peek() != wantH {
+		t.Fatalf("1120x720 SnapRight reflow mismatch: got (%v,%v,%v,%v), want (%v,%v,%v,%v)",
+			fw.X.Peek(), fw.Y.Peek(), fw.Width.Peek(), fw.Height.Peek(), wantX, wantY, wantW, wantH)
+	}
+
+	// 3. Drag inner west ("w") border of SnapRight window to custom width: SnapZone stays SnapRight and scales proportionally!
+	wHandle, ok := tt.Find("Floating panel packet resize w")
+	if !ok {
+		t.Fatal("expected west resize handle on SnapRight floating window")
+	}
+	wStart := ui.Point{X: wHandle.X + wHandle.W/2, Y: wHandle.Y + wHandle.H/2}
+	tt.Drag(wStart, ui.Point{X: wStart.X + 110, Y: wStart.Y})
+	tt.Advance(30 * time.Millisecond)
+	if fw.SnapZone != SnapRight || fw.SnapRatioW <= 0 || fw.SnapRatioW >= 0.48 {
+		t.Fatalf("expected inner-edge resize to preserve SnapRight with custom SnapRatioW < 0.48, got zone=%q ratioW=%v", fw.SnapZone, fw.SnapRatioW)
+	}
+	savedRatioW := fw.SnapRatioW
+	tt.Resize(1600, 960)
+	tt.Advance(30 * time.Millisecond)
+	if absFloat32((fw.X.Peek()+fw.Width.Peek())-(1600-floatingViewportMarginRight)) > 0.5 || fw.Y.Peek() != floatingViewportMarginTop || fw.Height.Peek() != 960-floatingViewportMarginTop-floatingViewportMarginBottom {
+		t.Fatalf("expected custom-ratio SnapRight to stay flush right/top/bottom at 1600x960, got (%v,%v,%v,%v)", fw.X.Peek(), fw.Y.Peek(), fw.Width.Peek(), fw.Height.Peek())
+	}
+	totalW1600 := float32(1600) - floatingViewportMarginLeft - floatingViewportMarginRight
+	if absFloat32(fw.Width.Peek()-totalW1600*savedRatioW) > 1.0 {
+		t.Fatalf("expected custom-ratio SnapRight width ~%.1f, got %.1f", totalW1600*savedRatioW, fw.Width.Peek())
+	}
+
+	// 4. SnapTop + SnapBottom Dual Horizontal Tiling & Synchronous Main-Window Resize Reflow
+	// Drag PanelPacket titlebar from right half to Top Center (X=800, Y=36 -> SnapTop)
+	tt.Drag(ui.Point{X: fw.X.Peek() + 120, Y: fw.Y.Peek() + 14}, ui.Point{X: 800, Y: 36})
+	tt.Advance(40 * time.Millisecond)
+	if fw.SnapZone != SnapTop {
+		t.Fatalf("expected SnapTop after dragging to top center, got %q", fw.SnapZone)
+	}
+
+	uTab := app.OpenUnifiedTopologyFabric(TopoScopeAll)
+	ft := app.FloatTab(uTab.ID)
+	if ft == nil {
+		t.Fatal("expected floating Topology tab")
+	}
+	ft.X.Set(220)
+	ft.Y.Set(240)
+	tt.Advance(40 * time.Millisecond)
+	// Drag floating Topology tab titlebar to Bottom Center (X=800, Y=942 -> SnapBottom)
+	tt.Drag(ui.Point{X: ft.X.Peek() + 140, Y: ft.Y.Peek() + 14}, ui.Point{X: 800, Y: 942})
+	tt.Advance(40 * time.Millisecond)
+	if ft.SnapZone != SnapBottom {
+		t.Fatalf("expected SnapBottom after dragging floating tab to bottom center, got %q", ft.SnapZone)
+	}
+
+	tt.Resize(1360, 840)
+	tt.Advance(30 * time.Millisecond)
+	topX, topY, topW, topH, _ := computeFloatingSnapRect(SnapTop, 1360, 840)
+	botX, botY, botW, botH, _ := computeFloatingSnapRect(SnapBottom, 1360, 840)
+	if fw.X.Peek() != topX || fw.Y.Peek() != topY || fw.Width.Peek() != topW || fw.Height.Peek() != topH {
+		t.Fatalf("1360x840 SnapTop reflow mismatch: got (%v,%v,%v,%v), want (%v,%v,%v,%v)", fw.X.Peek(), fw.Y.Peek(), fw.Width.Peek(), fw.Height.Peek(), topX, topY, topW, topH)
+	}
+	if ft.X.Peek() != botX || ft.Y.Peek() != botY || ft.Width.Peek() != botW || ft.Height.Peek() != botH {
+		t.Fatalf("1360x840 SnapBottom reflow mismatch: got (%v,%v,%v,%v), want (%v,%v,%v,%v)", ft.X.Peek(), ft.Y.Peek(), ft.Width.Peek(), ft.Height.Peek(), botX, botY, botW, botH)
+	}
+	app.DockFloatingTabBack(uTab.ID)
+	tt.Advance(20 * time.Millisecond)
+
+	// 5. Magnetic Right-Edge Pinning (SnapZone == SnapNone): window magnetically flush at right border follows main window resize!
+	// Tear PanelPacket off SnapTop into free-floating middle, then place magnetically flush at right margin (cursor outside 24px Aero-Snap band).
+	tt.Drag(ui.Point{X: 600, Y: fw.Y.Peek() + 14}, ui.Point{X: 480, Y: 220})
+	tt.Advance(30 * time.Millisecond)
+	if fw.SnapZone != SnapNone {
+		t.Fatalf("expected SnapNone after tearing off SnapTop, got %q", fw.SnapZone)
+	}
+	curW := fw.Width.Peek()
+	targetFlushX := 1360 - floatingViewportMarginRight - curW
+	// Drag cursor so window lands within 14px of right margin while cursor X stays around targetFlushX + 120 (well inside 1360-24)
+	tt.Drag(ui.Point{X: fw.X.Peek() + 120, Y: fw.Y.Peek() + 14}, ui.Point{X: targetFlushX + 120, Y: 220})
+	tt.Advance(30 * time.Millisecond)
+	if fw.SnapZone != SnapNone || (fw.EdgePinMask&edgePinRight) == 0 {
+		t.Fatalf("expected magnetic right-edge pin (SnapNone + edgePinRight), got zone=%q mask=%d x=%v w=%v", fw.SnapZone, fw.EdgePinMask, fw.X.Peek(), fw.Width.Peek())
+	}
+	tt.Resize(1640, 920)
+	tt.Advance(30 * time.Millisecond)
+	if absFloat32((fw.X.Peek()+fw.Width.Peek())-(1640-floatingViewportMarginRight)) > 0.5 {
+		t.Fatalf("expected magnetically right-pinned window to follow right edge at 1640x920, got x=%v w=%v (right=%v)", fw.X.Peek(), fw.Width.Peek(), fw.X.Peek()+fw.Width.Peek())
+	}
+
+	// 6. Audit Bug #2 Regression: MovePanelToZone(ZoneHidden) removes Z-order key cleanly so reopening binds fresh controller.
+	app.MovePanelToZone(PanelPacket, ZoneHidden)
+	tt.Advance(20 * time.Millisecond)
+	for _, zk := range app.FloatingZOrder.Peek() {
+		if zk == "panel:packet" {
+			t.Fatal("expected MovePanelToZone(PanelPacket, ZoneHidden) to remove 'panel:packet' from FloatingZOrder")
+		}
+	}
+	app.OpenPacketAnalyzerWindow(nil)
+	tt.Advance(30 * time.Millisecond)
+	fw2 := app.FindFloatingWindow(PanelPacket)
+	if fw2 == nil {
+		t.Fatal("expected reopened floating PanelPacket")
+	}
+	fw2.X.Set(120)
+	fw2.Y.Set(90)
+	fw2.Width.Set(640)
+	tt.Advance(30 * time.Millisecond)
+	closeBtnRect, ok := tt.Find("Close floating packet")
+	if !ok || closeBtnRect.X > 780 {
+		t.Fatalf("expected DOM Close button to track fresh fw2 at X=120..760, got ok=%v rect=%+v", ok, closeBtnRect)
+	}
+}
+
+func TestFloatingResizeReflowScreenshots(t *testing.T) {
+	shotDir := strings.TrimSpace(os.Getenv("MYTERM_REFLOW_SHOTS_DIR"))
+	if shotDir == "" {
+		t.Skip("set MYTERM_REFLOW_SHOTS_DIR to render main-window resize reflow verification screenshots")
+	}
+	app, tt := newIsolatedTestApp(t)
+	tt.Resize(1200, 760)
+	app.SetLanguage("zh-CN")
+
+	app.OpenUnifiedTopologyFabric(TopoScopeAll)
+	app.OpenPacketAnalyzerWindow(nil)
+	fw := app.FindFloatingWindow(PanelPacket)
+	if fw != nil {
+		fw.X.Set(200)
+		fw.Y.Set(120)
+	}
+	tt.Advance(60 * time.Millisecond)
+
+	// Snap Packet Analyzer to Right Half at 1200x760 via real pointer drag
+	tt.Drag(ui.Point{X: 320, Y: 135}, ui.Point{X: 1192, Y: 380})
+	tt.Advance(80 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "reflow_01_right_snap_1200x760.png")
+
+	// Resize Main Window up to 1680x1020 -> Right-snapped Packet Analyzer must expand smoothly with Main Window!
+	tt.Resize(1680, 1020)
+	tt.Advance(80 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "reflow_02_right_snap_after_main_resize_1680x1020.png")
+
+	// Snap Packet Analyzer to Top Half + Floating Shell Tab to Bottom Half at 1440x900
+	tt.Resize(1440, 900)
+	tt.Advance(40 * time.Millisecond)
+	tt.Drag(ui.Point{X: fw.X.Peek() + 140, Y: fw.Y.Peek() + 14}, ui.Point{X: 720, Y: 36})
+	tt.Advance(60 * time.Millisecond)
+
+	shTab := app.newBlankTab("Ops Shell (10.192.168.139)", "ssh://kali@10.192.168.139:22", "ssh://kali@10.192.168.139:22", "#10b981", ViewModeVT)
+	shTab.Kind = TabKindSession
+	app.mountTab(shTab)
+	ft := app.FloatTab(shTab.ID)
+	if ft != nil {
+		ft.X.Set(200)
+		ft.Y.Set(220)
+	}
+	tt.Advance(60 * time.Millisecond)
+	tt.Drag(ui.Point{X: 340, Y: 235}, ui.Point{X: 720, Y: 882})
+	tt.Advance(80 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "reflow_03_top_bottom_dual_snap_1440x900.png")
+}

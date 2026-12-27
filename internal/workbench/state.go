@@ -421,6 +421,8 @@ type AppState struct {
 	detachedOS             *detachedOSRegistry
 	floatingSnapOnce       sync.Once
 	floatingSnapSig        *ui.Signal[FloatingSnapZone]
+	floatingViewW          float32
+	floatingViewH          float32
 	DraggingPanel          *ui.Signal[string]
 	WindowMaximized        *ui.Signal[bool]
 	CompactHeaderMode      *ui.Signal[bool]
@@ -2830,10 +2832,30 @@ func (a *AppState) closeTabImmediate(tabID string) {
 			a.ActiveTabID.Set("")
 			a.PrimaryTabID.Set("")
 			a.SetFocusedTab("")
-		} else if idx < len(next) {
-			a.SetActiveTab(next[idx].ID)
 		} else {
-			a.SetActiveTab(next[len(next)-1].ID)
+			picked := ""
+			start := idx
+			if start >= len(next) {
+				start = len(next) - 1
+			}
+			for i := start; i < len(next); i++ {
+				if c := next[i]; c != nil && !a.IsTabFloatingPeek(c.ID) && !a.IsTabDetachedOSPeek(c.ID) {
+					picked = c.ID
+					break
+				}
+			}
+			if picked == "" {
+				for i := start - 1; i >= 0; i-- {
+					if c := next[i]; c != nil && !a.IsTabFloatingPeek(c.ID) && !a.IsTabDetachedOSPeek(c.ID) {
+						picked = c.ID
+						break
+					}
+				}
+			}
+			if picked == "" {
+				picked = next[start].ID
+			}
+			a.SetActiveTab(picked)
 		}
 	} else if a.FocusedTabID != nil && a.FocusedTabID.Peek() == tabID {
 		a.SetFocusedTab(a.ActiveTabID.Peek())

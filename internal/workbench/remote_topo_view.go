@@ -341,7 +341,16 @@ func (a *AppState) OpenRemoteHostTopology(preferredTab *TabSession) *TabSession 
 		if a.RightDockOpen != nil {
 			a.RightDockOpen.Set(false)
 		}
-		a.SetActiveTab(existingTab.ID)
+		if a.IsTabDetachedOSPeek(existingTab.ID) {
+			a.FocusDetachedOSTab(existingTab.ID)
+		} else if a.IsTabFloatingPeek(existingTab.ID) {
+			if ft := a.FindFloatingTabWindow(existingTab.ID); ft != nil && ft.Shaded != nil {
+				ft.Shaded.Set(false)
+			}
+			a.BringFloatingTabToFront(existingTab.ID)
+		} else {
+			a.SetActiveTab(existingTab.ID)
+		}
 		st.TabID.Set(existingTab.ID)
 		if st.ViewMode == nil || st.ViewMode.Peek() != "fabric" {
 			a.RefreshRemoteHostTopology()

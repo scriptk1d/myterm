@@ -713,6 +713,22 @@ func RenderDetachedOSPanelRoot(app *AppState, pid PanelID, alwaysOnTop *ui.Signa
 	ui.Effect(func() {
 		ctx.SetZoom(app.CurrentUIZoomFactor())
 	})
+	ui.Effect(func() {
+		title := "myterm — " + app.PanelTitle(pid)
+		reg := getDetachedRegistry(app)
+		if reg == nil {
+			return
+		}
+		reg.mu.Lock()
+		var win *mygo.Window
+		if c := reg.panels[pid]; c != nil {
+			win = c.Win
+		}
+		reg.mu.Unlock()
+		if win != nil {
+			win.SetTitle(title)
+		}
+	})
 
 	hostKey := "panel:" + string(pid)
 	meta := PanelMetaFor(pid)
@@ -753,6 +769,26 @@ func RenderDetachedOSTabRoot(app *AppState, tabID string, alwaysOnTop *ui.Signal
 	})
 	ui.Effect(func() {
 		ctx.SetZoom(app.CurrentUIZoomFactor())
+	})
+	ui.Effect(func() {
+		tab := app.findTabByID(tabID)
+		if tab == nil || tab.Title == nil {
+			return
+		}
+		title := "myterm — " + tab.Title.Get()
+		reg := getDetachedRegistry(app)
+		if reg == nil {
+			return
+		}
+		reg.mu.Lock()
+		var win *mygo.Window
+		if c := reg.tabs[tabID]; c != nil {
+			win = c.Win
+		}
+		reg.mu.Unlock()
+		if win != nil {
+			win.SetTitle(title)
+		}
 	})
 
 	hostKey := "tab:" + tabID

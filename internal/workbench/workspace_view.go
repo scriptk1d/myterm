@@ -382,6 +382,9 @@ func renderTabStrip(app *AppState) {
 								return
 							}
 							if app.IsTabFloatingPeek(tab.ID) {
+								if ft := app.FindFloatingTabWindow(tab.ID); ft != nil && ft.Shaded != nil {
+									ft.Shaded.Set(false)
+								}
 								app.BringFloatingTabToFront(tab.ID)
 								return
 							}

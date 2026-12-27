@@ -420,6 +420,7 @@ func (a *AppState) MovePanelToZone(pid PanelID, target DockZone) {
 			}
 		}
 		a.FloatingWindows.Set(nextFloat)
+		a.removeFloatingZKey("panel:" + string(pid))
 	}
 
 	nextZones := make(map[PanelID]DockZone, len(curZones)+1)
@@ -493,6 +494,17 @@ func (a *AppState) RevealPanel(pid PanelID) {
 func (a *AppState) ResetPanelLayout() {
 	if a.FloatingWindows != nil {
 		a.FloatingWindows.Set([]*FloatingWindow{})
+	}
+	if a.FloatingZOrder != nil {
+		curZ := a.FloatingZOrder.Peek()
+		nextZ := make([]string, 0, len(curZ))
+		for _, k := range curZ {
+			if len(k) > 6 && k[:6] == "panel:" {
+				continue
+			}
+			nextZ = append(nextZ, k)
+		}
+		a.FloatingZOrder.Set(nextZ)
 	}
 	a.PanelZones.Set(DefaultPanelZones())
 	a.ActiveZoneTab.Set(DefaultActiveZoneTabs())
