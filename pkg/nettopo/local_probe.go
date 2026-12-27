@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -149,15 +150,13 @@ func collectLocalWindowsSnapshot(ctx context.Context, prev *HostTopologySnapshot
 	}
 
 	capInfo := CaptureCapability{
-		Mode:     CaptureModeDirectRoot,
+		Mode:     CaptureModeUnsupportedNoTool,
 		Username: uname,
 		DistroID: "windows",
 	}
-	for _, bin := range []string{"dumpcap.exe", "tshark.exe", "tcpdump.exe"} {
-		if p, err := exec.LookPath(bin); err == nil && p != "" {
-			capInfo.TcpdumpPath = p
-			break
-		}
+	if binPath := resolveLocalWindowsTopoCaptureBinary(); binPath != "" {
+		capInfo.TcpdumpPath = binPath
+		capInfo.Mode = CaptureModeDirectRoot
 	}
 
 	return HostTopologySnapshot{
@@ -173,6 +172,56 @@ func collectLocalWindowsSnapshot(ctx context.Context, prev *HostTopologySnapshot
 		Listeners:   listeners,
 		Capture:     capInfo,
 	}
+}
+
+func resolveLocalWindowsTopoCaptureBinary() string {
+	for _, bin := range []string{"dumpcap.exe", "dumpcap"} {
+		if p, err := exec.LookPath(bin); err == nil && p != "" {
+			return p
+		}
+	}
+	var roots []string
+	for _, envKey := range []string{"ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"} {
+		if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+			roots = append(roots, v)
+		}
+	}
+	roots = append(roots, `C:\Program Files`, `C:\Program Files (x86)`)
+	for _, r := range roots {
+		cand := filepath.Join(r, "Wireshark", "dumpcap.exe")
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	for _, bin := range []string{"tshark.exe", "tshark"} {
+		if p, err := exec.LookPath(bin); err == nil && p != "" {
+			return p
+		}
+	}
+	for _, r := range roots {
+		cand := filepath.Join(r, "Wireshark", "tshark.exe")
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	for _, bin := range []string{"tcpdump.exe", "tcpdump", "WinDump.exe"} {
+		if p, err := exec.LookPath(bin); err == nil && p != "" {
+			return p
+		}
+	}
+	for _, bin := range []string{"pktmon.exe", "pktmon"} {
+		if p, err := exec.LookPath(bin); err == nil && p != "" {
+			return p
+		}
+	}
+	for _, cand := range []string{`C:\Windows\System32\pktmon.exe`, filepath.Join(os.Getenv("SystemRoot"), "System32", "pktmon.exe")} {
+		if cand != "" {
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				return cand
+			}
+		}
+	}
+	return ""
 }
 
 // ParseWindowsTasklistCSV parses `tasklist /FO CSV /NH` output into a PID -> process name map.
@@ -228,7 +277,7 @@ func ParseWindowsRoutePrint(raw string, nics []NICInfo) []RouteEntry {
 		gw := fields[2]
 		ifaceIP := fields[3]
 		metric, _ := strconv.Atoi(fields[4])
-		if strings.EqualFold(gw, "On-link") {
+		if gwAddr, gwErr := netip.ParseAddr(gw); gwErr != nil || !gwAddr.Is4() {
 			gw = ""
 		}
 		dev := ipToNIC[ifaceIP]
@@ -344,18 +393,31 @@ func ParseWindowsNetstatOutput(raw string, pidMap map[int]string, nics []NICInfo
 
 	localListenPorts := map[string]bool{}
 	var listeners []SocketListener
-	seenListen := map[string]bool{}
+	seenListenIdx := map[string]int{}
 	for _, r := range rows {
 		if r.State != "LISTEN" || r.LocalPort <= 0 {
 			continue
 		}
 		localListenPorts[r.Proto+":"+strconv.Itoa(r.LocalPort)] = true
 		nic, exp := resolveListenerNICAndExposure(r.LocalIP, nics)
-		key := r.Proto + "|" + nic + "|" + strconv.Itoa(r.LocalPort) + "|" + r.LocalIP
-		if seenListen[key] {
+		isWildcard := r.LocalIP == "0.0.0.0" || r.LocalIP == "::"
+		var key string
+		if isWildcard {
+			key = r.Proto + "|" + nic + "|" + strconv.Itoa(r.LocalPort) + "|*"
+		} else {
+			key = r.Proto + "|" + nic + "|" + strconv.Itoa(r.LocalPort) + "|" + r.LocalIP
+		}
+		if idx, exists := seenListenIdx[key]; exists {
+			if isWildcard && listeners[idx].BindIP != r.LocalIP && !strings.Contains(listeners[idx].BindIP, "/") {
+				listeners[idx].BindIP = "0.0.0.0 / ::"
+			}
+			if listeners[idx].Process == "" && r.Process != "" {
+				listeners[idx].Process = r.Process
+				listeners[idx].PID = r.PID
+			}
 			continue
 		}
-		seenListen[key] = true
+		seenListenIdx[key] = len(listeners)
 		listeners = append(listeners, SocketListener{
 			Proto:    r.Proto,
 			BindIP:   r.LocalIP,
@@ -370,7 +432,7 @@ func ParseWindowsNetstatOutput(raw string, pidMap map[int]string, nics []NICInfo
 
 	var conns []SocketConn
 	for _, r := range rows {
-		if r.State == "LISTEN" || r.RemoteIP == "" || r.RemoteIP == "0.0.0.0" || r.RemoteIP == "::" || r.RemotePort <= 0 {
+		if r.State == "LISTEN" || r.State == "TIME-WAIT" || r.State == "TIME_WAIT" || r.State == "CLOSE" || r.RemoteIP == "" || r.RemoteIP == "0.0.0.0" || r.RemoteIP == "::" || r.RemotePort <= 0 {
 			continue
 		}
 		dir := DirOutbound

@@ -504,9 +504,11 @@ func (a *AppState) StartRemoteTcpdumpDiagnostic() {
 		defer readerDone.Done()
 		defer pr.Close()
 
+		const maxLiveCaptureRows = 50000
 		var batchMu sync.Mutex
 		var pending []netdiag.DiagPacketRow
 		var flushScheduled atomic.Bool
+		var backing []netdiag.DiagPacketRow
 
 		flushNow := func() {
 			batchMu.Lock()
@@ -520,16 +522,32 @@ func (a *AppState) StartRemoteTcpdumpDiagnostic() {
 				if nd.runSeq.Load() != runID {
 					return
 				}
-				cur := nd.Rows.Peek()
-				combined := make([]netdiag.DiagPacketRow, 0, len(cur)+len(chunk))
-				combined = append(combined, cur...)
-				combined = append(combined, chunk...)
-				if len(combined) > 50000 {
-					combined = combined[len(combined)-50000:]
+				if backing == nil {
+					if cur := nd.Rows.Peek(); len(cur) > 0 {
+						backing = make([]netdiag.DiagPacketRow, len(cur), max(len(cur)+len(chunk), 1024))
+						copy(backing, cur)
+					}
 				}
-				nd.Rows.Set(combined)
-				if nd.SelectedSeq.Peek() == 0 && len(combined) > 0 {
-					nd.SelectedSeq.Set(combined[0].Seq)
+				if len(chunk) >= maxLiveCaptureRows {
+					tail := chunk[len(chunk)-maxLiveCaptureRows:]
+					if cap(backing) < maxLiveCaptureRows {
+						backing = make([]netdiag.DiagPacketRow, maxLiveCaptureRows)
+					} else {
+						backing = backing[:maxLiveCaptureRows]
+					}
+					copy(backing, tail)
+				} else if len(backing)+len(chunk) > maxLiveCaptureRows {
+					drop := len(backing) + len(chunk) - maxLiveCaptureRows
+					keep := len(backing) - drop
+					copy(backing, backing[drop:])
+					backing = append(backing[:keep], chunk...)
+				} else {
+					backing = append(backing, chunk...)
+				}
+				view := backing[:len(backing):len(backing)]
+				nd.Rows.Set(view)
+				if nd.SelectedSeq.Peek() == 0 && len(view) > 0 {
+					nd.SelectedSeq.Set(view[0].Seq)
 				}
 			})
 		}
@@ -881,7 +899,12 @@ func renderPacketAnalyzerHeader(app *AppState, nd *NetDiagUIState, filteredRows 
 	).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
 			ui.Icon(IconServer).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Accent), s.Shrink(0))
-			ui.Text(func() string { return app.T("netdiag.title") }).
+			ui.Text(func() string {
+				if nd.TargetTabID.Get() == netDiagLocalTargetID {
+					return app.T("netdiag.title_local")
+				}
+				return app.T("netdiag.title")
+			}).
 				Style(s.FontSize(14), s.FontWeight(s.Semibold), s.SingleLine(true))
 			ui.Text(func() string { return app.T("netdiag.ws_badge") }).
 				Style(
@@ -1061,10 +1084,15 @@ func renderPacketCaptureConfigCard(app *AppState, nd *NetDiagUIState) {
 				"50000": "50000",
 			}
 
-			// Row 1: Target Host/Local, NIC, Protocol, Direction, SnapLen, Max Packets (Preset + Custom Input + Unlimited), Duration, Buffer
+			// Row 1A: Primary Capture Target, NIC, Protocol, Direction (zero overflow even in Right Split / 1280px)
 			ui.Row().Style(s.Gap(8), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0), s.MinWidth(150)).Children(func() {
-					ui.Text(app.T("netdiag.lbl_target")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+				ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0), s.MinWidth(140)).Children(func() {
+					ui.Text(func() string {
+						if isLocal {
+							return app.T("netdiag.lbl_target_any")
+						}
+						return app.T("netdiag.lbl_target")
+					}).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.Dynamic(func() {
 						_ = app.Locale.Get()
 						var tabIDs []string
@@ -1097,16 +1125,16 @@ func renderPacketCaptureConfigCard(app *AppState, nd *NetDiagUIState) {
 						}).Style(s.Width(s.Fill), s.MinWidth(0))
 					})
 				})
-				ui.Column().Style(s.Gap(3), s.Width(104), s.Shrink(0)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Width(116), s.Shrink(0)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_iface")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.Dynamic(func() { ui.Select(nd.Interface, buildIfaceOpts()).Style(s.Width(s.Fill), s.MinWidth(0)) })
 				})
-				ui.Column().Style(s.Gap(3), s.Width(82), s.Shrink(0)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Width(86), s.Shrink(0)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_proto")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.Select(nd.Proto, []string{"all", "tcp", "udp", "icmp", "icmp6", "arp", "ip", "ip6", "vlan"}).Style(s.Width(s.Fill), s.MinWidth(0))
 				})
 				if !isWinTarget {
-					ui.Column().Style(s.Gap(3), s.Width(76), s.Shrink(0)).Children(func() {
+					ui.Column().Style(s.Gap(3), s.Width(82), s.Shrink(0)).Children(func() {
 						ui.Text(app.T("netdiag.lbl_dir")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 						ui.SelectNamed(nd.Direction, dirValues, func(v string) string {
 							if l := dirLabels[v]; l != "" {
@@ -1116,7 +1144,11 @@ func renderPacketCaptureConfigCard(app *AppState, nd *NetDiagUIState) {
 						}).Style(s.Width(s.Fill), s.MinWidth(0))
 					})
 				}
-				ui.Column().Style(s.Gap(3), s.Width(124), s.Shrink(0)).Children(func() {
+			})
+
+			// Row 1B: Capture Limits & Performance (SnapLen, Max Packets Preset/Custom/Unlimited, Duration, Buffer)
+			ui.Row().Style(s.Gap(8), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0), s.MinWidth(132)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_snaplen")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.SelectNamed(nd.SnapLenStr, snapValues, func(v string) string {
 						if l := snapLabels[v]; l != "" {
@@ -1125,7 +1157,7 @@ func renderPacketCaptureConfigCard(app *AppState, nd *NetDiagUIState) {
 						return v
 					}).Style(s.Width(s.Fill), s.MinWidth(0))
 				})
-				ui.Column().Style(s.Gap(3), s.Width(164), s.Shrink(0)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0), s.MinWidth(164)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_count")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.Row().Style(s.Gap(4), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 						ui.TextInput(nd.MaxPacketsStr).
@@ -1140,7 +1172,7 @@ func renderPacketCaptureConfigCard(app *AppState, nd *NetDiagUIState) {
 						}).Style(s.Grow(1), s.MinWidth(0))
 					})
 				})
-				ui.Column().Style(s.Gap(3), s.Width(78), s.Shrink(0)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Width(92), s.Shrink(0)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_duration")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.SelectNamed(nd.DurationStr, durValues, func(v string) string {
 						if l := durLabels[v]; l != "" {
@@ -1149,7 +1181,7 @@ func renderPacketCaptureConfigCard(app *AppState, nd *NetDiagUIState) {
 						return v
 					}).Style(s.Width(s.Fill), s.MinWidth(0))
 				})
-				ui.Column().Style(s.Gap(3), s.Width(78), s.Shrink(0)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Width(92), s.Shrink(0)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_buffer")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.SelectNamed(nd.BufferSizeStr, bufValues, func(v string) string {
 						if l := bufLabels[v]; l != "" {
@@ -1160,17 +1192,17 @@ func renderPacketCaptureConfigCard(app *AppState, nd *NetDiagUIState) {
 				})
 			})
 
-			// Row 2: Host, Port, Custom BPF, Capture Toggles, Start/Stop + Clear
-			ui.Row().Style(s.Gap(8), s.Align(s.End), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Gap(3), s.Width(144), s.Shrink(0)).Children(func() {
+			// Row 2: Host, Port, Custom BPF, Capture Toggles, Start/Stop + Clear (wraps cleanly in narrow panes)
+			ui.Row().Style(s.Gap(8), s.Align(s.End), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Width(124), s.Shrink(0)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_host")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.TextInput(nd.HostFilter).Placeholder("e.g. 10.0.0.8").Style(s.Width(s.Fill))
 				})
-				ui.Column().Style(s.Gap(3), s.Width(86), s.Shrink(0)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Width(76), s.Shrink(0)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_port")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.TextInput(nd.PortFilter).Placeholder("80 / 443").Keyboard(ui.KeyboardNumber).Style(s.Width(s.Fill))
 				})
-				ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0), s.MinWidth(140)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(140)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_bpf")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.TextInput(nd.CustomBPF).Placeholder(app.T("netdiag.bpf_ph")).Style(s.Width(s.Fill))
 				})

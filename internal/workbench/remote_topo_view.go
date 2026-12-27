@@ -19,6 +19,8 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"runtime"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -44,6 +46,22 @@ const (
 	rtopoElevSudoOnce = "sudo_once"
 	rtopoElevSetcap   = "setcap"
 )
+
+var (
+	rtopoLocalHostOnce sync.Once
+	rtopoLocalHostName string
+)
+
+func cachedLocalHostname() string {
+	rtopoLocalHostOnce.Do(func() {
+		if hn, err := os.Hostname(); err == nil {
+			rtopoLocalHostName = strings.TrimSpace(hn)
+		}
+	})
+	return rtopoLocalHostName
+}
+
+
 
 // RemoteTopoUIState holds reactive state for the SSH Remote Host Topology & Scoped Capture tab.
 type RemoteTopoUIState struct {
@@ -312,7 +330,11 @@ func (a *AppState) OpenRemoteHostTopology(preferredTab *TabSession) *TabSession 
 			existingTab.BoundServerTabID = ""
 		}
 		if existingTab.Title != nil && (existingTab.CustomTitleLocked == nil || !existingTab.CustomTitleLocked.Peek()) {
-			existingTab.Title.Set(a.TP("rtopo.tab_title"))
+			if newTargetID == rtopoLocalTargetID {
+				existingTab.Title.Set(a.TP("rtopo.title_local"))
+			} else {
+				existingTab.Title.Set(a.TP("rtopo.tab_title"))
+			}
 		}
 		if a.RightDockOpen != nil {
 			a.RightDockOpen.Set(false)
@@ -324,7 +346,11 @@ func (a *AppState) OpenRemoteHostTopology(preferredTab *TabSession) *TabSession 
 		return existingTab
 	}
 
-	tab := a.newBlankTab(a.TP("rtopo.tab_title"), a.TP("rtopo.subtitle"), "remote-topo://host", "#3b82f6", ViewModeVT)
+	initTitle := a.TP("rtopo.tab_title")
+	if newTargetID == rtopoLocalTargetID {
+		initTitle = a.TP("rtopo.title_local")
+	}
+	tab := a.newBlankTab(initTitle, a.TP("rtopo.subtitle"), "remote-topo://host", "#3b82f6", ViewModeVT)
 	tab.Kind = TabKindRemoteTopo
 	if target != nil {
 		tab.BoundServerTabID = target.ID
@@ -656,36 +682,47 @@ func (a *AppState) TriggerRemoteTopoCaptureForNode(node *nettopo.TreeNode) {
 			return
 		}
 		// Try-first escalation: attempt non-privileged capture or passwordless sudo timestamp
-		// before ever interrupting the user with a sudo password prompt.
+		// before ever interrupting the user with a sudo password prompt (for both SSH and Local Host).
+		iface := spec.Interface
+		if iface == "" {
+			iface = "any"
+		}
+		probe := fmt.Sprintf("if tcpdump -i %s -c 0 >/dev/null 2>&1; then echo DIRECT_OK; elif sudo -n true >/dev/null 2>&1; then echo SUDO_NP_OK; else echo NEED_PASS; fi", iface)
+		applyProbeResult := func(out string) {
+			a.PostUI(func() {
+				switch {
+				case strings.Contains(out, "DIRECT_OK"):
+					if cur := st.Snapshot.Peek(); cur != nil {
+						cur.Capture.Mode = nettopo.CaptureModeDirectCap
+						st.Snapshot.Set(cur)
+					}
+					a.startRemoteTopoCaptureExec(spec, false, "")
+				case strings.Contains(out, "SUDO_NP_OK"):
+					a.startRemoteTopoCaptureExec(spec, true, "")
+				default:
+					st.ElevError.Set("")
+					st.ElevModalOpen.Set(true)
+				}
+			})
+		}
 		if target != nil {
 			if sshSess, ok := target.Session().(*protocol.SSHSession); ok && sshSess != nil {
-				iface := spec.Interface
-				if iface == "" {
-					iface = "any"
-				}
 				go func() {
 					ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 					defer cancel()
-					probe := fmt.Sprintf("if tcpdump -i %s -c 0 >/dev/null 2>&1; then echo DIRECT_OK; elif sudo -n true >/dev/null 2>&1; then echo SUDO_NP_OK; else echo NEED_PASS; fi", iface)
 					out, _ := sshSess.ExecCommand(ctx, probe)
-					a.PostUI(func() {
-						switch {
-						case strings.Contains(out, "DIRECT_OK"):
-							if cur := st.Snapshot.Peek(); cur != nil {
-								cur.Capture.Mode = nettopo.CaptureModeDirectCap
-								st.Snapshot.Set(cur)
-							}
-							a.startRemoteTopoCaptureExec(spec, false, "")
-						case strings.Contains(out, "SUDO_NP_OK"):
-							a.startRemoteTopoCaptureExec(spec, true, "")
-						default:
-							st.ElevError.Set("")
-							st.ElevModalOpen.Set(true)
-						}
-					})
+					applyProbeResult(out)
 				}()
 				return
 			}
+		} else if a.isRemoteTopoLocalTarget() && runtime.GOOS != "windows" {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+				defer cancel()
+				raw, _ := exec.CommandContext(ctx, "sh", "-c", probe).CombinedOutput()
+				applyProbeResult(string(raw))
+			}()
+			return
 		}
 		st.ElevError.Set("")
 		st.ElevModalOpen.Set(true)
@@ -710,45 +747,62 @@ func (a *AppState) ConfirmRemoteTopoElevation() {
 	method := st.ElevMethod.Peek()
 	target := a.resolveRemoteTopoTargetTab()
 
-	if method == rtopoElevSetcap && spec.SetcapCmd != "" && target != nil {
-		sshSess, ok := target.Session().(*protocol.SSHSession)
-		if ok && sshSess != nil {
+	if method == rtopoElevSetcap && spec.SetcapCmd != "" {
+		finishSetcap := func(err error, errText string) {
+			a.PostUI(func() {
+				if err != nil {
+					if isSudoersOrNoPrivsError(errText) {
+						a.downgradeRemoteTopoToNoPrivs(errText)
+						st.ElevModalOpen.Set(false)
+						st.UnsupModalOpen.Set(true)
+						return
+					}
+					if isSetcapUnsupportedFSError(errText) {
+						st.ElevPassword.Set("")
+						st.ElevModalOpen.Set(false)
+						a.startRemoteTopoCaptureExec(spec, true, pass)
+						st.CaptureStatusOK.Set(true)
+						st.CaptureStatusText.Set(a.TP("rtopo.elev_setcap_fallback"))
+						return
+					}
+					st.ElevError.Set(firstNonEmptyLine(errText, err.Error()))
+					return
+				}
+				if curSnap := st.Snapshot.Peek(); curSnap != nil {
+					curSnap.Capture.HasCapNetRaw = true
+					curSnap.Capture.Mode = nettopo.CaptureModeDirectCap
+					st.Snapshot.Set(curSnap)
+				}
+				st.ElevPassword.Set("")
+				st.ElevModalOpen.Set(false)
+				a.startRemoteTopoCaptureExec(spec, false, "")
+			})
+		}
+		setcapCmd := spec.SetcapCmd
+		if target != nil {
+			if sshSess, ok := target.Session().(*protocol.SSHSession); ok && sshSess != nil {
+				st.ElevError.Set("")
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+					defer cancel()
+					var outBuf, errBuf bytes.Buffer
+					err := sshSess.ExecStream(ctx, setcapCmd, strings.NewReader(pass+"\n"), &outBuf, &errBuf)
+					finishSetcap(err, strings.TrimSpace(errBuf.String()))
+				}()
+				return
+			}
+		} else if a.isRemoteTopoLocalTarget() && runtime.GOOS != "windows" {
 			st.ElevError.Set("")
-			setcapCmd := spec.SetcapCmd
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 				defer cancel()
+				cmd := exec.CommandContext(ctx, "sh", "-c", setcapCmd)
+				cmd.Stdin = strings.NewReader(pass + "\n")
 				var outBuf, errBuf bytes.Buffer
-				err := sshSess.ExecStream(ctx, setcapCmd, strings.NewReader(pass+"\n"), &outBuf, &errBuf)
-				errText := strings.TrimSpace(errBuf.String())
-				a.PostUI(func() {
-					if err != nil {
-						if isSudoersOrNoPrivsError(errText) {
-							a.downgradeRemoteTopoToNoPrivs(errText)
-							st.ElevModalOpen.Set(false)
-							st.UnsupModalOpen.Set(true)
-							return
-						}
-						if isSetcapUnsupportedFSError(errText) {
-							st.ElevPassword.Set("")
-							st.ElevModalOpen.Set(false)
-							a.startRemoteTopoCaptureExec(spec, true, pass)
-							st.CaptureStatusOK.Set(true)
-							st.CaptureStatusText.Set(a.TP("rtopo.elev_setcap_fallback"))
-							return
-						}
-						st.ElevError.Set(firstNonEmptyLine(errText, err.Error()))
-						return
-					}
-					if curSnap := st.Snapshot.Peek(); curSnap != nil {
-						curSnap.Capture.HasCapNetRaw = true
-						curSnap.Capture.Mode = nettopo.CaptureModeDirectCap
-						st.Snapshot.Set(curSnap)
-					}
-					st.ElevPassword.Set("")
-					st.ElevModalOpen.Set(false)
-					a.startRemoteTopoCaptureExec(spec, false, "")
-				})
+				cmd.Stdout = &outBuf
+				cmd.Stderr = &errBuf
+				err := cmd.Run()
+				finishSetcap(err, strings.TrimSpace(errBuf.String()))
 			}()
 			return
 		}
@@ -1135,7 +1189,7 @@ func renderRemoteTopoToolbar(app *AppState, st *RemoteTopoUIState) {
 				labels := make(map[string]string)
 
 				localLbl := app.TP("rtopo.local_host")
-				if hn, err := os.Hostname(); err == nil && hn != "" {
+				if hn := cachedLocalHostname(); hn != "" {
 					localLbl = localLbl + " (" + hn + ")"
 				}
 				targetIDs = append(targetIDs, rtopoLocalTargetID)

@@ -4,6 +4,13 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.3.5-beta.12 -- Magnetic Floating Windows, Windows pktmon & Topology, Discussion #36/#37 Fixes
+
+- **Magnetic Floating Sub-Windows & 1-Click Unfloat**: Added 14px magnetic edge snapping (viewport edges and peer floating window docking/alignment) during drag and resize for both floating panels and floating tabs, upgraded the titlebar restore action to an explicit Unfloat button, and restored floating Packet Analyzer windows cleanly into a docked Main-View tab.
+- **Windows Topology & Built-In `pktmon` Capture**: Completed remote SSH and local Windows host topology collection (with localized `route print` on-link normalization, dual-stack wildcard listener merging, `TIME_WAIT`/`CLOSE` filtering, and accurate capture tool detection) plus built-in Windows `pktmon.exe` real-time fallback capture and cleanup.
+- **Packet Analyzer & Local Elevation Hardening**: Added local-host `setcap` and try-first capability probing, excluded `icmp6` from SSH port exclusion, propagated `DurationSec` into display preview (`timeout <sec>`), remote execution, and `dumpcap`/`tshark` (`-a duration:<sec>`), split Config Row 1 into responsive two-row groups with dynamic local-target labeling, eliminated 50k-row flush reallocation churn, and closed floating Packet Analyzer when switching to Right Split.
+- **Discussion #36 & Focus Sync**: Migrated remaining Filer/Topology target lookups to `ResolveOpsTargetTab`, fixed floating tab un-shade focus ordering, projected wildcard listeners onto secondary NICs with inbound traffic, gated `/proc` fallback with `hidepid=2`-safe iteration, preserved canvas pan/zoom on node selection, scoped collapsed idle listener BPF filters, and used rune-safe node title truncation.
+
 ## v2.3.5-beta.11 -- Floating Session & Right-Sidebar Focus Sync and Bilingual Docs CI Support
 
 - **Floating Session & Right-Sidebar Context Focus Sync (`internal/workbench`)**: Added dedicated `FocusedTabID` and `LastFocusedSessionTabID` tracking alongside unified `ResolveOpsTargetTab` / `ResolveOpsTargetTabPeek` resolution across Host Monitor, Containers & VMs, Filer VFS, Outline, and Dock header actions. Floating an SSH tab or clicking inside a floating session window immediately binds the right sidebar and Filer VFS to that session; clicking the docked workspace, shading, or closing the floating window cleanly returns focus to the active docked tab or local host.

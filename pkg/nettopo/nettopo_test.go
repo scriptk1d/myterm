@@ -596,3 +596,46 @@ func TestWindowsRemoteProbeAndSecondaryNICWildcardListener(t *testing.T) {
 		t.Fatalf("expected wildcard :3000 listener projected onto br-docker0 with inbound peer attached, projected=%v peer=%v", foundProjectedListener, foundPeerUnderProjected)
 	}
 }
+
+func TestDisc37WindowsLocalizedRouteAndNetstatParity(t *testing.T) {
+	nics := []NICInfo{{Name: "Ethernet0", IPv4s: []string{"192.168.1.50/24"}, State: "UP"}}
+
+	// Localized Chinese Windows route print -4 ("在链路上" must normalize to empty on-link Gateway)
+	zhRoute := `
+IPv4 路由表
+===========================================================================
+活动路由:
+网络目标        网络掩码          网关       接口   跃点数
+          0.0.0.0          0.0.0.0      192.168.1.1     192.168.1.50     25
+      192.168.1.0    255.255.255.0            在链路上     192.168.1.50    281
+`
+	routes := ParseWindowsRoutePrint(zhRoute, nics)
+	if len(routes) != 2 {
+		t.Fatalf("expected 2 routes, got %d", len(routes))
+	}
+	if routes[0].Gateway != "192.168.1.1" {
+		t.Fatalf("expected default gateway 192.168.1.1, got %q", routes[0].Gateway)
+	}
+	if routes[1].Gateway != "" {
+		t.Fatalf("expected localized on-link route to have empty gateway, got %q", routes[1].Gateway)
+	}
+
+	// Netstat parity: merge 0.0.0.0 + :: wildcard listeners and filter TIME_WAIT / CLOSE
+	netstatRaw := `
+  TCP    0.0.0.0:443            0.0.0.0:0              LISTENING       440
+  TCP    [::]:443               [::]:0                 LISTENING       440
+  TCP    192.168.1.50:55123     93.184.216.34:443      ESTABLISHED     1200
+  TCP    192.168.1.50:55124     93.184.216.34:443      TIME_WAIT       0
+  TCP    192.168.1.50:55125     93.184.216.34:443      CLOSE           0
+`
+	conns, listeners := ParseWindowsNetstatOutput(netstatRaw, map[int]string{440: "nginx", 1200: "curl"}, nics)
+	if len(listeners) != 1 {
+		t.Fatalf("expected dual-stack wildcard listener merged into 1 entry, got %d: %+v", len(listeners), listeners)
+	}
+	if listeners[0].BindIP != "0.0.0.0 / ::" {
+		t.Fatalf("expected merged BindIP 0.0.0.0 / ::, got %q", listeners[0].BindIP)
+	}
+	if len(conns) != 1 || conns[0].State != "ESTAB" {
+		t.Fatalf("expected TIME_WAIT and CLOSE filtered out leaving 1 ESTAB conn, got %+v", conns)
+	}
+}

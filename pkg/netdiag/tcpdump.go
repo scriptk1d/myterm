@@ -254,7 +254,7 @@ func BuildBPFExpression(opts CaptureOptions) (string, error) {
 	if norm.CustomBPF != "" {
 		clauses = append(clauses, "("+norm.CustomBPF+")")
 	}
-	if norm.ExcludeSSHPort > 0 && norm.Proto != "icmp" && norm.Proto != "arp" {
+	if norm.ExcludeSSHPort > 0 && norm.Proto != "icmp" && norm.Proto != "icmp6" && norm.Proto != "arp" {
 		clauses = append(clauses, "not port "+strconv.Itoa(norm.ExcludeSSHPort))
 	}
 	return strings.Join(clauses, " and "), nil
@@ -288,6 +288,9 @@ func BuildWindowsCaptureArgs(binKind string, opts CaptureOptions) ([]string, err
 		}
 		if !norm.UnlimitedPackets && norm.MaxPackets > 0 {
 			args = append(args, "-c", strconv.Itoa(norm.MaxPackets))
+		}
+		if norm.DurationSec > 0 {
+			args = append(args, "-a", fmt.Sprintf("duration:%d", norm.DurationSec))
 		}
 		if norm.BufferSizeKB > 0 {
 			bufMB := (norm.BufferSizeKB + 1023) / 1024
@@ -331,6 +334,9 @@ func BuildWindowsCaptureArgs(binKind string, opts CaptureOptions) ([]string, err
 		}
 		if !norm.UnlimitedPackets && norm.MaxPackets > 0 {
 			args = append(args, "-c", strconv.Itoa(norm.MaxPackets))
+		}
+		if norm.DurationSec > 0 {
+			args = append(args, "-a", fmt.Sprintf("duration:%d", norm.DurationSec))
 		}
 		if norm.BufferSizeKB > 0 {
 			bufMB := (norm.BufferSizeKB + 1023) / 1024
@@ -475,13 +481,17 @@ func BuildDisplayCommand(opts CaptureOptions) (string, error) {
 	if norm.Direction == "in" || norm.Direction == "out" {
 		dirFlag = " -Q " + norm.Direction
 	}
+	dcDurFlag := ""
+	if norm.DurationSec > 0 {
+		dcDurFlag = fmt.Sprintf(" -a duration:%d", norm.DurationSec)
+	}
 
 	if norm.TargetOS == "windows" {
 		iface := resolveWindowsCaptureIface(norm.Interface)
 		if strings.Contains(iface, " ") {
 			iface = `"` + iface + `"`
 		}
-		cmd := fmt.Sprintf("dumpcap -P -q -i %s -s %d%s%s%s", iface, norm.SnapLen, promiscFlag, countFlag, dcBufFlag)
+		cmd := fmt.Sprintf("dumpcap -P -q -i %s -s %d%s%s%s%s", iface, norm.SnapLen, promiscFlag, countFlag, dcDurFlag, dcBufFlag)
 		if bpf != "" {
 			cmd += fmt.Sprintf(` -f "%s"`, bpf)
 		}
@@ -489,8 +499,11 @@ func BuildDisplayCommand(opts CaptureOptions) (string, error) {
 		return cmd, nil
 	}
 	prefix := ""
+	if norm.DurationSec > 0 {
+		prefix = fmt.Sprintf("timeout %d ", norm.DurationSec)
+	}
 	if norm.UseSudo {
-		prefix = "sudo "
+		prefix += "sudo "
 	}
 	modeFlags := "-l"
 	if norm.BinaryPCAP {
@@ -549,8 +562,12 @@ func BuildRemoteExecCommand(opts CaptureOptions) (string, error) {
 		if bpf != "" {
 			bpfArg = fmt.Sprintf(` -f "%s"`, bpf)
 		}
-		dcTail := fmt.Sprintf(`-P -q -i %s -s %d%s%s%s%s -w -`, qIface, norm.SnapLen, promiscFlag, countFlag, dcBufFlag, bpfArg)
-		tsTail := fmt.Sprintf(`-F pcap -q -l -i %s -s %d%s%s%s%s -w -`, qIface, norm.SnapLen, promiscFlag, countFlag, dcBufFlag, bpfArg)
+		dcDurFlag := ""
+		if norm.DurationSec > 0 {
+			dcDurFlag = fmt.Sprintf(" -a duration:%d", norm.DurationSec)
+		}
+		dcTail := fmt.Sprintf(`-P -q -i %s -s %d%s%s%s%s%s -w -`, qIface, norm.SnapLen, promiscFlag, countFlag, dcDurFlag, dcBufFlag, bpfArg)
+		tsTail := fmt.Sprintf(`-F pcap -q -l -i %s -s %d%s%s%s%s%s -w -`, qIface, norm.SnapLen, promiscFlag, countFlag, dcDurFlag, dcBufFlag, bpfArg)
 		pktmonTail, _ := BuildWindowsPktmonShellCommand(norm)
 		inner := fmt.Sprintf(
 			`if exist "%%ProgramFiles%%\Wireshark\dumpcap.exe" ("%%ProgramFiles%%\Wireshark\dumpcap.exe" %s) else (if exist "%%ProgramFiles(x86)%%\Wireshark\dumpcap.exe" ("%%ProgramFiles(x86)%%\Wireshark\dumpcap.exe" %s) else (where dumpcap.exe >nul 2>nul && (dumpcap.exe %s) || (if exist "%%ProgramFiles%%\Wireshark\tshark.exe" ("%%ProgramFiles%%\Wireshark\tshark.exe" %s) else (where tshark.exe >nul 2>nul && (tshark.exe %s) || (where pktmon.exe >nul 2>nul && (%s) || (echo %s 1>&2 & exit /b 127))))))`,
@@ -584,18 +601,31 @@ func BuildRemoteExecCommand(opts CaptureOptions) (string, error) {
 		dcBpf = " -f '" + bpf + "'"
 	}
 
+	timeoutHelper := ""
+	tcpExecPfx := execPfx
+	dcDurFlag := ""
+	if norm.DurationSec > 0 {
+		dcDurFlag = fmt.Sprintf(" -a duration:%d", norm.DurationSec)
+		timeoutHelper = fmt.Sprintf(`_myterm_timeout() { if command -v timeout >/dev/null 2>&1; then exec timeout %d "$@"; else exec "$@"; fi }; `, norm.DurationSec)
+		if execPfx == "exec " {
+			tcpExecPfx = "_myterm_timeout "
+		} else {
+			tcpExecPfx = "_myterm_timeout " + execPfx
+		}
+	}
+
 	pathInit := `PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/homebrew/sbin:/opt/homebrew/bin:/run/current-system/sw/bin"; `
-	tcpdumpCall := fmt.Sprintf(`%s"$TCPDUMP_BIN" %s -s %d%s%s%s%s -i %s%s`, execPfx, modeFlags, norm.SnapLen, promiscFlag, countFlag, bufFlag, dirFlag, norm.Interface, bpfTail)
+	tcpdumpCall := fmt.Sprintf(`%s"$TCPDUMP_BIN" %s -s %d%s%s%s%s -i %s%s`, tcpExecPfx, modeFlags, norm.SnapLen, promiscFlag, countFlag, bufFlag, dirFlag, norm.Interface, bpfTail)
 	if norm.BinaryPCAP {
-		dumpcapCall := fmt.Sprintf(`%s"$DUMPCAP_BIN" -P -q -i %s -s %d%s%s%s%s -w -`, execPfx, norm.Interface, norm.SnapLen, promiscFlag, countFlag, dcBufFlag, dcBpf)
-		tsharkCall := fmt.Sprintf(`%s"$TSHARK_BIN" -F pcap -q -l -i %s -s %d%s%s%s%s -w -`, execPfx, norm.Interface, norm.SnapLen, promiscFlag, countFlag, dcBufFlag, dcBpf)
-		return pathInit + elevHelper +
+		dumpcapCall := fmt.Sprintf(`%s"$DUMPCAP_BIN" -P -q -i %s -s %d%s%s%s%s%s -w -`, execPfx, norm.Interface, norm.SnapLen, promiscFlag, countFlag, dcDurFlag, dcBufFlag, dcBpf)
+		tsharkCall := fmt.Sprintf(`%s"$TSHARK_BIN" -F pcap -q -l -i %s -s %d%s%s%s%s%s -w -`, execPfx, norm.Interface, norm.SnapLen, promiscFlag, countFlag, dcDurFlag, dcBufFlag, dcBpf)
+		return pathInit + elevHelper + timeoutHelper +
 			`if TCPDUMP_BIN=$(command -v tcpdump 2>/dev/null); then ` + tcpdumpCall +
 			`; elif DUMPCAP_BIN=$(command -v dumpcap 2>/dev/null); then ` + dumpcapCall +
 			`; elif TSHARK_BIN=$(command -v tshark 2>/dev/null); then ` + tsharkCall +
 			`; else TCPDUMP_BIN=/usr/sbin/tcpdump; ` + tcpdumpCall + `; fi`, nil
 	}
-	return pathInit + elevHelper + `TCPDUMP_BIN=$(command -v tcpdump 2>/dev/null || echo /usr/sbin/tcpdump); ` + tcpdumpCall, nil
+	return pathInit + elevHelper + timeoutHelper + `TCPDUMP_BIN=$(command -v tcpdump 2>/dev/null || echo /usr/sbin/tcpdump); ` + tcpdumpCall, nil
 }
 
 // ParseLine parses one line of `tcpdump -nn -l` stdout into a structured DiagPacketRow,

@@ -144,3 +144,61 @@ func TestWindowsPktmonCommandAndRealtimeLineParser(t *testing.T) {
 		t.Fatalf("unexpected parsed pktmon row: %+v", row)
 	}
 }
+
+func TestDisc37ICMP6NoExcludeSSHAndDurationTimeoutFlags(t *testing.T) {
+	// P1-2: icmp6 must NOT append "not port <sshPort>"
+	bpf, err := netdiag.BuildBPFExpression(netdiag.CaptureOptions{Proto: "icmp6", ExcludeSSHPort: 22})
+	if err != nil {
+		t.Fatalf("netdiag.BuildBPFExpression icmp6: %v", err)
+	}
+	if bpf != "icmp6" {
+		t.Fatalf("expected icmp6 without port exclusion, got %q", bpf)
+	}
+
+	// P1-4: DurationSec must be reflected in DisplayCommand, RemoteExecCommand, and Windows dumpcap/tshark args
+	posixOpts := netdiag.CaptureOptions{
+		Interface:        "any",
+		UnlimitedPackets: true,
+		DurationSec:      60,
+		UseSudo:          true,
+		BinaryPCAP:       true,
+	}
+	disp, err := netdiag.BuildDisplayCommand(posixOpts)
+	if err != nil {
+		t.Fatalf("netdiag.BuildDisplayCommand: %v", err)
+	}
+	if !strings.Contains(disp, "timeout 60 sudo tcpdump") {
+		t.Fatalf("expected timeout 60 in display command, got %q", disp)
+	}
+	rem, err := netdiag.BuildRemoteExecCommand(posixOpts)
+	if err != nil {
+		t.Fatalf("netdiag.BuildRemoteExecCommand: %v", err)
+	}
+	if !strings.Contains(rem, "_myterm_timeout") || !strings.Contains(rem, "timeout 60") || !strings.Contains(rem, "-a duration:60") {
+		t.Fatalf("expected POSIX timeout wrapper and dumpcap/tshark duration flag in remote command, got %q", rem)
+	}
+
+	winOpts := netdiag.CaptureOptions{
+		TargetOS:         "windows",
+		Interface:        "1",
+		UnlimitedPackets: true,
+		DurationSec:      45,
+	}
+	winDisp, err := netdiag.BuildDisplayCommand(winOpts)
+	if err != nil {
+		t.Fatalf("netdiag.BuildDisplayCommand windows: %v", err)
+	}
+	if !strings.Contains(winDisp, "-a duration:45") {
+		t.Fatalf("expected -a duration:45 in Windows display command, got %q", winDisp)
+	}
+	for _, kind := range []string{"dumpcap", "tshark"} {
+		args, err := netdiag.BuildWindowsCaptureArgs(kind, winOpts)
+		if err != nil {
+			t.Fatalf("netdiag.BuildWindowsCaptureArgs(%s): %v", kind, err)
+		}
+		joined := strings.Join(args, " ")
+		if !strings.Contains(joined, "-a duration:45") {
+			t.Fatalf("expected -a duration:45 in %s args, got %q", kind, joined)
+		}
+	}
+}
