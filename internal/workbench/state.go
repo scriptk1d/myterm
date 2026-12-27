@@ -2709,6 +2709,25 @@ func (a *AppState) mountTab(tab *TabSession) {
 }
 
 func (a *AppState) CloseTab(tabID string) {
+	for _, t := range a.Tabs.Peek() {
+		if t != nil && t.ID == tabID {
+			if t.IsPinnedPeek() {
+				a.StatusBanner.Set(a.TP("tab.pinned_guard"))
+				return
+			}
+			if t.Kind == TabKindPacket && a.NetDiag != nil {
+				a.RequestClosePacketAnalyzer(func() {
+					a.closeTabImmediate(tabID)
+				})
+				return
+			}
+			break
+		}
+	}
+	a.closeTabImmediate(tabID)
+}
+
+func (a *AppState) closeTabImmediate(tabID string) {
 	a.StopBridgesForTab(tabID)
 
 	cur := a.Tabs.Peek()
@@ -2727,6 +2746,19 @@ func (a *AppState) CloseTab(tabID string) {
 	if target != nil && target.IsPinnedPeek() {
 		a.StatusBanner.Set(a.TP("tab.pinned_guard"))
 		return
+	}
+	if target != nil {
+		switch target.Kind {
+		case TabKindRemoteTopo:
+			a.StopRemoteHostTopology()
+		case TabKindPacket:
+			if a.NetDiag != nil {
+				a.StopRemoteTcpdumpDiagnostic()
+				if a.NetDiag.PacketTabID != nil && a.NetDiag.PacketTabID.Peek() == tabID {
+					a.NetDiag.PacketTabID.Set("")
+				}
+			}
+		}
 	}
 	if a.ZoomedSplitTabID != nil && a.ZoomedSplitTabID.Peek() == tabID {
 		a.ZoomedSplitTabID.Set("")

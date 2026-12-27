@@ -771,3 +771,137 @@ func TestFloatingWindowMagneticSnapAndUnfloatRestore(t *testing.T) {
 			tab.ID, app.ActiveTabID.Peek(), app.FocusedTabID.Peek())
 	}
 }
+
+func TestPacketAnalyzerCloseStopsCapturePromptsSaveAndReleasesRows(t *testing.T) {
+	app, _ := newIsolatedTestApp(t)
+	app.OpenPacketAnalyzerWindow(nil)
+	if !app.IsPanelFloatingPeek(PanelPacket) {
+		t.Fatal("expected PanelPacket to be floating")
+	}
+
+	nd := app.NetDiag
+	nd.Running.Set(true)
+	nd.SavedToPCAP.Set(false)
+	nd.Rows.Set([]netdiag.DiagPacketRow{
+		{Seq: 1, Timestamp: time.Now(), Proto: "TCP", Source: "10.0.0.1:443", Dest: "10.0.0.2:55504", Length: 74, Summary: "SYN"},
+		{Seq: 2, Timestamp: time.Now(), Proto: "TLS", Source: "10.0.0.2:55504", Dest: "10.0.0.1:443", Length: 517, Summary: "Client Hello"},
+	})
+
+	// Closing floating Packet Analyzer must stop capture immediately and open the Save-PCAP prompt.
+	app.CloseFloatingPanel(PanelPacket)
+	if nd.Running.Peek() {
+		t.Fatal("expected active capture to stop immediately when closing PanelPacket")
+	}
+	if !nd.CloseSaveModalOpen.Peek() {
+		t.Fatal("expected CloseSaveModalOpen=true when unsaved packets exist")
+	}
+	if !app.IsPanelFloatingPeek(PanelPacket) {
+		t.Fatal("expected PanelPacket to remain open until user chooses Save/Discard/Cancel")
+	}
+
+	// Cancel keeps the window open and rows intact.
+	app.CancelClosePacketAnalyzer()
+	if nd.CloseSaveModalOpen.Peek() {
+		t.Fatal("expected CloseSaveModalOpen=false after cancel")
+	}
+	if len(nd.Rows.Peek()) != 2 {
+		t.Fatalf("expected 2 rows preserved after cancel, got %d", len(nd.Rows.Peek()))
+	}
+
+	// Discard closes the floating panel and releases all in-memory packet rows.
+	app.CloseFloatingPanel(PanelPacket)
+	app.ConfirmDiscardAndClosePacketAnalyzer()
+	if app.IsPanelFloatingPeek(PanelPacket) {
+		t.Fatal("expected PanelPacket to close after confirming discard")
+	}
+	if len(nd.Rows.Peek()) != 0 {
+		t.Fatalf("expected rows cleared after discard to prevent memory leaks, got %d", len(nd.Rows.Peek()))
+	}
+
+	// When already saved, closing TabKindPacket closes immediately without prompting.
+	app.OpenRemoteTcpdumpDialog(nil)
+	tab := app.findOpenPacketAnalyzerTab()
+	if tab == nil || tab.Kind != TabKindPacket {
+		t.Fatal("expected TabKindPacket to open")
+	}
+	nd.Rows.Set([]netdiag.DiagPacketRow{{Seq: 1, Proto: "UDP", Length: 60}})
+	nd.SavedToPCAP.Set(true)
+	app.CloseTab(tab.ID)
+	if nd.CloseSaveModalOpen.Peek() {
+		t.Fatal("expected no save prompt when packets are already saved to PCAP")
+	}
+	if app.findTabByIDPeek(tab.ID) != nil {
+		t.Fatal("expected TabKindPacket to close immediately when already saved")
+	}
+}
+
+func TestUnifiedTopologyModeSwitchAndCloseCleanup(t *testing.T) {
+	app, _ := newIsolatedTestApp(t)
+	tab := app.OpenRemoteHostTopology(nil)
+	if tab == nil || tab.Kind != TabKindRemoteTopo {
+		t.Fatal("expected TabKindRemoteTopo to open")
+	}
+	st := RemoteTopoState(app)
+	if st.ViewMode.Peek() != "host" {
+		t.Fatalf("expected default ViewMode=host, got %q", st.ViewMode.Peek())
+	}
+	st.ViewMode.Set("fabric")
+	if st.ViewMode.Peek() != "fabric" {
+		t.Fatalf("expected ViewMode=fabric, got %q", st.ViewMode.Peek())
+	}
+	st.AutoPoll.Set(true)
+	app.CloseTab(tab.ID)
+	if st.AutoPoll.Peek() {
+		t.Fatal("expected AutoPoll to stop when closing Topology tab")
+	}
+	if st.Capturing.Peek() {
+		t.Fatal("expected Capturing=false when closing Topology tab")
+	}
+}
+
+func TestUnifiedTopoAndPacketUXScreenshots(t *testing.T) {
+	shotDir := strings.TrimSpace(os.Getenv("MYTERM_UX_SHOTS_DIR"))
+	if shotDir == "" {
+		t.Skip("set MYTERM_UX_SHOTS_DIR to render UX verification screenshots")
+	}
+	app, tt := newIsolatedTestApp(t)
+	tt.Resize(1440, 900)
+	app.SetLanguage("zh-CN")
+
+	// 1. Unified Topology - Host & NICs mode
+	app.OpenRemoteHostTopology(nil)
+	st := RemoteTopoState(app)
+	snap := nettopo.BuildSampleSnapshot()
+	st.Snapshot.Set(&snap)
+	st.initialCollapseApplied = true
+	st.initialFitApplied = true
+	st.CollapsedIDs.Set(nettopo.DefaultCollapsedNodes(snap))
+	tree := nettopo.BuildHostTopologyTree(snap, nettopo.TreeFilterOptions{Direction: "all", Collapsed: st.CollapsedIDs.Peek()})
+	st.FitToTree(tree, false)
+	st.bump()
+	tt.Advance(100 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "ux_01_topo_host.png")
+
+	// 2. Unified Topology - Tunnels & Mesh mode (unified card style)
+	st.ViewMode.Set("fabric")
+	tt.Advance(100 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "ux_02_topo_fabric.png")
+
+	// 3. Redesigned Packet Analyzer (header Start/Stop, no tcpdump wording, clean MaxPackets)
+	app.OpenRemoteTcpdumpDialog(nil)
+	nd := app.NetDiag
+	nd.Rows.Set([]netdiag.DiagPacketRow{
+		{Seq: 1, Timestamp: time.Now(), Proto: "TCP", Source: "10.192.168.134:22", Dest: "10.192.168.1:55504", Length: 746, Summary: "[Tx] Flags [P.], seq 458911005:458911697, length 692"},
+		{Seq: 2, Timestamp: time.Now(), Proto: "TLS", Source: "10.192.168.1:55504", Dest: "10.192.168.134:443", Length: 517, Summary: "[Rx] Client Hello (SNI=github.com)"},
+	})
+	nd.Running.Set(true)
+	tt.Advance(100 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "ux_03_packet_header_running.png")
+
+	// 4. Close Save-PCAP Modal
+	nd.Running.Set(false)
+	nd.SavedToPCAP.Set(false)
+	nd.CloseSaveModalOpen.Set(true)
+	tt.Advance(100 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "ux_04_packet_close_modal.png")
+}

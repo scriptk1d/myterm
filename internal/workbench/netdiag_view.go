@@ -77,13 +77,16 @@ type NetDiagUIState struct {
 	LoadedPCAPPath  *ui.Signal[string]
 	CaptureLinkType *ui.Signal[uint32]
 
-	Rows       *ui.Signal[[]netdiag.DiagPacketRow]
-	StatusText *ui.Signal[string]
-	StatusOK   *ui.Signal[bool]
+	Rows               *ui.Signal[[]netdiag.DiagPacketRow]
+	StatusText         *ui.Signal[string]
+	StatusOK           *ui.Signal[bool]
+	SavedToPCAP        *ui.Signal[bool]
+	CloseSaveModalOpen *ui.Signal[bool]
 
-	mu       sync.Mutex
-	cancelFn context.CancelFunc
-	runSeq   atomic.Uint64
+	mu                 sync.Mutex
+	cancelFn           context.CancelFunc
+	pendingCloseAction func()
+	runSeq             atomic.Uint64
 }
 
 // NewNetDiagUIState initializes the Main-View Packet Capture & Protocol Analyzer state.
@@ -140,6 +143,8 @@ func NewNetDiagUIState() *NetDiagUIState {
 		Rows:                 ui.NewSignalFunc([]netdiag.DiagPacketRow{}, nil),
 		StatusText:           ui.NewSignal(""),
 		StatusOK:             ui.NewSignal(true),
+		SavedToPCAP:          ui.NewSignal(false),
+		CloseSaveModalOpen:   ui.NewSignal(false),
 	}
 }
 
@@ -477,6 +482,7 @@ func (a *AppState) StartRemoteTcpdumpDiagnostic() {
 	nd.mu.Unlock()
 
 	nd.LoadedPCAPPath.Set("")
+	nd.SavedToPCAP.Set(false)
 	nd.Rows.Set([]netdiag.DiagPacketRow{})
 	nd.SelectedSeq.Set(0)
 	nd.HighlightStart.Set(-1)
@@ -552,7 +558,11 @@ func (a *AppState) StartRemoteTcpdumpDiagnostic() {
 			})
 		}
 
+		exclPort := opts.ExcludeSSHPort
 		lt, _ := netdiag.ReadCaptureStream(pr, func(pkt netdiag.DiagPacketRow) {
+			if exclPort > 0 && (pkt.SrcPort == exclPort || pkt.DstPort == exclPort) {
+				return
+			}
 			batchMu.Lock()
 			pending = append(pending, pkt)
 			batchMu.Unlock()
@@ -703,6 +713,7 @@ func (a *AppState) LoadNetDiagPCAP(openPath string) (int, error) {
 	nd := a.NetDiag
 	nd.CaptureLinkType.Set(lt)
 	nd.LoadedPCAPPath.Set(openPath)
+	nd.SavedToPCAP.Set(true)
 	nd.Rows.Set(rows)
 	nd.HighlightStart.Set(-1)
 	nd.HighlightEnd.Set(-1)
@@ -744,11 +755,80 @@ func (a *AppState) ExportNetDiagPCAP(savePath string, onlyFiltered bool) (string
 	if err := netdiag.SavePCAPFile(savePath, rows); err != nil {
 		return "", err
 	}
+	nd.SavedToPCAP.Set(true)
 	msg := fmt.Sprintf(a.TP("netdiag.saved_pcap_fmt"), len(rows), savePath)
 	nd.StatusOK.Set(true)
 	nd.StatusText.Set(msg)
 	a.StatusBanner.Set(msg)
 	return savePath, nil
+}
+
+// ClearNetDiagRows releases all in-memory packet rows and resets selection state.
+func (a *AppState) ClearNetDiagRows() {
+	if a == nil || a.NetDiag == nil {
+		return
+	}
+	nd := a.NetDiag
+	nd.Rows.Set([]netdiag.DiagPacketRow{})
+	nd.SelectedSeq.Set(0)
+	nd.HighlightStart.Set(-1)
+	nd.HighlightEnd.Set(-1)
+	nd.LoadedPCAPPath.Set("")
+	nd.SavedToPCAP.Set(false)
+}
+
+// RequestClosePacketAnalyzer immediately stops any active capture subprocess/stream to prevent resource leaks.
+// When unsaved packets are present, it opens a save-PCAP confirmation dialog before completing close;
+// otherwise it clears captured rows and executes onConfirm immediately.
+func (a *AppState) RequestClosePacketAnalyzer(onConfirm func()) {
+	if a == nil || a.NetDiag == nil {
+		if onConfirm != nil {
+			onConfirm()
+		}
+		return
+	}
+	nd := a.NetDiag
+	a.StopRemoteTcpdumpDiagnostic()
+	if len(nd.Rows.Peek()) > 0 && !nd.SavedToPCAP.Peek() {
+		nd.mu.Lock()
+		nd.pendingCloseAction = onConfirm
+		nd.mu.Unlock()
+		nd.CloseSaveModalOpen.Set(true)
+		return
+	}
+	a.ClearNetDiagRows()
+	if onConfirm != nil {
+		onConfirm()
+	}
+}
+
+// ConfirmDiscardAndClosePacketAnalyzer discards unsaved packet rows, closes the modal, and runs the pending close action.
+func (a *AppState) ConfirmDiscardAndClosePacketAnalyzer() {
+	if a == nil || a.NetDiag == nil {
+		return
+	}
+	nd := a.NetDiag
+	nd.CloseSaveModalOpen.Set(false)
+	nd.mu.Lock()
+	fn := nd.pendingCloseAction
+	nd.pendingCloseAction = nil
+	nd.mu.Unlock()
+	a.ClearNetDiagRows()
+	if fn != nil {
+		fn()
+	}
+}
+
+// CancelClosePacketAnalyzer dismisses the save-PCAP confirmation modal without closing the analyzer window/tab.
+func (a *AppState) CancelClosePacketAnalyzer() {
+	if a == nil || a.NetDiag == nil {
+		return
+	}
+	nd := a.NetDiag
+	nd.CloseSaveModalOpen.Set(false)
+	nd.mu.Lock()
+	nd.pendingCloseAction = nil
+	nd.mu.Unlock()
 }
 
 // ExportNetDiagCSV exports the currently captured diagnostic packet rows to a local CSV file.
@@ -829,6 +909,13 @@ func RenderPacketAnalyzerTab(app *AppState, _ *TabSession) {
 		return out
 	}, nil)
 
+	ui.Box().Style(
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.Grow(1),
+		s.Position(s.Relative),
+		s.Overflow(s.Clip),
+	).Children(func() {
 	ui.Column().
 		OnFileDrop(func(files []string) {
 			for _, f := range files {
@@ -888,6 +975,56 @@ func RenderPacketAnalyzerTab(app *AppState, _ *TabSession) {
 			// 5. Compact Bottom Status & Telemetry Bar
 			renderPacketAnalyzerFooter(app, nd, filteredRows)
 		})
+		ui.Dynamic(func() {
+			if nd.CloseSaveModalOpen != nil && nd.CloseSaveModalOpen.Get() {
+				renderNetDiagCloseSaveModal(app, nd, filteredRows)
+			}
+		})
+	})
+}
+
+func renderNetDiagCloseSaveModal(app *AppState, nd *NetDiagUIState, filteredRows *ui.Memo[[]netdiag.DiagPacketRow]) {
+	ui.Box().Style(
+		s.Position(s.Absolute),
+		s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill),
+		s.Background(s.RGBA(0, 0, 0, 0.56)),
+		s.Align(s.Center), s.Justify(s.Center),
+		s.ZIndex(90),
+	).Children(func() {
+		ui.Column().Style(
+			s.Width(420), s.MaxWidth(440),
+			s.Padding(18, 20), s.Gap(12), s.Radius(10),
+			s.Background(s.Palette.Surface),
+			s.BorderWidth(1), s.BorderColor(s.Palette.BorderStrong),
+			s.Shadow(s.BoxShadow{Y: 12, Blur: 32, Color: s.RGBA(0, 0, 0, 0.45)}),
+		).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Icon(IconServer).Style(s.Width(16), s.Height(16), s.TextColor(s.Palette.Accent))
+				ui.Text(app.T("netdiag.close_save_title")).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+			})
+			count := len(nd.Rows.Peek())
+			ui.Text(fmt.Sprintf(app.T("netdiag.close_save_desc"), count)).Style(
+				s.FontSize(12), s.TextColor(s.Palette.TextMuted),
+			)
+			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Align(s.Center), s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
+				GhostPillButton(app.T("conn.cancel"), app.TP("conn.cancel"), false, func() {
+					app.CancelClosePacketAnalyzer()
+				})
+				GhostPillButton(app.T("netdiag.close_discard_btn"), app.TP("netdiag.close_discard_btn"), false, func() {
+					app.ConfirmDiscardAndClosePacketAnalyzer()
+				})
+				ui.PrimaryButton(app.T("netdiag.close_save_btn")).OnClick(func() {
+					defaultName := filepath.Join(app.ResolvedZModemDownloadDir(), fmt.Sprintf("myterm-capture-%s.pcap", time.Now().Format("20060102-150405")))
+					app.OpenVisualFilePicker(PickerSaveFile, app.TP("netdiag.save_pcap_btn"), defaultName, []string{".pcap"}, func(chosen string) {
+						onlyFiltered := strings.TrimSpace(nd.TableFilter.Peek()) != "" && len(filteredRows.Peek()) < len(nd.Rows.Peek())
+						if _, err := app.ExportNetDiagPCAP(chosen, onlyFiltered); err == nil {
+							app.ConfirmDiscardAndClosePacketAnalyzer()
+						}
+					})
+				})
+			})
+		})
+	})
 }
 
 func renderPacketAnalyzerHeader(app *AppState, nd *NetDiagUIState, filteredRows *ui.Memo[[]netdiag.DiagPacketRow]) {
@@ -905,7 +1042,7 @@ func renderPacketAnalyzerHeader(app *AppState, nd *NetDiagUIState, filteredRows 
 				}
 				return app.T("netdiag.title")
 			}).
-				Style(s.FontSize(14), s.FontWeight(s.Semibold), s.SingleLine(true))
+				Style(s.FontSize(14), s.FontWeight(s.Semibold), s.SingleLine(true), s.Shrink(0))
 			ui.Text(func() string { return app.T("netdiag.ws_badge") }).
 				Style(
 					s.FontSize(10.5),
@@ -916,6 +1053,8 @@ func renderPacketAnalyzerHeader(app *AppState, nd *NetDiagUIState, filteredRows 
 					s.BorderColor(s.Palette.Border),
 					s.TextColor(s.Palette.Accent),
 					s.SingleLine(true),
+					s.MinWidth(0),
+					s.MaxWidth(210),
 				)
 			ui.Dynamic(func() {
 				if p := nd.LoadedPCAPPath.Get(); p != "" {
@@ -930,6 +1069,42 @@ func renderPacketAnalyzerHeader(app *AppState, nd *NetDiagUIState, filteredRows 
 		})
 
 		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Shrink(0)).Children(func() {
+			// Primary Capture Start / Stop Action + Live Indicator (always visible even when config is collapsed)
+			ui.Dynamic(func() {
+				running := nd.Running.Get()
+				if running {
+					cnt := len(nd.Rows.Get())
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						ui.Row().Style(
+							s.Gap(5), s.Align(s.Center), s.Padding(3, 8), s.Radius(4),
+							s.Background(s.Hex("#ef4444").Alpha(0.16)),
+							s.BorderWidth(1), s.BorderColor(s.Hex("#ef4444").Alpha(0.55)),
+						).Children(func() {
+							ui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.Hex("#ef4444")))
+							ui.Text(fmt.Sprintf("%d", cnt)).Style(s.Font("monospace"), s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#fca5a5")), s.SingleLine(true))
+						})
+						ui.ButtonBase().OnClick(func() {
+							app.StopRemoteTcpdumpDiagnostic()
+						}).Style(
+							s.Height(26), s.Padding(0, 11), s.Radius(5),
+							s.Align(s.Center), s.Justify(s.Center),
+							s.Background(s.Hex("#dc2626")),
+							s.Hover(s.Background(s.Hex("#b91c1c"))),
+							s.Cursor(s.CursorPointer),
+						).Children(func() {
+							ui.Text(app.T("netdiag.stop_btn")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#ffffff")), s.SingleLine(true))
+						})
+					})
+				} else {
+					ui.PrimaryButton(app.T("netdiag.start_btn")).OnClick(func() {
+						app.StartRemoteTcpdumpDiagnostic()
+					})
+				}
+			})
+			GhostPillButton(app.T("workspace.clear"), app.TP("workspace.clear"), false, func() {
+				app.ClearNetDiagRows()
+			})
+			ui.Box().Style(s.Width(1), s.Height(16), s.Background(s.Palette.Border), s.Shrink(0))
 			// Open .pcap file
 			GhostPillButton(app.T("netdiag.open_pcap_btn"), app.TP("netdiag.open_pcap_btn"), false, func() {
 				app.OpenVisualFilePicker(PickerOpenFile, app.TP("netdiag.open_pcap_btn"), app.ResolvedZModemDownloadDir(), []string{".pcap", ".cap", ".dmp"}, func(chosen string) {
@@ -1157,19 +1332,19 @@ func renderPacketCaptureConfigCard(app *AppState, nd *NetDiagUIState) {
 						return v
 					}).Style(s.Width(s.Fill), s.MinWidth(0))
 				})
-				ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0), s.MinWidth(164)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Width(178), s.Shrink(0)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_count")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.Row().Style(s.Gap(4), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 						ui.TextInput(nd.MaxPacketsStr).
 							Placeholder(app.TP("netdiag.count_ph")).
 							Keyboard(ui.KeyboardNumber).
-							Style(s.Width(76), s.Shrink(0))
+							Style(s.Width(82), s.Shrink(0))
 						ui.SelectNamed(nd.MaxPacketsStr, countPresetValues, func(v string) string {
 							if l := countPresetLabels[v]; l != "" {
 								return l
 							}
 							return v
-						}).Style(s.Grow(1), s.MinWidth(0))
+						}).Style(s.Width(92), s.Shrink(0))
 					})
 				})
 				ui.Column().Style(s.Gap(3), s.Width(92), s.Shrink(0)).Children(func() {
@@ -1216,23 +1391,7 @@ func renderPacketCaptureConfigCard(app *AppState, nd *NetDiagUIState) {
 						ui.Checkbox(nd.UseSudo, "sudo")
 					}
 				})
-				ui.Dynamic(func() {
-					if nd.Running.Get() {
-						ui.Button(app.T("netdiag.stop_btn")).OnClick(func() {
-							app.StopRemoteTcpdumpDiagnostic()
-						})
-					} else {
-						ui.PrimaryButton(app.T("netdiag.start_btn")).OnClick(func() {
-							app.StartRemoteTcpdumpDiagnostic()
-						})
-					}
-				})
-				GhostPillButton(app.T("workspace.clear"), app.TP("workspace.clear"), false, func() {
-					nd.Rows.Set([]netdiag.DiagPacketRow{})
-					nd.SelectedSeq.Set(0)
-					nd.HighlightStart.Set(-1)
-					nd.HighlightEnd.Set(-1)
-				})
+
 			})
 
 			// 1-Click Capture BPF Preset Chips (supports Replace or AND-combine mode)

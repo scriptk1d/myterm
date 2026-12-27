@@ -615,7 +615,7 @@ func PopulateToolsMenu(m *ui.Menu, app *AppState) {
 		app.OpenKeyringStudio("vaults")
 	})
 	m.Item(app.TP("topo.tab_title")).OnClick(func() {
-		app.OpenNetworkTopology("all")
+		app.OpenRemoteHostTopology(cur)
 	})
 	m.Separator()
 
@@ -732,15 +732,8 @@ func PopulateToolsMenu(m *ui.Menu, app *AppState) {
 		})
 	})
 
-	// Category 5: Network Audit, Tunnels & Web Share + Topology
+	// Category 5: Network Audit, Tunnels & Web Share
 	m.Submenu(app.TP("tools.cat_net"), func(sub *ui.Menu) {
-		sub.Item(app.TP("topo.tab_title")).OnClick(func() {
-			app.OpenNetworkTopology("all")
-		})
-		sub.Item(app.TP("rtopo.menu_item")).OnClick(func() {
-			app.OpenRemoteHostTopology(cur)
-		})
-		sub.Separator()
 		sub.Item(app.TP("menu.remote_tcpdump")).OnClick(func() {
 			app.OpenRemoteTcpdumpDialog(cur)
 		})

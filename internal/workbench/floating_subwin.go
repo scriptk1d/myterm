@@ -389,7 +389,18 @@ func (a *AppState) DockFloatingPanelBack(pid PanelID) {
 }
 
 // CloseFloatingPanel hides a floating sub-window (remembering its LastZone for future restoration).
+// For the Packet Analyzer window, it stops active capture immediately and prompts to save unsaved packets.
 func (a *AppState) CloseFloatingPanel(pid PanelID) {
+	if pid == PanelPacket {
+		a.RequestClosePacketAnalyzer(func() {
+			a.forceCloseFloatingPanel(pid)
+		})
+		return
+	}
+	a.forceCloseFloatingPanel(pid)
+}
+
+func (a *AppState) forceCloseFloatingPanel(pid PanelID) {
 	curList := a.FloatingWindows.Peek()
 	nextList := make([]*FloatingWindow, 0, len(curList))
 	for _, fw := range curList {

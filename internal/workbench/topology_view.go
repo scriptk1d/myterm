@@ -1025,14 +1025,14 @@ func RenderNetworkTopologyModalOrPane(app *AppState) {
 	ui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(s.Palette.Background),
-		s.Padding(12), s.Gap(10), s.Overflow(s.Clip),
+		s.Padding(0), s.Gap(0), s.Overflow(s.Clip),
 	).Children(func() {
-		// Top Unified Header & Topology Scope Selector Bar (Search TextInput kept outside reactive graph rebuild)
+		// Top Unified Header & Topology Scope Selector Bar (matches Host & NIC Topology toolbar geometry)
 		ui.Row().Style(
-			s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true),
-			s.Padding(8, 10), s.Radius(8),
+			s.Width(s.Fill), s.MinHeight(42), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true),
+			s.Padding(6, 12),
 			s.Background(s.Palette.Surface),
-			s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border),
 		).Children(func() {
 			ui.Dynamic(func() {
 				_ = app.Locale.Get()
@@ -1043,8 +1043,18 @@ func RenderNetworkTopologyModalOrPane(app *AppState) {
 				graph := BuildUnifiedTopologyGraphFiltered(app, scope, showSaved, query)
 
 				ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
-					ui.Icon(IconRelay).Style(s.Width(14), s.Height(14), s.TextColor(s.Palette.Accent), s.Shrink(0))
-					ui.Text(app.T("topo.title")).Style(s.FontSize(13.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+					renderUnifiedTopoModeSwitcher(app, "fabric", func(mode string) {
+						if mode == "host" {
+							rst := RemoteTopoState(app)
+							if rst.ViewMode != nil {
+								rst.ViewMode.Set("host")
+							}
+							if cur := app.ActiveTab(); cur != nil && cur.Kind == TabKindTopology {
+								app.OpenRemoteHostTopology(nil)
+							}
+						}
+					})
+					ui.Box().Style(s.Width(1), s.Height(16), s.Background(s.Palette.Border), s.Shrink(0))
 					ui.Text(fmt.Sprintf(app.T("topo.nodes_count"), len(graph.Nodes), len(graph.Edges))).
 						Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
 
@@ -1135,12 +1145,11 @@ func RenderNetworkTopologyModalOrPane(app *AppState) {
 				}
 			}
 
-			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(10)).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0), s.Gap(0)).Children(func() {
 				ui.Box().Style(
 					s.Grow(1), s.Height(s.Fill), s.MinWidth(0),
 					s.Background(s.Palette.Background),
-					s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-					s.Radius(8), s.Overflow(s.ScrollBoth),
+					s.Overflow(s.ScrollBoth),
 				).Children(func() {
 					if len(graph.Nodes) <= 1 && scope != TopoScopeAll {
 						renderTopologyEmptyState(app, st)
@@ -1362,22 +1371,29 @@ func RenderNetworkTopologyModalOrPane(app *AppState) {
 						for _, n := range graph.Nodes {
 							node := n
 							isSel := node.ID == selectedID
-							borderCol := s.Palette.Border
+							dotCol := topologyStatusColor(node.Status)
+							bgCol := s.Palette.Surface
+							borderCol := dotCol.Alpha(0.55)
+							borderW := float32(1.2)
+							if node.Kind == TopoNodeLocalHost {
+								bgCol = s.Palette.Accent.Alpha(0.10)
+								borderCol = s.Palette.Accent.Alpha(0.85)
+								borderW = 1.5
+							}
 							if isSel {
 								borderCol = s.Palette.Accent
-							} else if node.Status == TopoStatusOnline {
-								borderCol = s.Hex("#a6e3a1")
+								borderW = 1.8
 							}
-							dotCol := topologyStatusColor(node.Status)
 
 							ui.Column().Style(
 								s.Position(s.Absolute),
 								s.Left(node.X*scale), s.Top(node.Y*scale),
 								s.Width(node.W*scale), s.Height(node.H*scale),
-								s.Background(s.Palette.Surface),
-								s.BorderWidth(1.3), s.BorderColor(borderCol),
-								s.Radius(8*scale),
-								s.Padding(6*scale, 9*scale),
+								s.Background(bgCol),
+								s.BorderWidth(borderW), s.BorderColor(borderCol),
+								s.Radius(10*scale),
+								s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: s.RGBA(0, 0, 0, 0.28)}),
+								s.Padding(7*scale, 10*scale),
 								s.Gap(2*scale),
 								s.Overflow(s.Clip),
 								s.Cursor(s.CursorPointer),

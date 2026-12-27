@@ -69,6 +69,7 @@ type RemoteTopoUIState struct {
 
 	TabID       *ui.Signal[string]
 	TargetTabID *ui.Signal[string]
+	ViewMode    *ui.Signal[string] // "host" or "fabric" 
 	Snapshot    *ui.Signal[*nettopo.HostTopologySnapshot]
 	AutoPoll    *ui.Signal[bool]
 	Loading     *ui.Signal[bool]
@@ -150,6 +151,7 @@ func RemoteTopoState(app *AppState) *RemoteTopoUIState {
 		app:                app,
 		TabID:              ui.NewSignal(""),
 		TargetTabID:        ui.NewSignal(""),
+		ViewMode:           ui.NewSignal("host"),
 		Snapshot:           ui.NewSignalFunc[*nettopo.HostTopologySnapshot](nil, nil),
 		AutoPoll:           ui.NewSignal(true),
 		Loading:            ui.NewSignal(false),
@@ -715,7 +717,7 @@ func (a *AppState) TriggerRemoteTopoCaptureForNode(node *nettopo.TreeNode) {
 				}()
 				return
 			}
-		} else if a.isRemoteTopoLocalTarget() && runtime.GOOS != "windows" {
+		} else if a.isRemoteTopoLocalTarget() && runtime.GOOS != "windows" && (snap.Hostname == "" || snap.Hostname == cachedLocalHostname()) {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 				defer cancel()
@@ -1057,6 +1059,60 @@ func (a *AppState) StopRemoteTopoCapture() {
 	}
 }
 
+// StopRemoteHostTopology halts background auto-polling and any active scoped capture when the Topology tab closes.
+func (a *AppState) StopRemoteHostTopology() {
+	if a == nil {
+		return
+	}
+	st := RemoteTopoState(a)
+	st.AutoPoll.Set(false)
+	st.mu.Lock()
+	pollCancel := st.pollCancel
+	st.pollCancel = nil
+	st.mu.Unlock()
+	if pollCancel != nil {
+		pollCancel()
+	}
+	a.StopRemoteTopoCapture()
+}
+
+// renderUnifiedTopoModeSwitcher renders the shared 2-mode segmented toggle ("Host & NICs" | "Tunnels & Mesh")
+// so users can switch seamlessly between both topology lenses inside a single unified Topology workbench.
+func renderUnifiedTopoModeSwitcher(app *AppState, activeMode string, onSelect func(string)) {
+	ui.Row().Style(
+		s.Align(s.Center), s.Gap(2), s.Padding(2), s.Radius(6), s.Shrink(0),
+		s.Background(s.Palette.Background),
+		s.BorderWidth(1), s.BorderColor(s.Palette.BorderStrong),
+	).Children(func() {
+		pill := func(mode, label string) {
+			active := activeMode == mode
+			bg := s.Transparent
+			fg := s.Palette.TextMuted
+			fw := s.Medium
+			if active {
+				bg = s.Palette.Accent.Alpha(0.22)
+				fg = s.Palette.Text
+				fw = s.Semibold
+			}
+			ui.ButtonBase().OnClick(func() {
+				if onSelect != nil {
+					onSelect(mode)
+				}
+			}).Style(
+				s.Height(22), s.Padding(0, 9), s.Radius(4), s.Shrink(0),
+				s.Align(s.Center), s.Justify(s.Center),
+				s.Background(bg),
+				s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+				s.Cursor(s.CursorPointer),
+			).Children(func() {
+				ui.Text(label).Style(s.FontSize(10.5), s.FontWeight(fw), s.TextColor(fg), s.NoWrap(true))
+			})
+		}
+		pill("host", app.T("topo.mode_host"))
+		pill("fabric", app.T("topo.mode_fabric"))
+	})
+}
+
 // ExportRemoteTopoPCAP writes the currently captured packets to a local .pcap file.
 func (a *AppState) ExportRemoteTopoPCAP() {
 	if a == nil {
@@ -1101,9 +1157,14 @@ func RenderRemoteHostTopologyTab(app *AppState, _ *TabSession) {
 		s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0), s.Position(s.Relative),
 		s.Background(s.Palette.Background), s.Overflow(s.Clip),
 	).Children(func() {
-		ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
-			// Unified Single-Row Native Toolbar (host badge, direction filters, search, Packet Analyzer & refresh)
-			renderRemoteTopoToolbar(app, st)
+		ui.Dynamic(func() {
+			if st.ViewMode != nil && st.ViewMode.Get() == "fabric" {
+				RenderNetworkTopologyModalOrPane(app)
+				return
+			}
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
+				// Unified Single-Row Native Toolbar (mode switcher, host selector, direction filters, search, Packet Analyzer & refresh)
+				renderRemoteTopoToolbar(app, st)
 
 			// Row 3: Main ReactFlow-style Interactive Canvas + Collapsible Right Inspector
 			ui.Dynamic(func() {
@@ -1153,6 +1214,7 @@ func RenderRemoteHostTopologyTab(app *AppState, _ *TabSession) {
 					})
 				})
 			})
+			})
 		})
 
 		// Elevation Modal (sudo / setcap)
@@ -1180,8 +1242,17 @@ func renderRemoteTopoToolbar(app *AppState, st *RemoteTopoUIState) {
 		s.Background(s.Palette.Surface),
 		s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border),
 	).Children(func() {
-		// Left: Host status badge + compact Direction filter chips + active Focus chip
+		// Left: Unified Mode Switcher + Host selector + compact Direction filter chips
 		ui.Row().Style(s.Align(s.Center), s.Gap(6), s.MinWidth(0)).Children(func() {
+			ui.Dynamic(func() {
+				_ = app.Locale.Get()
+				renderUnifiedTopoModeSwitcher(app, "host", func(mode string) {
+					if st.ViewMode != nil {
+						st.ViewMode.Set(mode)
+					}
+				})
+			})
+			ui.Box().Style(s.Width(1), s.Height(16), s.Background(s.Palette.Border), s.Shrink(0))
 			ui.Dynamic(func() {
 				_ = app.Locale.Get()
 				snap := st.Snapshot.Get()

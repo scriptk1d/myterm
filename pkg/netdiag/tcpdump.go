@@ -628,6 +628,37 @@ func BuildRemoteExecCommand(opts CaptureOptions) (string, error) {
 	return pathInit + elevHelper + timeoutHelper + `TCPDUMP_BIN=$(command -v tcpdump 2>/dev/null || echo /usr/sbin/tcpdump); ` + tcpdumpCall, nil
 }
 
+// PktmonLineMeta holds metadata extracted from Windows pktmon real-time header lines
+// ("HH:MM:SS.nnnnnnnnn, PktGroupId ..., Direction Rx , ..., OriginalSize 60, LoggedSize 60")
+// so the paired payload line inherits exact wire length and direction without emitting a bogus OTHER row.
+type PktmonLineMeta struct {
+	Direction    string
+	OriginalSize int
+}
+
+// ParsePktmonMetaLine parses a pktmon real-time metadata header line if present.
+func ParsePktmonMetaLine(raw string) (PktmonLineMeta, bool) {
+	if !strings.Contains(raw, "PktGroupId ") {
+		return PktmonLineMeta{}, false
+	}
+	var meta PktmonLineMeta
+	for _, part := range strings.Split(raw, ",") {
+		fields := strings.Fields(strings.TrimSpace(part))
+		if len(fields) < 2 {
+			continue
+		}
+		switch strings.ToLower(fields[0]) {
+		case "direction":
+			meta.Direction = fields[1]
+		case "originalsize":
+			if n, err := strconv.Atoi(fields[1]); err == nil && n > 0 {
+				meta.OriginalSize = n
+			}
+		}
+	}
+	return meta, true
+}
+
 // ParseLine parses one line of `tcpdump -nn -l` stdout into a structured DiagPacketRow,
 // synthesizing fallback protocol layers and synthetic PCAP frame bytes so text-only captures also work in the dissector and PCAP exporter.
 func ParseLine(seq uint64, raw string) (DiagPacketRow, bool) {
@@ -640,7 +671,13 @@ func ParseLine(seq uint64, raw string) (DiagPacketRow, bool) {
 		strings.HasSuffix(lower, "packets captured") ||
 		strings.Contains(lower, "packets received by filter") ||
 		strings.Contains(lower, "packets dropped by kernel") ||
-		strings.HasPrefix(lower, "listening on ") {
+		strings.HasPrefix(lower, "listening on ") ||
+		strings.Contains(lower, "pktgroupid ") ||
+		strings.HasPrefix(lower, "processing ") ||
+		strings.HasPrefix(lower, "logger ") ||
+		strings.HasPrefix(lower, "packet monitor") ||
+		strings.HasPrefix(lower, "all filters") ||
+		strings.HasPrefix(lower, "active filters") {
 		return DiagPacketRow{}, false
 	}
 

@@ -164,11 +164,26 @@ func readBinaryPCAPStream(r io.Reader, tracker *FlowTracker, onPacket func(DiagP
 
 func readTextFallbackStream(br *bufio.Reader, tracker *FlowTracker, onPacket func(DiagPacketRow)) error {
 	sc := bufio.NewScanner(br)
-	sc.Buffer(make([]byte, 0, 16384), 256*1024)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	var seq uint64
+	var pendingMeta *PktmonLineMeta
 	for sc.Scan() {
 		line := sc.Text()
+		if meta, isMeta := ParsePktmonMetaLine(line); isMeta {
+			m := meta
+			pendingMeta = &m
+			continue
+		}
 		if row, ok := ParseLine(seq+1, line); ok {
+			if pendingMeta != nil {
+				if row.Length <= 0 && pendingMeta.OriginalSize > 0 {
+					row.Length = pendingMeta.OriginalSize
+				}
+				if pendingMeta.Direction != "" && !strings.HasPrefix(row.Summary, "[") {
+					row.Summary = "[" + pendingMeta.Direction + "] " + row.Summary
+				}
+				pendingMeta = nil
+			}
 			seq++
 			tracker.Observe(&row)
 			if onPacket != nil {

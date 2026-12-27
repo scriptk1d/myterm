@@ -202,3 +202,30 @@ func TestDisc37ICMP6NoExcludeSSHAndDurationTimeoutFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestPktmonTwoLineRecordPairingNoBogusOtherRows(t *testing.T) {
+	stream := strings.Join([]string{
+		"Processing...",
+		"03:52:45.089421900, PktGroupId 15287, PktNumber 1, Appearance 1, Direction Rx , Type Ethernet , Component 9, Edge 1, Filter 0, OriginalSize 60, LoggedSize 60",
+		"    19:52:44.965758 10.192.168.1.55504 > 10.192.168.134.22: Flags [.], ack 458911697, win 12944, length 0",
+		"03:52:45.089970000, PktGroupId 844424930135633, PktNumber 1, Appearance 1, Direction Tx , Type Ethernet , Component 9, Edge 1, Filter 0, OriginalSize 1514, LoggedSize 128",
+		"    19:52:44.965771 10.192.168.134.22 > 10.192.168.1.55504: Flags [.], seq 458911697:458911697+1460, ack 3219589243, win 8210, length 1460",
+	}, "\n")
+
+	var rows []netdiag.DiagPacketRow
+	_, err := netdiag.ReadCaptureStream(strings.NewReader(stream), func(r netdiag.DiagPacketRow) {
+		rows = append(rows, r)
+	})
+	if err != nil {
+		t.Fatalf("ReadCaptureStream: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("expected exactly 2 paired TCP rows (zero bogus PktGroupId OTHER rows), got %d: %+v", len(rows), rows)
+	}
+	if rows[0].Proto != "TCP" || rows[0].Length != 60 || !strings.HasPrefix(rows[0].Summary, "[Rx] ") {
+		t.Fatalf("expected row[0] to inherit [Rx] and OriginalSize 60, got %+v", rows[0])
+	}
+	if rows[1].Proto != "TCP" || !strings.HasPrefix(rows[1].Summary, "[Tx] ") {
+		t.Fatalf("expected row[1] to inherit [Tx], got %+v", rows[1])
+	}
+}
