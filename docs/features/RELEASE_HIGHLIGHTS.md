@@ -4,6 +4,13 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.3.5-beta.13 -- Unified Topology Studio, Redesigned Packet Analyzer Header & Lifecycle, pktmon 2-Line Pairing
+
+- **Unified 2-Mode Network Topology**: Consolidated the redundant `Tools` menu topology items into a single `Network Topology` entry with an in-view `[ Host & NICs | Tunnels & Mesh ]` mode switcher and unified `10px` shadowed card styling.
+- **Redesigned Packet Analyzer UX**: Removed `tcpdump` wording from UI titles/labels, moved Start/Stop Capture + live recording badge + Clear into the persistent top header bar, and compacted the Max Packets preset selector.
+- **Windows `pktmon` 2-Line Record Pairing**: Paired `PktGroupId` metadata lines (`Direction`, `OriginalSize`) with their following packet detail lines (eliminating spurious `OTHER | 0 bytes` rows) and added client-side SSH port filtering for `pktmon`.
+- **Zero-Leak Close Lifecycle**: Closing the floating or tabbed Packet Analyzer immediately terminates active captures, prompts to save unsaved packets to `.pcap`, and releases in-memory packet rows on discard; closing Topology stops background 5s polling and scoped capture.
+
 ## v2.3.5-beta.12 -- Magnetic Floating Windows, Windows pktmon & Topology, Discussion #36/#37 Fixes
 
 - **Magnetic Floating Sub-Windows & 1-Click Unfloat**: Added 14px magnetic edge snapping (viewport edges and peer floating window docking/alignment) during drag and resize for both floating panels and floating tabs, upgraded the titlebar restore action to an explicit Unfloat button, and restored floating Packet Analyzer windows cleanly into a docked Main-View tab.
