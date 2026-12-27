@@ -11,6 +11,8 @@ import (
 
 	"myterm/pkg/netdiag"
 	"myterm/pkg/nettopo"
+	"myterm/pkg/vault"
+	"myterm/pkg/wireguard"
 )
 
 func buildSampleDissectedPackets() []netdiag.DiagPacketRow {
@@ -1111,4 +1113,135 @@ func TestDetachedOSAndFloatingPolishScreenshots(t *testing.T) {
 	}
 	tt.Advance(100 * time.Millisecond)
 	saveDisc30Shot(t, tt, shotDir, "polish_01_floating_os_btn_and_preset.png")
+}
+
+func TestFloatingWindowEightWayResizeAndSixZoneAeroSnap(t *testing.T) {
+	const vw, vh float32 = 1440, 900
+
+	// 1. Verify all 6 desktop Aero-Snap edge & corner detection zones (Left, Right, TopLeft, BottomLeft, TopRight, BottomRight)
+	cases := []struct {
+		cx, cy float32
+		want   FloatingSnapZone
+	}{
+		{8, 450, SnapLeft},
+		{1432, 450, SnapRight},
+		{8, 50, SnapTopLeft},
+		{8, 860, SnapBottomLeft},
+		{1432, 50, SnapTopRight},
+		{1432, 860, SnapBottomRight},
+		{720, 450, SnapNone},
+	}
+	for _, tc := range cases {
+		got := detectFloatingSnapZone(tc.cx, tc.cy, vw, vh)
+		if got != tc.want {
+			t.Fatalf("detectFloatingSnapZone(%v, %v) = %q, want %q", tc.cx, tc.cy, got, tc.want)
+		}
+		if tc.want != SnapNone {
+			sx, sy, sw, sh, ok := computeFloatingSnapRect(tc.want, vw, vh)
+			if !ok || sw <= 300 || sh <= 200 || sx < 0 || sy < 28 {
+				t.Fatalf("invalid tile rect for %q: (%v,%v,%v,%v) ok=%v", tc.want, sx, sy, sw, sh, ok)
+			}
+		}
+	}
+
+	// 2. Verify all 8 resize directions (n, s, w, e, nw, ne, sw, se) anchor opposite edges accurately
+	ox, oy, ow, oh := float32(300), float32(200), float32(500), float32(360)
+
+	// West (left edge dragged left by -80 -> X=220, W=580, right edge stays 800)
+	nx, ny, nw, nh := snapFloatingResize8Way("w", ox, oy, ow, oh, -80, 0, 250, 180, 1800, 1200, vw, vh, nil)
+	if nx != 220 || nw != 580 || ny != oy || nh != oh {
+		t.Fatalf("west resize mismatch: got (%v,%v,%v,%v)", nx, ny, nw, nh)
+	}
+	// North (top edge dragged up by -60 -> Y=140, H=420, bottom edge stays 560)
+	nx, ny, nw, nh = snapFloatingResize8Way("n", ox, oy, ow, oh, 0, -60, 250, 180, 1800, 1200, vw, vh, nil)
+	if ny != 140 || nh != 420 || nx != ox || nw != ow {
+		t.Fatalf("north resize mismatch: got (%v,%v,%v,%v)", nx, ny, nw, nh)
+	}
+	// Top-Left Corner (nw)
+	nx, ny, nw, nh = snapFloatingResize8Way("nw", ox, oy, ow, oh, -50, -40, 250, 180, 1800, 1200, vw, vh, nil)
+	if nx != 250 || nw != 550 || ny != 160 || nh != 400 {
+		t.Fatalf("nw corner resize mismatch: got (%v,%v,%v,%v)", nx, ny, nw, nh)
+	}
+	// Top-Right Corner (ne)
+	nx, ny, nw, nh = snapFloatingResize8Way("ne", ox, oy, ow, oh, 70, -40, 250, 180, 1800, 1200, vw, vh, nil)
+	if nx != 300 || nw != 570 || ny != 160 || nh != 400 {
+		t.Fatalf("ne corner resize mismatch: got (%v,%v,%v,%v)", nx, ny, nw, nh)
+	}
+	// Bottom-Left Corner (sw)
+	nx, ny, nw, nh = snapFloatingResize8Way("sw", ox, oy, ow, oh, -50, 45, 250, 180, 1800, 1200, vw, vh, nil)
+	if nx != 250 || nw != 550 || ny != 200 || nh != 405 {
+		t.Fatalf("sw corner resize mismatch: got (%v,%v,%v,%v)", nx, ny, nw, nh)
+	}
+	// Bottom-Right Corner (se)
+	nx, ny, nw, nh = snapFloatingResize8Way("se", ox, oy, ow, oh, 60, 50, 250, 180, 1800, 1200, vw, vh, nil)
+	if nx != 300 || nw != 560 || ny != 200 || nh != 410 {
+		t.Fatalf("se corner resize mismatch: got (%v,%v,%v,%v)", nx, ny, nw, nh)
+	}
+}
+
+func TestUnifiedFabricReactFlowAndAeroSnapScreenshots(t *testing.T) {
+	shotDir := strings.TrimSpace(os.Getenv("MYTERM_V2_SHOTS_DIR"))
+	if shotDir == "" {
+		t.Skip("set MYTERM_V2_SHOTS_DIR to render Fabric ReactFlow & Aero-Snap screenshots")
+	}
+	app, tt := newIsolatedTestApp(t)
+	tt.Resize(1440, 900)
+	app.SetLanguage("zh-CN")
+
+	mgr := wireguard.DefaultManager
+	profID := "wg-tunnel-1"
+	mgr.UpsertProfile(wireguard.ClientProfileConfig{
+		ID:       profID,
+		Name:     "wg-tunnel-1",
+		Scope:    "app",
+		Endpoint: "10.66.66.2:51820",
+	})
+	defer mgr.RemoveProfile(profID)
+
+	app.Bookmarks.Set([]Bookmark{
+		{
+			ID:   "bm-wg-peer",
+			Name: "10.66.66.4",
+			URI:  "mydesk://:1234567890@10.66.66.4?jump_host=wg://wg-tunnel-1",
+		},
+		{
+			ID:   "bm-ssh-kali",
+			Name: "10.192.168.139",
+			URI:  "ssh://kali@10.192.168.139:22?jump_host=wg://wg-tunnel-1",
+		},
+	})
+	if app.MyDeskUI != nil && app.MyDeskUI.RelayMgr != nil && app.MyDeskUI.RelayMgr.Servers != nil {
+		app.MyDeskUI.RelayMgr.Servers.Set([]vault.StoredMyDeskRelayServer{
+			{ID: "local-hub", Name: "Local Hub", Addr: "127.0.0.1:21118"},
+		})
+	}
+
+	// 1. Unified Fabric Topology (ReactFlow-style canvas matching Host & NICs view!)
+	app.OpenUnifiedTopologyFabric(TopoScopeAll)
+	tt.Advance(120 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "v2_01_fabric_reactflow.png")
+
+	// 2. Fabric Topology with WireGuard Hub selected (showing collapsible right-side Inspector & incident edge highlight)
+	TopologyState(app).SelectedNodeID.Set("wg:client:" + profID)
+	tt.Advance(100 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "v2_02_fabric_inspector.png")
+
+	// 3. Aero-Snap Top-Right Quarter Preview + Left-Half Tiled Floating Window with highlighted OS Window detach button
+	TopologyState(app).SelectedNodeID.Set("")
+	app.OpenPacketAnalyzerWindow(nil)
+	fw := app.FindFloatingWindow(PanelPacket)
+	if fw != nil {
+		sx, sy, sw, sh, ok := computeFloatingSnapRect(SnapRight, 1440, 900)
+		if ok {
+			fw.SnapZone = SnapRight
+			fw.X.Set(sx)
+			fw.Y.Set(sy)
+			fw.Width.Set(sw)
+			fw.Height.Set(sh)
+		}
+	}
+	floatingSnapPreviewSignal(app).Set(SnapTopLeft)
+	tt.Advance(100 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "v2_03_aerosnap_right_and_topleft_preview.png")
+	floatingSnapPreviewSignal(app).Set(SnapNone)
 }

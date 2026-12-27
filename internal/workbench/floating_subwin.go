@@ -6,6 +6,8 @@
 package workbench
 
 import (
+	"sync"
+
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -165,6 +167,321 @@ func snapFloatingPosition(x, y, w, h, viewW, viewH float32, peers []floatingRect
 	return snappedX, snappedY
 }
 
+// FloatingSnapZone identifies desktop-style edge/corner tiling targets inside the main window viewport.
+type FloatingSnapZone string
+
+const (
+	SnapNone        FloatingSnapZone = ""
+	SnapLeft        FloatingSnapZone = "left"
+	SnapRight       FloatingSnapZone = "right"
+	SnapTopLeft     FloatingSnapZone = "top_left"
+	SnapBottomLeft  FloatingSnapZone = "bottom_left"
+	SnapTopRight    FloatingSnapZone = "top_right"
+	SnapBottomRight FloatingSnapZone = "bottom_right"
+)
+
+var (
+	snapPreviewMu  sync.Mutex
+	snapPreviewMap = map[*AppState]*ui.Signal[FloatingSnapZone]{}
+)
+
+func floatingSnapPreviewSignal(app *AppState) *ui.Signal[FloatingSnapZone] {
+	if app == nil {
+		return ui.NewSignal(SnapNone)
+	}
+	snapPreviewMu.Lock()
+	defer snapPreviewMu.Unlock()
+	if sig, ok := snapPreviewMap[app]; ok && sig != nil {
+		return sig
+	}
+	sig := ui.NewSignal(SnapNone)
+	snapPreviewMap[app] = sig
+	return sig
+}
+
+// detectFloatingSnapZone inspects pointer coordinates during a titlebar drag and returns
+// the matching desktop Aero-Snap edge or corner tile (Left, Right, TopLeft, BottomLeft, TopRight, BottomRight).
+func detectFloatingSnapZone(cursorX, cursorY, viewW, viewH float32) FloatingSnapZone {
+	if viewW < 320 || viewH < 240 {
+		return SnapNone
+	}
+	const (
+		edgeBandX      float32 = 24
+		cornerBandY    float32 = 116
+		topBottomEdgeY float32 = 44
+		cornerBandX    float32 = 168
+	)
+	nearLeft := cursorX <= edgeBandX
+	nearRight := cursorX >= viewW-edgeBandX
+	nearTopCornerY := cursorY <= cornerBandY
+	nearBottomCornerY := cursorY >= viewH-cornerBandY
+
+	if nearLeft {
+		if nearTopCornerY {
+			return SnapTopLeft
+		}
+		if nearBottomCornerY {
+			return SnapBottomLeft
+		}
+		return SnapLeft
+	}
+	if nearRight {
+		if nearTopCornerY {
+			return SnapTopRight
+		}
+		if nearBottomCornerY {
+			return SnapBottomRight
+		}
+		return SnapRight
+	}
+	if cursorY <= topBottomEdgeY {
+		if cursorX <= cornerBandX {
+			return SnapTopLeft
+		}
+		if cursorX >= viewW-cornerBandX {
+			return SnapTopRight
+		}
+	}
+	if cursorY >= viewH-topBottomEdgeY {
+		if cursorX <= cornerBandX {
+			return SnapBottomLeft
+		}
+		if cursorX >= viewW-cornerBandX {
+			return SnapBottomRight
+		}
+	}
+	return SnapNone
+}
+
+// computeFloatingSnapRect returns the tiled target rectangle inside the main window for the given FloatingSnapZone.
+func computeFloatingSnapRect(zone FloatingSnapZone, viewW, viewH float32) (x, y, w, h float32, ok bool) {
+	if zone == SnapNone || viewW < 320 || viewH < 240 {
+		return 0, 0, 0, 0, false
+	}
+	left := floatingViewportMarginLeft
+	top := floatingViewportMarginTop
+	totalW := viewW - left - floatingViewportMarginRight
+	totalH := viewH - top - floatingViewportMarginBottom
+	if totalW < 200 || totalH < 160 {
+		return 0, 0, 0, 0, false
+	}
+	const tileGap float32 = 4
+	halfW := (totalW - tileGap) * 0.5
+	halfH := (totalH - tileGap) * 0.5
+
+	switch zone {
+	case SnapLeft:
+		return left, top, halfW, totalH, true
+	case SnapRight:
+		return left + halfW + tileGap, top, halfW, totalH, true
+	case SnapTopLeft:
+		return left, top, halfW, halfH, true
+	case SnapBottomLeft:
+		return left, top + halfH + tileGap, halfW, halfH, true
+	case SnapTopRight:
+		return left + halfW + tileGap, top, halfW, halfH, true
+	case SnapBottomRight:
+		return left + halfW + tileGap, top + halfH + tileGap, halfW, halfH, true
+	default:
+		return 0, 0, 0, 0, false
+	}
+}
+
+// snapFloatingResize8Way computes new (X, Y, W, H) for 8-directional edge & corner resizing ("n","s","w","e","nw","ne","sw","se")
+// with magnetic snapping against main-window viewport margins and peer floating windows.
+func snapFloatingResize8Way(
+	dir string,
+	origX, origY, origW, origH, dx, dy float32,
+	minW, minH, maxW, maxH, viewW, viewH float32,
+	peers []floatingRect,
+) (nx, ny, nw, nh float32) {
+	nx, ny, nw, nh = origX, origY, origW, origH
+	hasN := dir == "n" || dir == "nw" || dir == "ne"
+	hasS := dir == "s" || dir == "sw" || dir == "se"
+	hasW := dir == "w" || dir == "nw" || dir == "sw"
+	hasE := dir == "e" || dir == "ne" || dir == "se"
+
+	if hasE {
+		candW := min(maxW, max(minW, origW+dx))
+		bestDW := floatingSnapThreshold + 1
+		snappedW := candW
+		tryRight := func(targetRight float32) {
+			cw := targetRight - origX
+			if cw < minW || cw > maxW {
+				return
+			}
+			d := absFloat32(cw - candW)
+			if d <= floatingSnapThreshold && d < bestDW {
+				bestDW = d
+				snappedW = cw
+			}
+		}
+		if viewW > 0 {
+			tryRight(viewW - floatingViewportMarginRight)
+		}
+		for _, p := range peers {
+			if rangesOverlapWithMargin(ny, ny+nh, p.Y, p.Y+p.H, floatingSnapThreshold) {
+				tryRight(p.X)
+				tryRight(p.X + p.W)
+			}
+		}
+		nw = snappedW
+	} else if hasW {
+		rightAnchor := origX + origW
+		candW := min(maxW, max(minW, origW-dx))
+		candX := rightAnchor - candW
+		bestDX := floatingSnapThreshold + 1
+		snappedX := candX
+		tryLeft := func(targetLeft float32) {
+			cw := rightAnchor - targetLeft
+			if cw < minW || cw > maxW {
+				return
+			}
+			d := absFloat32(targetLeft - candX)
+			if d <= floatingSnapThreshold && d < bestDX {
+				bestDX = d
+				snappedX = targetLeft
+			}
+		}
+		tryLeft(floatingViewportMarginLeft)
+		for _, p := range peers {
+			if rangesOverlapWithMargin(ny, ny+nh, p.Y, p.Y+p.H, floatingSnapThreshold) {
+				tryLeft(p.X)
+				tryLeft(p.X + p.W)
+			}
+		}
+		if snappedX < 4 {
+			snappedX = 4
+		}
+		nw = min(maxW, max(minW, rightAnchor-snappedX))
+		nx = rightAnchor - nw
+	}
+
+	if hasS {
+		candH := min(maxH, max(minH, origH+dy))
+		bestDH := floatingSnapThreshold + 1
+		snappedH := candH
+		tryBottom := func(targetBottom float32) {
+			ch := targetBottom - origY
+			if ch < minH || ch > maxH {
+				return
+			}
+			d := absFloat32(ch - candH)
+			if d <= floatingSnapThreshold && d < bestDH {
+				bestDH = d
+				snappedH = ch
+			}
+		}
+		if viewH > 0 {
+			tryBottom(viewH - floatingViewportMarginBottom)
+		}
+		for _, p := range peers {
+			if rangesOverlapWithMargin(nx, nx+nw, p.X, p.X+p.W, floatingSnapThreshold) {
+				tryBottom(p.Y)
+				tryBottom(p.Y + p.H)
+			}
+		}
+		nh = snappedH
+	} else if hasN {
+		bottomAnchor := origY + origH
+		candH := min(maxH, max(minH, origH-dy))
+		candY := bottomAnchor - candH
+		bestDY := floatingSnapThreshold + 1
+		snappedY := candY
+		tryTop := func(targetTop float32) {
+			if targetTop < 28 {
+				return
+			}
+			ch := bottomAnchor - targetTop
+			if ch < minH || ch > maxH {
+				return
+			}
+			d := absFloat32(targetTop - candY)
+			if d <= floatingSnapThreshold && d < bestDY {
+				bestDY = d
+				snappedY = targetTop
+			}
+		}
+		tryTop(floatingViewportMarginTop)
+		for _, p := range peers {
+			if rangesOverlapWithMargin(nx, nx+nw, p.X, p.X+p.W, floatingSnapThreshold) {
+				tryTop(p.Y)
+				tryTop(p.Y + p.H)
+			}
+		}
+		if snappedY < 28 {
+			snappedY = 28
+		}
+		nh = min(maxH, max(minH, bottomAnchor-snappedY))
+		ny = bottomAnchor - nh
+	}
+
+	return nx, ny, nw, nh
+}
+
+// renderFloatingEightWayResizeHandles mounts invisible hit strips on all 4 edges (N, S, W, E)
+// and all 4 corners (NW, NE, SW, SE) of a floating window so every border and corner can resize smoothly.
+func renderFloatingEightWayResizeHandles(
+	labelPrefix string,
+	shaded *ui.Signal[bool],
+	onBegin func(),
+	onDrag func(dir string, dx, dy float32),
+	onEnd func(),
+) {
+	makeHandle := func(dir string, cursor s.CursorShape, posAttr s.Attr, allowWhenShaded bool) {
+		var active bool
+		var startX, startY float32
+		ui.Box().
+			PassThrough(false).
+			Label(labelPrefix + " resize " + dir).
+			OnPointer(func(ev ui.PointerEvent) {
+				if !allowWhenShaded && shaded != nil && shaded.Peek() {
+					return
+				}
+				switch ev.Kind {
+				case ui.PointerPress:
+					if ev.Button == 0 {
+						active = true
+						startX = ev.Window.X
+						startY = ev.Window.Y
+						if onBegin != nil {
+							onBegin()
+						}
+					}
+				case ui.PointerMove:
+					if active && onDrag != nil {
+						onDrag(dir, ev.Window.X-startX, ev.Window.Y-startY)
+					}
+				case ui.PointerRelease, ui.PointerCancel:
+					if active && onEnd != nil {
+						onEnd()
+					}
+					active = false
+				}
+			}).
+			Style(
+				s.Position(s.Absolute),
+				s.Cursor(cursor),
+				posAttr,
+			)
+	}
+
+	// 4 Edges
+	makeHandle("n", s.CursorResizeNS, s.Of(s.Left(11), s.Right(11), s.Top(0), s.Height(5)), false)
+	makeHandle("s", s.CursorResizeNS, s.Of(s.Left(11), s.Right(11), s.Bottom(0), s.Height(6)), false)
+	makeHandle("w", s.CursorResizeEW, s.Of(s.Left(0), s.Top(11), s.Bottom(11), s.Width(6)), true)
+	makeHandle("e", s.CursorResizeEW, s.Of(s.Right(0), s.Top(11), s.Bottom(11), s.Width(6)), true)
+
+	// 4 Corners (with subtle visual grip on bottom-right)
+	makeHandle("nw", s.CursorResizeNWSE, s.Of(s.Left(0), s.Top(0), s.Width(11), s.Height(11)), false)
+	makeHandle("ne", s.CursorResizeNESW, s.Of(s.Right(0), s.Top(0), s.Width(11), s.Height(11)), false)
+	makeHandle("sw", s.CursorResizeNESW, s.Of(s.Left(0), s.Bottom(0), s.Width(11), s.Height(11)), false)
+	makeHandle("se", s.CursorResizeNWSE, s.Of(
+		s.Right(0), s.Bottom(0), s.Width(13), s.Height(13),
+		s.BorderWidth(0, 2, 2, 0), s.BorderColor(s.Palette.BorderStrong),
+	), false)
+}
+
 // snapFloatingResize applies magnetic edge snapping to the right/bottom resize edges against viewport and peer windows.
 func snapFloatingResize(x, y, w, h, minW, minH, maxW, maxH, viewW, viewH float32, peers []floatingRect) (float32, float32) {
 	w = min(maxW, max(minW, w))
@@ -231,6 +548,9 @@ type FloatingWindow struct {
 	Shaded    *ui.Signal[bool]
 	Maximized *ui.Signal[bool]
 	LastZone  DockZone
+	SnapZone  FloatingSnapZone
+	RestoreW  float32
+	RestoreH  float32
 }
 
 func defaultFloatingSize(pid PanelID) (w, h float32) {
@@ -498,7 +818,27 @@ func RenderFloatingSubWindowsLayer(app *AppState) {
 		b := layerEl.Bounds()
 		return b.W, b.H
 	}
+	snapSig := floatingSnapPreviewSignal(app)
 	layerEl.Children(func() {
+		ui.Dynamic(func() {
+			z := snapSig.Get()
+			if z == SnapNone {
+				return
+			}
+			viewW, viewH := getViewport()
+			sx, sy, sw, sh, ok := computeFloatingSnapRect(z, viewW, viewH)
+			if !ok {
+				return
+			}
+			ui.Box().PassThrough(true).Style(
+				s.Position(s.Absolute),
+				s.Left(sx), s.Top(sy), s.Width(sw), s.Height(sh),
+				s.Radius(8),
+				s.Background(s.Palette.Accent.Alpha(0.15)),
+				s.BorderWidth(2),
+				s.BorderColor(s.Palette.Accent.Alpha(0.85)),
+			)
+		})
 		if app.FloatingZOrder != nil {
 			ui.For(app.FloatingZOrder, func(key string) string { return key }, func(key string) {
 				if len(key) > 6 && key[:6] == "panel:" {
@@ -530,12 +870,12 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 	meta := PanelMetaFor(pid)
 
 	var dragActive bool
+	var dragMoved bool
 	var dragStartMouseX, dragStartMouseY float32
 	var dragOrigX, dragOrigY float32
 
-	var resizeActive bool
-	var resStartMouseX, resStartMouseY float32
-	var resOrigW, resOrigH float32
+	var resOrigX, resOrigY, resOrigW, resOrigH float32
+	snapSig := floatingSnapPreviewSignal(app)
 
 	ui.Column().
 		PassThrough(false).
@@ -589,6 +929,7 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 							app.BringFloatingToFront(pid)
 							if ev.Clicks >= 2 && fw.Maximized != nil {
 								fw.Shaded.Set(false)
+								fw.SnapZone = SnapNone
 								fw.Maximized.Update(func(v bool) bool { return !v })
 								dragActive = false
 								return
@@ -597,6 +938,7 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 								return
 							}
 							dragActive = true
+							dragMoved = false
 							dragStartMouseX = ev.Window.X
 							dragStartMouseY = ev.Window.Y
 							dragOrigX = fw.X.Peek()
@@ -604,8 +946,28 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 						}
 					case ui.PointerMove:
 						if dragActive {
-							rawX := dragOrigX + (ev.Window.X - dragStartMouseX)
-							rawY := dragOrigY + (ev.Window.Y - dragStartMouseY)
+							dx := ev.Window.X - dragStartMouseX
+							dy := ev.Window.Y - dragStartMouseY
+							if absFloat32(dx) > 3 || absFloat32(dy) > 3 {
+								dragMoved = true
+							}
+							if !dragMoved {
+								return
+							}
+							// Unsnap back to pre-snap floating dimensions smoothly when dragged away from an edge tile
+							if fw.SnapZone != SnapNone && fw.RestoreW > 0 && fw.RestoreH > 0 {
+								curW := fw.Width.Peek()
+								ratio := float32(0.5)
+								if curW > 0 {
+									ratio = min(0.85, max(0.15, (dragStartMouseX-dragOrigX)/curW))
+								}
+								fw.Width.Set(fw.RestoreW)
+								fw.Height.Set(fw.RestoreH)
+								dragOrigX = dragStartMouseX - fw.RestoreW*ratio
+								fw.SnapZone = SnapNone
+							}
+							rawX := dragOrigX + dx
+							rawY := dragOrigY + dy
 							curH := fw.Height.Peek()
 							if fw.Shaded.Peek() {
 								curH = 30
@@ -614,12 +976,38 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 							if getViewport != nil {
 								viewW, viewH = getViewport()
 							}
+							zone := SnapNone
+							if !fw.Shaded.Peek() {
+								zone = detectFloatingSnapZone(ev.Window.X, ev.Window.Y, viewW, viewH)
+							}
+							snapSig.Set(zone)
 							nx, ny := snapFloatingPosition(rawX, rawY, fw.Width.Peek(), curH, viewW, viewH, app.otherFloatingRects("panel:"+string(pid)))
 							fw.X.Set(nx)
 							fw.Y.Set(ny)
 						}
 					case ui.PointerRelease, ui.PointerCancel:
+						if dragActive && dragMoved && ev.Kind == ui.PointerRelease {
+							var viewW, viewH float32
+							if getViewport != nil {
+								viewW, viewH = getViewport()
+							}
+							if z := snapSig.Peek(); z != SnapNone {
+								if sx, sy, sw, sh, ok := computeFloatingSnapRect(z, viewW, viewH); ok {
+									if fw.SnapZone == SnapNone {
+										fw.RestoreW = fw.Width.Peek()
+										fw.RestoreH = fw.Height.Peek()
+									}
+									fw.SnapZone = z
+									fw.X.Set(sx)
+									fw.Y.Set(sy)
+									fw.Width.Set(sw)
+									fw.Height.Set(sh)
+								}
+							}
+						}
+						snapSig.Set(SnapNone)
 						dragActive = false
+						dragMoved = false
 					}
 				}).
 				ContextMenu(func(m *ui.Menu) {
@@ -725,9 +1113,9 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 							s.Justify(s.Center),
 							s.Radius(4),
 							s.BorderWidth(1),
-							s.BorderColor(s.Palette.BorderStrong),
-							s.Background(s.Palette.Surface),
-							s.TextColor(s.Palette.Text),
+							s.BorderColor(s.Palette.Accent.Alpha(0.65)),
+							s.Background(s.Palette.Accent.Alpha(0.14)),
+							s.TextColor(s.Palette.Accent),
 							s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.Accent), s.TextColor(s.Palette.Accent)),
 							s.Cursor(s.CursorPointer),
 							s.Shrink(0),
@@ -794,61 +1182,41 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 						})
 				})
 
-			// Floating Sub-Window Content Body + Bottom-Right Corner Resize Grip
+			// Floating Sub-Window Content Body
 			ui.Show(func() bool { return !fw.Shaded.Get() }, func() {
-				ui.ZStack().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).Children(func() {
-					ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).Children(func() {
-						renderPanelBodyByID(app, pid, false)
-					})
-
-					// Bottom-Right Corner Resize Handle (16x16 subtle grip)
-					ui.Column().
-						PassThrough(true).
-						Style(s.Width(s.Fill), s.Height(s.Fill), s.Justify(s.End), s.Align(s.End)).
-						Children(func() {
-							ui.Box().
-								PassThrough(false).
-								Label("Resize floating " + string(pid)).
-								OnPointer(func(ev ui.PointerEvent) {
-									switch ev.Kind {
-									case ui.PointerPress:
-										if ev.Button == 0 {
-											app.BringFloatingToFront(pid)
-											if fw.Maximized != nil {
-												fw.Maximized.Set(false)
-											}
-											resizeActive = true
-											resStartMouseX = ev.Window.X
-											resStartMouseY = ev.Window.Y
-											resOrigW = fw.Width.Peek()
-											resOrigH = fw.Height.Peek()
-										}
-									case ui.PointerMove:
-										if resizeActive {
-											rawW := resOrigW + (ev.Window.X - resStartMouseX)
-											rawH := resOrigH + (ev.Window.Y - resStartMouseY)
-											var viewW, viewH float32
-											if getViewport != nil {
-												viewW, viewH = getViewport()
-											}
-											nw, nh := snapFloatingResize(fw.X.Peek(), fw.Y.Peek(), rawW, rawH, 250, 180, 1840, 1200, viewW, viewH, app.otherFloatingRects("panel:"+string(pid)))
-											fw.Width.Set(nw)
-											fw.Height.Set(nh)
-										}
-									case ui.PointerRelease, ui.PointerCancel:
-										resizeActive = false
-									}
-								}).
-								Style(
-									s.Width(15),
-									s.Height(15),
-									s.Cursor(s.CursorResizeNWSE),
-									s.BorderWidth(0, 2, 2, 0),
-									s.BorderColor(s.Palette.BorderStrong),
-								)
-						})
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+					renderPanelBodyByID(app, pid, false)
 				})
 			})
+
+			// All 4 Edges + All 4 Corners (8-Way) Resize Handles
+			renderFloatingEightWayResizeHandles(
+				"Floating panel "+string(pid),
+				fw.Shaded,
+				func() {
+					app.BringFloatingToFront(pid)
+					if fw.Maximized != nil && fw.Maximized.Peek() {
+						fw.Maximized.Set(false)
+					}
+					fw.SnapZone = SnapNone
+					resOrigX = fw.X.Peek()
+					resOrigY = fw.Y.Peek()
+					resOrigW = fw.Width.Peek()
+					resOrigH = fw.Height.Peek()
+				},
+				func(dir string, dx, dy float32) {
+					var viewW, viewH float32
+					if getViewport != nil {
+						viewW, viewH = getViewport()
+					}
+					nx, ny, nw, nh := snapFloatingResize8Way(dir, resOrigX, resOrigY, resOrigW, resOrigH, dx, dy, 250, 180, 1880, 1240, viewW, viewH, app.otherFloatingRects("panel:"+string(pid)))
+					fw.X.Set(nx)
+					fw.Y.Set(ny)
+					fw.Width.Set(nw)
+					fw.Height.Set(nh)
+				},
+				nil,
+			)
 		})
 }
 
@@ -862,6 +1230,9 @@ type FloatingTabWindow struct {
 	Height    *ui.Signal[float32]
 	Shaded    *ui.Signal[bool]
 	Maximized *ui.Signal[bool]
+	SnapZone  FloatingSnapZone
+	RestoreW  float32
+	RestoreH  float32
 }
 
 // IsTabFloating reports reactively whether tabID is currently popped out into a floating window.
@@ -1060,12 +1431,12 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 	tabID := ft.TabID
 
 	var dragActive bool
+	var dragMoved bool
 	var dragStartMouseX, dragStartMouseY float32
 	var dragOrigX, dragOrigY float32
 
-	var resizeActive bool
-	var resStartMouseX, resStartMouseY float32
-	var resOrigW, resOrigH float32
+	var resOrigX, resOrigY, resOrigW, resOrigH float32
+	snapSig := floatingSnapPreviewSignal(app)
 
 	ui.Column().
 		PassThrough(false).
@@ -1118,6 +1489,7 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 						if ev.Button == 0 {
 							if ev.Clicks >= 2 && ft.Maximized != nil {
 								ft.Shaded.Set(false)
+								ft.SnapZone = SnapNone
 								app.BringFloatingTabToFront(tabID)
 								ft.Maximized.Update(func(v bool) bool { return !v })
 								dragActive = false
@@ -1128,6 +1500,7 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 								return
 							}
 							dragActive = true
+							dragMoved = false
 							dragStartMouseX = ev.Window.X
 							dragStartMouseY = ev.Window.Y
 							dragOrigX = ft.X.Peek()
@@ -1135,8 +1508,27 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 						}
 					case ui.PointerMove:
 						if dragActive {
-							rawX := dragOrigX + (ev.Window.X - dragStartMouseX)
-							rawY := dragOrigY + (ev.Window.Y - dragStartMouseY)
+							dx := ev.Window.X - dragStartMouseX
+							dy := ev.Window.Y - dragStartMouseY
+							if absFloat32(dx) > 3 || absFloat32(dy) > 3 {
+								dragMoved = true
+							}
+							if !dragMoved {
+								return
+							}
+							if ft.SnapZone != SnapNone && ft.RestoreW > 0 && ft.RestoreH > 0 {
+								curW := ft.Width.Peek()
+								ratio := float32(0.5)
+								if curW > 0 {
+									ratio = min(0.85, max(0.15, (dragStartMouseX-dragOrigX)/curW))
+								}
+								ft.Width.Set(ft.RestoreW)
+								ft.Height.Set(ft.RestoreH)
+								dragOrigX = dragStartMouseX - ft.RestoreW*ratio
+								ft.SnapZone = SnapNone
+							}
+							rawX := dragOrigX + dx
+							rawY := dragOrigY + dy
 							curH := ft.Height.Peek()
 							if ft.Shaded.Peek() {
 								curH = 30
@@ -1145,12 +1537,38 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 							if getViewport != nil {
 								viewW, viewH = getViewport()
 							}
+							zone := SnapNone
+							if !ft.Shaded.Peek() {
+								zone = detectFloatingSnapZone(ev.Window.X, ev.Window.Y, viewW, viewH)
+							}
+							snapSig.Set(zone)
 							nx, ny := snapFloatingPosition(rawX, rawY, ft.Width.Peek(), curH, viewW, viewH, app.otherFloatingRects("tab:"+tabID))
 							ft.X.Set(nx)
 							ft.Y.Set(ny)
 						}
 					case ui.PointerRelease, ui.PointerCancel:
+						if dragActive && dragMoved && ev.Kind == ui.PointerRelease {
+							var viewW, viewH float32
+							if getViewport != nil {
+								viewW, viewH = getViewport()
+							}
+							if z := snapSig.Peek(); z != SnapNone {
+								if sx, sy, sw, sh, ok := computeFloatingSnapRect(z, viewW, viewH); ok {
+									if ft.SnapZone == SnapNone {
+										ft.RestoreW = ft.Width.Peek()
+										ft.RestoreH = ft.Height.Peek()
+									}
+									ft.SnapZone = z
+									ft.X.Set(sx)
+									ft.Y.Set(sy)
+									ft.Width.Set(sw)
+									ft.Height.Set(sh)
+								}
+							}
+						}
+						snapSig.Set(SnapNone)
 						dragActive = false
+						dragMoved = false
 					}
 				}).
 				ContextMenu(func(m *ui.Menu) {
@@ -1257,8 +1675,8 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 						}).
 						Style(
 							s.Height(21), s.Padding(0, 6), s.Gap(4), s.Align(s.Center), s.Justify(s.Center), s.Radius(4),
-							s.BorderWidth(1), s.BorderColor(s.Palette.BorderStrong), s.Background(s.Palette.Surface),
-							s.TextColor(s.Palette.Text),
+							s.BorderWidth(1), s.BorderColor(s.Palette.Accent.Alpha(0.65)), s.Background(s.Palette.Accent.Alpha(0.14)),
+							s.TextColor(s.Palette.Accent),
 							s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.Accent), s.TextColor(s.Palette.Accent)),
 							s.Cursor(s.CursorPointer),
 							s.Shrink(0),
@@ -1314,58 +1732,40 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 						})
 				})
 
-			// Floating Tab Live Content Body + Corner Resize Grip
+			// Floating Tab Live Content Body
 			ui.Show(func() bool { return !ft.Shaded.Get() }, func() {
-				ui.ZStack().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-					ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-						renderSingleTabBody(app, tab)
-					})
-
-					ui.Column().
-						PassThrough(true).
-						Style(s.Width(s.Fill), s.Height(s.Fill), s.Justify(s.End), s.Align(s.End)).
-						Children(func() {
-							ui.Box().
-								PassThrough(false).
-								Label("Resize floating tab " + tabID).
-								OnPointer(func(ev ui.PointerEvent) {
-									switch ev.Kind {
-									case ui.PointerPress:
-										if ev.Button == 0 {
-											app.BringFloatingTabToFront(tabID)
-											if ft.Maximized != nil {
-												ft.Maximized.Set(false)
-											}
-											resizeActive = true
-											resStartMouseX = ev.Window.X
-											resStartMouseY = ev.Window.Y
-											resOrigW = ft.Width.Peek()
-											resOrigH = ft.Height.Peek()
-										}
-									case ui.PointerMove:
-										if resizeActive {
-											rawW := resOrigW + (ev.Window.X - resStartMouseX)
-											rawH := resOrigH + (ev.Window.Y - resStartMouseY)
-											var viewW, viewH float32
-											if getViewport != nil {
-												viewW, viewH = getViewport()
-											}
-											nw, nh := snapFloatingResize(ft.X.Peek(), ft.Y.Peek(), rawW, rawH, 360, 240, 1880, 1240, viewW, viewH, app.otherFloatingRects("tab:"+tabID))
-											ft.Width.Set(nw)
-											ft.Height.Set(nh)
-										}
-									case ui.PointerRelease, ui.PointerCancel:
-										resizeActive = false
-									}
-								}).
-								Style(
-									s.Width(15), s.Height(15),
-									s.Cursor(s.CursorResizeNWSE),
-									s.BorderWidth(0, 2, 2, 0),
-									s.BorderColor(s.Palette.BorderStrong),
-								)
-						})
+				ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+					renderSingleTabBody(app, tab)
 				})
 			})
+
+			// All 4 Edges + All 4 Corners (8-Way) Resize Handles
+			renderFloatingEightWayResizeHandles(
+				"Floating tab "+tabID,
+				ft.Shaded,
+				func() {
+					app.BringFloatingTabToFront(tabID)
+					if ft.Maximized != nil && ft.Maximized.Peek() {
+						ft.Maximized.Set(false)
+					}
+					ft.SnapZone = SnapNone
+					resOrigX = ft.X.Peek()
+					resOrigY = ft.Y.Peek()
+					resOrigW = ft.Width.Peek()
+					resOrigH = ft.Height.Peek()
+				},
+				func(dir string, dx, dy float32) {
+					var viewW, viewH float32
+					if getViewport != nil {
+						viewW, viewH = getViewport()
+					}
+					nx, ny, nw, nh := snapFloatingResize8Way(dir, resOrigX, resOrigY, resOrigW, resOrigH, dx, dy, 360, 240, 1880, 1240, viewW, viewH, app.otherFloatingRects("tab:"+tabID))
+					ft.X.Set(nx)
+					ft.Y.Set(ny)
+					ft.Width.Set(nw)
+					ft.Height.Set(nh)
+				},
+				nil,
+			)
 		})
 }

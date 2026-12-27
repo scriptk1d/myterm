@@ -1238,6 +1238,15 @@ func renderPacketAnalyzerHeader(app *AppState, nd *NetDiagUIState, filteredRows 
 					app.TogglePacketAnalyzerSideSplit()
 				})
 			})
+			// 1-Click Pop Out into Independent Native OS Window (hidden when already inside detached OS window)
+			ui.Dynamic(func() {
+				if app.IsPanelDetachedOS(PanelPacket) || app.IsPanelFloating(PanelPacket) {
+					return
+				}
+				GhostPillButton(app.T("float.os_win_btn"), app.TP("float.os_win_menu"), false, func() {
+					app.DetachPanelToOSWindow(PanelPacket)
+				})
+			})
 			// Collapse / Expand Capture Config Card
 			ui.Dynamic(func() {
 				exp := nd.ConfigExpanded.Get()

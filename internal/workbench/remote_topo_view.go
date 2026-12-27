@@ -319,6 +319,11 @@ func (a *AppState) OpenRemoteHostTopology(preferredTab *TabSession) *TabSession 
 		st.TargetTabID.Set(newTargetID)
 	}
 
+	for _, t := range a.Tabs.Peek() {
+		if t != nil && t.Kind == TabKindTopology {
+			a.CloseTab(t.ID)
+		}
+	}
 	var existingTab *TabSession
 	for _, t := range a.Tabs.Peek() {
 		if t != nil && t.Kind == TabKindRemoteTopo {
@@ -1482,6 +1487,18 @@ func renderRemoteTopoToolbar(app *AppState, st *RemoteTopoUIState) {
 				}
 				ChipButton(lbl, lbl, auto, func() {
 					st.AutoPoll.Set(!auto)
+				})
+			})
+
+			ui.Dynamic(func() {
+				cur := app.ActiveTab()
+				if cur == nil || app.IsTabDetachedOS(cur.ID) {
+					return
+				}
+				ChipButton(app.T("float.os_win_btn"), app.TP("float.os_win_menu"), false, func() {
+					if t := app.ActiveTab(); t != nil {
+						app.DetachTabToOSWindow(t.ID)
+					}
 				})
 			})
 
