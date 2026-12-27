@@ -569,7 +569,7 @@ func ParseWindowsIPConfigAll(raw string) []NICInfo {
 		if val == "" {
 			continue
 		}
-		// Strip trailing "(Preferred)" / "(首选)" / "(Duplicate)" annotations
+		// Strip trailing "(Preferred)" / localized / "(Duplicate)" annotations
 		if paren := strings.IndexByte(val, '('); paren > 0 {
 			val = strings.TrimSpace(val[:paren])
 		}

@@ -600,7 +600,7 @@ func TestWindowsRemoteProbeAndSecondaryNICWildcardListener(t *testing.T) {
 func TestDisc37WindowsLocalizedRouteAndNetstatParity(t *testing.T) {
 	nics := []NICInfo{{Name: "Ethernet0", IPv4s: []string{"192.168.1.50/24"}, State: "UP"}}
 
-	// Localized Chinese Windows route print -4 ("在链路上" must normalize to empty on-link Gateway)
+	// Localized Chinese Windows route print -4 (non-IP on-link token must normalize to empty Gateway)
 	zhRoute := `
 IPv4 路由表
 ===========================================================================
