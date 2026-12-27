@@ -29,6 +29,11 @@
   <img src="./docs/images/manual/21_kvm_embedded_vnc_and_serial_console.png" alt="SSH-Tunneled Embedded KVM VNC Desktop and HUD" width="46.5%" />
 </p>
 
+<p align="center">
+  <img src="./docs/images/manual/23_remote_host_topology_live.png" alt="SSH Remote Host Live NIC, Route-Gateway and Peer Topology" width="46.5%" />
+  <img src="./docs/images/manual/25_remote_topo_floating_packet_zorder.png" alt="Floating Main Tab and Unified Z-Order Packet Analyzer" width="46.5%" />
+</p>
+
 ## Why myterm?
 
 `myterm` is a single-binary, zero-CGO (`CGO_ENABLED=0`) native GPU operations & security workbench built with **Go 1.27** and **MyGo (`v1.0.0-beta.16`)**. It unifies terminal multiplexing, remote file & S3 object storage, zero-trust E2EE remote desktop (`MyDesk`), VNC/RDP, live SSH remote host network topology & packet dissection, WireGuard mesh networking, cryptography pipelines, KeePass `.kdbx` keyrings, container/host ops, and multi-hop network tunneling in one cohesive native executable with **zero external runtime `.so` / `.dll` / `.dylib` dependencies**.

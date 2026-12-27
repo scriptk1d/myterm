@@ -48,6 +48,8 @@ When you open **Remote Host Topology** (`v2.3.5-beta.6+`), MyTerm runs a single 
 | 7 | `sudo` binary missing, user not in `sudoers`, or `NoNewPrivs: 1` | **Capture Unsupported** — degrades gracefully with clear reason and copyable command preview; never loops password prompts. |
 | 8 | Container / restricted namespace without `CAP_NET_RAW` | **Capture Unsupported** — explains missing network namespace capability while keeping read-only topology active. |
 
+![Least-Privilege Remote Capture Elevation Modal](../images/manual/27_remote_topo_elevate_modal.png)
+
 ### Mandatory Capture Safeguards
 
 - **SSH Self-Loopback Exclusion**: Enabled by default (`and not (host <ssh_client_ip> and port <ssh_port>)`) so capturing on the management NIC does not trigger an exponential SSH packet storm.

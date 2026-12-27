@@ -29,6 +29,11 @@
   <img src="./docs/images/manual/21_kvm_embedded_vnc_and_serial_console.png" alt="SSH 隧道内嵌 KVM VNC 桌面与 HUD" width="46.5%" />
 </p>
 
+<p align="center">
+  <img src="./docs/images/manual/23_remote_host_topology_live.png" alt="SSH 远端主机实时网卡、路由网关与连接拓扑" width="46.5%" />
+  <img src="./docs/images/manual/25_remote_topo_floating_packet_zorder.png" alt="悬浮主标签页与统一层级抓包分析器" width="46.5%" />
+</p>
+
 ## 为什么选择 myterm？
 
 `myterm` 是基于 **Go 1.27** 与 **MyGo（`v1.0.0-beta.16`）** 构建的单文件、零 CGO（`CGO_ENABLED=0`）原生 GPU 运维与安全工作台。它将多协议终端、远程文件与 S3 对象存储、零信任端到端加密远程桌面（`MyDesk`）、VNC/RDP、SSH 远端主机实时网络拓扑与抓包分析、WireGuard 网格组网、可视化密码学流水线、KeePass `.kdbx` 密钥库、容器/主机运维与多跳隧道整合到单一原生可执行文件中，**零外部 `.so` / `.dll` / `.dylib` 运行时依赖**。

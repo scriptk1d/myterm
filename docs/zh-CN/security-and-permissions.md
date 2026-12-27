@@ -48,6 +48,8 @@ MyTerm 避免以 root 或管理员身份运行整个图形界面，仅在特定�
 | 7 | 无 `sudo`、当前用户不在 `sudoers` 或处于 `NoNewPrivs: 1` | **不支持抓包** — 清晰说明原因并提供可复制的抓包命令，绝不死循环弹窗。 |
 | 8 | 容器或受限命名空间缺少 `CAP_NET_RAW` | **不支持抓包** — 提示缺少网络命名空间能力，保留只读拓扑浏览。 |
 
+![远端抓包最小权限提权弹窗](../images/manual/27_remote_topo_elevate_modal.png)
+
 ### 强制抓包安全护栏
 
 - **SSH 防回环保护**：默认附加 `and not (host <ssh_client_ip> and port <ssh_port>)`，避免在管理网卡抓包时引发指数级 SSH 流量回环风暴。

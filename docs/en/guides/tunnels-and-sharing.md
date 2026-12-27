@@ -17,6 +17,8 @@ MyTerm includes a zero-CGO networking toolkit for private WireGuard meshes, comp
 
 Open **Toolkit -> Unified Network Topology** to inspect all four layers in one interactive DAG: **Local Host & Listeners**, **WireGuard Mesh & MyDesk Relays**, **Bastion & Multi-Hop Forwarding Chains**, and **Remote Targets**.
 
+![Unified Network Topology with WireGuard Selection](../../images/manual/28_unified_network_topology_wg.png)
+
 ## 3. Launch Cloudflare Penetration Tunnels
 
 ![Cloudflare Named Tunnel Studio](../../images/manual/17_cloudflare_account_named_tunnel_studio.png)

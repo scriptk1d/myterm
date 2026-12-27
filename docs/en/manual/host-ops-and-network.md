@@ -27,6 +27,10 @@ Launch from the SSH session toolbar, **Tools -> Network -> Remote Host Topology*
   - Automatic grouping for high-density hosts (`> 4` listeners per NIC or `> 8` NICs).
 - **Node Inspector & Context Menus**: Right-click any node or canvas for Expand/Collapse, Focus NIC / Listeners / Peer IP, Scoped Capture, Copy Address/Command, or Open in Floating/Standalone Packet Analyzer.
 
+![SSH Remote Host Live Network Topology](../../images/manual/23_remote_host_topology_live.png)
+
+![Light Theme Topology & Node Inspector](../../images/manual/24_remote_topo_light_inspector.png)
+
 ## Live Packet Analyzer (`PanelPacket`)
 
 ![Log Tree and Packet Analyzer](../../images/manual/08_log_tree_and_packet_analyzer.png)

@@ -17,6 +17,8 @@ MyTerm 内置零 CGO 网络工具箱，覆盖私有 WireGuard 网格、可组合
 
 打开 **工具箱 -> 统一网络拓扑**，在 4 列交互式 DAG 中统一查看 **本机监听**、**WireGuard 网格与 MyDesk 中继**、**跳板机与多跳转发链** 以及 **远端目标**。
 
+![统一网络拓扑与 WireGuard 节点详情](../../images/manual/28_unified_network_topology_wg.png)
+
 ## 3. 一键启用 Cloudflare 穿透隧道
 
 ![Cloudflare Named Tunnel Studio](../../images/manual/17_cloudflare_account_named_tunnel_studio.png)

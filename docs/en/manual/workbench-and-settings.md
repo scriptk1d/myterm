@@ -23,6 +23,9 @@ Any Main-View tab (SSH terminal, local shell, Remote Host Topology, Editor, S3 w
 
 - Click the **Float as Window** icon on the active tab, right-click the tab -> **Float as Window**, or drag a tab into the workspace.
 - Double-click the floating title bar to maximize/restore; click **Dock Back to Tab Bar** to return the live session to the tab strip with zero disconnect.
+- **Unified Floating Z-Order (`v2.3.5-beta.9+`)**: Floating Main-View tabs and floating tool windows (such as Packet Analyzer) share a single unified Z-order stack so whichever window you click or open rises cleanly to the top.
+
+![Floating Main Tab and Floating Tool Window Z-Order](../../images/manual/25_remote_topo_floating_packet_zorder.png)
 
 ### Narrow-Sidebar Ergonomics (`< 252px`)
 

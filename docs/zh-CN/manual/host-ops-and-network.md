@@ -27,6 +27,10 @@
   - 高密主机（单网卡 `> 4` 监听端口或主机 `> 8` 网卡）自动归组，保持画布整洁。
 - **节点检查器与右键菜单**：右键任意节点或空白画布可执行展开/折叠、仅看此网卡/监听端口/单 IP、抓取流量、复制地址/命令或在悬浮/独立抓包分析器中打开。
 
+![SSH 远端主机实时网络拓扑](../../images/manual/23_remote_host_topology_live.png)
+
+![浅色主题拓扑与节点检查器](../../images/manual/24_remote_topo_light_inspector.png)
+
 ## 实时抓包分析器（`PanelPacket`）
 
 ![日志树与实时抓包分析器](../../images/manual/08_log_tree_and_packet_analyzer.png)

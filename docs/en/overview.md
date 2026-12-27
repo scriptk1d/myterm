@@ -26,6 +26,8 @@ MyTerm's interface adapts smoothly from widescreen engineering stations down to 
 - **Floating Main-View Tabs (`v2.3.5`)**: Any main workspace tab—SSH terminal, local shell, Remote Host Topology, Editor, or S3 browser—can detach into an independent floating window via the tab float icon, tab context menu, or drag-to-workspace without interrupting active sessions.
 - **Workspace Profiles**: Save and switch custom layouts from **Profiles** in the window header.
 
+![SSH Remote Host Live Topology & Floating Packet Analyzer](../images/manual/25_remote_topo_floating_packet_zorder.png)
+
 ## Who Uses MyTerm?
 
 - **SREs & Infrastructure Engineers** who want SSH, SFTP, live NIC/route topology, packet capture, WireGuard mesh, and KVM management in one fast native tool instead of juggling six separate apps.
