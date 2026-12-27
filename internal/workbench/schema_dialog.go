@@ -585,9 +585,9 @@ func RenderNewConnectionDialog(app *AppState) {
 						fg := s.Palette.TextMuted
 						weight := s.Regular
 						if active {
-							bg = s.Hex(FamilyBadgeHex(fam))
+							bg = s.Palette.Accent
 							hoverBg = bg
-							fg = s.RGB(255, 255, 255)
+							fg = s.Palette.AccentText
 							weight = s.Semibold
 						}
 						lbl := app.T(FamilyShortKey(fam))
@@ -712,7 +712,7 @@ func RenderNewConnectionDialog(app *AppState) {
 			RenderPinnedActiveRouteBanner(app, d)
 
 			// Active Tab Form Content (viewport-adaptive flex scroll so header & footer never clip on small windows or zoomed UI)
-			ui.ScrollView().Style(s.Grow(1), s.Shrink(1), s.MinHeight(120), s.MaxHeight(520), s.Width(s.Fill)).Children(func() {
+			ui.ScrollView().KeepScrollbars(true).Style(s.Grow(1), s.Shrink(1), s.MinHeight(120), s.MaxHeight(520), s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Gap(8), s.Padding(2, 10, 14, 2), s.Width(s.Fill)).Children(func() {
 					ui.Dynamic(func() {
 						lang := app.Locale.Get()
@@ -835,7 +835,7 @@ func RenderNewConnectionDialog(app *AppState) {
 					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 						ui.Text(func() string { return app.T("conn.uri_preview") }).
 							Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
-						GhostPillButton(app.T("conn.copy_uri"), previewURI, false, func() {
+						SecondaryButtonSM(app.T("conn.copy_uri"), func() {
 							app.CopyTextToClipboard(previewURI)
 							app.StatusBanner.Set(app.TP("conn.copied_uri"))
 						})
@@ -1042,7 +1042,7 @@ func renderScalarOrSelectCell(d *NewConnDialogState, ns string, f protocol.Field
 		if f.Type == protocol.FieldFilePath && d.App != nil && ns == "ssh" && f.Key == "key_path" {
 			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 				ui.Text(label).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-				GhostPillButton(d.App.T("conn.manage_keys_btn"), d.App.TP("sshkey.title"), false, func() {
+				SecondaryButtonSM(d.App.T("conn.manage_keys_btn"), func() {
 					d.App.OpenSSHKeyManager()
 				})
 			})

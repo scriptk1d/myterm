@@ -65,7 +65,7 @@ func init() {
 
 		"menu.keyring_studio":    {"密钥环与 KeePass 凭证中心...", "金鑰環與 KeePass 憑證中心...", "Keyring & KeePass Credential Vault...", "キーリング & KeePass 認証情報センター..."},
 		"menu.cryptolab_studio":  {"密码学与编码转换工作台", "密碼學與編碼轉換工作台", "Cryptography & Encoding Workbench", "暗号・エンコード変換ワークベンチ"},
-		"toolkit.sec_crypto_kr":  {"密码学工作台与 KeePass 密钥环", "密碼學工作台與 KeePass 金鑰環", "Crypto Workbench & KeePass Keyring", "暗号ワークベンチ & KeePass キーリング"},
+		"toolkit.sec_crypto_kr":  {"密码学与 KeePass 工作台", "密碼學與 KeePass 工作台", "CryptoLab & KeePass", "暗号ラボ & KeePass"},
 		"toolkit.crypto_kr_desc": {"82 种加解密/哈希/编码主视图工作台 · 兼容 KeePassXC (.kdbx 3.1/4.1) 与实时 OTP 的密钥环", "82 種加解密/雜湊/編碼主視圖工作台 · 相容 KeePassXC (.kdbx 3.1/4.1) 與即時 OTP 的金鑰環", "82-op main-view cipher/encoding workbench & KeePassXC (.kdbx 3.1/4.1) keyring with live OTP", "82種の暗号/変換メインビューと KeePassXC (.kdbx 3.1/4.1) & リアルタイム OTP キーリング"},
 
 		// Keyring & KeePass Studio (`kr.*`)
@@ -224,7 +224,7 @@ func init() {
 		"clab.quick_captured_ok":       {"已重新捕获当前终端选中的文本片段", "已重新擷取目前終端選取的文字片段", "Captured latest selected text from terminal", "端末の選択テキストを再取得しました"},
 		"clab.quick_promote_main":      {"转至主视图工作台打开", "轉至主視圖工作台開啟", "Open in Main View", "メインビューで開く"},
 		"clab.quick_send_to_term":      {"发送结果至终端", "傳送結果至終端", "Send to Terminal", "結果を端末へ送信"},
-		"clab.preset_placeholder":      {"选择常用配方模板 / 已存配方...", "選擇常用配方範本 / 已存配方...", "Load Built-in Preset or Saved Recipe...", "プリセット / 保存済みレシピを選択..."},
+		"clab.preset_placeholder":      {"加载预设或已存配方...", "載入預設或已存配方...", "Load Preset or Recipe...", "プリセット / レシピを選択..."},
 		"clab.btn_invert":              {"<-> 逆向反转配方", "<-> 逆向反轉配方", "<-> Invert Recipe", "<-> レシピを逆変換"},
 		"clab.btn_invert_tip":          {"一键反转步骤顺序并将加密/编码算子切换为对应的解密/解码算子 (保留密钥与 IV 参数)", "一鍵反轉步驟順序並將加密/編碼算子切換為對應的解密/解碼算子", "Reverse step order and swap Encrypt/Encode operations with Decrypt/Decode pairs", "手順を逆順にし暗号化/エンコードを復号/デコードへ一括切替"},
 		"clab.btn_save_recipe":         {"保存配方", "儲存配方", "Save Recipe", "レシピ保存"},
@@ -380,7 +380,7 @@ func init() {
 		"filer.toggle_bookmarks":       {"展开 / 折叠常用目录快捷栏", "展開 / 折疊常用目錄快捷列", "Toggle Quick Directory Bar", "クイックディレクトリバー切替"},
 		"clab.btn_bake":                {"立即执行", "立即執行", "Run Pipeline", "実行"},
 		"clab.magic_detected":          {"智能格式识别:", "智慧格式識別:", "Magic Auto-Detect:", "自動フォーマット判別:"},
-		"clab.search_ops_ph":           {"搜索 82 种算法: AES, Base64, SHA3, JWT, Argon2...", "搜尋 82 種演算法: AES, Base64, SHA3, JWT, Argon2...", "Search 82 ops: AES, Base64, SHA3, JWT, Argon2...", "82種の演算を検索: AES, Base64, SHA3, JWT..."},
+		"clab.search_ops_ph":           {"搜索 82 种算法 (AES, Base64)...", "搜尋 82 種演算法 (AES, Base64)...", "Search 82 ops (AES, JWT)...", "82種の演算を検索 (AES, JWT)..."},
 		"clab.cat_all":                 {"全部", "全部", "All", "すべて"},
 		"clab.no_ops_match":            {"未找到匹配的密码学或编码算子", "未找到符合的密碼學或編碼算子", "No matching operations found", "一致する演算が見つかりません"},
 		"clab.recipe_header":           {"可视化处理流水线", "視覺化處理流水線", "Visual Recipe Pipeline", "ビジュアルレシピパイプライン"},

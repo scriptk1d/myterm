@@ -1764,7 +1764,7 @@ func renderTunnelsPanelBody(app *AppState) {
 								ui.Text(func() string { return app.T("topo.title") }).
 									Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 							})
-						GhostPillButton(app.T("topo.open_main_btn"), app.TP("topo.subtitle"), false, func() {
+						SecondaryButtonSM(app.T("topo.open_main_btn"), func() {
 							app.OpenNetworkTopology(TopoScopeAll)
 						})
 					})
@@ -1778,7 +1778,7 @@ func renderTunnelsPanelBody(app *AppState) {
 					func() string { return app.T("toolkit.sec_crypto_kr") },
 					nil,
 					func() {
-						GhostPillButton(app.T("kr.manage_short"), app.TP("kr.title"), false, func() {
+						SecondaryButtonSM(app.T("kr.manage_short"), func() {
 							app.OpenKeyringStudio("vaults")
 						})
 					},
@@ -1788,12 +1788,8 @@ func renderTunnelsPanelBody(app *AppState) {
 							ui.Text(func() string { return app.T("toolkit.crypto_kr_desc") }).
 								Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
 							ui.Row().Style(s.Gap(6), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-								ui.Button(func() string { return app.T("menu.cryptolab_studio") }).
-									Style(s.FontSize(10.5)).
-									OnClick(func() { app.OpenCryptoLabStudio("") })
-								ui.Button(func() string { return app.T("menu.keyring_studio") }).
-									Style(s.FontSize(10.5)).
-									OnClick(func() { app.OpenKeyringStudio("vaults") })
+								SecondaryButtonSM(func() string { return app.T("menu.cryptolab_studio") }, func() { app.OpenCryptoLabStudio("") })
+								SecondaryButtonSM(func() string { return app.T("menu.keyring_studio") }, func() { app.OpenKeyringStudio("vaults") })
 							})
 						})
 					},

@@ -1174,13 +1174,13 @@ func renderCryptoLabTopToolbar(app *AppState, st *CryptoLabStudioState) {
 			}).Style(s.MinWidth(160), s.MaxWidth(240), s.Grow(1), s.Basis(175))
 		})
 
-		GhostPillButton(app.T("clab.btn_invert"), app.TP("clab.btn_invert_tip"), false, func() {
+		SecondaryButtonSM(app.T("clab.btn_invert"), func() {
 			st.InvertActiveRecipe(app)
 		})
-		GhostPillButton(app.T("clab.btn_save_recipe"), app.TP("clab.btn_save_recipe"), false, func() {
+		SecondaryButtonSM(app.T("clab.btn_save_recipe"), func() {
 			st.ShowSaveBar.Update(func(v bool) bool { return !v })
 		})
-		GhostPillButton(app.T("clab.btn_clear_recipe"), app.TP("clab.btn_clear_recipe"), false, func() {
+		SecondaryButtonSM(app.T("clab.btn_clear_recipe"), func() {
 			st.ApplyRecipeSteps(nil)
 		})
 
@@ -1194,7 +1194,7 @@ func renderCryptoLabTopToolbar(app *AppState, st *CryptoLabStudioState) {
 				}
 			})
 		})
-		GhostPillButton(app.T("clab.btn_out_to_in"), app.TP("clab.btn_swap_io_tip"), false, func() {
+		SecondaryButtonSM(app.T("clab.btn_out_to_in"), func() {
 			st.SwapInputAndOutput()
 		})
 		ui.PrimaryButton(func() string { return app.T("clab.btn_bake") }).Style(s.Shrink(0)).OnClick(func() {
@@ -1219,19 +1219,19 @@ func renderCryptoLabPaletteColumn(app *AppState, st *CryptoLabStudioState) {
 			curCat := st.ActiveCategory.Get()
 			cats := cryptolab.Categories()
 			ui.Row().Style(s.Gap(3), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-				GhostPillButton(app.T("clab.cat_all"), app.TP("clab.cat_all"), curCat == "all", func() {
+				ChipButton(app.T("clab.cat_all"), app.TP("clab.cat_all"), curCat == "all", func() {
 					st.ActiveCategory.Set("all")
 				})
 				for _, cItem := range cats {
 					c := cItem
-					GhostPillButton(cryptoCategoryDisplayName(app, c), cryptoCategoryDisplayName(app, c), curCat == string(c.ID), func() {
+					ChipButton(cryptoCategoryDisplayName(app, c), cryptoCategoryDisplayName(app, c), curCat == string(c.ID), func() {
 						st.ActiveCategory.Set(string(c.ID))
 					})
 				}
 			})
 		})
 
-		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.PaddingRight(10)).Children(func() {
+		ui.ScrollView().KeepScrollbars(true).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.PaddingRight(10)).Children(func() {
 			ui.Dynamic(func() {
 				_ = app.Locale.Get()
 				q := strings.ToLower(strings.TrimSpace(st.SearchQuery.Get()))
@@ -1306,7 +1306,7 @@ func renderCryptoLabRecipeColumn(app *AppState, st *CryptoLabStudioState) {
 			})
 		})
 
-		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.PaddingRight(10)).Children(func() {
+		ui.ScrollView().KeepScrollbars(true).Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(0), s.PaddingRight(10)).Children(func() {
 			ui.Dynamic(func() {
 				_ = st.StepsRev.Get()
 				st.mu.Lock()
@@ -1642,7 +1642,7 @@ func renderCryptoLabIOColumn(app *AppState, st *CryptoLabStudioState, extraOutpu
 					ui.Text(func() string { return st.InputStats.Get() }).Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.TextMuted))
 				})
 				ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
-					GhostPillButton(app.T("clab.btn_load_file"), app.TP("clab.btn_load_file"), false, func() {
+					ChipButton(app.T("clab.btn_load_file"), app.TP("clab.btn_load_file"), false, func() {
 						app.OpenVisualFilePicker(PickerOpenFile, app.TP("clab.btn_load_file"), "", nil, func(picked string) {
 							b, err := os.ReadFile(picked)
 							if err != nil {
@@ -1657,7 +1657,7 @@ func renderCryptoLabIOColumn(app *AppState, st *CryptoLabStudioState, extraOutpu
 							st.BakeNow()
 						})
 					})
-					GhostPillButton(app.T("clab.btn_paste"), app.TP("clab.btn_paste"), false, func() {
+					ChipButton(app.T("clab.btn_paste"), app.TP("clab.btn_paste"), false, func() {
 						if clip := app.ReadTextFromHostOSClipboard(); clip != "" {
 							st.mu.Lock()
 							st.rawInOverride = nil
@@ -1670,7 +1670,7 @@ func renderCryptoLabIOColumn(app *AppState, st *CryptoLabStudioState, extraOutpu
 							}
 						}
 					})
-					GhostPillButton(app.T("clab.btn_clear"), app.TP("clab.btn_clear"), false, func() {
+					ChipButton(app.T("clab.btn_clear"), app.TP("clab.btn_clear"), false, func() {
 						st.mu.Lock()
 						st.rawInOverride = nil
 						st.rawInDisplaySnap = ""
@@ -1730,7 +1730,7 @@ func renderCryptoLabIOColumn(app *AppState, st *CryptoLabStudioState, extraOutpu
 				})
 
 				ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Wrap(true)).Children(func() {
-					GhostPillButton(app.T("kr.btn_copy_output"), app.TP("kr.btn_copy_output"), false, func() {
+					ChipButton(app.T("kr.btn_copy_output"), app.TP("kr.btn_copy_output"), false, func() {
 						copyVal := st.OutputText.Peek()
 						switch st.OutputViewTab.Peek() {
 						case "hex":
@@ -1741,7 +1741,7 @@ func renderCryptoLabIOColumn(app *AppState, st *CryptoLabStudioState, extraOutpu
 						app.CopyTextToClipboard(copyVal)
 						st.StatusMsg.Set(app.TP("kr.msg_copied"))
 					})
-					GhostPillButton(app.T("clab.btn_save_file"), app.TP("clab.btn_save_file"), false, func() {
+					ChipButton(app.T("clab.btn_save_file"), app.TP("clab.btn_save_file"), false, func() {
 						app.OpenVisualFilePicker(PickerSaveFile, app.TP("clab.btn_save_file"), "", nil, func(dest string) {
 							st.mu.Lock()
 							raw := append([]byte(nil), st.lastRawOut...)
@@ -1756,7 +1756,7 @@ func renderCryptoLabIOColumn(app *AppState, st *CryptoLabStudioState, extraOutpu
 							st.StatusMsg.Set(app.TP("clab.msg_file_saved") + ": " + dest)
 						})
 					})
-					GhostPillButton(app.T("clab.btn_save_to_keyring"), app.TP("clab.btn_save_to_keyring"), true, func() {
+					ChipButton(app.T("clab.btn_save_to_keyring"), app.TP("clab.btn_save_to_keyring"), true, func() {
 						out := strings.TrimSpace(st.OutputText.Peek())
 						if strings.Contains(out, "PRIVATE KEY-----") {
 							st.SaveToKrKind.Set(keyring.KindSSHKey)

@@ -1051,7 +1051,7 @@ func RenderNetworkTopologyModalOrPane(app *AppState) {
 					scopePill := func(key, label string) {
 						active := scope == key
 						txt := fmt.Sprintf("%s (%d)", label, graph.Counts[key])
-						GhostPillButton(txt, label, active, func() {
+						ChipButton(txt, label, active, func() {
 							st.FocusScope.Set(key)
 							st.bump()
 						})
@@ -1071,7 +1071,7 @@ func RenderNetworkTopologyModalOrPane(app *AppState) {
 					if showSaved {
 						toggleLabel = app.T("topo.filter_saved")
 					}
-					GhostPillButton(toggleLabel, toggleLabel, showSaved, func() {
+					ChipButton(toggleLabel, toggleLabel, showSaved, func() {
 						st.ShowSaved.Set(!showSaved)
 						st.bump()
 					})
@@ -1090,18 +1090,18 @@ func RenderNetworkTopologyModalOrPane(app *AppState) {
 						zoom = 160
 					}
 					ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-						GhostPillButton("-", "-", false, func() {
+						SecondaryButtonSM("-", func() {
 							if z := zoom - 15; z >= 60 {
 								st.ZoomPercent.Set(z)
 							}
 						})
 						ui.Text(fmt.Sprintf("%d%%", zoom)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						GhostPillButton("+", "+", false, func() {
+						SecondaryButtonSM("+", func() {
 							if z := zoom + 15; z <= 160 {
 								st.ZoomPercent.Set(z)
 							}
 						})
-						GhostPillButton(app.T("topo.refresh"), app.TP("topo.refresh"), false, func() {
+						SecondaryButtonSM(app.T("topo.refresh"), func() {
 							st.bump()
 						})
 					})
@@ -1435,10 +1435,10 @@ func renderTopologyEmptyState(app *AppState, _ *TopologyUIState) {
 		ui.Text(app.T("topo.empty_title")).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 		ui.Text(app.T("topo.empty_hint")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 		ui.Row().Style(s.Gap(8), s.Wrap(true)).Children(func() {
-			GhostPillButton(app.T("topo.empty_btn_wg"), app.TP("topo.empty_btn_wg"), true, func() {
+			SecondaryButtonSM(app.T("topo.empty_btn_wg"), func() {
 				WireGuardState(app).StudioOpen.Set(true)
 			})
-			GhostPillButton(app.T("topo.empty_btn_chain"), app.TP("topo.empty_btn_chain"), false, func() {
+			SecondaryButtonSM(app.T("topo.empty_btn_chain"), func() {
 				if app.RelayDraft != nil && app.RelayDraft.StudioTab != nil {
 					app.RelayDraft.StudioTab.Set("chain")
 				}
@@ -1446,7 +1446,7 @@ func renderTopologyEmptyState(app *AppState, _ *TopologyUIState) {
 					app.RelayDialogOpen.Set(true)
 				}
 			})
-			GhostPillButton(app.T("topo.empty_btn_relay"), app.TP("topo.empty_btn_relay"), false, func() {
+			SecondaryButtonSM(app.T("topo.empty_btn_relay"), func() {
 				app.OpenMyDeskRelayManagerModal()
 			})
 		})
@@ -1463,13 +1463,13 @@ func renderTopologyInspector(app *AppState, st *TopologyUIState, graph TopologyG
 		ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
 			ui.Text(app.T("topo.inspector_title")).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 			if node != nil {
-				GhostPillButton(app.T("topo.act_close"), app.TP("topo.act_close"), false, func() {
+				SecondaryButtonSM(app.T("topo.act_close"), func() {
 					st.SelectedNodeID.Set("")
 				})
 			}
 		})
 
-		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+		ui.ScrollView().KeepScrollbars(true).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Column().Style(s.Gap(8), s.Width(s.Fill), s.PaddingRight(4)).Children(func() {
 				if node == nil {
 					ui.Text(app.T("topo.inspector_empty")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
@@ -1496,7 +1496,7 @@ func renderTopologyInspector(app *AppState, st *TopologyUIState, graph TopologyG
 					})
 				}
 				ui.Text(node.Title).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-				kv(app.T("topo.field_type"), string(node.Kind))
+				kv(app.T("topo.field_type"), topologyNodeKindLabel(app, node.Kind))
 				kv(app.T("topo.field_status"), topologyStatusLabel(app, node.Status))
 				kv(app.T("topo.field_addr"), node.Address)
 				kv(app.T("topo.field_scope"), node.ScopeLabel)
@@ -1523,19 +1523,19 @@ func renderTopologyInspector(app *AppState, st *TopologyUIState, graph TopologyG
 						if node.Running {
 							btnText = app.T("topo.act_stop")
 						}
-						GhostPillButton(btnText, btnText, true, func() {
+						ui.PrimaryButton(btnText).Style(s.Width(s.Fill)).OnClick(func() {
 							WireGuardState(app).toggleServer()
 							st.bump()
 						})
-						GhostPillButton(app.T("topo.act_open_wg"), app.TP("topo.act_open_wg"), false, func() {
+						SecondaryButton(app.T("topo.act_open_wg"), func() {
 							WireGuardState(app).StudioOpen.Set(true)
-						})
+						}).Style(s.Width(s.Fill))
 					case TopoNodeWGClient:
 						btnText := app.T("topo.act_connect")
 						if node.Running {
 							btnText = app.T("topo.act_disconnect")
 						}
-						GhostPillButton(btnText, btnText, true, func() {
+						ui.PrimaryButton(btnText).Style(s.Width(s.Fill)).OnClick(func() {
 							refID := node.RefID
 							running := node.Running
 							app.SafeGo("topo.wg_client_toggle", func(ctx context.Context) {
@@ -1553,25 +1553,25 @@ func renderTopologyInspector(app *AppState, st *TopologyUIState, graph TopologyG
 								})
 							})
 						})
-						GhostPillButton(app.T("topo.act_new_wg_jump"), app.TP("topo.act_new_wg_jump"), false, func() {
+						SecondaryButton(app.T("topo.act_new_wg_jump"), func() {
 							refID := node.RefID
 							app.OpenNewConnectionDialog()
 							if d := app.DraftState; d != nil {
 								d.SetWireGuardRoute(refID)
 							}
-						})
-						GhostPillButton(app.T("topo.act_open_wg"), app.TP("topo.act_open_wg"), false, func() {
+						}).Style(s.Width(s.Fill))
+						SecondaryButton(app.T("topo.act_open_wg"), func() {
 							WireGuardState(app).StudioOpen.Set(true)
-						})
+						}).Style(s.Width(s.Fill))
 					case TopoNodeMyDeskRelay, TopoNodeMyDeskHost:
-						GhostPillButton(app.T("topo.act_probe_relay"), app.TP("topo.act_probe_relay"), false, func() {
-							app.ProbeAllMyDeskRelayServersAsync()
-						})
-						GhostPillButton(app.T("topo.act_open_relay"), app.TP("topo.act_open_relay"), true, func() {
+						ui.PrimaryButton(app.T("topo.act_open_relay")).Style(s.Width(s.Fill)).OnClick(func() {
 							app.OpenMyDeskRelayManagerModal()
 						})
+						SecondaryButton(app.T("topo.act_probe_relay"), func() {
+							app.ProbeAllMyDeskRelayServersAsync()
+						}).Style(s.Width(s.Fill))
 					case TopoNodeChainHop, TopoNodeRelayRule, TopoNodeSSHJump, TopoNodeLocalListen:
-						GhostPillButton(app.T("topo.act_open_tunnels"), app.TP("topo.act_open_tunnels"), true, func() {
+						ui.PrimaryButton(app.T("topo.act_open_tunnels")).Style(s.Width(s.Fill)).OnClick(func() {
 							if app.RelayDraft != nil && app.RelayDraft.StudioTab != nil {
 								app.RelayDraft.StudioTab.Set("chain")
 							}
@@ -1581,12 +1581,12 @@ func renderTopologyInspector(app *AppState, st *TopologyUIState, graph TopologyG
 						})
 					case TopoNodeSession:
 						if strings.TrimSpace(node.RefID) != "" {
-							GhostPillButton(app.T("topo.act_connect_bm"), app.TP("topo.act_connect_bm"), true, func() {
+							ui.PrimaryButton(app.T("topo.act_connect_bm")).Style(s.Width(s.Fill)).OnClick(func() {
 								app.SetActiveTab(node.RefID)
 							})
 						}
 					case TopoNodeBookmark:
-						GhostPillButton(app.T("topo.act_connect_bm"), app.TP("topo.act_connect_bm"), true, func() {
+						ui.PrimaryButton(app.T("topo.act_connect_bm")).Style(s.Width(s.Fill)).OnClick(func() {
 							if app.Bookmarks == nil {
 								return
 							}
@@ -1609,4 +1609,14 @@ func absF32(v float32) float32 {
 		return -v
 	}
 	return v
+}
+
+func topologyNodeKindLabel(app *AppState, kind TopologyNodeKind) string {
+	key := "topo.kind." + string(kind)
+	if app != nil {
+		if loc := app.T(key); loc != "" && loc != key {
+			return loc
+		}
+	}
+	return string(kind)
 }

@@ -377,10 +377,10 @@ func RenderFileDropAndBrowseField(
 						})
 
 						ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Shrink(0)).Children(func() {
-							GhostPillButton(app.T(btnKey), app.TP(btnKey), true, func() {
+							ChipButton(app.T(btnKey), app.TP(btnKey), true, func() {
 								app.OpenVisualFilePicker(mode, "", pathSig.Peek(), exts, applyChosen)
 							})
-							GhostPillButton(app.T("picker.manual_edit"), app.TP("picker.manual_edit"), manualEdit.Get(), func() {
+							ChipButton(app.T("picker.manual_edit"), app.TP("picker.manual_edit"), manualEdit.Get(), func() {
 								manualEdit.Update(func(v bool) bool { return !v })
 							})
 						})

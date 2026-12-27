@@ -114,7 +114,7 @@ func init() {
 		"lsp.kind_snip":             "SNIP",
 
 		// Folder-Organized Comprehensive Input Snippet Library
-		"snippet.filter_ph":         "Filter snippets by name, /trigger, folder, or command…",
+		"snippet.filter_ph":         "Filter or /trigger...",
 		"snippet.new_folder":        "New Snippet Folder",
 		"snippet.new_item":          "New Snippet",
 		"snippet.edit_item":         "Edit Snippet & Folder…",

@@ -484,10 +484,10 @@ func RenderCrontabEditorModal(app *AppState) {
 					ui.Column().Style(s.Gap(2), s.Grow(1), s.Basis(0), s.MinWidth(160)).Children(func() {
 						ui.Text(func() string { return app.T("cron.col_cmd") }).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 						ui.TextInput(aux.cronCmd).
-							Placeholder("/usr/local/bin/backup.sh >> /var/log/backup.log 2>&1").
+							Placeholder("/usr/local/bin/backup.sh").
 							Style(s.Font("monospace"), s.Width(s.Fill), s.MinWidth(0))
 					})
-					ui.Button(func() string { return app.T("cron.add_rule_btn") }).OnClick(func() {
+					SecondaryButton(func() string { return app.T("cron.add_rule_btn") }, func() {
 						cmd := strings.TrimSpace(aux.cronCmd.Peek())
 						if cmd == "" {
 							return
@@ -541,7 +541,7 @@ func RenderCrontabEditorModal(app *AppState) {
 							).Children(func() {
 								ui.Text(jb.Schedule).Style(s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent), s.Width(115), s.Shrink(0))
 								ui.Text(jb.Command).Style(s.Font("monospace"), s.FontSize(11), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
-								GhostIconButton(IconTrash, app.TP("common.delete"), false, func() {
+								DangerButtonSM(app.T("common.delete"), func() {
 									st.Draft.Set(removeDraftCronLineAt(st.Draft.Peek(), jb.LineIndex))
 								})
 							})

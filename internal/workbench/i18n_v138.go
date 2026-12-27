@@ -25,7 +25,7 @@ func init() {
 		"conn.smart_paste_ph":        "Quick parse: ssh -p 2222 user@host -i ~/.ssh/id_ed25519  or  rdp://user@host:3389",
 		"conn.smart_apply_btn":       "Parse",
 		"conn.smart_parsed_msg":      "Parsed endpoint parameters",
-		"explorer.search_connect_ph": "Filter sessions or type user@host:port (Enter to connect)...",
+		"explorer.search_connect_ph": "Filter or user@host:port...",
 		"explorer.quick_connect_btn": "Connect",
 		"status.tools_overflow":      "Tools",
 	})
@@ -36,7 +36,7 @@ func init() {
 		"conn.smart_paste_ph":        "快速解析：粘贴 ssh -p 2222 user@host -i 密钥 或 rdp://user@host:3389 回车即填",
 		"conn.smart_apply_btn":       "解析填充",
 		"conn.smart_parsed_msg":      "已自动解析并填充连接参数",
-		"explorer.search_connect_ph": "筛选会话，或输入 user@host:port 回车直连...",
+		"explorer.search_connect_ph": "筛选会话或 user@host:port...",
 		"explorer.quick_connect_btn": "直连",
 		"status.tools_overflow":      "会话工具",
 	})

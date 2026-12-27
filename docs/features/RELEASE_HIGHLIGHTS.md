@@ -4,6 +4,15 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.3.5-beta.5 — Pixel-Level UI Harmony, Unified Control Chrome & Persistent Scrollbars (Discussion #32)
+
+- **Unified Network Topology Control Harmony & Localized Node Types (`internal/workbench/topology_view.go`, `i18n_v234_topology.go`)**: Standardized top scope filters (`All`, `WireGuard`, `Bastion`, `Relay`) and saved-node toggles onto bordered `ChipButton` pills, upgraded zoom (`-` / `+`), `Refresh Status`, and `Close Inspector` controls to `SecondaryButtonSM`, elevated Node Inspector actions to full-width `PrimaryButton` + bordered `SecondaryButton` hierarchy, enabled persistent scrollbars, and localized all 13 `TopologyNodeKind` enums across `en`, `zh-CN`, `zh-TW`, and `ja`.
+- **CryptoLab Main View Unified Chrome & Persistent Operation Scrollbar (`internal/workbench/cryptolab_view.go`, `i18n_v230.go`)**: Unified all top toolbar utility buttons onto `SecondaryButtonSM`, converted all 8 left-palette category tabs and Input/Output pane actions (`Load File`, `Paste`, `Clear`, `Copy Output`, `Save File`, `To Keyring`) to uniform bordered `ChipButton` controls, shortened preset and operation search placeholders so they never truncate at `1440x900`, and enabled `KeepScrollbars(true)` on the 82-operation palette list.
+- **New Multi-Protocol Connection Dialog Palette & Scrollbar Clarity (`internal/workbench/schema_dialog.go`, `file_picker_drop.go`)**: Aligned the active protocol category tab accent with the workbench `Accent` palette (removing the isolated neon-green highlight), upgraded `Manage/Generate Keys`, `Copy URI`, `Browse`, and `Manual Path` controls to bordered `SecondaryButtonSM` / `ChipButton` styles, and enabled `KeepScrollbars(true)` on the form `ui.ScrollView` so overflowing fields below the fold are always visibly indicated.
+- **Main Window Docks & Crontab Visual Manager Polish (`internal/workbench/panels_view.go`, `ops_tmux_cron.go`, `i18n_*.go`)**: Shortened `Explorer` and `QuickBar` search placeholders to eliminate mid-character clipping at `1440x900`, tightened `Cloudflare Tunnel (cloudflared)` and `CryptoLab & KeePass` Toolkit row titles, styled `Open View` and `Keyring` Toolkit actions as bordered `SecondaryButtonSM` badges, shortened the Crontab command placeholder to `/usr/local/bin/backup.sh`, and upgraded Crontab add/delete controls to `SecondaryButton` + `DangerButtonSM`.
+
+---
+
 ## v2.3.5-beta.4 — Topology Routing, Crontab & CryptoLab Layout, Wintun Signer Pinning & RPM/DEB Checksum Fix (Discussion #31)
 
 - **Wintun Authenticode Signer Subject/CN Pinning (`pkg/wireguard/wintun_verify_windows.go`, `wintun_provision.go`, `discussions_hardening_test.go`)**: Hardened elevated `--install-wintun` verification so that after `WinVerifyTrust` succeeds, the embedded PKCS#7 Authenticode leaf signer certificate is extracted via `CryptQueryObject` / `CryptMsgGetParam(CMSG_SIGNER_INFO_PARAM)` / `CertFindCertificateInStore` / `CertGetNameStringW` and `crypto/x509.ParseCertificate`, strictly pinning Subject CN and Organization to `"WireGuard LLC"` and rejecting arbitrary validly-signed third-party or OS DLLs.
