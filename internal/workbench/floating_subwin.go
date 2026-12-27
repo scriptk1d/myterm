@@ -6,8 +6,6 @@
 package workbench
 
 import (
-	"sync"
-
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -180,23 +178,14 @@ const (
 	SnapBottomRight FloatingSnapZone = "bottom_right"
 )
 
-var (
-	snapPreviewMu  sync.Mutex
-	snapPreviewMap = map[*AppState]*ui.Signal[FloatingSnapZone]{}
-)
-
 func floatingSnapPreviewSignal(app *AppState) *ui.Signal[FloatingSnapZone] {
 	if app == nil {
 		return ui.NewSignal(SnapNone)
 	}
-	snapPreviewMu.Lock()
-	defer snapPreviewMu.Unlock()
-	if sig, ok := snapPreviewMap[app]; ok && sig != nil {
-		return sig
-	}
-	sig := ui.NewSignal(SnapNone)
-	snapPreviewMap[app] = sig
-	return sig
+	app.floatingSnapOnce.Do(func() {
+		app.floatingSnapSig = ui.NewSignal(SnapNone)
+	})
+	return app.floatingSnapSig
 }
 
 // detectFloatingSnapZone inspects pointer coordinates during a titlebar drag and returns

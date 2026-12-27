@@ -4,12 +4,14 @@
 /**
  * @file detached_os_win.go
  * @brief Native independent OS window detachment for floating workbench panels and Main-View tabs
- *        via mygo.NewWindow, with Always-on-Top pinning, 1-click re-attach/dock-back, and headless test support.
+ *        via mygo.NewWindow, with Always-on-Top pinning, 1-click re-attach/dock-back, host-scoped modals,
+ *        race-free controller lifecycle on AppState, and headless test support.
  * @ingroup workbench
  */
 package workbench
 
 import (
+	"strings"
 	"sync"
 
 	"github.com/egoist/mygo"
@@ -18,6 +20,8 @@ import (
 
 	"myterm/pkg/appicon"
 )
+
+const modalHostMain = "main"
 
 type detachedPanelController struct {
 	Panel          PanelID
@@ -42,33 +46,26 @@ type detachedOSRegistry struct {
 	mu           sync.Mutex
 	panels       map[PanelID]*detachedPanelController
 	tabs         map[string]*detachedTabController
+	lastActiveHostKey string
 	panelSig     *ui.Signal[map[PanelID]bool]
 	tabSig       *ui.Signal[map[string]bool]
 	shuttingDown bool
 }
 
-var (
-	detachedRegMu  sync.Mutex
-	detachedRegMap = map[*AppState]*detachedOSRegistry{}
-)
-
 func getDetachedRegistry(a *AppState) *detachedOSRegistry {
 	if a == nil {
 		return nil
 	}
-	detachedRegMu.Lock()
-	defer detachedRegMu.Unlock()
-	if reg, ok := detachedRegMap[a]; ok && reg != nil {
-		return reg
-	}
-	reg := &detachedOSRegistry{
-		panels:   make(map[PanelID]*detachedPanelController),
-		tabs:     make(map[string]*detachedTabController),
-		panelSig: ui.NewSignalFunc(map[PanelID]bool{}, nil),
-		tabSig:   ui.NewSignalFunc(map[string]bool{}, nil),
-	}
-	detachedRegMap[a] = reg
-	return reg
+	a.detachedOSOnce.Do(func() {
+		a.detachedOS = &detachedOSRegistry{
+			panels:     make(map[PanelID]*detachedPanelController),
+			tabs:       make(map[string]*detachedTabController),
+			lastActiveHostKey: modalHostMain,
+			panelSig:   ui.NewSignalFunc(map[PanelID]bool{}, nil),
+			tabSig:     ui.NewSignalFunc(map[string]bool{}, nil),
+		}
+	})
+	return a.detachedOS
 }
 
 func (reg *detachedOSRegistry) syncSignalsLocked() {
@@ -82,6 +79,79 @@ func (reg *detachedOSRegistry) syncSignalsLocked() {
 	}
 	reg.panelSig.Set(pm)
 	reg.tabSig.Set(tm)
+}
+
+// NoteActiveModalHostWindow records which window ("main", "panel:<pid>", or "tab:<tabID>") most recently received pointer/window focus.
+func (a *AppState) NoteActiveModalHostWindow(hostKey string) {
+	if a == nil || hostKey == "" {
+		return
+	}
+	reg := getDetachedRegistry(a)
+	reg.mu.Lock()
+	reg.lastActiveHostKey = hostKey
+	reg.mu.Unlock()
+}
+
+// CurrentUIContextHostKey returns the active modal host window key safely from any goroutine or test context.
+func (a *AppState) CurrentUIContextHostKey() string {
+	if a == nil {
+		return modalHostMain
+	}
+	reg := getDetachedRegistry(a)
+	reg.mu.Lock()
+	hk := reg.lastActiveHostKey
+	reg.mu.Unlock()
+	if hk != "" && hk != modalHostMain && a.IsModalHostAlivePeek(hk) {
+		return hk
+	}
+	return modalHostMain
+}
+
+// IsModalHostAlivePeek reports whether hostKey ("main", "panel:<pid>", or "tab:<tabID>") is currently mounted.
+func (a *AppState) IsModalHostAlivePeek(hostKey string) bool {
+	if a == nil || hostKey == "" || hostKey == modalHostMain {
+		return true
+	}
+	if strings.HasPrefix(hostKey, "panel:") {
+		return a.IsPanelDetachedOSPeek(PanelID(strings.TrimPrefix(hostKey, "panel:")))
+	}
+	if strings.HasPrefix(hostKey, "tab:") {
+		return a.IsTabDetachedOSPeek(strings.TrimPrefix(hostKey, "tab:"))
+	}
+	return false
+}
+
+// EffectiveModalHostKeyReactive returns the active host window key for a modal signal reactively,
+// falling back to "main" automatically if the detached window was closed or reattached.
+func (a *AppState) EffectiveModalHostKeyReactive(sig *ui.Signal[string]) string {
+	if a == nil || sig == nil {
+		return modalHostMain
+	}
+	hk := sig.Get()
+	if hk == "" || hk == modalHostMain {
+		return modalHostMain
+	}
+	if strings.HasPrefix(hk, "panel:") {
+		if a.IsPanelDetachedOS(PanelID(strings.TrimPrefix(hk, "panel:"))) {
+			return hk
+		}
+		return modalHostMain
+	}
+	if strings.HasPrefix(hk, "tab:") {
+		if a.IsTabDetachedOS(strings.TrimPrefix(hk, "tab:")) {
+			return hk
+		}
+		return modalHostMain
+	}
+	return modalHostMain
+}
+
+// ResolveActiveModalHostKey resolves the best host window key for a newly opened modal dialog.
+func (a *AppState) ResolveActiveModalHostKey(preferred string) string {
+	if preferred != "" && a.IsModalHostAlivePeek(preferred) {
+		return preferred
+	}
+	return a.CurrentUIContextHostKey()
 }
 
 // IsPanelDetachedOS reports reactively whether pid is currently detached into an independent OS window.
@@ -128,17 +198,22 @@ func (a *AppState) FocusDetachedOSPanel(pid PanelID) bool {
 	}
 	reg.mu.Lock()
 	ctrl := reg.panels[pid]
+	var win *mygo.Window
+	if ctrl != nil {
+		win = ctrl.Win
+	}
 	reg.mu.Unlock()
 	if ctrl == nil {
 		return false
 	}
-	if ctrl.Win != nil {
-		ctrl.Win.Focus()
+	a.NoteActiveModalHostWindow("panel:" + string(pid))
+	if win != nil {
+		win.Focus()
 	}
 	return true
 }
 
-// FocusDetachedOSTab brings an existing detached OS tab window to the foreground.
+// FocusDetachedOSTab brings an existing detached OS tab window to the foreground and syncs sidebar focus.
 func (a *AppState) FocusDetachedOSTab(tabID string) bool {
 	reg := getDetachedRegistry(a)
 	if reg == nil || tabID == "" {
@@ -146,12 +221,20 @@ func (a *AppState) FocusDetachedOSTab(tabID string) bool {
 	}
 	reg.mu.Lock()
 	ctrl := reg.tabs[tabID]
+	var win *mygo.Window
+	if ctrl != nil {
+		win = ctrl.Win
+	}
 	reg.mu.Unlock()
 	if ctrl == nil {
 		return false
 	}
-	if ctrl.Win != nil {
-		ctrl.Win.Focus()
+	a.NoteActiveModalHostWindow("tab:" + tabID)
+	a.RunOnUI(func() {
+		a.SetFocusedTab(tabID)
+	})
+	if win != nil {
+		win.Focus()
 	}
 	return true
 }
@@ -164,14 +247,18 @@ func (a *AppState) ToggleDetachedPanelAlwaysOnTop(pid PanelID) bool {
 	}
 	reg.mu.Lock()
 	ctrl := reg.panels[pid]
+	var win *mygo.Window
+	if ctrl != nil {
+		win = ctrl.Win
+	}
 	reg.mu.Unlock()
 	if ctrl == nil {
 		return false
 	}
 	next := !ctrl.AlwaysOnTop.Peek()
 	ctrl.AlwaysOnTop.Set(next)
-	if ctrl.Win != nil {
-		ctrl.Win.SetAlwaysOnTop(next)
+	if win != nil {
+		win.SetAlwaysOnTop(next)
 	}
 	return next
 }
@@ -184,14 +271,18 @@ func (a *AppState) ToggleDetachedTabAlwaysOnTop(tabID string) bool {
 	}
 	reg.mu.Lock()
 	ctrl := reg.tabs[tabID]
+	var win *mygo.Window
+	if ctrl != nil {
+		win = ctrl.Win
+	}
 	reg.mu.Unlock()
 	if ctrl == nil {
 		return false
 	}
 	next := !ctrl.AlwaysOnTop.Peek()
 	ctrl.AlwaysOnTop.Set(next)
-	if ctrl.Win != nil {
-		ctrl.Win.SetAlwaysOnTop(next)
+	if win != nil {
+		win.SetAlwaysOnTop(next)
 	}
 	return next
 }
@@ -241,10 +332,15 @@ func (a *AppState) DetachPanelToOSWindow(pid PanelID) {
 		AlwaysOnTop: ui.NewSignal(false),
 	}
 	reg.mu.Lock()
+	if reg.shuttingDown {
+		reg.mu.Unlock()
+		return
+	}
 	reg.panels[pid] = ctrl
 	reg.syncSignalsLocked()
 	reg.mu.Unlock()
 
+	a.NoteActiveModalHostWindow("panel:" + string(pid))
 	// Only spawn a real OS window when a live desktop main window is bound (keeps headless uitest deterministic).
 	if a.Window() == nil {
 		return
@@ -264,8 +360,21 @@ func (a *AppState) DetachPanelToOSWindow(pid PanelID) {
 		}),
 	})
 	appicon.ApplyWindowIcon(osWin)
-	ctrl.Win = osWin
 
+	reg.mu.Lock()
+	abortNow := reg.shuttingDown || ctrl.programClosing || reg.panels[pid] != ctrl
+	if !abortNow {
+		ctrl.Win = osWin
+	}
+	reg.mu.Unlock()
+	if abortNow {
+		osWin.Close()
+		return
+	}
+
+	osWin.OnFocus(func() {
+		a.NoteActiveModalHostWindow("panel:" + string(pid))
+	})
 	osWin.OnClose(func(e *mygo.CloseEvent) {
 		reg.mu.Lock()
 		closing := ctrl.programClosing || reg.shuttingDown
@@ -304,8 +413,10 @@ func (a *AppState) ReattachPanelFromOSWindow(pid PanelID, dockToSlot bool) {
 	}
 	reg.mu.Lock()
 	ctrl := reg.panels[pid]
+	var win *mygo.Window
 	if ctrl != nil {
 		ctrl.programClosing = true
+		win = ctrl.Win
 		delete(reg.panels, pid)
 		reg.syncSignalsLocked()
 	}
@@ -313,8 +424,8 @@ func (a *AppState) ReattachPanelFromOSWindow(pid PanelID, dockToSlot bool) {
 	if ctrl == nil {
 		return
 	}
-	if ctrl.Win != nil {
-		ctrl.Win.Close()
+	if win != nil {
+		win.Close()
 	}
 
 	if !dockToSlot {
@@ -359,27 +470,35 @@ func (a *AppState) closeDetachedPanelSilentForTransfer(pid PanelID) {
 	}
 	reg.mu.Lock()
 	ctrl := reg.panels[pid]
+	var win *mygo.Window
 	if ctrl != nil {
 		ctrl.programClosing = true
+		win = ctrl.Win
 		delete(reg.panels, pid)
 		reg.syncSignalsLocked()
 	}
 	reg.mu.Unlock()
-	if ctrl != nil && ctrl.Win != nil {
-		ctrl.Win.Close()
+	if win != nil {
+		win.Close()
 	}
 }
 
 // DetachTabToOSWindow pops a Main-View tab out into an independent native OS window.
+// For TabKindPacket, it delegates directly to DetachPanelToOSWindow(PanelPacket) so Packet Analyzer
+// always maintains a single canonical detached-OS controller.
 func (a *AppState) DetachTabToOSWindow(tabID string) {
 	if a == nil || tabID == "" {
 		return
 	}
-	if a.FocusDetachedOSTab(tabID) {
-		return
-	}
 	tab := a.findTabByIDPeek(tabID)
 	if tab == nil {
+		return
+	}
+	if tab.Kind == TabKindPacket {
+		a.DetachPanelToOSWindow(PanelPacket)
+		return
+	}
+	if a.FocusDetachedOSTab(tabID) {
 		return
 	}
 	reg := getDetachedRegistry(a)
@@ -407,11 +526,16 @@ func (a *AppState) DetachTabToOSWindow(tabID string) {
 		AlwaysOnTop: ui.NewSignal(false),
 	}
 	reg.mu.Lock()
+	if reg.shuttingDown {
+		reg.mu.Unlock()
+		return
+	}
 	reg.tabs[tabID] = ctrl
 	reg.syncSignalsLocked()
 	reg.mu.Unlock()
 
-	// Switch main window active tab to another docked tab if one is available so main center doesn't sit idle.
+	// Switch main window active tab to another docked tab if one is available so main center doesn't sit idle,
+	// then sync FocusedTabID to the newly detached tab so sidebars (Filer, Server Monitor, Snippets) track it.
 	if a.ActiveTabID.Peek() == tabID {
 		for _, candidate := range a.Tabs.Peek() {
 			if candidate != nil && candidate.ID != tabID && !a.IsTabFloatingPeek(candidate.ID) && !a.IsTabDetachedOSPeek(candidate.ID) {
@@ -420,6 +544,8 @@ func (a *AppState) DetachTabToOSWindow(tabID string) {
 			}
 		}
 	}
+	a.NoteActiveModalHostWindow("tab:" + tabID)
+	a.SetFocusedTab(tabID)
 
 	if a.Window() == nil {
 		return
@@ -439,8 +565,22 @@ func (a *AppState) DetachTabToOSWindow(tabID string) {
 		}),
 	})
 	appicon.ApplyWindowIcon(osWin)
-	ctrl.Win = osWin
 
+	reg.mu.Lock()
+	abortNow := reg.shuttingDown || ctrl.programClosing || reg.tabs[tabID] != ctrl
+	if !abortNow {
+		ctrl.Win = osWin
+	}
+	reg.mu.Unlock()
+	if abortNow {
+		osWin.Close()
+		return
+	}
+
+	osWin.OnFocus(func() {
+		a.NoteActiveModalHostWindow("tab:" + tabID)
+		a.PostUI(func() { a.SetFocusedTab(tabID) })
+	})
 	osWin.OnClose(func(e *mygo.CloseEvent) {
 		reg.mu.Lock()
 		closing := ctrl.programClosing || reg.shuttingDown
@@ -475,8 +615,10 @@ func (a *AppState) ReattachTabFromOSWindow(tabID string, dockToMain bool) {
 	}
 	reg.mu.Lock()
 	ctrl := reg.tabs[tabID]
+	var win *mygo.Window
 	if ctrl != nil {
 		ctrl.programClosing = true
+		win = ctrl.Win
 		delete(reg.tabs, tabID)
 		reg.syncSignalsLocked()
 	}
@@ -484,8 +626,8 @@ func (a *AppState) ReattachTabFromOSWindow(tabID string, dockToMain bool) {
 	if ctrl == nil {
 		return
 	}
-	if ctrl.Win != nil {
-		ctrl.Win.Close()
+	if win != nil {
+		win.Close()
 	}
 	if dockToMain {
 		a.SetActiveTab(tabID)
@@ -505,14 +647,16 @@ func (a *AppState) closeDetachedTabWindowOnly(tabID string) {
 	}
 	reg.mu.Lock()
 	ctrl := reg.tabs[tabID]
+	var win *mygo.Window
 	if ctrl != nil {
 		ctrl.programClosing = true
+		win = ctrl.Win
 		delete(reg.tabs, tabID)
 		reg.syncSignalsLocked()
 	}
 	reg.mu.Unlock()
-	if ctrl != nil && ctrl.Win != nil {
-		ctrl.Win.Close()
+	if win != nil {
+		win.Close()
 	}
 }
 
@@ -526,19 +670,24 @@ func (a *AppState) CloseAllDetachedOSWindows() {
 	reg.shuttingDown = true
 	var wins []*mygo.Window
 	for _, c := range reg.panels {
-		if c != nil && c.Win != nil {
+		if c != nil {
 			c.programClosing = true
-			wins = append(wins, c.Win)
+			if c.Win != nil {
+				wins = append(wins, c.Win)
+			}
 		}
 	}
 	for _, c := range reg.tabs {
-		if c != nil && c.Win != nil {
+		if c != nil {
 			c.programClosing = true
-			wins = append(wins, c.Win)
+			if c.Win != nil {
+				wins = append(wins, c.Win)
+			}
 		}
 	}
 	reg.panels = make(map[PanelID]*detachedPanelController)
 	reg.tabs = make(map[string]*detachedTabController)
+	reg.lastActiveHostKey = modalHostMain
 	reg.mu.Unlock()
 
 	a.RunOnUI(func() {
@@ -548,7 +697,7 @@ func (a *AppState) CloseAllDetachedOSWindows() {
 	})
 }
 
-// RenderDetachedOSPanelRoot mounts a detached panel inside its own native OS window with synchronized theme, zoom, and modals.
+// RenderDetachedOSPanelRoot mounts a detached panel inside its own native OS window with synchronized theme, zoom, and host-scoped modals.
 func RenderDetachedOSPanelRoot(app *AppState, pid PanelID, alwaysOnTop *ui.Signal[bool]) {
 	ctx := ui.Current()
 	ctx.SetMenuPresentation(ui.PopoverMenus)
@@ -559,16 +708,21 @@ func RenderDetachedOSPanelRoot(app *AppState, pid PanelID, alwaysOnTop *ui.Signa
 		ctx.SetZoom(app.CurrentUIZoomFactor())
 	})
 
+	hostKey := "panel:" + string(pid)
 	meta := PanelMetaFor(pid)
-	RenderVisualFilePickerModal(app)
-	RenderSudoPromptDialog(app)
+	RenderVisualFilePickerModalForHost(app, hostKey)
+	RenderSudoPromptDialogForHost(app, hostKey)
 
-	ui.Column().Style(
-		s.Width(s.Fill),
-		s.Height(s.Fill),
-		s.Background(s.Palette.Background),
-		s.Overflow(s.Clip),
-	).Children(func() {
+	ui.Column().
+		OnPressInside(func() {
+			app.NoteActiveModalHostWindow(hostKey)
+		}).
+		Style(
+			s.Width(s.Fill),
+			s.Height(s.Fill),
+			s.Background(s.Palette.Background),
+			s.Overflow(s.Clip),
+		).Children(func() {
 		renderDetachedOSChromeBar(
 			app,
 			meta.Icon,
@@ -584,7 +738,7 @@ func RenderDetachedOSPanelRoot(app *AppState, pid PanelID, alwaysOnTop *ui.Signa
 	})
 }
 
-// RenderDetachedOSTabRoot mounts a detached Main-View tab inside its own native OS window with synchronized theme, zoom, and modals.
+// RenderDetachedOSTabRoot mounts a detached Main-View tab inside its own native OS window with synchronized theme, zoom, and host-scoped modals.
 func RenderDetachedOSTabRoot(app *AppState, tabID string, alwaysOnTop *ui.Signal[bool]) {
 	ctx := ui.Current()
 	ctx.SetMenuPresentation(ui.PopoverMenus)
@@ -595,20 +749,26 @@ func RenderDetachedOSTabRoot(app *AppState, tabID string, alwaysOnTop *ui.Signal
 		ctx.SetZoom(app.CurrentUIZoomFactor())
 	})
 
-	RenderVisualFilePickerModal(app)
-	RenderSudoPromptDialog(app)
+	hostKey := "tab:" + tabID
+	RenderVisualFilePickerModalForHost(app, hostKey)
+	RenderSudoPromptDialogForHost(app, hostKey)
 
 	ui.Dynamic(func() {
 		tab := app.findTabByID(tabID)
 		if tab == nil {
 			return
 		}
-		ui.Column().Style(
-			s.Width(s.Fill),
-			s.Height(s.Fill),
-			s.Background(s.Palette.Background),
-			s.Overflow(s.Clip),
-		).Children(func() {
+		ui.Column().
+			OnPressInside(func() {
+				app.NoteActiveModalHostWindow(hostKey)
+				app.SetFocusedTab(tabID)
+			}).
+			Style(
+				s.Width(s.Fill),
+				s.Height(s.Fill),
+				s.Background(s.Palette.Background),
+				s.Overflow(s.Clip),
+			).Children(func() {
 			renderDetachedOSChromeBar(
 				app,
 				TabProtocolIcon(tab),

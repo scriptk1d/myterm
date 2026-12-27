@@ -417,6 +417,10 @@ type AppState struct {
 	FloatingWindows        *ui.Signal[[]*FloatingWindow]
 	FloatingTabs           *ui.Signal[[]*FloatingTabWindow]
 	FloatingZOrder         *ui.Signal[[]string]
+	detachedOSOnce         sync.Once
+	detachedOS             *detachedOSRegistry
+	floatingSnapOnce       sync.Once
+	floatingSnapSig        *ui.Signal[FloatingSnapZone]
 	DraggingPanel          *ui.Signal[string]
 	WindowMaximized        *ui.Signal[bool]
 	CompactHeaderMode      *ui.Signal[bool]
@@ -1404,6 +1408,9 @@ func (a *AppState) BindWindow(w *mygo.Window) {
 	a.postMu.Unlock()
 	if w != nil {
 		_ = w.SetBackgroundColor(a.CurrentBackgroundHex())
+		w.OnFocus(func() {
+			a.NoteActiveModalHostWindow(modalHostMain)
+		})
 	}
 }
 
@@ -1511,7 +1518,7 @@ func (a *AppState) FocusedTab() *TabSession {
 	if a.FloatingTabs != nil {
 		_ = a.FloatingTabs.Get()
 	}
-	if focusID != "" && a.IsTabFloating(focusID) && !a.isFloatingTabShaded(focusID) {
+	if focusID != "" && ((a.IsTabFloating(focusID) && !a.isFloatingTabShaded(focusID)) || a.IsTabDetachedOS(focusID)) {
 		for _, t := range a.Tabs.Get() {
 			if t != nil && t.ID == focusID {
 				return t
@@ -1527,7 +1534,7 @@ func (a *AppState) FocusedTabPeek() *TabSession {
 		return nil
 	}
 	if a.FocusedTabID != nil {
-		if focusID := a.FocusedTabID.Peek(); focusID != "" && a.IsTabFloatingPeek(focusID) && !a.isFloatingTabShadedPeek(focusID) {
+		if focusID := a.FocusedTabID.Peek(); focusID != "" && ((a.IsTabFloatingPeek(focusID) && !a.isFloatingTabShadedPeek(focusID)) || a.IsTabDetachedOSPeek(focusID)) {
 			for _, t := range a.Tabs.Peek() {
 				if t != nil && t.ID == focusID {
 					return t
@@ -1572,6 +1579,9 @@ func (a *AppState) syncFilerToContextTab() {
 }
 
 func (a *AppState) SetActiveTab(tabID string) {
+	if !a.IsTabDetachedOSPeek(tabID) {
+		a.NoteActiveModalHostWindow(modalHostMain)
+	}
 	prevActive := a.ActiveTabID.Peek()
 	a.ActiveTabID.Set(tabID)
 	if a.SplitRoot != nil && a.SplitRoot.Peek() != nil && !a.SplitRoot.Peek().isLeaf() {

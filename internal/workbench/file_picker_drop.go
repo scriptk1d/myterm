@@ -51,8 +51,9 @@ type VisualFilePickerState struct {
 	ShowHidden   *ui.Signal[bool]
 	Extensions   *ui.Signal[[]string] // allowed extensions such as .tar or .tar.gz
 	FilterActive *ui.Signal[bool]
-	NewDirName   *ui.Signal[string]
-	NewDirOpen   *ui.Signal[bool]
+	NewDirName    *ui.Signal[string]
+	NewDirOpen    *ui.Signal[bool]
+	HostWindowKey *ui.Signal[string]
 
 	onConfirm      func(chosenPath string)
 	onConfirmMulti func(chosenPaths []string)
@@ -77,8 +78,9 @@ func NewVisualFilePickerState() *VisualFilePickerState {
 		ShowHidden:   ui.NewSignal(false),
 		Extensions:   ui.NewSignalFunc([]string{}, nil),
 		FilterActive: ui.NewSignal(true),
-		NewDirName:   ui.NewSignal(""),
-		NewDirOpen:   ui.NewSignal(false),
+		NewDirName:    ui.NewSignal(""),
+		NewDirOpen:    ui.NewSignal(false),
+		HostWindowKey: ui.NewSignal(modalHostMain),
 	}
 }
 
@@ -173,6 +175,9 @@ func (a *AppState) OpenVisualFilePicker(mode FilePickerMode, title, initialPath 
 	fp.SaveFileName.Set(saveBase)
 	fp.SelectedPath.Set("")
 	fp.NavigateDir(startDir)
+	if fp.HostWindowKey != nil {
+		fp.HostWindowKey.Set(a.ResolveActiveModalHostKey(""))
+	}
 	fp.Open.Set(true)
 }
 
@@ -595,13 +600,21 @@ func RenderConnectionFolderSelector(app *AppState, folderSig *ui.Signal[string])
 	})
 }
 
-// RenderVisualFilePickerModal mounts the in-app graphical File & Directory Browser modal.
+// RenderVisualFilePickerModal mounts the in-app graphical File & Directory Browser modal on the main window.
 func RenderVisualFilePickerModal(app *AppState) {
+	RenderVisualFilePickerModalForHost(app, modalHostMain)
+}
+
+// RenderVisualFilePickerModalForHost mounts the File & Directory Browser modal scoped exclusively to hostKey.
+func RenderVisualFilePickerModalForHost(app *AppState, hostKey string) {
 	if app.FilePicker == nil {
 		app.FilePicker = NewVisualFilePickerState()
 	}
 	fp := app.FilePicker
 
+	ui.Show(func() bool {
+		return app.EffectiveModalHostKeyReactive(fp.HostWindowKey) == hostKey
+	}, func() {
 	ui.DialogBase(fp.Open, func(backdrop, panel ui.Element) {
 		backdrop.Style(
 			s.Align(s.Center),
@@ -983,6 +996,7 @@ func RenderVisualFilePickerModal(app *AppState) {
 				}).OnClick(confirmSelection)
 			})
 		})
+	})
 	})
 }
 

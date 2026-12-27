@@ -52,9 +52,12 @@ func (a *AppState) markTabDisconnected(tab *TabSession, gen uint64, reason strin
 		}
 	}
 	if tab.OpsState != nil {
-		tab.OpsState.WipeSudoSecrets()
+		tab.OpsState.WipeSudoBytesOnly()
 	}
 	a.PostUI(func() {
+		if tab.OpsState != nil && tab.OpsState.SudoPassword != nil {
+			tab.OpsState.SudoPassword.Set("")
+		}
 		if tab.userClosing.Load() || tab.connGen.Load() != gen {
 			return
 		}

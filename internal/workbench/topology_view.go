@@ -1376,6 +1376,8 @@ func renderFabricTopoToolbar(app *AppState, st *TopologyUIState) {
 						}
 						if cur := app.ActiveTab(); cur != nil && cur.Kind == TabKindTopology {
 							app.OpenRemoteHostTopology(nil)
+						} else {
+							app.RefreshRemoteHostTopology()
 						}
 					}
 				})

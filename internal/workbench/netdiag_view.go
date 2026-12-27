@@ -757,6 +757,9 @@ func (a *AppState) StartRemoteTcpdumpDiagnostic() {
 						nd.SudoPass.Set(pw)
 						a.StartRemoteTcpdumpDiagnostic()
 					})
+					if a.IsPanelDetachedOSPeek(PanelPacket) && a.SudoUI != nil && a.SudoUI.HostWindowKey != nil {
+						a.SudoUI.HostWindowKey.Set("panel:" + string(PanelPacket))
+					}
 					return
 				}
 				nd.StatusText.Set(a.TP("netdiag.err_prefix") + ": " + msg)
@@ -1110,6 +1113,9 @@ func renderNetDiagCloseSaveModal(app *AppState, nd *NetDiagUIState, filteredRows
 							app.ConfirmDiscardAndClosePacketAnalyzer()
 						}
 					})
+					if app.IsPanelDetachedOSPeek(PanelPacket) && app.FilePicker != nil && app.FilePicker.HostWindowKey != nil {
+						app.FilePicker.HostWindowKey.Set("panel:" + string(PanelPacket))
+					}
 				})
 			})
 		})
@@ -1200,6 +1206,9 @@ func renderPacketAnalyzerHeader(app *AppState, nd *NetDiagUIState, filteredRows 
 				app.OpenVisualFilePicker(PickerOpenFile, app.TP("netdiag.open_pcap_btn"), app.ResolvedZModemDownloadDir(), []string{".pcap", ".cap", ".dmp"}, func(chosen string) {
 					_, _ = app.LoadNetDiagPCAP(chosen)
 				})
+				if app.IsPanelDetachedOSPeek(PanelPacket) && app.FilePicker != nil && app.FilePicker.HostWindowKey != nil {
+					app.FilePicker.HostWindowKey.Set("panel:" + string(PanelPacket))
+				}
 			})
 			// Save .pcap file
 			GhostPillButton(app.T("netdiag.save_pcap_btn"), app.TP("netdiag.save_pcap_btn"), false, func() {
@@ -1208,6 +1217,9 @@ func renderPacketAnalyzerHeader(app *AppState, nd *NetDiagUIState, filteredRows 
 					onlyFiltered := strings.TrimSpace(nd.TableFilter.Peek()) != "" && len(filteredRows.Peek()) < len(nd.Rows.Peek())
 					_, _ = app.ExportNetDiagPCAP(chosen, onlyFiltered)
 				})
+				if app.IsPanelDetachedOSPeek(PanelPacket) && app.FilePicker != nil && app.FilePicker.HostWindowKey != nil {
+					app.FilePicker.HostWindowKey.Set("panel:" + string(PanelPacket))
+				}
 			})
 			// Export .csv
 			GhostPillButton(app.T("export.csv"), app.TP("export.csv"), false, func() {

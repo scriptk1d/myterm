@@ -167,6 +167,17 @@ func (o *OpsManagerState) CachedSudoString() string {
 	return ""
 }
 
+// WipeSudoBytesOnly zeroizes the in-memory cached sudo byte slice safely from any background goroutine without mutating UI signals.
+func (o *OpsManagerState) WipeSudoBytesOnly() {
+	if o == nil {
+		return
+	}
+	o.sudoCacheMu.Lock()
+	memguard.WipeBytes(o.sudoCachedBuf)
+	o.sudoCachedBuf = nil
+	o.sudoCacheMu.Unlock()
+}
+
 // WipeSudoSecrets zeroizes the cached sudo byte slice and clears the UI input signal.
 func (o *OpsManagerState) WipeSudoSecrets() {
 	if o == nil {

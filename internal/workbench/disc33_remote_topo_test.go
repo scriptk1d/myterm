@@ -6,6 +6,7 @@ package workbench
 import (
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1244,4 +1245,100 @@ func TestUnifiedFabricReactFlowAndAeroSnapScreenshots(t *testing.T) {
 	tt.Advance(100 * time.Millisecond)
 	saveDisc30Shot(t, tt, shotDir, "v2_03_aerosnap_right_and_topleft_preview.png")
 	floatingSnapPreviewSignal(app).Set(SnapNone)
+}
+
+func TestDisc40AllFindingsRegression(t *testing.T) {
+	app, tt := newIsolatedTestApp(t)
+	app.SetLanguage("zh-CN")
+
+	// 1. Finding #4: OpenUnifiedTopologyFabric must NOT trigger an immediate host probe while in "fabric" mode.
+	rst := RemoteTopoState(app)
+	if rst.Snapshot.Peek() != nil {
+		t.Fatal("expected nil initial snapshot")
+	}
+	app.OpenUnifiedTopologyFabric(TopoScopeWireGuard)
+	if rst.Loading.Peek() || rst.Snapshot.Peek() != nil {
+		t.Fatalf("expected zero host probe when opening directly in fabric mode (loading=%v snap=%v)", rst.Loading.Peek(), rst.Snapshot.Peek())
+	}
+
+	// 2. Finding #1: Detaching TabKindPacket via DetachTabToOSWindow canonicalizes to PanelPacket.
+	app.OpenRemoteTcpdumpDialog(nil)
+	pktTab := app.findOpenPacketAnalyzerTab()
+	if pktTab == nil {
+		t.Fatal("expected docked TabKindPacket")
+	}
+	oldPktTabID := pktTab.ID
+	app.NetDiag.Rows.Set([]netdiag.DiagPacketRow{{Seq: 1, Proto: "TCP", Length: 64}})
+	app.DetachTabToOSWindow(oldPktTabID)
+	if !app.IsPanelDetachedOSPeek(PanelPacket) {
+		t.Fatal("expected DetachTabToOSWindow(TabKindPacket) to canonicalize into IsPanelDetachedOSPeek(PanelPacket)=true")
+	}
+	if app.IsTabDetachedOSPeek(oldPktTabID) || app.findOpenPacketAnalyzerTab() != nil {
+		t.Fatal("expected TabKindPacket unmounted so dual detached states cannot coexist")
+	}
+	// OpenPacketAnalyzerWindow from Topology must keep & focus the detached OS PanelPacket rather than spawning a duplicate floating window.
+	app.OpenPacketAnalyzerWindow(nil)
+	if !app.IsPanelDetachedOSPeek(PanelPacket) || app.IsPanelFloatingPeek(PanelPacket) {
+		t.Fatal("expected OpenPacketAnalyzerWindow to preserve canonical detached OS PanelPacket")
+	}
+
+	// 3. Finding #2: Modal HostWindowKey scoping prevents FilePicker/Sudo modals from blocking the main window.
+	app.OpenVisualFilePicker(PickerSaveFile, "Detached Save", os.TempDir(), []string{".pcap"}, nil)
+	app.FilePicker.HostWindowKey.Set("panel:" + string(PanelPacket))
+	tt.Advance(40 * time.Millisecond)
+	if tt.HasText("Detached Save") {
+		t.Fatal("expected FilePicker scoped to panel:packet NOT to render in main window overlay")
+	}
+	// When panel:packet reattaches, EffectiveModalHostKeyReactive automatically falls back to main window.
+	app.ReattachPanelFromOSWindow(PanelPacket, false)
+	tt.Advance(40 * time.Millisecond)
+	if !tt.HasText("Detached Save") {
+		t.Fatal("expected FilePicker to fall back cleanly to main window once detached host closes/reattaches")
+	}
+	app.FilePicker.Open.Set(false)
+
+	// 4. Finding #5: Detaching & focusing an interactive session tab syncs FocusedTab / ResolveOpsTargetTab.
+	s1 := app.newBlankTab("Main Shell 1", "ssh://ops@10.0.0.1", "ssh://ops@10.0.0.1:22", "#10b981", ViewModeVT)
+	s1.Kind = TabKindSession
+	app.mountTab(s1)
+	s2 := app.newBlankTab("Detached SSH 2", "ssh://ops@10.0.0.2", "ssh://ops@10.0.0.2:22", "#3b82f6", ViewModeVT)
+	s2.Kind = TabKindSession
+	app.mountTab(s2)
+	app.DetachTabToOSWindow(s2.ID)
+	if !app.IsTabDetachedOSPeek(s2.ID) {
+		t.Fatal("expected s2 detached to OS window")
+	}
+	if got := app.FocusedTabPeek(); got == nil || got.ID != s2.ID {
+		t.Fatalf("expected FocusedTabPeek to follow newly detached s2 (%q), got %+v", s2.ID, got)
+	}
+	if gotOps := app.ResolveOpsTargetTabPeek(); gotOps == nil || gotOps.ID != s2.ID {
+		t.Fatalf("expected ResolveOpsTargetTabPeek to follow detached s2, got %+v", gotOps)
+	}
+	// Clicking s1 in main window shifts focus to s1; FocusDetachedOSTab(s2) shifts sidebar focus back to s2.
+	app.SetActiveTab(s1.ID)
+	if got := app.FocusedTabPeek(); got == nil || got.ID != s1.ID {
+		t.Fatalf("expected FocusedTabPeek to switch to s1 (%q), got %+v", s1.ID, got)
+	}
+	app.FocusDetachedOSTab(s2.ID)
+	if got := app.FocusedTabPeek(); got == nil || got.ID != s2.ID {
+		t.Fatalf("expected FocusDetachedOSTab(s2) to restore sidebar focus to s2 (%q), got %+v", s2.ID, got)
+	}
+
+	// 5. Finding #3: Embedded registry on AppState & race-free concurrent access.
+	if app.detachedOS == nil {
+		t.Fatal("expected detachedOS embedded directly on AppState")
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = app.FocusDetachedOSTab(s2.ID)
+			_ = app.IsTabDetachedOSPeek(s2.ID)
+			_ = app.IsPanelDetachedOSPeek(PanelPacket)
+		}()
+	}
+	wg.Wait()
+	tt.Advance(20 * time.Millisecond)
+	app.CloseAllDetachedOSWindows()
 }

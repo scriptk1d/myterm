@@ -181,6 +181,7 @@ type SudoPromptUIState struct {
 	ErrorBanner     *ui.Signal[string]
 	PasswordInput   *ui.Signal[string]
 	RememberSession *ui.Signal[bool]
+	HostWindowKey   *ui.Signal[string]
 
 	mu       sync.Mutex
 	tabID    string
@@ -196,6 +197,7 @@ func NewSudoPromptUIState() *SudoPromptUIState {
 		ErrorBanner:     ui.NewSignal(""),
 		PasswordInput:   ui.NewSignal(""),
 		RememberSession: ui.NewSignal(false),
+		HostWindowKey:   ui.NewSignal(modalHostMain),
 	}
 }
 
@@ -243,6 +245,13 @@ func (a *AppState) RequestSudoPasswordModal(tab *TabSession, commandPreview, err
 	}
 	st.ErrorBanner.Set(cleanErr)
 	st.PasswordInput.Set("")
+	if st.HostWindowKey != nil {
+		preferred := ""
+		if tabID != "" && a.IsTabDetachedOSPeek(tabID) {
+			preferred = "tab:" + tabID
+		}
+		st.HostWindowKey.Set(a.ResolveActiveModalHostKey(preferred))
+	}
 	st.Open.Set(true)
 }
 
@@ -280,8 +289,13 @@ func (a *AppState) SubmitSudoPasswordModal() bool {
 	return true
 }
 
-// RenderSudoPromptDialog mounts the top-layer Sudo Password Intercept Modal dialog.
+// RenderSudoPromptDialog mounts the top-layer Sudo Password Intercept Modal dialog on the main window.
 func RenderSudoPromptDialog(app *AppState) {
+	RenderSudoPromptDialogForHost(app, modalHostMain)
+}
+
+// RenderSudoPromptDialogForHost mounts the Sudo Password Intercept Modal scoped exclusively to hostKey.
+func RenderSudoPromptDialogForHost(app *AppState, hostKey string) {
 	if app == nil || app.SudoUI == nil {
 		return
 	}
@@ -295,6 +309,9 @@ func RenderSudoPromptDialog(app *AppState) {
 		st.Open.Set(false)
 	}
 
+	ui.Show(func() bool {
+		return app.EffectiveModalHostKeyReactive(st.HostWindowKey) == hostKey
+	}, func() {
 	ui.DialogBase(st.Open, func(backdrop, panel ui.Element) {
 		backdrop.Style(
 			s.Align(s.Center),
@@ -368,5 +385,6 @@ func RenderSudoPromptDialog(app *AppState) {
 				})
 			})
 		})
+	})
 	})
 }

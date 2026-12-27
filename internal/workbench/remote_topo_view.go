@@ -356,7 +356,9 @@ func (a *AppState) OpenRemoteHostTopology(preferredTab *TabSession) *TabSession 
 		}
 		a.SetActiveTab(existingTab.ID)
 		st.TabID.Set(existingTab.ID)
-		a.RefreshRemoteHostTopology()
+		if st.ViewMode == nil || st.ViewMode.Peek() != "fabric" {
+			a.RefreshRemoteHostTopology()
+		}
 		a.ensureRemoteTopoAutoPoll()
 		return existingTab
 	}
@@ -382,7 +384,9 @@ func (a *AppState) OpenRemoteHostTopology(preferredTab *TabSession) *TabSession 
 	a.mountTab(tab)
 	st.TabID.Set(tab.ID)
 
-	a.RefreshRemoteHostTopology()
+	if st.ViewMode == nil || st.ViewMode.Peek() != "fabric" {
+		a.RefreshRemoteHostTopology()
+	}
 	a.ensureRemoteTopoAutoPoll()
 	return tab
 }
@@ -1100,7 +1104,7 @@ func (a *AppState) OpenUnifiedTopologyFabric(focusScope string) *TabSession {
 	if rst.ViewMode != nil {
 		rst.ViewMode.Set("fabric")
 	}
-	return a.OpenRemoteHostTopology(a.ActiveTab())
+	return a.OpenRemoteHostTopology(a.ResolveOpsTargetTabPeek())
 }
 
 // StopRemoteHostTopology halts background auto-polling and any active scoped capture when the Topology tab closes.
