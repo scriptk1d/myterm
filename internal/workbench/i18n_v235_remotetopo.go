@@ -113,7 +113,11 @@ func init() {
 		"rtopo.exp_lan":         {"内网/指定接口", "內網/指定介面", "Specific Interface / LAN", "特定 I/F・LAN"},
 		"rtopo.exp_loopback":    {"仅本机回环 (127.0.0.1)", "僅本機迴環 (127.0.0.1)", "Loopback Only", "ループバック限定"},
 
-		// Focus mode buttons
+		// Focus mode buttons & floating tab labels
+		"rtopo.focus_section":   {"视图聚焦", "檢視聚焦", "View Focus", "表示フォーカス"},
+		"tab.float_window":      {"悬浮为独立窗口", "懸浮為獨立視窗", "Float as Window", "フローティング表示"},
+		"tab.dock_back":         {"停靠回主标签栏", "停靠回主分頁列", "Dock Back to Tab Bar", "タブバーに戻す"},
+		"tab.floating_notice":   {"该标签页正在悬浮窗口中运行", "該分頁正在懸浮視窗中執行", "This tab is currently running in a floating window", "このタブはフローティングウィンドウで表示中です"},
 		"rtopo.focus_nic":       {"仅看此网卡", "僅看此網卡", "Focus NIC", "この NIC のみ"},
 		"rtopo.focus_listening": {"仅看监听端口", "僅看監聽連接埠", "Listeners Only", "待受のみ表示"},
 		"rtopo.focus_peer":      {"聚焦单 IP", "聚焦單 IP", "Focus Peer IP", "単一 IP フォーカス"},

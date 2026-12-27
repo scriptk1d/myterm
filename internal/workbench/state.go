@@ -415,6 +415,7 @@ type AppState struct {
 	ActiveZoneTab          *ui.Signal[map[DockZone]PanelID]
 	ZoneCollapsed          *ui.Signal[map[DockZone]bool]
 	FloatingWindows        *ui.Signal[[]*FloatingWindow]
+	FloatingTabs           *ui.Signal[[]*FloatingTabWindow]
 	DraggingPanel          *ui.Signal[string]
 	WindowMaximized        *ui.Signal[bool]
 	CompactHeaderMode      *ui.Signal[bool]
@@ -640,6 +641,7 @@ func NewAppState() *AppState {
 		ActiveZoneTab:          ui.NewSignalFunc(DefaultActiveZoneTabs(), nil),
 		ZoneCollapsed:          ui.NewSignalFunc(map[DockZone]bool{}, nil),
 		FloatingWindows:        ui.NewSignalFunc([]*FloatingWindow{}, nil),
+		FloatingTabs:           ui.NewSignalFunc([]*FloatingTabWindow{}, nil),
 		DraggingPanel:          ui.NewSignal(""),
 		WindowMaximized:        ui.NewSignal(false),
 		CompactHeaderMode:      ui.NewSignal(false),
@@ -1488,6 +1490,9 @@ func (a *AppState) SetActiveTab(tabID string) {
 	}
 	for _, t := range a.Tabs.Peek() {
 		if t.ID == tabID {
+			if t.Kind == TabKindRemoteTopo && a.RightDockOpen != nil {
+				a.RightDockOpen.Set(false)
+			}
 			if vfs := a.resolveTabVFS(t); vfs != nil {
 				if a.activeVFS != vfs {
 					a.BindFilerToVFS(vfs, "")
@@ -2674,6 +2679,7 @@ func (a *AppState) CloseTab(tabID string) {
 	if target != nil && target.Kind == TabKindRemoteTopo {
 		a.CleanupRemoteHostTopology()
 	}
+	a.removeFloatingTabWindow(tabID)
 
 	if a.ActiveTabID.Peek() == tabID {
 		if len(next) == 0 {

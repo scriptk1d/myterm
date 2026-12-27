@@ -225,3 +225,74 @@ func TestCollapsibleTreeAndFocusModes(t *testing.T) {
 		t.Fatalf("expected 4 nodes in single IP path, got %d", len(gIP.Nodes))
 	}
 }
+
+
+func TestDenseHostZeroOverlapAndUniqueDualStackIDs(t *testing.T) {
+	snap := HostTopologySnapshot{
+		Hostname: "FakeServer",
+		Username: "r00t",
+		HostAddr: "172.16.7.205",
+		NICs: []NICInfo{
+			{Name: "lo", Type: NICTypeLoopback, State: "UP", IPv4s: []string{"127.0.0.1/8"}},
+			{Name: "ens192", Type: NICTypeLAN, State: "UP", IPv4s: []string{"172.16.7.205/22"}, RxRateBps: 1800, TxRateBps: 18200},
+			{Name: "br-b2840ee8e1ec", Type: NICTypeBridge, State: "UP", IPv4s: []string{"10.160.160.1/20"}},
+			{Name: "docker0", Type: NICTypeBridge, State: "UP", IPv4s: []string{"10.160.0.1/20"}},
+		},
+		Connections: []SocketConn{
+			{Proto: "tcp", Direction: DirInbound, LocalIP: "172.16.7.205", LocalPort: 22, RemoteIP: "192.168.89.3", RemotePort: 52236, State: "ESTAB", L7Proto: "SSH", OutNIC: "ens192", HopKind: HopKindGateway, GatewayIP: "172.16.4.1", RouteCIDR: "0.0.0.0/0"},
+			{Proto: "tcp", Direction: DirOutbound, LocalIP: "10.160.160.1", LocalPort: 41000, RemoteIP: "10.160.160.2", RemotePort: 3000, State: "ESTAB", L7Proto: "TCP", OutNIC: "br-b2840ee8e1ec", HopKind: HopKindBridge, RouteCIDR: "10.160.160.0/20"},
+		},
+	}
+	ports := []int{2222, 15503, 8080, 80, 8083, 3443, 8084, 22, 3000, 8888, 15672, 1883}
+	for _, port := range ports {
+		snap.Listeners = append(snap.Listeners,
+			SocketListener{Proto: "tcp", BindIP: "0.0.0.0", Port: port, NIC: "ens192", Exposure: ExposurePublic, L7Proto: "TCP"},
+			SocketListener{Proto: "tcp", BindIP: "::", Port: port, NIC: "ens192", Exposure: ExposurePublic, L7Proto: "TCP"},
+		)
+	}
+
+	graph := BuildHostTopologyTree(snap, TreeFilterOptions{
+		Direction: "all",
+		Collapsed: map[string]bool{},
+	})
+
+	nodeByID := make(map[string]*TreeNode, len(graph.Nodes))
+	for _, n := range graph.Nodes {
+		if _, dup := nodeByID[n.ID]; dup {
+			t.Fatalf("duplicate node ID detected: %q", n.ID)
+		}
+		nodeByID[n.ID] = n
+	}
+
+	hasIncoming := map[string]bool{}
+	for _, e := range graph.Edges {
+		if nodeByID[e.FromID] == nil {
+			t.Fatalf("edge %q missing FromID %q", e.ID, e.FromID)
+		}
+		if nodeByID[e.ToID] == nil {
+			t.Fatalf("edge %q missing ToID %q", e.ID, e.ToID)
+		}
+		hasIncoming[e.ToID] = true
+		if e.FromID == "listengrp:ens192" && e.Label != "" {
+			t.Fatalf("expected empty edge label under dense listengrp:ens192, got %q", e.Label)
+		}
+	}
+	for _, n := range graph.Nodes {
+		if n.ID != "host:root" && !hasIncoming[n.ID] {
+			t.Fatalf("node %q (%s) has no incoming edge (missing line bug)", n.ID, n.Title)
+		}
+	}
+
+	for i := 0; i < len(graph.Nodes); i++ {
+		a := graph.Nodes[i]
+		for j := i + 1; j < len(graph.Nodes); j++ {
+			b := graph.Nodes[j]
+			overlapX := a.X < b.X+b.W && b.X < a.X+a.W
+			overlapY := a.Y < b.Y+b.H && b.Y < a.Y+a.H
+			if overlapX && overlapY {
+				t.Fatalf("node overlap detected between %q (%.1f,%.1f %.1fx%.1f) and %q (%.1f,%.1f %.1fx%.1f)",
+					a.ID, a.X, a.Y, a.W, a.H, b.ID, b.X, b.Y, b.W, b.H)
+			}
+		}
+	}
+}

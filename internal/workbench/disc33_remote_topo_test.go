@@ -334,4 +334,84 @@ func TestDisc33RemoteTopoScreenshots(t *testing.T) {
 	tt.Advance(100 * time.Millisecond)
 	saveDisc30Shot(t, tt, shotDir, "05_rtopo_elevate_zh.png")
 	st.ElevModalOpen.Set(false)
+
+	// 6. Pan + Drag node WITHOUT st.bump() + open redesigned Inspector (proves live edge repaint & clean Inspector buttons)
+	st.SelectedNodeID.Set("nic:eth1")
+	st.PanX.Set(st.PanX.Peek() + 85)
+	st.PanY.Set(st.PanY.Peek() + 50)
+	st.NodeOffsets.Set(map[string]topoPoint{"nic:eth1": {DX: 42, DY: 34}})
+	tt.Advance(100 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "06_rtopo_panned_no_bump_inspector.png")
+
+	// 7. Float Main-View Topology Tab over a docked shell tab ("everything is a window")
+	st.SelectedNodeID.Set("")
+	st.NodeOffsets.Set(map[string]topoPoint{})
+	_ = app.OpenLocalShellTab("172.16.7.205", "#10b981")
+	for _, tab := range app.Tabs.Peek() {
+		if tab.Kind == TabKindRemoteTopo {
+			app.FloatTabAt(tab.ID, 220, 74)
+			break
+		}
+	}
+	tt.Advance(100 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "07_rtopo_floating_main_tab.png")
 }
+
+func TestDisc34Beta8FixesAndFloatingMainTabs(t *testing.T) {
+	app, _ := newIsolatedTestApp(t)
+	app.RightDockOpen.Set(true)
+
+	// 1. Opening Remote Host Topology automatically collapses RightDockOpen
+	topoTab := app.OpenRemoteHostTopology(nil)
+	if topoTab == nil {
+		t.Fatal("expected RemoteHostTopology tab")
+	}
+	if app.RightDockOpen.Peek() {
+		t.Fatal("expected RightDockOpen to auto-collapse when opening RemoteHostTopology")
+	}
+
+	// Switching away, re-opening right dock, and switching back to RemoteHostTopology must collapse it again
+	shellTab := app.OpenLocalShellTab("172.16.7.205", "#10b981")
+	app.RightDockOpen.Set(true)
+	app.SetActiveTab(topoTab.ID)
+	if app.RightDockOpen.Peek() {
+		t.Fatal("expected RightDockOpen to auto-collapse when switching active tab to RemoteHostTopology")
+	}
+
+	// 2. Context-menu protection: noteContextMenuOpened defers structural bump until flushed
+	st := RemoteTopoState(app)
+	st.noteContextMenuOpened()
+	if !st.isContextMenuActive() {
+		t.Fatal("expected isContextMenuActive() == true immediately after noteContextMenuOpened()")
+	}
+	revBefore := st.Revision.Peek()
+	st.mu.Lock()
+	st.pendingStructBump = true
+	st.mu.Unlock()
+	st.flushDeferredStructBump()
+	if st.Revision.Peek() != revBefore+1 {
+		t.Fatalf("expected flushDeferredStructBump to increment Revision from %d to %d, got %d", revBefore, revBefore+1, st.Revision.Peek())
+	}
+
+	// 3. Main-View Tab floating window lifecycle: float, z-order, dock back, and close cleanup
+	ft := app.FloatTab(topoTab.ID)
+	if ft == nil || !app.IsTabFloatingPeek(topoTab.ID) {
+		t.Fatal("expected topoTab to float as a FloatingTabWindow")
+	}
+	if app.ActiveTabID.Peek() != shellTab.ID {
+		t.Fatalf("expected active docked tab to switch to %q when topoTab floated, got %q", shellTab.ID, app.ActiveTabID.Peek())
+	}
+	app.DockFloatingTabBack(topoTab.ID)
+	if app.IsTabFloatingPeek(topoTab.ID) {
+		t.Fatal("expected topoTab to dock back out of FloatingTabs")
+	}
+	if app.ActiveTabID.Peek() != topoTab.ID {
+		t.Fatalf("expected docked topoTab to become active, got %q", app.ActiveTabID.Peek())
+	}
+	app.FloatTab(shellTab.ID)
+	app.CloseTab(shellTab.ID)
+	if app.IsTabFloatingPeek(shellTab.ID) {
+		t.Fatal("expected CloseTab to remove shellTab from FloatingTabs")
+	}
+}
+

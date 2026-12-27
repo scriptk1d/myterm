@@ -4,6 +4,14 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.3.5-beta.8 -- Locked-In Live Topology Edges, Collision-Free Auto-Layout, Context-Menu Stability & Floating Main-View Tabs
+
+- **Locked-In 120 FPS Topology Edges**: Explicitly repaints the topology Bezier/grid canvas via reactive `ui.Effect` on every pan, zoom, node drag, and selection change so edges never detach from nodes.
+- **Unique Dual-Stack Listener IDs & Zero-Overlap Auto-Layout**: Includes bind IP and index in listener node IDs (eliminating missing edges on dual-stack `0.0.0.0` + `::` ports), tracks per-column monotonic lower bounds in `layoutSubtree` for zero node overlap on expand, and suppresses redundant mid-edge badges on high fan-out bundles.
+- **Non-Disruptive 5s Auto-Refresh**: Decouples live NIC throughput telemetry updates from structural canvas remounts and defers structural redraws while a right-click context menu is active.
+- **Redesigned Node Inspector Controls & Auto-Collapsed Right Dock**: Replaces uneven Inspector buttons with equal-width focus toggles, a native `ui.Checkbox` card row for SSH loopback protection, balanced 50/50 footer action buttons, and automatic right-dock collapse when opening Remote Host Topology.
+- **Floating Main-View Workspace Tabs**: Any Main-View tab (SSH terminals, local shells, Remote Host Topology, Packet Analyzer, Editor, etc.) can now pop out into a draggable, resizable, shadeable, maximizable floating window via tab button, tab right-click menu, or drag-to-workspace, and dock back in one click without dropping live sessions.
+
 ## v2.3.5-beta.7 — ReactFlow-Style Remote Host Topology, Dockable/Floating Packet Analyzer Window & Discussion #34 Fixes
 
 - **ReactFlow-Style Infinite Topology Canvas**: Replaced the scrolling swimlane viewport with a smooth infinite dot-grid canvas supporting blank-space drag-to-pan, free 2D node dragging with live Bezier curve & protocol badge tracking, and cursor-anchored `Ctrl+Wheel` canvas-only zoom (never mutating global workbench UI scale). Manual and 5-second auto-poll refreshes now preserve pan, zoom, node offsets, collapse state, and selection.

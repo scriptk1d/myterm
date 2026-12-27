@@ -1482,7 +1482,7 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 				for li := range nicLists {
 					ls := nicLists[li]
 					lsCopy := ls
-					lid := fmt.Sprintf("listen:%s:%s:%d", nic.Name, ls.Proto, ls.Port)
+					lid := fmt.Sprintf("listen:%s:%s:%s:%d:%d", nic.Name, ls.Proto, ls.BindIP, ls.Port, li)
 					procSub := ls.Process
 					if ls.PID > 0 && ls.Process != "" {
 						procSub = fmt.Sprintf("%s · PID %d", ls.Process, ls.PID)
@@ -1513,11 +1513,16 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 					}
 					allNodes = append(allNodes, listenNode)
 					childrenOf[listenParentID] = append(childrenOf[listenParentID], listenNode)
+					edgeLbl := fmt.Sprintf("%s :%d", abbreviateEdgeProto(ls.L7Proto), ls.Port)
+					if listenParentID != nicID {
+						// Grouped listener cards already show "LISTEN :port"; omit redundant pills on dense fan-out.
+						edgeLbl = ""
+					}
 					edges = append(edges, TreeEdge{
 						ID:        listenParentID + "->" + lid,
 						FromID:    listenParentID,
 						ToID:      lid,
-						Label:     fmt.Sprintf("%s :%d", abbreviateEdgeProto(ls.L7Proto), ls.Port),
+						Label:     edgeLbl,
 						Direction: DirListening,
 						Dashed:    true,
 						Accent:    "listener",
@@ -1593,24 +1598,34 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 		}
 	}
 
-	// Breathable ReactFlow-style horizontal tree layout (centered parent Y over its subtree,
-	// generous inter-column gutter for curved edges and mid-edge protocol badges)
+	// Collision-free ReactFlow-style horizontal tree layout:
+	// per-column monotonic bottom tracking + true subtree bounding-box allocation
+	// guarantees zero node overlaps across every level and on every expand/collapse.
 	const (
 		colStartX   float32 = 40
-		colGapX     float32 = 104
+		colGapX     float32 = 136
 		colStepX    float32 = 204 + colGapX
-		rowGapY     float32 = 18
-		subtreeGapY float32 = 16
+		rowGapY     float32 = 22
+		subtreeGapY float32 = 24
 		topPadY     float32 = 48
 	)
 	nextY := topPadY
+	levelBottom := map[int]float32{}
 	var layoutSubtree func(n *TreeNode) (minY, maxY float32)
 	layoutSubtree = func(n *TreeNode) (float32, float32) {
 		n.X = colStartX + float32(n.Level)*colStepX
 		kids := childrenOf[n.ID]
 		if len(kids) == 0 {
-			n.Y = nextY
-			nextY += n.H + rowGapY
+			y := nextY
+			if lb := levelBottom[n.Level]; lb > y {
+				y = lb
+			}
+			n.Y = y
+			bottom := n.Y + n.H + rowGapY
+			levelBottom[n.Level] = bottom
+			if bottom > nextY {
+				nextY = bottom
+			}
 			return n.Y, n.Y + n.H
 		}
 		var firstMin, lastMax float32
@@ -1619,15 +1634,31 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 				nextY += subtreeGapY
 			}
 			mn, mx := layoutSubtree(k)
-			if i == 0 {
+			if i == 0 || mn < firstMin {
 				firstMin = mn
 			}
-			lastMax = mx
+			if mx > lastMax {
+				lastMax = mx
+			}
 		}
 		mid := (firstMin + lastMax) * 0.5
 		n.Y = mid - n.H*0.5
 		if n.Y < topPadY {
 			n.Y = topPadY
+		}
+		if lb := levelBottom[n.Level]; lb > n.Y {
+			n.Y = lb
+		}
+		bottom := n.Y + n.H + rowGapY
+		levelBottom[n.Level] = bottom
+		if bottom > nextY {
+			nextY = bottom
+		}
+		if n.Y < firstMin {
+			firstMin = n.Y
+		}
+		if n.Y+n.H > lastMax {
+			lastMax = n.Y + n.H
 		}
 		return firstMin, lastMax
 	}

@@ -229,6 +229,13 @@ func RenderFloatingSubWindowsLayer(app *AppState) {
 					renderSingleFloatingWindow(app, fw)
 				})
 			})
+			if app.FloatingTabs != nil {
+				ui.For(app.FloatingTabs, func(ft *FloatingTabWindow) string { return ft.TabID }, func(ft *FloatingTabWindow) {
+					if tab := app.findTabByIDPeek(ft.TabID); tab != nil {
+						renderSingleFloatingTabWindow(app, ft, tab)
+					}
+				})
+			}
 		})
 }
 
@@ -494,6 +501,446 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow) {
 								Style(
 									s.Width(15),
 									s.Height(15),
+									s.Cursor(s.CursorResizeNWSE),
+									s.BorderWidth(0, 2, 2, 0),
+									s.BorderColor(s.Palette.BorderStrong),
+								)
+						})
+				})
+			})
+		})
+}
+
+
+// FloatingTabWindow holds reactive geometry and window chrome state for a popped-out Main-View tab.
+type FloatingTabWindow struct {
+	TabID     string
+	X         *ui.Signal[float32]
+	Y         *ui.Signal[float32]
+	Width     *ui.Signal[float32]
+	Height    *ui.Signal[float32]
+	Shaded    *ui.Signal[bool]
+	Maximized *ui.Signal[bool]
+}
+
+// IsTabFloating reports reactively whether tabID is currently popped out into a floating window.
+func (a *AppState) IsTabFloating(tabID string) bool {
+	if a == nil || a.FloatingTabs == nil || tabID == "" {
+		return false
+	}
+	for _, ft := range a.FloatingTabs.Get() {
+		if ft != nil && ft.TabID == tabID {
+			return true
+		}
+	}
+	return false
+}
+
+// IsTabFloatingPeek is the non-reactive snapshot variant of IsTabFloating.
+func (a *AppState) IsTabFloatingPeek(tabID string) bool {
+	if a == nil || a.FloatingTabs == nil || tabID == "" {
+		return false
+	}
+	for _, ft := range a.FloatingTabs.Peek() {
+		if ft != nil && ft.TabID == tabID {
+			return true
+		}
+	}
+	return false
+}
+
+// FindFloatingTabWindow returns the FloatingTabWindow controller for tabID if currently floating.
+func (a *AppState) FindFloatingTabWindow(tabID string) *FloatingTabWindow {
+	if a == nil || a.FloatingTabs == nil {
+		return nil
+	}
+	for _, ft := range a.FloatingTabs.Peek() {
+		if ft != nil && ft.TabID == tabID {
+			return ft
+		}
+	}
+	return nil
+}
+
+// FloatTab pops a Main-View tab out into a draggable, resizable floating window at a cascade position.
+func (a *AppState) FloatTab(tabID string) *FloatingTabWindow {
+	if a == nil || a.FloatingTabs == nil {
+		return nil
+	}
+	count := len(a.FloatingTabs.Peek())
+	cascade := float32(count%5) * 28
+	return a.FloatTabAt(tabID, 140+cascade, 68+cascade)
+}
+
+// FloatTabAt pops a Main-View tab out into a floating window positioned at (x, y) DIPs.
+func (a *AppState) FloatTabAt(tabID string, x, y float32) *FloatingTabWindow {
+	if a == nil || a.FloatingTabs == nil || tabID == "" {
+		return nil
+	}
+	tab := a.findTabByIDPeek(tabID)
+	if tab == nil {
+		return nil
+	}
+	if x < 16 {
+		x = 16
+	}
+	if y < 34 {
+		y = 34
+	}
+	cur := a.FloatingTabs.Peek()
+	var existing *FloatingTabWindow
+	rest := make([]*FloatingTabWindow, 0, len(cur)+1)
+	for _, ft := range cur {
+		if ft != nil && ft.TabID == tabID {
+			existing = ft
+		} else if ft != nil {
+			rest = append(rest, ft)
+		}
+	}
+	if existing != nil {
+		existing.X.Set(x)
+		existing.Y.Set(y)
+		existing.Shaded.Set(false)
+		rest = append(rest, existing)
+		a.FloatingTabs.Set(rest)
+	} else {
+		defW, defH := float32(920), float32(580)
+		if tab.Kind == TabKindRemoteTopo || tab.Kind == TabKindTopology {
+			defW, defH = 1040, 640
+		}
+		existing = &FloatingTabWindow{
+			TabID:     tabID,
+			X:         ui.NewSignal(x),
+			Y:         ui.NewSignal(y),
+			Width:     ui.NewSignal(defW),
+			Height:    ui.NewSignal(defH),
+			Shaded:    ui.NewSignal(false),
+			Maximized: ui.NewSignal(false),
+		}
+		rest = append(rest, existing)
+		a.FloatingTabs.Set(rest)
+	}
+
+	// If this tab was active in the main viewport, focus another docked tab so the main viewport stays useful.
+	if a.ActiveTabID.Peek() == tabID {
+		for _, candidate := range a.Tabs.Peek() {
+			if candidate != nil && candidate.ID != tabID && !a.IsTabFloatingPeek(candidate.ID) {
+				a.SetActiveTab(candidate.ID)
+				break
+			}
+		}
+	}
+	if a.StatusBanner != nil {
+		a.StatusBanner.Set(tab.Title.Peek() + " -> " + a.TP("zone.floating"))
+	}
+	return existing
+}
+
+func (a *AppState) removeFloatingTabWindow(tabID string) {
+	if a == nil || a.FloatingTabs == nil || tabID == "" {
+		return
+	}
+	cur := a.FloatingTabs.Peek()
+	if len(cur) == 0 {
+		return
+	}
+	next := make([]*FloatingTabWindow, 0, len(cur))
+	removed := false
+	for _, ft := range cur {
+		if ft != nil && ft.TabID == tabID {
+			removed = true
+			continue
+		}
+		if ft != nil {
+			next = append(next, ft)
+		}
+	}
+	if removed {
+		a.FloatingTabs.Set(next)
+	}
+}
+
+// DockFloatingTabBack docks a floating Main-View tab back into the main tab bar and activates it.
+func (a *AppState) DockFloatingTabBack(tabID string) {
+	if a == nil || tabID == "" {
+		return
+	}
+	a.removeFloatingTabWindow(tabID)
+	if a.findTabByIDPeek(tabID) != nil {
+		a.SetActiveTab(tabID)
+	}
+}
+
+// BringFloatingTabToFront raises tabID to the top of the floating tab z-order stack.
+func (a *AppState) BringFloatingTabToFront(tabID string) {
+	if a == nil || a.FloatingTabs == nil {
+		return
+	}
+	cur := a.FloatingTabs.Peek()
+	if len(cur) <= 1 || cur[len(cur)-1].TabID == tabID {
+		return
+	}
+	var target *FloatingTabWindow
+	next := make([]*FloatingTabWindow, 0, len(cur))
+	for _, ft := range cur {
+		if ft != nil && ft.TabID == tabID {
+			target = ft
+		} else if ft != nil {
+			next = append(next, ft)
+		}
+	}
+	if target != nil {
+		next = append(next, target)
+		a.FloatingTabs.Set(next)
+	}
+}
+
+func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *TabSession) {
+	tabID := ft.TabID
+
+	var dragActive bool
+	var dragStartMouseX, dragStartMouseY float32
+	var dragOrigX, dragOrigY float32
+
+	var resizeActive bool
+	var resStartMouseX, resStartMouseY float32
+	var resOrigW, resOrigH float32
+
+	ui.Column().
+		PassThrough(false).
+		OnPressInside(func() {
+			app.BringFloatingTabToFront(tabID)
+		}).
+		Style(
+			s.Position(s.Absolute),
+			s.Radius(6),
+			s.Background(s.Palette.Surface),
+			s.BorderWidth(1.5),
+			s.BorderColor(s.Palette.BorderStrong),
+			s.Shadow(s.BoxShadow{Y: 16, Blur: 40, Color: s.RGBA(0, 0, 0, 0.52)}),
+			s.Overflow(s.Clip),
+			s.Dynamic(func() s.Attr {
+				if ft.Maximized != nil && ft.Maximized.Get() {
+					if ft.Shaded.Get() {
+						return s.Of(s.Left(8), s.Top(32), s.Right(8), s.Width(s.Auto), s.Height(30))
+					}
+					return s.Of(
+						s.Left(8),
+						s.Top(32),
+						s.Right(8),
+						s.Bottom(8),
+						s.Width(s.Auto),
+						s.Height(s.Auto),
+					)
+				}
+				x := ft.X.Get()
+				y := ft.Y.Get()
+				w := ft.Width.Get()
+				h := ft.Height.Get()
+				if ft.Shaded.Get() {
+					h = 30
+				}
+				return s.Of(
+					s.Left(x),
+					s.Top(y),
+					s.Width(w),
+					s.Height(h),
+				)
+			}),
+		).
+		Children(func() {
+			// Draggable Floating Tab Title Bar
+			ui.Row().
+				OnPointer(func(ev ui.PointerEvent) {
+					switch ev.Kind {
+					case ui.PointerPress:
+						if ev.Button == 0 {
+							app.BringFloatingTabToFront(tabID)
+							if ev.Clicks >= 2 && ft.Maximized != nil {
+								ft.Shaded.Set(false)
+								ft.Maximized.Update(func(v bool) bool { return !v })
+								dragActive = false
+								return
+							}
+							if ft.Maximized != nil && ft.Maximized.Peek() {
+								return
+							}
+							dragActive = true
+							dragStartMouseX = ev.Window.X
+							dragStartMouseY = ev.Window.Y
+							dragOrigX = ft.X.Peek()
+							dragOrigY = ft.Y.Peek()
+						}
+					case ui.PointerMove:
+						if dragActive {
+							nx := max(float32(4), dragOrigX+(ev.Window.X-dragStartMouseX))
+							ny := max(float32(28), dragOrigY+(ev.Window.Y-dragStartMouseY))
+							ft.X.Set(nx)
+							ft.Y.Set(ny)
+						}
+					case ui.PointerRelease, ui.PointerCancel:
+						dragActive = false
+					}
+				}).
+				ContextMenu(func(m *ui.Menu) {
+					m.Item(app.TP("tab.dock_back")).OnClick(func() {
+						app.DockFloatingTabBack(tabID)
+					})
+					m.Item(app.TP("menu.close_tab")).OnClick(func() {
+						app.CloseTab(tabID)
+					})
+				}).
+				Style(
+					s.Width(s.Fill),
+					s.Height(30),
+					s.Padding(0, 6, 0, 9),
+					s.Gap(6),
+					s.Align(s.Center),
+					s.Background(s.Palette.Background),
+					s.BorderWidth(0, 0, 1, 0),
+					s.BorderColor(s.Palette.Border),
+					s.Cursor(s.CursorGrab),
+					s.Shrink(0),
+				).
+				Children(func() {
+					ui.Icon(TabProtocolIcon(tab)).Style(s.Width(12), s.Height(12), s.TextColor(s.Hex(tab.EffectiveBadgeHex())), s.Shrink(0))
+					ui.Text(func() string { return tab.Title.Get() }).Style(
+						s.FontSize(11.5),
+						s.FontWeight(s.Semibold),
+						s.SingleLine(true),
+					)
+					ui.Text(func() string { return app.T("float.badge") }).Style(
+						s.FontSize(9.5),
+						s.TextColor(s.Palette.TextMuted),
+						s.Padding(0, 4),
+						s.SingleLine(true),
+					)
+
+					ui.Spacer()
+
+					// Shade / Roll-up
+					ui.ButtonBase().
+						Label("Shade floating tab " + tabID).
+						Tooltip(app.TP("float.shade_tip")).
+						OnClick(func() {
+							ft.Shaded.Update(func(v bool) bool { return !v })
+						}).
+						Style(
+							s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.Radius(4),
+							s.TextColor(s.Palette.TextMuted),
+							s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+							s.Cursor(s.CursorPointer),
+						).
+						Children(func() {
+							ui.Icon(IconWinMinimize).Style(s.Width(10.5), s.Height(10.5))
+						})
+
+					// Maximize / Restore
+					ui.Dynamic(func() {
+						isMax := ft.Maximized != nil && ft.Maximized.Get()
+						ic := IconMaximize
+						tip := app.TP("dialog.maximize_tip")
+						if isMax {
+							ic = IconWinRestore
+							tip = app.TP("dialog.restore_tip")
+						}
+						ui.ButtonBase().
+							Label("Maximize floating tab " + tabID).
+							Tooltip(tip).
+							OnClick(func() {
+								if ft.Maximized == nil {
+									ft.Maximized = ui.NewSignal(false)
+								}
+								ft.Shaded.Set(false)
+								ft.Maximized.Update(func(v bool) bool { return !v })
+							}).
+							Style(
+								s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.Radius(4),
+								s.TextColor(s.Palette.TextMuted),
+								s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+								s.Cursor(s.CursorPointer),
+							).
+							Children(func() {
+								ui.Icon(ic).Style(s.Width(10.5), s.Height(10.5))
+							})
+					})
+
+					// 1-Click Dock Back into Main Tab Bar
+					ui.ButtonBase().
+						Label("Dock floating tab " + tabID).
+						Tooltip(app.TP("tab.dock_back")).
+						OnClick(func() {
+							app.DockFloatingTabBack(tabID)
+						}).
+						Style(
+							s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.Radius(4),
+							s.TextColor(s.Palette.Accent),
+							s.Hover(s.Background(s.Palette.SurfaceHover)),
+							s.Cursor(s.CursorPointer),
+						).
+						Children(func() {
+							ui.Icon(IconDockIn).Style(s.Width(12), s.Height(12))
+						})
+
+					// Close Tab
+					ui.ButtonBase().
+						Label("Close floating tab " + tabID).
+						Tooltip(app.TP("menu.close_tab")).
+						OnClick(func() {
+							app.CloseTab(tabID)
+						}).
+						Style(
+							s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.Radius(4),
+							s.TextColor(s.Palette.TextMuted),
+							s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Danger)),
+							s.Cursor(s.CursorPointer),
+						).
+						Children(func() {
+							ui.Icon(IconClose).Style(s.Width(10.5), s.Height(10.5))
+						})
+				})
+
+			// Floating Tab Live Content Body + Corner Resize Grip
+			ui.Show(func() bool { return !ft.Shaded.Get() }, func() {
+				ui.ZStack().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+					ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
+						renderSingleTabBody(app, tab)
+					})
+
+					ui.Column().
+						PassThrough(true).
+						Style(s.Width(s.Fill), s.Height(s.Fill), s.Justify(s.End), s.Align(s.End)).
+						Children(func() {
+							ui.Box().
+								PassThrough(false).
+								Label("Resize floating tab " + tabID).
+								OnPointer(func(ev ui.PointerEvent) {
+									switch ev.Kind {
+									case ui.PointerPress:
+										if ev.Button == 0 {
+											app.BringFloatingTabToFront(tabID)
+											if ft.Maximized != nil {
+												ft.Maximized.Set(false)
+											}
+											resizeActive = true
+											resStartMouseX = ev.Window.X
+											resStartMouseY = ev.Window.Y
+											resOrigW = ft.Width.Peek()
+											resOrigH = ft.Height.Peek()
+										}
+									case ui.PointerMove:
+										if resizeActive {
+											nw := min(float32(1880), max(float32(360), resOrigW+(ev.Window.X-resStartMouseX)))
+											nh := min(float32(1240), max(float32(240), resOrigH+(ev.Window.Y-resStartMouseY)))
+											ft.Width.Set(nw)
+											ft.Height.Set(nh)
+										}
+									case ui.PointerRelease, ui.PointerCancel:
+										resizeActive = false
+									}
+								}).
+								Style(
+									s.Width(15), s.Height(15),
 									s.Cursor(s.CursorResizeNWSE),
 									s.BorderWidth(0, 2, 2, 0),
 									s.BorderColor(s.Palette.BorderStrong),

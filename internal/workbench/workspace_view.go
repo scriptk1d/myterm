@@ -64,6 +64,9 @@ func RenderCenterWorkspace(app *AppState) {
 			app.DraggingPanel.Set("")
 			app.FloatPanelAt(dp.ID, pt.X, pt.Y)
 		}).
+		OnDrop(func(dt DraggedTab, pt ui.Point) {
+			app.FloatTabAt(dt.ID, pt.X, pt.Y)
+		}).
 		Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
@@ -166,6 +169,21 @@ func RenderCenterWorkspace(app *AppState) {
 			tab := app.ActiveTab()
 			if tab == nil {
 				renderEmptyWelcome(app)
+				return
+			}
+			if app.IsTabFloating(tab.ID) {
+				ui.Column().Style(
+					s.Width(s.Fill), s.Height(s.Fill), s.Grow(1),
+					s.Align(s.Center), s.Justify(s.Center), s.Gap(10),
+				).Children(func() {
+					ui.Icon(IconFloat).Style(s.Width(22), s.Height(22), s.TextColor(s.Palette.Accent))
+					ui.Text(func() string { return app.T("tab.floating_notice") }).Style(
+						s.FontSize(12.5), s.TextColor(s.Palette.TextMuted),
+					)
+					SecondaryButton(app.T("tab.dock_back"), func() {
+						app.DockFloatingTabBack(tab.ID)
+					})
+				})
 				return
 			}
 			renderSingleTabBody(app, tab)
@@ -311,6 +329,7 @@ func renderTabStrip(app *AppState) {
 				ui.Dynamic(func() {
 					_ = app.Locale.Get()
 					isActive := app.ActiveTabID.Get() == tab.ID
+					isFloating := app.IsTabFloating(tab.ID)
 					isDisc := tab.Disconnected.Get()
 					isPinned := tab.Pinned != nil && tab.Pinned.Get()
 					isDirtyEd := tab.Kind == TabKindEditor && tab.EditorDirty != nil && tab.EditorDirty.Get()
@@ -332,9 +351,23 @@ func renderTabStrip(app *AppState) {
 							app.ReorderTabBefore(dt.ID, tab.ID)
 						}).
 						OnClick(func() {
+							if app.IsTabFloatingPeek(tab.ID) {
+								app.BringFloatingTabToFront(tab.ID)
+								return
+							}
 							app.SetActiveTab(tab.ID)
 						}).
 						ContextMenu(func(m *ui.Menu) {
+							if app.IsTabFloatingPeek(tab.ID) {
+								m.Item(app.TP("tab.dock_back")).OnClick(func() {
+									app.DockFloatingTabBack(tab.ID)
+								})
+							} else {
+								m.Item(app.TP("tab.float_window")).OnClick(func() {
+									app.FloatTab(tab.ID)
+								})
+							}
+							m.Separator()
 							pinLbl := app.TP("tab.pin")
 							if tab.IsPinnedPeek() {
 								pinLbl = app.TP("tab.unpin")
@@ -511,6 +544,34 @@ func renderTabStrip(app *AppState) {
 									).
 									Children(func() {
 										ui.Icon(IconRefresh).Style(s.Width(10.5), s.Height(10.5))
+									})
+							}
+							if isFloating || isActive {
+								floatIc := IconFloat
+								floatTip := app.TP("tab.float_window")
+								floatCol := s.Palette.TextMuted
+								if isFloating {
+									floatIc = IconDockIn
+									floatTip = app.TP("tab.dock_back")
+									floatCol = s.Palette.Accent
+								}
+								ui.ButtonBase().
+									Label("Float " + tab.Title.Peek()).
+									Tooltip(floatTip).
+									OnClick(func() {
+										if app.IsTabFloatingPeek(tab.ID) {
+											app.DockFloatingTabBack(tab.ID)
+										} else {
+											app.FloatTab(tab.ID)
+										}
+									}).
+									Style(
+										s.Width(18), s.Height(18), s.Align(s.Center), s.Justify(s.Center), s.Radius(3),
+										s.TextColor(floatCol),
+										s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Accent)),
+									).
+									Children(func() {
+										ui.Icon(floatIc).Style(s.Width(10.5), s.Height(10.5))
 									})
 							}
 							if !isPinned {
