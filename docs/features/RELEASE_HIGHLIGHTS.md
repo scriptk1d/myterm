@@ -4,6 +4,13 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.3.5-beta.14 -- Native OS Window Detachment, Unified ReactFlow Fabric Topology, 8-Way Resize & Aero-Snap Tiling
+
+- **Independent Native OS System Windows (`mygo.NewWindow`)**: Floating panels and Main-View tabs can now detach out of the main window into native OS windows across monitors, complete with Always-on-Top pinning, 1-click float-back/dock-back, and Save-PCAP close protection.
+- **Unified ReactFlow Fabric Topology**: Rebuilt the `Tunnels & Mesh` topology view onto the same interactive ReactFlow canvas and semantic node card design system as `Host & NICs` (infinite dot-grid pan/zoom, draggable cards, collapsible hubs, mid-edge protocol badges, floating stats/legend/zoom overlays, and collapsible right-side Node Inspector).
+- **8-Way Resize & 6-Zone Desktop Aero-Snap**: Floating windows now resize smoothly from all 4 edges and all 4 corners with directional cursors and magnetic alignment, and snap into Left/Right Half or Top-Left/Bottom-Left/Top-Right/Bottom-Right Quarter tiles with live translucent preview and drag-away size restoration.
+- **Discussion #38 & #39 Resolutions**: Fixed POSIX `sudo` + `timeout` ordering, remote Windows `pktmon` teardown & `dumpcap` probe priority, single-pipeline Linux `/proc` fallback, local topology/packet subtitle i18n, and single-host Packet Analyzer container transitions.
+
 ## v2.3.5-beta.13 -- Unified Topology Studio, Redesigned Packet Analyzer Header & Lifecycle, pktmon 2-Line Pairing
 
 - **Unified 2-Mode Network Topology**: Consolidated the redundant `Tools` menu topology items into a single `Network Topology` entry with an in-view `[ Host & NICs | Tunnels & Mesh ]` mode switcher and unified `10px` shadowed card styling.
