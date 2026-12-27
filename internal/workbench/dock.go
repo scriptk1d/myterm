@@ -939,7 +939,7 @@ func renderPanelHeaderActions(app *AppState, activePID PanelID) {
 	case PanelContainers:
 		GhostIconButton(IconRefresh, app.TP("ui.refresh"), false, func() { app.RefreshAllOpsWorkloadsAndCounts(app.ResolveOpsTargetTab()) })
 	case PanelPacket:
-		GhostIconButton(IconMaximize, app.TP("rtopo.open_standalone"), false, func() { app.OpenRemoteTcpdumpDialog(nil) })
+		GhostIconButton(IconMaximize, app.TP("rtopo.btn_open_full_pcap"), false, func() { app.OpenRemoteTcpdumpDialog(nil) })
 	case PanelTunnels:
 		GhostIconButton(IconRelay, app.TP("menu.tunnel_chain"), false, func() {
 			app.RelayDraft.StudioTab.Set("chain")
