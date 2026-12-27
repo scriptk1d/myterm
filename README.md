@@ -12,7 +12,9 @@
 [![CGO](https://img.shields.io/badge/CGO-0%20(Pure%20Go)-2ea44f)](./build.sh)
 [![License](https://img.shields.io/badge/License-MIT%20NO%20Anthropic%20%26%20MITNC--1.1-red)](./LICENSE)
 
-[Documentation (EN)](./docs/en/README.md) · [中文文档](./docs/zh-CN/README.md) · [User Manual](./docs/USER_MANUAL.md) · [Feature Guide](./docs/features/KEY_CAPABILITIES.md) · [Architecture](./docs/ARCHITECTURE.md) · [P2P Protocol](./docs/P2P_TRAVERSAL_AND_RELAY_PROTOCOL.md) · [`mydesk-c/` Daemon](./mydesk-c/README.md) · [Releases](https://github.com/scriptk1d/myterm/releases)
+**English** | [简体中文](./README.zh-CN.md)
+
+[Wiki (EN)](https://github.com/scriptk1d/myterm/wiki) · [中文 Wiki](https://github.com/scriptk1d/myterm/wiki/zh-CN-Home) · [Docs (EN)](./docs/en/README.md) · [中文文档](./docs/zh-CN/README.md) · [Architecture](./docs/ARCHITECTURE.md) · [P2P Protocol](./docs/P2P_TRAVERSAL_AND_RELAY_PROTOCOL.md) · [`mydesk-c/` Daemon](./mydesk-c/README.md) · [Releases](https://github.com/scriptk1d/myterm/releases)
 
 </div>
 
@@ -29,7 +31,7 @@
 
 ## Why myterm?
 
-`myterm` is a single-binary, zero-CGO (`CGO_ENABLED=0`) native GPU operations & security workbench built with **Go 1.27** and **MyGo (`v1.0.0-beta.16`)**. It unifies terminal multiplexing, remote file & S3 object storage, zero-trust E2EE remote desktop (`MyDesk`), VNC/RDP, packet dissection, cryptography pipelines, KeePass `.kdbx` keyrings, container/host ops, and multi-hop network tunneling in one cohesive native executable with **zero external runtime `.so` / `.dll` / `.dylib` dependencies**.
+`myterm` is a single-binary, zero-CGO (`CGO_ENABLED=0`) native GPU operations & security workbench built with **Go 1.27** and **MyGo (`v1.0.0-beta.16`)**. It unifies terminal multiplexing, remote file & S3 object storage, zero-trust E2EE remote desktop (`MyDesk`), VNC/RDP, live SSH remote host network topology & packet dissection, WireGuard mesh networking, cryptography pipelines, KeePass `.kdbx` keyrings, container/host ops, and multi-hop network tunneling in one cohesive native executable with **zero external runtime `.so` / `.dll` / `.dylib` dependencies**.
 
 ---
 
@@ -37,17 +39,17 @@
 
 | Domain | Highlights | Details |
 | :--- | :--- | :--- |
-| **Virtual Terminal (`vtterm`)** | In-house Pure-Go ECMA-48 / VT520 / `xterm-256color` / TrueColor engine, Kitty Graphics, `OSC 7/8/52/133`, `500+` themes, `.cast` player | [Module 02](./docs/modules/02_vtterm_engine_and_terminal_ux.md) |
+| **Virtual Terminal (`vtterm`)** | In-house Pure-Go ECMA-48 / VT520 / `xterm-256color` / TrueColor engine, Kitty Graphics, `OSC 7/8/52/133`, `500+` themes, `.cast` player, floating main-view tabs | [Module 02](./docs/modules/02_vtterm_engine_and_terminal_ux.md) |
 | **Protocols & Serial** | SSH (`ControlMaster` mux + `SSH_AUTH_SOCK` Vault agent), SFTP, Telnet, Raw TCP/UDP, Local PTY/`ConPTY`, UART Serial + `memfd` agent | [Module 03](./docs/modules/03_protocols_ssh_and_serial_bus.md) |
 | **KVM / Libvirt (`pkg/libvirt`)** | Pure-Go Libvirt XDR RPC over local/SSH Unix socket (`0` `virsh`), tunneled Embedded VNC, `VIR_NET_STREAM` serial console, Guest SSH jump, Live ISO hot-mount, snapshots & Quick-Create VM Wizard | [Feature Guide](./docs/features/KEY_CAPABILITIES.md#7-native-pure-go-kvm--libvirt-virtualization-suite-pkglibvirt-libvirt--libvirtssh) |
-| **MyDesk & Graphical** | `X25519 + ChaCha20-Poly1305` E2EE remote desktop (`DXGI` / `CoreGraphics` / X11), 4-stage UDP P2P NAT traversal, VNC/RDP, file clipboard, `mydeskd` C11 daemon | [Module 04](./docs/modules/04_mydesk_and_graphical_remote_desktop.md) |
-| **S3 & Pro File Manager** | 10 S3 cloud presets (AWS, R2, OSS, COS, GCS, B2, MinIO…), recursive folder sync, Presigned URLs, SFTP/WebDAV/FTP, Rsync, `.tar.gz`/`.zip` | [Module 05](./docs/modules/05_storage_vfs_s3_and_file_transfer.md) |
+| **MyDesk & Graphical** | `X25519 + ChaCha20-Poly1305` E2EE remote desktop (`DXGI` / `CoreGraphics` / Wayland / X11), 4-stage UDP P2P NAT traversal, VNC/RDP, file clipboard, `mydeskd` C11 daemon | [Module 04](./docs/modules/04_mydesk_and_graphical_remote_desktop.md) |
+| **S3 & Pro File Manager** | 10 S3 cloud presets (AWS, R2, OSS, COS, GCS, B2, MinIO…), recursive folder sync, Presigned URLs, SFTP/WebDAV/FTP, pure-Go Rsync v27, `.tar.gz`/`.zip` | [Module 05](./docs/modules/05_storage_vfs_s3_and_file_transfer.md) |
 | **CryptoLab & KeePass** | 82-op pure-Go cryptography & encoding recipe pipeline; KDBX 3.1/4.x vault (`Argon2id/d`, `ChaCha20`, `Twofish`) with `?keyring_id=` binding & TOTP | [Feature Guide](./docs/features/KEY_CAPABILITIES.md#1-visual-cryptography--keepass-keyring-v230) |
-| **Tunnels & Web Share** | Multi-hop SOCKS5/HTTP/SSH proxy chains, public raw TCP/UDP port penetration, Cloudflare `cloudflared` Quick/Token/Access, hardened Web/Screen Share | [Module 06](./docs/modules/06_tunnels_relays_and_web_sharing.md) |
-| **Ops & Packet Dissector** | Main-view `.pcap` L2–L7 dissector, TCP/UDP stream follower, `tcping`/TLS/SSH auditor, Docker/Podman/K8s/`systemd`/Windows Services/WSL/tmux/cron | [Module 07](./docs/modules/07_host_ops_containers_and_network_diagnostics.md) |
-| **Automation & Vault** | Encrypted Vault + RAM enclave, Playbook Studio, `1..32`-worker Cluster Batch Runner with Myers diff, 130+ snippets, OpenSSH/PuTTY/MobaXterm import | [Module 08](./docs/modules/08_security_vault_automation_and_utilities.md) |
+| **WireGuard, Tunnels & Web Share** | Built-in pure-Go WireGuard mesh (userspace & OS TUN), multi-hop SOCKS5/HTTP/SSH proxy chains, Cloudflare `cloudflared` Quick/Token/Access, hardened Web/Screen Share | [Module 06](./docs/modules/06_tunnels_relays_and_web_sharing.md) |
+| **Ops, Remote Topology & PCAP** | Live SSH Remote Host NIC/Route-Gateway/Peer Topology with scoped `tcpdump` capture, dockable/floatable L2–L7 Packet Analyzer, `tcping`/TLS/SSH auditor, Docker/Podman/K8s/`systemd`/Windows Services/WSL/tmux/cron | [Module 07](./docs/modules/07_host_ops_containers_and_network_diagnostics.md) |
+| **Automation & Vault** | Encrypted Vault + RAM enclave, Playbook Studio, `1..32`-worker Cluster Batch Runner with Myers diff, 130+ repo-subscribed snippets, OpenSSH/PuTTY/MobaXterm import | [Module 08](./docs/modules/08_security_vault_automation_and_utilities.md) |
 
-> See the full breakdown in **[Key Capabilities](./docs/features/KEY_CAPABILITIES.md)** and **[Release History](./docs/features/RELEASE_HIGHLIGHTS.md)**.
+> See the full breakdown in **[Documentation Hub (EN)](./docs/en/README.md)**, **[Key Capabilities](./docs/features/KEY_CAPABILITIES.md)**, and **[Release History](./docs/features/RELEASE_HIGHLIGHTS.md)**.
 
 ---
 
@@ -113,10 +115,12 @@ make -C mydesk-c CC=clang test
 
 ## Documentation Index
 
-- **[Illustrated User Manual](./docs/USER_MANUAL.md)** — Feature-by-feature walkthrough with annotated screenshots
+- **[GitHub Wiki (EN)](https://github.com/scriptk1d/myterm/wiki)** · **[中文 Wiki](https://github.com/scriptk1d/myterm/wiki/zh-CN-Home)** — Complete browsable documentation with sidebar navigation
+- **[Modular Documentation Hub (EN)](./docs/en/README.md)** · **[中文文档目录](./docs/zh-CN/README.md)** — Overview, Getting Started, 6 Guides, 8 Modular Manual chapters, Security & Permissions, Troubleshooting & FAQ
+- **[Illustrated User Manual (Legacy Single-File)](./docs/USER_MANUAL.md)** — Annotated screenshot manual
 - **[Detailed Key Capabilities](./docs/features/KEY_CAPABILITIES.md)** — Complete technical feature matrix
 - **[Release History & Milestones](./docs/features/RELEASE_HIGHLIGHTS.md)** — Version-by-version engineering changelog
-- **[Master Architecture Guide](./docs/ARCHITECTURE.md)** & **[48-Module Docs](./docs/modules/01_app_entry_and_workbench_ui.md)** — Internal design, protocols, and GPU UI contracts
+- **[Master Architecture Guide](./docs/ARCHITECTURE.md)** & **[Module Design Docs](./docs/modules/01_app_entry_and_workbench_ui.md)** — Internal design, protocols, and GPU UI contracts
 - **[P2P Traversal & Relay Protocol](./docs/P2P_TRAVERSAL_AND_RELAY_PROTOCOL.md)** — `MRLY v1`, `MUDP v1`, and `MRDP v1` wire specification
 - **[Contributing Guide](./CONTRIBUTING.md)** & **[Security Policy](./SECURITY.md)**
 
