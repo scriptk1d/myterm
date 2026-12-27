@@ -469,7 +469,7 @@ func TestPhase24ZModemJumpHostSSHKeyManagerConfigImportAndBroadcastAll(t *testin
 	// =========================================================================
 	app.OpenRemoteTcpdumpDialog(tab1)
 	tt.Advance(35 * time.Millisecond)
-	if !tt.HasText("轻量远程 tcpdump 网络连通性诊断") {
+	if !tt.HasText("网络抓包与协议分析") {
 		t.Fatal("expected Remote tcpdump Diagnostic modal to render")
 	}
 	app.NetDiag.Interface.Set("eth0")

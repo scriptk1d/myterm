@@ -171,6 +171,26 @@ func RenderCenterWorkspace(app *AppState) {
 				renderEmptyWelcome(app)
 				return
 			}
+			if app.IsTabDetachedOS(tab.ID) {
+				ui.Column().Style(
+					s.Width(s.Fill), s.Height(s.Fill), s.Grow(1),
+					s.Align(s.Center), s.Justify(s.Center), s.Gap(10),
+				).Children(func() {
+					ui.Icon(IconFloat).Style(s.Width(22), s.Height(22), s.TextColor(s.Palette.Accent))
+					ui.Text(func() string { return app.T("tab.os_detached_notice") }).Style(
+						s.FontSize(12.5), s.TextColor(s.Palette.TextMuted),
+					)
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						SecondaryButton(app.T("float.os_focus_btn"), func() {
+							app.FocusDetachedOSTab(tab.ID)
+						})
+						SecondaryButton(app.T("float.os_dock_back"), func() {
+							app.ReattachTabFromOSWindow(tab.ID, true)
+						})
+					})
+				})
+				return
+			}
 			if app.IsTabFloating(tab.ID) {
 				ui.Column().Style(
 					s.Width(s.Fill), s.Height(s.Fill), s.Grow(1),
@@ -180,8 +200,13 @@ func RenderCenterWorkspace(app *AppState) {
 					ui.Text(func() string { return app.T("tab.floating_notice") }).Style(
 						s.FontSize(12.5), s.TextColor(s.Palette.TextMuted),
 					)
-					SecondaryButton(app.T("tab.dock_back"), func() {
-						app.DockFloatingTabBack(tab.ID)
+					ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+						SecondaryButton(app.T("float.os_win_menu"), func() {
+							app.DetachTabToOSWindow(tab.ID)
+						})
+						SecondaryButton(app.T("tab.dock_back"), func() {
+							app.DockFloatingTabBack(tab.ID)
+						})
 					})
 				})
 				return
@@ -329,7 +354,8 @@ func renderTabStrip(app *AppState) {
 				ui.Dynamic(func() {
 					_ = app.Locale.Get()
 					isActive := app.ActiveTabID.Get() == tab.ID
-					isFloating := app.IsTabFloating(tab.ID)
+					isDetachedOS := app.IsTabDetachedOS(tab.ID)
+					isFloating := app.IsTabFloating(tab.ID) || isDetachedOS
 					isDisc := tab.Disconnected.Get()
 					isPinned := tab.Pinned != nil && tab.Pinned.Get()
 					isDirtyEd := tab.Kind == TabKindEditor && tab.EditorDirty != nil && tab.EditorDirty.Get()
@@ -351,6 +377,10 @@ func renderTabStrip(app *AppState) {
 							app.ReorderTabBefore(dt.ID, tab.ID)
 						}).
 						OnClick(func() {
+							if app.IsTabDetachedOSPeek(tab.ID) {
+								app.FocusDetachedOSTab(tab.ID)
+								return
+							}
 							if app.IsTabFloatingPeek(tab.ID) {
 								app.BringFloatingTabToFront(tab.ID)
 								return
@@ -358,13 +388,23 @@ func renderTabStrip(app *AppState) {
 							app.SetActiveTab(tab.ID)
 						}).
 						ContextMenu(func(m *ui.Menu) {
-							if app.IsTabFloatingPeek(tab.ID) {
+							if app.IsTabDetachedOSPeek(tab.ID) {
+								m.Item(app.TP("float.os_dock_back")).OnClick(func() {
+									app.ReattachTabFromOSWindow(tab.ID, true)
+								})
+							} else if app.IsTabFloatingPeek(tab.ID) {
+								m.Item(app.TP("float.os_win_menu")).OnClick(func() {
+									app.DetachTabToOSWindow(tab.ID)
+								})
 								m.Item(app.TP("tab.dock_back")).OnClick(func() {
 									app.DockFloatingTabBack(tab.ID)
 								})
 							} else {
 								m.Item(app.TP("tab.float_window")).OnClick(func() {
 									app.FloatTab(tab.ID)
+								})
+								m.Item(app.TP("float.os_win_menu")).OnClick(func() {
+									app.DetachTabToOSWindow(tab.ID)
 								})
 							}
 							m.Separator()
@@ -559,7 +599,9 @@ func renderTabStrip(app *AppState) {
 									Label("Float " + tab.Title.Peek()).
 									Tooltip(floatTip).
 									OnClick(func() {
-										if app.IsTabFloatingPeek(tab.ID) {
+										if app.IsTabDetachedOSPeek(tab.ID) {
+											app.ReattachTabFromOSWindow(tab.ID, true)
+										} else if app.IsTabFloatingPeek(tab.ID) {
 											app.DockFloatingTabBack(tab.ID)
 										} else {
 											app.FloatTab(tab.ID)

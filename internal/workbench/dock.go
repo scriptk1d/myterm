@@ -963,12 +963,18 @@ func renderPanelHeaderActions(app *AppState, activePID PanelID) {
 func buildPanelMoveMenu(m *ui.Menu, app *AppState, pid PanelID, currentZone DockZone) {
 	pTitle := app.PanelTitlePeek(pid)
 	if currentZone == ZoneFloating {
+		m.Item(app.TP("float.os_win_menu")).OnClick(func() {
+			app.DetachPanelToOSWindow(pid)
+		})
 		m.Item(app.TP("float.dock_back")).OnClick(func() {
 			app.DockFloatingPanelBack(pid)
 		})
 	} else {
 		m.Item(app.TP("float.popout_menu")).OnClick(func() {
 			app.FloatPanel(pid)
+		})
+		m.Item(app.TP("float.os_win_menu")).OnClick(func() {
+			app.DetachPanelToOSWindow(pid)
 		})
 		m.Item(app.TP("dock.collapse_cell")).OnClick(func() {
 			app.SetZoneCollapsed(currentZone, true)

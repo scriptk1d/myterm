@@ -1744,7 +1744,7 @@ func renderTunnelsPanelBody(app *AppState) {
 					).Children(func() {
 						ui.ButtonBase().
 							Label(func() string { return app.T("topo.title") }).
-							OnClick(func() { app.OpenNetworkTopology(TopoScopeAll) }).
+							OnClick(func() { app.OpenUnifiedTopologyFabric(TopoScopeAll) }).
 							Style(
 								s.Grow(1),
 								s.Basis(0),
@@ -1765,7 +1765,7 @@ func renderTunnelsPanelBody(app *AppState) {
 									Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 							})
 						SecondaryButtonSM(app.T("topo.open_main_btn"), func() {
-							app.OpenNetworkTopology(TopoScopeAll)
+							app.OpenUnifiedTopologyFabric(TopoScopeAll)
 						})
 					})
 				})

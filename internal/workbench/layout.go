@@ -1293,7 +1293,7 @@ func mountCommandPalette(app *AppState) {
 			app.RevealPanel(PanelContainers)
 			app.RefreshServerWorkloads(app.ActiveTab())
 		case "tools.topology":
-			app.OpenNetworkTopology("all")
+			app.OpenUnifiedTopologyFabric(TopoScopeAll)
 		case "tools.remote_topo":
 			app.OpenRemoteHostTopology(app.ActiveTab())
 		case "tools.cryptolab":

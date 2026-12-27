@@ -178,6 +178,56 @@ func (a *AppState) ensurePacketAnalyzerTabMounted() *TabSession {
 	return tab
 }
 
+// closePacketTabSilentForTransfer unmounts TabKindPacket without stopping an active capture or clearing rows,
+// allowing seamless container transitions between Main Tab, Floating Sub-Window, and Detached OS Window.
+func (a *AppState) closePacketTabSilentForTransfer() {
+	if a == nil {
+		return
+	}
+	pktTab := a.findOpenPacketAnalyzerTab()
+	if pktTab == nil {
+		return
+	}
+	tabID := pktTab.ID
+	a.closeDetachedTabWindowOnly(tabID)
+	if a.IsTabFloatingPeek(tabID) {
+		a.DockFloatingTabBack(tabID)
+	}
+	if a.SplitRoot != nil && a.SplitRoot.Peek() != nil {
+		a.CloseSplitPane(tabID)
+	} else if a.WorkspaceSplitAxis.Peek() != "" {
+		if a.PrimaryTabID.Peek() == tabID {
+			sec := a.SecondaryTabID.Peek()
+			a.PrimaryTabID.Set(sec)
+			a.SecondaryTabID.Set("")
+			a.WorkspaceSplitAxis.Set("")
+			a.FocusedPane.Set(0)
+		} else if a.SecondaryTabID.Peek() == tabID {
+			a.SecondaryTabID.Set("")
+			a.WorkspaceSplitAxis.Set("")
+			a.FocusedPane.Set(0)
+		}
+	}
+	cur := a.Tabs.Peek()
+	next := make([]*TabSession, 0, len(cur))
+	for _, t := range cur {
+		if t != nil && t.ID != tabID {
+			next = append(next, t)
+		}
+	}
+	a.Tabs.Set(next)
+	if a.NetDiag != nil && a.NetDiag.PacketTabID != nil && a.NetDiag.PacketTabID.Peek() == tabID {
+		a.NetDiag.PacketTabID.Set("")
+	}
+	if a.ActiveTabID.Peek() == tabID {
+		if len(next) > 0 {
+			a.SetActiveTab(next[len(next)-1].ID)
+		} else {
+			a.ActiveTabID.Set("")
+		}
+	}
+}
+
 // SyncNetDiagTabLifecycle keeps `NetDiag.Open` and the Main-View `TabKindPacket` workspace tab bidirectionally synced.
 func SyncNetDiagTabLifecycle(app *AppState) {
 	if app == nil || app.NetDiag == nil {
@@ -238,6 +288,9 @@ func (a *AppState) OpenRemoteTcpdumpDialog(preferredTab *TabSession) {
 		}
 	}
 
+	if a.IsPanelDetachedOSPeek(PanelPacket) {
+		a.closeDetachedPanelSilentForTransfer(PanelPacket)
+	}
 	if a.IsPanelFloatingPeek(PanelPacket) {
 		a.MovePanelToZone(PanelPacket, ZoneHidden)
 	}
@@ -262,6 +315,9 @@ func (a *AppState) OpenPacketAnalyzerSplitRight(preferredTab *TabSession) {
 				break
 			}
 		}
+	}
+	if a.IsPanelDetachedOSPeek(PanelPacket) {
+		a.closeDetachedPanelSilentForTransfer(PanelPacket)
 	}
 	if a.IsPanelFloatingPeek(PanelPacket) {
 		a.MovePanelToZone(PanelPacket, ZoneHidden)
@@ -812,8 +868,10 @@ func (a *AppState) RequestClosePacketAnalyzer(onConfirm func()) {
 	nd := a.NetDiag
 	a.StopRemoteTcpdumpDiagnostic()
 	if len(nd.Rows.Peek()) > 0 && !nd.SavedToPCAP.Peek() {
-		// Ensure the modal host is visible even when closing an inactive tab or a shaded floating window.
-		if a.IsPanelFloatingPeek(PanelPacket) {
+		// Ensure the modal host is visible across Detached OS Window, Floating Sub-Window, or Main Tab.
+		if a.IsPanelDetachedOSPeek(PanelPacket) {
+			a.FocusDetachedOSPanel(PanelPacket)
+		} else if a.IsPanelFloatingPeek(PanelPacket) {
 			if fw := a.FindFloatingWindow(PanelPacket); fw != nil && fw.Shaded != nil {
 				fw.Shaded.Set(false)
 			}
@@ -1364,7 +1422,7 @@ func renderPacketCaptureConfigCard(app *AppState, nd *NetDiagUIState) {
 						return v
 					}).Style(s.Width(s.Fill), s.MinWidth(0))
 				})
-				ui.Column().Style(s.Gap(3), s.Width(178), s.Shrink(0)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Width(204), s.Shrink(0)).Children(func() {
 					ui.Text(app.T("netdiag.lbl_count")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					ui.Row().Style(s.Gap(4), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
 						ui.TextInput(nd.MaxPacketsStr).
@@ -1372,11 +1430,12 @@ func renderPacketCaptureConfigCard(app *AppState, nd *NetDiagUIState) {
 							Keyboard(ui.KeyboardNumber).
 							Style(s.Width(82), s.Shrink(0))
 						ui.SelectNamed(nd.MaxPacketsStr, countPresetValues, func(v string) string {
-							if l := countPresetLabels[v]; l != "" {
-								return l
+							l := countPresetLabels[v]
+							if l == "" {
+								l = v
 							}
-							return v
-						}).Style(s.Width(92), s.Shrink(0))
+							return fmt.Sprintf(app.T("netdiag.preset_fmt"), l)
+						}).Style(s.Width(118), s.Shrink(0))
 					})
 				})
 				ui.Column().Style(s.Gap(3), s.Width(92), s.Shrink(0)).Children(func() {

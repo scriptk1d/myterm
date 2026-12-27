@@ -35,6 +35,7 @@ import (
 	"myterm/pkg/netdiag"
 	"myterm/pkg/nettopo"
 	"myterm/pkg/protocol"
+	"myterm/pkg/sysfallback"
 )
 
 const (
@@ -733,7 +734,9 @@ func (a *AppState) TriggerRemoteTopoCaptureForNode(node *nettopo.TreeNode) {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 				defer cancel()
-				raw, _ := exec.CommandContext(ctx, "sh", "-c", probe).CombinedOutput()
+				probeCmd := exec.CommandContext(ctx, sysfallback.ResolveHostShCommand(), "-c", probe)
+				sysfallback.HideSubprocessWindow(probeCmd)
+				raw, _ := probeCmd.CombinedOutput()
 				applyProbeResult(string(raw))
 			}()
 			return
@@ -810,7 +813,8 @@ func (a *AppState) ConfirmRemoteTopoElevation() {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 				defer cancel()
-				cmd := exec.CommandContext(ctx, "sh", "-c", setcapCmd)
+				cmd := exec.CommandContext(ctx, sysfallback.ResolveHostShCommand(), "-c", setcapCmd)
+				sysfallback.HideSubprocessWindow(cmd)
 				cmd.Stdin = strings.NewReader(pass + "\n")
 				var outBuf, errBuf bytes.Buffer
 				cmd.Stdout = &outBuf
@@ -990,6 +994,11 @@ func (a *AppState) OpenPacketAnalyzerWindow(target *TabSession) {
 	} else if a.isRemoteTopoLocalTarget() {
 		a.NetDiag.TargetTabID.Set(netDiagLocalTargetID)
 	}
+	if a.IsPanelDetachedOSPeek(PanelPacket) {
+		a.FocusDetachedOSPanel(PanelPacket)
+		return
+	}
+	a.closePacketTabSilentForTransfer()
 	zone := a.PanelZones.Peek()[PanelPacket]
 	if zone == "" || zone == ZoneHidden {
 		fw := a.FloatPanelAt(PanelPacket, 240, 380)
@@ -1069,6 +1078,24 @@ func (a *AppState) StopRemoteTopoCapture() {
 	if a.NetDiag != nil && a.NetDiag.Running.Peek() {
 		a.StopRemoteTcpdumpDiagnostic()
 	}
+}
+
+// OpenUnifiedTopologyFabric opens the single unified Topology tab in "Tunnels & Mesh" (fabric) mode
+// and applies the requested focusScope (e.g. TopoScopeAll, TopoScopeWireGuard).
+func (a *AppState) OpenUnifiedTopologyFabric(focusScope string) *TabSession {
+	if a == nil {
+		return nil
+	}
+	tst := TopologyState(a)
+	if focusScope != "" {
+		tst.FocusScope.Set(focusScope)
+		tst.bump()
+	}
+	rst := RemoteTopoState(a)
+	if rst.ViewMode != nil {
+		rst.ViewMode.Set("fabric")
+	}
+	return a.OpenRemoteHostTopology(a.ActiveTab())
 }
 
 // StopRemoteHostTopology halts background auto-polling and any active scoped capture when the Topology tab closes.

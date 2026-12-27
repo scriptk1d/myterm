@@ -2741,6 +2741,7 @@ func (a *AppState) CloseTab(tabID string) {
 }
 
 func (a *AppState) closeTabImmediate(tabID string) {
+	a.closeDetachedTabWindowOnly(tabID)
 	a.StopBridgesForTab(tabID)
 
 	cur := a.Tabs.Peek()

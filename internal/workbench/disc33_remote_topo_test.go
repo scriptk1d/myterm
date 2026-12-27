@@ -999,3 +999,116 @@ func TestDisc39NarrowSplitPacketHeaderScreenshot(t *testing.T) {
 	tt.Advance(100 * time.Millisecond)
 	saveDisc30Shot(t, tt, shotDir, "disc39_narrow_split_packet.png")
 }
+
+func TestDetachedOSWindowLifecycleSingleInstancePacketAndUnifiedFabric(t *testing.T) {
+	app, _ := newIsolatedTestApp(t)
+	app.SetLanguage("zh-CN")
+
+	// 1. Single-instance Packet Analyzer host transfer: Main Tab -> Floating -> Detached OS -> Main Tab
+	//    must never mirror two hosts simultaneously and must preserve running capture + packet rows.
+	app.OpenRemoteTcpdumpDialog(nil)
+	pktTab := app.findOpenPacketAnalyzerTab()
+	if pktTab == nil {
+		t.Fatal("expected TabKindPacket mounted")
+	}
+	app.NetDiag.Running.Set(true)
+	app.NetDiag.SavedToPCAP.Set(false)
+	app.NetDiag.Rows.Set([]netdiag.DiagPacketRow{
+		{Seq: 1, Timestamp: time.Now(), Proto: "TCP", Source: "10.0.0.1:443", Dest: "10.0.0.2:51234", Length: 120, Summary: "TLS Application Data"},
+	})
+
+	// Transition Main Tab -> Floating Window: TabKindPacket unmounts silently while Running & Rows stay intact.
+	app.OpenPacketAnalyzerWindow(nil)
+	if app.findOpenPacketAnalyzerTab() != nil {
+		t.Fatal("expected TabKindPacket to unmount when transferring Packet Analyzer to floating window")
+	}
+	if !app.IsPanelFloatingPeek(PanelPacket) {
+		t.Fatal("expected PanelPacket to be floating")
+	}
+	if !app.NetDiag.Running.Peek() || len(app.NetDiag.Rows.Peek()) != 1 {
+		t.Fatalf("expected live capture & rows preserved across container transfer, running=%v rows=%d", app.NetDiag.Running.Peek(), len(app.NetDiag.Rows.Peek()))
+	}
+
+	// Transition Floating Window -> Detached Native OS Window.
+	app.DetachPanelToOSWindow(PanelPacket)
+	if app.IsPanelFloatingPeek(PanelPacket) {
+		t.Fatal("expected PanelPacket removed from in-app floating layer once detached to OS window")
+	}
+	if !app.IsPanelDetachedOSPeek(PanelPacket) {
+		t.Fatal("expected IsPanelDetachedOSPeek(PanelPacket)=true")
+	}
+	if !app.ToggleDetachedPanelAlwaysOnTop(PanelPacket) {
+		t.Fatal("expected ToggleDetachedPanelAlwaysOnTop to enable AlwaysOnTop")
+	}
+
+	// Closing Detached OS PanelPacket with unsaved packets stops capture and triggers Save-PCAP prompt.
+	app.CloseDetachedOSPanel(PanelPacket)
+	if app.NetDiag.Running.Peek() {
+		t.Fatal("expected capture stopped on CloseDetachedOSPanel")
+	}
+	if !app.NetDiag.CloseSaveModalOpen.Peek() {
+		t.Fatal("expected CloseSaveModalOpen=true when closing detached OS PanelPacket with unsaved rows")
+	}
+	app.CancelClosePacketAnalyzer()
+	if !app.IsPanelDetachedOSPeek(PanelPacket) {
+		t.Fatal("expected detached OS PanelPacket kept alive after canceling close")
+	}
+
+	// Reattach back to in-app floating window, then dock back to Main Tab.
+	app.ReattachPanelFromOSWindow(PanelPacket, false)
+	if app.IsPanelDetachedOSPeek(PanelPacket) || !app.IsPanelFloatingPeek(PanelPacket) {
+		t.Fatal("expected ReattachPanelFromOSWindow(..., false) to restore floating window")
+	}
+	app.DetachPanelToOSWindow(PanelPacket)
+	app.ReattachPanelFromOSWindow(PanelPacket, true)
+	if app.IsPanelDetachedOSPeek(PanelPacket) || app.findOpenPacketAnalyzerTab() == nil {
+		t.Fatal("expected ReattachPanelFromOSWindow(..., true) to restore TabKindPacket in Main View")
+	}
+	if len(app.NetDiag.Rows.Peek()) != 1 {
+		t.Fatal("expected captured rows preserved after round-trip reattachment")
+	}
+
+	// 2. Detaching and reattaching a Main-View terminal tab.
+	shellTab := app.OpenLocalShellTab("Polish Shell", "#10b981")
+	app.DetachTabToOSWindow(shellTab.ID)
+	if !app.IsTabDetachedOSPeek(shellTab.ID) {
+		t.Fatal("expected shellTab detached to OS window")
+	}
+	app.ReattachTabFromOSWindow(shellTab.ID, true)
+	if app.IsTabDetachedOSPeek(shellTab.ID) || app.ActiveTabID.Peek() != shellTab.ID {
+		t.Fatal("expected shellTab docked back and active in Main View")
+	}
+
+	// 3. OpenUnifiedTopologyFabric routes into the single unified TabKindRemoteTopo in fabric mode.
+	uTab := app.OpenUnifiedTopologyFabric(TopoScopeWireGuard)
+	if uTab == nil || uTab.Kind != TabKindRemoteTopo {
+		t.Fatalf("expected OpenUnifiedTopologyFabric to return TabKindRemoteTopo, got %+v", uTab)
+	}
+	if RemoteTopoState(app).ViewMode.Peek() != "fabric" {
+		t.Fatalf("expected ViewMode=fabric, got %q", RemoteTopoState(app).ViewMode.Peek())
+	}
+	if TopologyState(app).FocusScope.Peek() != TopoScopeWireGuard {
+		t.Fatalf("expected FocusScope=wireguard, got %q", TopologyState(app).FocusScope.Peek())
+	}
+}
+
+func TestDetachedOSAndFloatingPolishScreenshots(t *testing.T) {
+	shotDir := strings.TrimSpace(os.Getenv("MYTERM_POLISH_SHOTS_DIR"))
+	if shotDir == "" {
+		t.Skip("set MYTERM_POLISH_SHOTS_DIR to render polish screenshots")
+	}
+	app, tt := newIsolatedTestApp(t)
+	tt.Resize(1440, 900)
+	app.SetLanguage("zh-CN")
+
+	app.OpenPacketAnalyzerWindow(nil)
+	fw := app.FindFloatingWindow(PanelPacket)
+	if fw != nil {
+		fw.X.Set(320)
+		fw.Y.Set(110)
+		fw.Width.Set(1040)
+		fw.Height.Set(620)
+	}
+	tt.Advance(100 * time.Millisecond)
+	saveDisc30Shot(t, tt, shotDir, "polish_01_floating_os_btn_and_preset.png")
+}

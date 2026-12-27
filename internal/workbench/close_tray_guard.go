@@ -488,6 +488,7 @@ func (a *AppState) ShutdownAllRemoteServicesAndSessions() {
 		return
 	}
 	a.shutdownOnce.Do(func() {
+		a.CloseAllDetachedOSWindows()
 		_ = a.SaveVault()
 		a.CloseRelayLivenessMonitor()
 		a.StopAllTabBridges()

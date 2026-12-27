@@ -710,6 +710,37 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 							})
 					})
 
+					// 1-Click Detach into Independent Native OS Window
+					ui.ButtonBase().
+						Label("Detach OS window " + string(pid)).
+						Tooltip(app.TP("float.os_win_menu")).
+						OnClick(func() {
+							app.DetachPanelToOSWindow(pid)
+						}).
+						Style(
+							s.Height(21),
+							s.Padding(0, 6),
+							s.Gap(4),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Radius(4),
+							s.BorderWidth(1),
+							s.BorderColor(s.Palette.BorderStrong),
+							s.Background(s.Palette.Surface),
+							s.TextColor(s.Palette.Text),
+							s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.Accent), s.TextColor(s.Palette.Accent)),
+							s.Cursor(s.CursorPointer),
+							s.Shrink(0),
+						).
+						Children(func() {
+							ui.Icon(IconFloat).Style(s.Width(10.5), s.Height(10.5), s.Shrink(0))
+							ui.Text(func() string { return app.T("float.os_win_btn") }).Style(
+								s.FontSize(10.5),
+								s.FontWeight(s.Medium),
+								s.SingleLine(true),
+							)
+						})
+
 					// 1-Click Unfloat / Dock Back into Sidebar/Bottom slot or Main Tab Bar
 					ui.ButtonBase().
 						Label("Dock floating " + string(pid)).
@@ -1123,6 +1154,9 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 					}
 				}).
 				ContextMenu(func(m *ui.Menu) {
+					m.Item(app.TP("float.os_win_menu")).OnClick(func() {
+						app.DetachTabToOSWindow(tabID)
+					})
 					m.Item(app.TP("tab.dock_back")).OnClick(func() {
 						app.DockFloatingTabBack(tabID)
 					})
@@ -1213,6 +1247,30 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 								ui.Icon(ic).Style(s.Width(10.5), s.Height(10.5))
 							})
 					})
+
+					// 1-Click Detach Tab into Independent Native OS Window
+					ui.ButtonBase().
+						Label("Detach OS window tab " + tabID).
+						Tooltip(app.TP("float.os_win_menu")).
+						OnClick(func() {
+							app.DetachTabToOSWindow(tabID)
+						}).
+						Style(
+							s.Height(21), s.Padding(0, 6), s.Gap(4), s.Align(s.Center), s.Justify(s.Center), s.Radius(4),
+							s.BorderWidth(1), s.BorderColor(s.Palette.BorderStrong), s.Background(s.Palette.Surface),
+							s.TextColor(s.Palette.Text),
+							s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.Accent), s.TextColor(s.Palette.Accent)),
+							s.Cursor(s.CursorPointer),
+							s.Shrink(0),
+						).
+						Children(func() {
+							ui.Icon(IconFloat).Style(s.Width(10.5), s.Height(10.5), s.Shrink(0))
+							ui.Text(func() string { return app.T("float.os_win_btn") }).Style(
+								s.FontSize(10.5),
+								s.FontWeight(s.Medium),
+								s.SingleLine(true),
+							)
+						})
 
 					// 1-Click Unfloat / Dock Back into Main Tab Bar
 					ui.ButtonBase().
