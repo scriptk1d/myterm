@@ -582,12 +582,6 @@ func (a *AppState) ConnectKVMHypervisor(
 			useSudo = boundTab.OpsState.UseSudo.Peek() || sudoPassword != ""
 		}
 	}
-	if !useSudo && sudoPassword == "" {
-		if _, _, stUseSudo, stSudoPW := a.resolveHypervisorContextByURI(rawURI); stUseSudo || stSudoPW != "" {
-			useSudo = stUseSudo || stSudoPW != ""
-			sudoPassword = stSudoPW
-		}
-	}
 
 	connOpts := libvirt.ConnectOptions{
 		URI:          parsed.LibvirtURI,
