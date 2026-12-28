@@ -2,7 +2,7 @@
 
 > **语言**：简体中文 | [English](../../en/guides/kvm-and-keyring.md) · [返回文档首页](../README.md)
 
-MyTerm 将 `virt-manager` 级虚拟化管理、CyberChef 风格密码学流水线与 KeePass 密钥库以原生纯 Go 工作台形式整合到同一应用中。
+MyTerm 将 Full 级虚拟化管理、可视化配方密码学流水线与 KeePass 密钥库以原生纯 Go 工作台形式整合到同一应用中。
 
 ## 1. 零公网端口暴露管理 KVM / Libvirt 虚拟机
 

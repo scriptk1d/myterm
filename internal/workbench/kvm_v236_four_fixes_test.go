@@ -368,7 +368,7 @@ func TestKVMFourFixesEndToEndRealGUIAndScreenshots(t *testing.T) {
 	}
 
 	// =========================================================================
-	// FIX 2: virt-manager Aligned NIC Configuration (Edit-in-Place + Live Hot-Plug)
+	// FIX 2: Full-Featured NIC Configuration (Edit-in-Place + Live Hot-Plug)
 	// =========================================================================
 	if err := tt.Click("网卡"); err != nil {
 		t.Fatalf("click NICs & Port Forward tab: %v", err)
@@ -476,7 +476,7 @@ func TestKVMFourFixesEndToEndRealGUIAndScreenshots(t *testing.T) {
 	assertZeroRawCatalogKeysOnScreen(t, tt, "KVM NIC Live Hot-Plugged Macvtap eth0 VEPA")
 	recordShot("05_kvm_nic_hotplugged_macvtap_vepa.png")
 
-	// Also verify New VM Wizard virt-manager Network Source selector via real clicks
+	// Also verify New VM Wizard Unified Network Source selector via real clicks
 	if err := tt.Click(app.T("kvm.btn_new_vm")); err != nil {
 		t.Fatalf("click + New VM wizard button: %v", err)
 	}

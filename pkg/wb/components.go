@@ -185,7 +185,7 @@ func StyledInput(sig *ui.Signal[string], placeholder string, width float32) ui.E
 	return in
 }
 
-// NewSmoothCursorPainter returns a reusable KDE Konsole-style smooth animated
+// NewSmoothCursorPainter returns a reusable smooth animated
 // CursorPainter for pkg/vtterm terminals, supporting dual-edge horizontal
 // elastic glide, crisp 2px bar/underline thickness, inverse glyph clipping,
 // and zero-idle-loop breathing blink.

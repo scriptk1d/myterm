@@ -1,7 +1,7 @@
 /**
  * @file relay_discovery_test.go
  * @brief End-to-end verification of `NormalizeRelayAddr`, `ProbeRelayServer` (`MRLY v1` role `0x08`),
- *        and the 4-stage RustDesk-style Relay connection pipeline (Relay Auth -> Device-ID Discovery on Relay
+ *        and the 4-stage zero-trust Relay connection pipeline (Relay Auth -> Device-ID Discovery on Relay
  *        with strict `MRLY-404` when peer is not connected to that Relay -> UDP P2P Direct -> TCP Relay Fallback).
  * @ingroup mydesk
  */

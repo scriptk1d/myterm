@@ -4,7 +4,7 @@
 
 Licensed under the **MIT AND LicenseRef-MITNC-1.0**.
 
-## 1. Architecture & 4-Stage RustDesk-Style Connection Pipeline
+## 1. Architecture & 4-Stage Zero-Trust Connection Pipeline
 
 `mydeskd` implements the exact wire protocols used by `myterm` (`pkg/mydesk`):
 

@@ -470,7 +470,7 @@ Click the **Gear** icon on the top-right titlebar (or press `Ctrl+,`) to configu
 
 ---
 
-## 18. Native Pure-Go KVM / Libvirt Virtualization Workbench (`virt-manager` Integration)
+## 18. Native Pure-Go KVM / Libvirt Virtualization Workbench
 
 `myterm` includes a built-in, zero-CGO (`CGO_ENABLED=0`) Libvirt XDR binary RPC client (`pkg/libvirt`) that manages both local and remote Linux KVM/QEMU hypervisors directly over Unix domain sockets (`/var/run/libvirt/libvirt-sock`, `/run/libvirt/virtqemud-sock`) or multiplexed SSH `direct-streamlocal@openssh.com` channels — requiring **zero `virsh` CLI scraping** and **zero public VNC/SPICE port exposure**.
 
@@ -481,7 +481,7 @@ Click the **Gear** icon on the top-right titlebar (or press `Ctrl+,`) to configu
 
 ![Native Pure-Go KVM Virtualization Studio, Storage Volumes & Live CD-ROM ISO Hot-Mount](images/manual/19_kvm_libvirt_virtualization_studio.png)
 
-### 7-Tab `virt-manager` VM Inspector & Quick-Create VM Wizard
+### 7-Tab Full VM Inspector & Quick-Create VM Wizard
 
 - **7-Tab VM Configuration & Lifecycle**: Manage power states (`Start`, `ACPI Shutdown`, `Force Power Off`, `Reboot`, `Hard Reset`, `Pause/Resume`, `Managed Save`, `Autostart`, `Undefine`), adjust vCPUs and RAM while preserving PCI topologies, hot-mount or eject CD-ROM `.iso` media live (browsing remote hypervisor directories over SFTP), toggle virtual NIC link states, create/revert/delete snapshots, and preview Raw Domain XML edits via Myers Side-by-Side Diff.
 - **Quick-Create KVM Virtual Machine Wizard**: Click **`+ New VM`** to allocate a new `qcow2` volume inside a Libvirt storage pool (or attach an existing disk image + installer ISO) and boot a VirtIO-optimized `x86_64` (`q35`/`pc`, `UEFI`/`SeaBIOS`) or `aarch64` (`virt`, `UEFI`) guest in seconds.

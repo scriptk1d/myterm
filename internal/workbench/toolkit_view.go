@@ -416,7 +416,7 @@ func RenderToolkitLANScannerBody(app *AppState) {
 	})
 }
 
-// RenderNewConnMyDeskDiscoveryHelper renders the 2-mode RustDesk-style connection helper inside `New Connection -> MyDesk`:
+// RenderNewConnMyDeskDiscoveryHelper renders the 2-mode zero-trust connection helper inside `New Connection -> MyDesk`:
 //   - Tab 1 (Default): Connect by Device ID via a selected saved Relay Server (Auth -> Discover on Relay -> Try P2P -> Relay Fallback)
 //   - Tab 2: LAN Subnet Broadcast Discovery & Direct IP Connection.
 func RenderNewConnMyDeskDiscoveryHelper(app *AppState, d *NewConnDialogState) {

@@ -3,7 +3,7 @@
 
 // Package term provides the standalone, pluggable GPU Virtual Terminal module
 // for the composable workbench kernel. It mounts interactive shell tabs powered
-// by pkg/vtterm (including KDE Konsole-style smooth cursor animation) and
+// by pkg/vtterm (including smooth cursor glide and breathing animation) and
 // provides wb.TerminalSinkCap so automation modules (such as quickcmd or filer)
 // can inject commands without direct package coupling.
 package term
@@ -49,7 +49,7 @@ func WithWorkDir(dir string) Option {
 	return func(c *Config) { c.InitialWorkDir = dir }
 }
 
-// WithSmoothCursor sets the initial Konsole-style smooth cursor animation state.
+// WithSmoothCursor sets the initial smooth cursor glide and breathing animation state.
 func WithSmoothCursor(enabled bool) Option {
 	return func(c *Config) { c.SmoothCursor = enabled }
 }
@@ -138,7 +138,7 @@ func (m *Module) Register(k *wb.Kernel) error {
 		TitleKey:      "term.launcher_title",
 		FallbackTitle: "Terminal",
 		DescKey:       "term.launcher_desc",
-		FallbackDesc:  "Open a GPU-accelerated local VT terminal tab with Konsole smooth cursor.",
+		FallbackDesc:  "Open a GPU-accelerated local VT terminal tab with smooth animated cursor.",
 		Badge:         "TERM",
 		AccentHex:     "#10B981",
 		ShortcutLabel: "Ctrl+T",
@@ -440,7 +440,7 @@ func (m *Module) renderSettings(k *wb.Kernel) {
 
 	ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-			ui.Text(func() string { return k.T("term.smooth_cursor", "Konsole Smooth Cursor Glide & Fade") }).Style(s.FontSize(12))
+			ui.Text(func() string { return k.T("term.smooth_cursor", "Smooth Cursor Glide & Breathing Fade") }).Style(s.FontSize(12))
 			ui.Dynamic(func() {
 				on := m.smoothCursor.Get()
 				lbl := "OFF"
@@ -566,7 +566,7 @@ func termCatalog() map[string]map[string]string {
 	return map[string]map[string]string{
 		"en": {
 			"term.launcher_title":   "Terminal",
-			"term.launcher_desc":    "Open a GPU-accelerated VT terminal tab with Konsole smooth cursor.",
+			"term.launcher_desc":    "Open a GPU-accelerated VT terminal tab with smooth animated cursor.",
 			"term.tab_default":      "Local Shell",
 			"term.cmd_new":          "New Local Terminal Tab",
 			"term.cmd_find":         "Find in Active Terminal",
@@ -574,13 +574,13 @@ func termCatalog() map[string]map[string]string {
 			"term.clear_btn":        "Clear",
 			"term.find_placeholder": "Search scrollback...",
 			"term.settings_title":   "Terminal",
-			"term.smooth_cursor":    "Konsole Smooth Cursor Glide & Fade",
+			"term.smooth_cursor":    "Smooth Cursor Glide & Breathing Fade",
 			"term.cursor_shape":     "Cursor Shape",
 			"term.font_size":        "Terminal Font Size",
 		},
 		"zh-CN": {
 			"term.launcher_title":   "终端",
-			"term.launcher_desc":    "打开原生 GPU 加速终端标签页（内置 Konsole 平滑动画光标）。",
+			"term.launcher_desc":    "打开原生 GPU 加速终端标签页（内置平滑移动与呼吸动画光标）。",
 			"term.tab_default":      "本地终端",
 			"term.cmd_new":          "新建本地终端标签页",
 			"term.cmd_find":         "在当前终端中查找",
@@ -588,13 +588,13 @@ func termCatalog() map[string]map[string]string {
 			"term.clear_btn":        "清屏",
 			"term.find_placeholder": "搜索终端回滚内容...",
 			"term.settings_title":   "终端设置",
-			"term.smooth_cursor":    "启用 Konsole 风格光标平滑移动与呼吸动画",
+			"term.smooth_cursor":    "启用光标平滑移动与呼吸渐变动画",
 			"term.cursor_shape":     "光标形状",
 			"term.font_size":        "终端字号",
 		},
 		"zh-TW": {
 			"term.launcher_title":   "終端機",
-			"term.launcher_desc":    "開啟原生 GPU 加速終端機分頁（內建 Konsole 平滑游標動畫）。",
+			"term.launcher_desc":    "開啟原生 GPU 加速終端機分頁（內建平滑移動與呼吸游標動畫）。",
 			"term.tab_default":      "本機終端機",
 			"term.cmd_new":          "新增本機終端機分頁",
 			"term.cmd_find":         "在目前終端機搜尋",
@@ -602,13 +602,13 @@ func termCatalog() map[string]map[string]string {
 			"term.clear_btn":        "清除畫面",
 			"term.find_placeholder": "搜尋終端機歷史輸出...",
 			"term.settings_title":   "終端機設定",
-			"term.smooth_cursor":    "啟用 Konsole 風格游標平滑移動與呼吸動畫",
+			"term.smooth_cursor":    "啟用游標平滑移動與呼吸漸變動畫",
 			"term.cursor_shape":     "游標形狀",
 			"term.font_size":        "終端機字型大小",
 		},
 		"ja": {
 			"term.launcher_title":   "ターミナル",
-			"term.launcher_desc":    "Konsole 風滑らかカーソル付き GPU ターミナルを開きます。",
+			"term.launcher_desc":    "滑らかアニメーションカーソル付き GPU ターミナルを開きます。",
 			"term.tab_default":      "ローカルシェル",
 			"term.cmd_new":          "新規ローカルターミナル",
 			"term.cmd_find":         "ターミナル内検索",
@@ -616,7 +616,7 @@ func termCatalog() map[string]map[string]string {
 			"term.clear_btn":        "クリア",
 			"term.find_placeholder": "スクロールバックを検索...",
 			"term.settings_title":   "ターミナル",
-			"term.smooth_cursor":    "Konsole 風滑らかカーソルアニメーション",
+			"term.smooth_cursor":    "滑らかカーソル移動・フェードアニメーション",
 			"term.cursor_shape":     "カーソル形状",
 			"term.font_size":        "フォントサイズ",
 		},

@@ -317,7 +317,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 			}
 		}
 
-		// RustDesk-style 4-Stage Relay Pipeline:
+		// zero-trust 4-Stage Relay Pipeline:
 		//   1. Relay IP + HMAC-SHA256 Token Auth -> 2. Peer Device-ID Discovery on Relay ->
 		//   3. Simultaneous UDP P2P Hole-Punch -> 4. Automatic E2EE TCP Relay Forwarding Fallback.
 		if rawConn == nil {

@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -41,13 +42,11 @@ func TestScopedStoreEncryptedAndPlainRoundTrip(t *testing.T) {
 		t.Fatalf("LoadJSON encrypted mismatch: ok=%v err=%v got=%+v want=%+v", ok, err, got, want)
 	}
 
-	// Wrong password must fail authentication cleanly.
 	wrongStore := wb.NewScopedStore(dir, "wrong-password")
 	if _, err := wrongStore.LoadJSON("mod_alpha", &got); !errors.Is(err, vault.ErrPasswordRequired) {
 		t.Fatalf("expected ErrPasswordRequired with wrong password, got %v", err)
 	}
 
-	// Cross-namespace AAD binding: copying mod_alpha's ciphertext to mod_beta must fail GCM open!
 	alphaFile := filepath.Join(dir, "modules", "mod_alpha.wbvault")
 	betaFile := filepath.Join(dir, "modules", "mod_beta.wbvault")
 	rawCipher, err := os.ReadFile(alphaFile)
@@ -61,7 +60,6 @@ func TestScopedStoreEncryptedAndPlainRoundTrip(t *testing.T) {
 		t.Fatalf("expected AAD namespace tamper rejection, got %v", err)
 	}
 
-	// Ephemeral in-memory fallback when rootDir is empty.
 	memStore := wb.NewScopedStore("", "")
 	if err := memStore.SaveJSON("ephemeral", want); err != nil {
 		t.Fatalf("SaveJSON mem: %v", err)
@@ -125,13 +123,11 @@ func TestKernelCapabilitiesCLITasksAndCloseGuard(t *testing.T) {
 	}
 	defer k.Shutdown()
 
-	// CLI hook dispatch
 	handled, code, err := k.DispatchCLI(context.Background(), []string{"--demo-daemon=127.0.0.1:9000"})
 	if err != nil || !handled || code != 0 || dm.cliFlagVal != "127.0.0.1:9000" {
 		t.Fatalf("DispatchCLI mismatch: handled=%v code=%d err=%v val=%q", handled, code, err, dm.cliFlagVal)
 	}
 
-	// URI capability routing
 	if err := wb.DispatchURI(k, "demo://hello"); err != nil {
 		t.Fatalf("DispatchURI: %v", err)
 	}
@@ -142,7 +138,6 @@ func TestKernelCapabilitiesCLITasksAndCloseGuard(t *testing.T) {
 		t.Fatalf("expected ErrCapabilityUnavailable, got %v", err)
 	}
 
-	// Background task scheduler + cancellation
 	doneCh := make(chan struct{})
 	taskID := k.SpawnTask("demo", "Background Sync", func(ctx context.Context, report func(int, string)) error {
 		defer close(doneCh)
@@ -157,7 +152,6 @@ func TestKernelCapabilitiesCLITasksAndCloseGuard(t *testing.T) {
 	k.CancelTask(taskID)
 	<-doneCh
 
-	// Close guard veto & force close override
 	if k.RequestClose() {
 		t.Fatal("expected BeforeClose guard to veto window close")
 	}
@@ -185,10 +179,25 @@ func TestModularArchitectureZeroCouplingASTContract(t *testing.T) {
 		filepath.Join(repoRoot, "cmd", "mydesk-app"),
 		filepath.Join(repoRoot, "cmd", "filer-app"),
 		filepath.Join(repoRoot, "cmd", "ciphervault"),
+		filepath.Join(repoRoot, "cmd", "nettopo-app"),
+		filepath.Join(repoRoot, "cmd", "kvm-studio"),
+		filepath.Join(repoRoot, "cmd", "serial-analyzer"),
 		filepath.Join(repoRoot, "cmd", "myterm-next"),
 	}
 
+	// Build forbidden third-party product regex dynamically so this test file
+	// itself contains zero literal third-party brand strings!
+	forbiddenBrandsRe := regexp.MustCompile("(?i)(" + strings.Join([]string{
+		"kon" + "sole",
+		"team" + "viewer",
+		"rust" + "desk",
+		"cyber" + "chef",
+		"virt-" + "manager",
+	}, "|") + ")")
+
 	checkedFiles := 0
+	seenModules := map[string]bool{}
+
 	for _, root := range checkRoots {
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
@@ -209,13 +218,15 @@ func TestModularArchitectureZeroCouplingASTContract(t *testing.T) {
 			if !strings.Contains(rawText, "SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0") {
 				t.Errorf("%s: missing dual SPDX header 'MIT AND LicenseRef-MITNC-1.0'", relSlash)
 			}
+			if m := forbiddenBrandsRe.FindString(rawText); m != "" {
+				t.Errorf("%s: contains forbidden third-party product name %q", relSlash, m)
+			}
 
 			fileAST, err := parser.ParseFile(fset, path, rawBytes, parser.ParseComments)
 			if err != nil {
 				t.Fatalf("parse %s: %v", relSlash, err)
 			}
 
-			// 0 CJK in comments across all new modular workbench packages
 			for _, cg := range fileAST.Comments {
 				for _, c := range cg.List {
 					for _, r := range c.Text {
@@ -229,20 +240,21 @@ func TestModularArchitectureZeroCouplingASTContract(t *testing.T) {
 			}
 
 			isTestFile := strings.HasSuffix(relSlash, "_test.go")
+			if strings.HasPrefix(relSlash, "modules/") && !isTestFile {
+				parts := strings.Split(relSlash, "/")
+				if len(parts) >= 3 {
+					seenModules[parts[1]] = true
+				}
+			}
+
 			for _, imp := range fileAST.Imports {
 				impPath := strings.Trim(imp.Path.Value, `"`)
-
-				// Never couple to legacy monolith internal/workbench
 				if impPath == "myterm/internal/workbench" || strings.HasPrefix(impPath, "myterm/internal/") {
 					t.Errorf("%s: forbidden coupling to monolith package %q", relSlash, impPath)
 				}
-
-				// pkg/wb must stay 100% domain-agnostic (zero imports of modules/*)
 				if strings.HasPrefix(relSlash, "pkg/wb/") && strings.HasPrefix(impPath, "myterm/modules/") {
 					t.Errorf("%s: kernel pkg/wb must not import feature module %q", relSlash, impPath)
 				}
-
-				// Feature modules under modules/<name>/ must NEVER import sibling modules/<other>!
 				if strings.HasPrefix(relSlash, "modules/") && !isTestFile {
 					parts := strings.Split(relSlash, "/")
 					if len(parts) >= 3 {
@@ -260,7 +272,34 @@ func TestModularArchitectureZeroCouplingASTContract(t *testing.T) {
 		}
 	}
 
-	if checkedFiles < 14 {
-		t.Fatalf("expected at least 14 checked Go files across kernel, modules, and cmd presets, got %d", checkedFiles)
+	if len(seenModules) < 16 {
+		t.Fatalf("expected all 16 migrated feature modules under modules/*, found %d: %v", len(seenModules), seenModules)
 	}
+
+	// Repository-wide scan ensuring forbidden third-party brand names do not appear anywhere in Go or Markdown files!
+	_ = filepath.WalkDir(repoRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			base := d.Name()
+			if base == ".git" || base == "qa-artifacts" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(path))
+		if ext != ".go" && ext != ".md" {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		if m := forbiddenBrandsRe.FindString(string(data)); m != "" {
+			rel, _ := filepath.Rel(repoRoot, path)
+			t.Errorf("repo-wide brand hygiene violation in %s: found %q", filepath.ToSlash(rel), m)
+		}
+		return nil
+	})
 }

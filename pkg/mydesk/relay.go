@@ -66,7 +66,7 @@ type RelayQueryResponse struct {
 	OnlineCount   int      `json:"online_count"`
 }
 
-// RelayStageCallback reports progress across the 4-stage RustDesk-style Relay -> P2P -> Fallback pipeline.
+// RelayStageCallback reports progress across the 4-stage zero-trust Relay -> P2P -> Fallback pipeline.
 type RelayStageCallback func(stage int, total int, code, message string)
 
 func emitRelayStage(onStage RelayStageCallback, stage int, code, message string) {
@@ -1049,7 +1049,7 @@ func DialSmartThroughRelay(
 	return DialSmartThroughRelayWithProgress(ctx, dialFn, relayAddr, relayToken, deviceID, disableP2P, nil)
 }
 
-// DialSmartThroughRelayWithProgress executes the 4-stage RustDesk-style relay traversal pipeline:
+// DialSmartThroughRelayWithProgress executes the 4-stage zero-trust relay traversal pipeline:
 //   1. Authenticate to Relay Server (`IP:21118` + `HMAC-SHA256` token challenge)
 //   2. Discover & wake target Device ID registered on that Relay Server (`MRLY-404` if peer is offline)
 //   3. Exchange STUN + LAN UDP candidates and attempt simultaneous UDP P2P connection (`0x01` commit)

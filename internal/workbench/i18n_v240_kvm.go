@@ -197,7 +197,7 @@ func init() {
 		"kvm.btn_open_host_studio": {"打开整机管理面板", "開啟整機管理面板", "Open Host KVM Studio", "ホスト管理パネルを開く"},
 		"kvm.welcome_pill":         {"KVM 虚拟化管理", "KVM 虛擬化管理", "KVM Virtualization", "KVM 仮想化管理"},
 
-		// virt-manager Aligned NIC Configuration & Live Hot-Plug
+		// Full-Featured NIC Configuration & Live Hot-Plug
 		"kvm.nic_source_lbl":         {"网络源 (Network Source)", "網路源 (Network Source)", "Network Source", "ネットワークソース"},
 		"kvm.nic_card_vnet_fmt":      {"虚拟网络 '%s'", "虛擬網路 '%s'", "Virtual network '%s'", "仮想ネットワーク '%s'"},
 		"kvm.nic_src_vnet_fmt":       {"虚拟网络 '%s' : %s", "虛擬網路 '%s' : %s", "Virtual network '%s' : %s", "仮想ネットワーク '%s' : %s"},
@@ -219,7 +219,7 @@ func init() {
 		"kvm.btn_edit_nic":           {"编辑", "編輯", "Edit", "編集"},
 		"kvm.btn_save_nic":           {"保存网卡修改", "儲存網卡修改", "Apply NIC Changes", "NIC 設定を保存"},
 		"kvm.btn_cancel_edit":        {"取消编辑", "取消編輯", "Cancel", "キャンセル"},
-		"kvm.nic_form_add_title":     {"添加虚拟网卡 (对齐 virt-manager · 支持运行态热插拔)", "新增虛擬網卡 (對齊 virt-manager · 支援執行態熱插拔)", "Add Virtual Network Interface (Live Hot-Plug Supported)", "仮想 NIC を追加 (稼働中ホットプラグ対応)"},
+		"kvm.nic_form_add_title":     {"添加虚拟网卡 (支持运行态热插拔)", "新增虛擬網卡 (支援執行態熱插拔)", "Add Virtual Network Interface (Live Hot-Plug Supported)", "仮想 NIC を追加 (稼働中ホットプラグ対応)"},
 		"kvm.nic_form_edit_fmt":      {"编辑虚拟网卡 · %s", "編輯虛擬網卡 · %s", "Edit Network Interface · %s", "仮想 NIC を編集 · %s"},
 		"kvm.nic_pending_reboot":     {"[OK] 已保存网卡配置 (驱动型号/MAC 变更将在下次关机启动后生效)", "[OK] 已儲存網卡設定 (驅動型號/MAC 變更將在下次關機啟動後生效)", "[OK] Saved NIC configuration (model/MAC changes take effect on next boot)", "[OK] NIC 設定を保存しました (モデル/MAC 変更は次回起動時に有効)"},
 

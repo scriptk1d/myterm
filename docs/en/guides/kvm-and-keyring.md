@@ -2,7 +2,7 @@
 
 > **Language**: English | [简体中文](../../zh-CN/guides/kvm-and-keyring.md) · [Back to Docs Home](../README.md)
 
-MyTerm replaces standalone `virt-manager`, CyberChef-style encoding tools, and separate password managers with native pure-Go studios inside the same workbench.
+MyTerm replaces standalone virtualization managers, pipeline-based encoding tools, and separate password managers with native pure-Go studios inside the same workbench.
 
 ## 1. Manage KVM / Libvirt VMs Without Exposing VNC Ports
 

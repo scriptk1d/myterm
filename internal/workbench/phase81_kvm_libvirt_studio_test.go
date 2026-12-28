@@ -4,7 +4,7 @@
 /**
  * @file phase81_kvm_libvirt_virt_manager_test.go
  * @brief End-to-end live GPU GUI & wire-protocol verification for Pure-Go KVM / Libvirt Virtualization Management
- *        (virt-manager integration): SSH direct-streamlocal Unix-socket XDR RPC, Right-Dock VM cards (zero virsh CLI),
+ *        (Libvirt XDR RPC integration): SSH direct-streamlocal Unix-socket XDR RPC, Right-Dock VM cards (zero virsh CLI),
  *        New Connection live VM picker, SSH-tunneled Embedded VNC desktop with KVM HUD, VIR_NET_STREAM out-of-band
  *        Serial Console, Guest OS SSH ProxyJump, 7-tab KVM Studio (vCPU/RAM, live ISO hot-mount/eject, NIC toggle,
  *        snapshots, XML Myers diff), Quick-Create VM Wizard, and SPICE-only Dual-Mode (attach VNC + ephemeral SPICE tunnel).

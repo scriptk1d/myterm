@@ -212,7 +212,11 @@ func renderTopBar(k *Kernel, hasLeft, hasRight, hasBottom bool) {
 			if len(launchers) > 0 {
 				ui.Box().Style(s.Width(1), s.Height(16), s.Background(s.Palette.Border), s.Shrink(0))
 				ui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
-					for _, l := range launchers {
+					inlineCap := len(launchers)
+					if inlineCap > 5 {
+						inlineCap = 5
+					}
+					for _, l := range launchers[:inlineCap] {
 						spec := l
 						CompactButton(func() string {
 							return "+ " + k.T(spec.TitleKey, spec.FallbackTitle)
@@ -220,6 +224,13 @@ func renderTopBar(k *Kernel, hasLeft, hasRight, hasBottom bool) {
 							if spec.OnLaunch != nil {
 								spec.OnLaunch(k)
 							}
+						})
+					}
+					if len(launchers) > 5 {
+						CompactButton(func() string {
+							return fmt.Sprintf("+ %s (%d)", k.T("wb.all_tools", "All Tools"), len(launchers))
+						}, false, func() {
+							OpenLauncherHubTab(k)
 						})
 					}
 				})
@@ -548,17 +559,35 @@ func renderWorkspaceArea(k *Kernel) {
 	})
 }
 
+// OpenLauncherHubTab opens or focuses a dedicated center tab displaying all
+// mounted feature module launchers in a responsive card grid.
+func OpenLauncherHubTab(k *Kernel) {
+	if existing := k.FindTabByKind("wb.hub"); existing != nil {
+		k.FocusTab(existing.ID)
+		return
+	}
+	k.OpenTab(&TabSpec{
+		ID:        "wb-all-tools",
+		Kind:      "wb.hub",
+		ModuleID:  "wb",
+		Title:     ui.NewSignal(k.TP("wb.all_tools", "All Tools")),
+		Badge:     "HUB",
+		AccentHex: "#38BDF8",
+		Closable:  true,
+		Render:    renderWelcomeLauncherGrid,
+	})
+}
+
 func renderWelcomeLauncherGrid(k *Kernel) {
 	k.mu.RLock()
 	launchers := append([]LauncherSpec(nil), k.launchers...)
 	k.mu.RUnlock()
 
+	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 	ui.Column().Style(
 		s.Width(s.Fill),
-		s.Height(s.Fill),
-		s.Padding(36),
+		s.Padding(28, 32),
 		s.Align(s.Center),
-		s.Justify(s.Center),
 		s.Gap(20),
 	).Children(func() {
 		ui.Column().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -574,7 +603,7 @@ func renderWelcomeLauncherGrid(k *Kernel) {
 		})
 
 		ui.Row().Style(
-			s.MaxWidth(860),
+			s.MaxWidth(1120),
 			s.Gap(12),
 			s.Wrap(true),
 			s.Justify(s.Center),
@@ -614,6 +643,7 @@ func renderWelcomeLauncherGrid(k *Kernel) {
 				})
 			}
 		})
+	})
 	})
 }
 

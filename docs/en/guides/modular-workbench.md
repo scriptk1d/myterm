@@ -5,8 +5,8 @@
 ## Four-Layer Architecture
 
 1. **Layer 1 — Atomic UI & Pure Domain Engines (`pkg/*` + external `nothing` UI kit)**:
-   - Pure-Go (`CGO_ENABLED=0`) protocol, cryptography, terminal emulation (`pkg/vtterm`), KeePass KDBX 3.1/4.x (`pkg/keepass`), TOTP (`pkg/totp`), CryptoLab (`pkg/cryptolab`), VNC/RDP (`pkg/remotedesk`), MyDesk E2EE (`pkg/mydesk`), and VFS (`pkg/protocol`, `pkg/vfsops`) engines.
-2. **Layer 2 — Zero-Coupled Feature Modules (`modules/*`)**:
+   - Pure-Go (`CGO_ENABLED=0`) protocol, cryptography, terminal emulation (`pkg/vtterm`), KeePass KDBX 3.1/4.x (`pkg/keepass`), TOTP (`pkg/totp`), CryptoLab (`pkg/cryptolab`), VNC/RDP (`pkg/remotedesk`), MyDesk E2EE (`pkg/mydesk`), Network Topology & GeoIP (`pkg/nettopo`, `pkg/geoip`), Libvirt XDR RPC (`pkg/libvirt`), WireGuard (`pkg/wireguard`), S3 Cloud (`pkg/s3vendor`), Serial/Framing (`pkg/framer`), Relay/HTTP Share (`pkg/relay`, `pkg/httpfileshare`), Process/Container Ops (`pkg/procman`, `pkg/containerctl`), Automation (`pkg/playbook`, `pkg/migration`, `pkg/asciicast`), and Diff/KV (`pkg/textdiff`, `pkg/kvtree`) engines.
+2. **Layer 2 — 16 Zero-Coupled Feature Modules (`modules/*`)**:
    - Self-contained feature packages implementing `wb.Module`.
    - **Zero Horizontal Import Rule**: `modules/<A>` never imports `modules/<B>` (enforced by AST tests). Modules declare UI slots, launchers, commands, scoped persistence, and optional typed capabilities.
 3. **Layer 3 — Workbench Kernel (`pkg/wb`)**:
@@ -14,17 +14,26 @@
 4. **Layer 4 — Declarative App Assemblies (`cmd/*`)**:
    - Minimal `main.go` files selecting an arbitrary subset of modules. Unused modules are eliminated at link time by the Go compiler.
 
-## Available Feature Modules Catalog
+## Complete 16-Module Catalog
 
 | Module Import Path | Provided Capabilities | Consumed Capabilities | UI Slots & Role |
 | :--- | :--- | :--- | :--- |
-| `myterm/modules/term` | `wb.TerminalSinkCap` | — | Center GPU VT terminal tab + Konsole smooth cursor + settings |
+| `myterm/modules/term` | `wb.TerminalSinkCap` | — | Center GPU VT terminal tab + smooth animated cursor + settings |
 | `myterm/modules/quickcmd` | — | `wb.TerminalSinkCap` (falls back to clipboard) | `SlotRight` or `SlotBottom` quick commands & `{{param}}` templates |
 | `myterm/modules/remote` | `wb.TerminalSinkCap`, `wb.VFSProviderCap`, `wb.URIOpenerCap` | `wb.CredentialProviderCap` | `SlotLeft` bookmarks + `ssh://`, `sftp://`, `vnc://`, `rdp://` tabs |
 | `myterm/modules/mydesk` | `wb.URIOpenerCap` | `wb.CredentialProviderCap` | MyDesk E2EE Host Server, Remote Viewer, and `--mydesk-relay` CLI |
-| `myterm/modules/filer` | `wb.URIOpenerCap` | `wb.VFSProviderCap`, `wb.CryptoServiceCap`, `wb.TerminalSinkCap` | Local + mounted remote SFTP file browser with preview & search |
+| `myterm/modules/filer` | `wb.URIOpenerCap` | `wb.VFSProviderCap`, `wb.CryptoServiceCap`, `wb.TerminalSinkCap` | Local + mounted SFTP/S3 file browser with preview & search |
+| `myterm/modules/nettopo` | — | — | Proportional-zoom NIC/Gateway/Peer topology graph + GeoIP MMDB + TCP probe |
+| `myterm/modules/s3cloud` | `wb.VFSProviderCap`, `wb.URIOpenerCap` | `wb.CredentialProviderCap` | Multi-vendor S3 (AWS, R2, OSS, COS, MinIO) & WebDAV/FTP bucket mounter |
+| `myterm/modules/kvm` | `wb.URIOpenerCap` | `wb.URIOpenerCap` | Pure-Go KVM/Libvirt hypervisor manager, virtual NIC/console & XML architect |
+| `myterm/modules/wireguard` | — | — | Pure-Go userspace netstack & system TUN WireGuard tunnel studio |
 | `myterm/modules/cryptolab` | `wb.CryptoServiceCap` | — | Hashing, AEAD encryption, KDF, and encoding pipeline studio |
-| `myterm/modules/keepass` | `wb.CredentialProviderCap`, `wb.URIOpenerCap` | `wb.CryptoServiceCap` | KDBX 3.1/4.x password vault + live RFC 6238 TOTP generator |
+| `myterm/modules/serialpkt` | `wb.URIOpenerCap` | — | Hardware UART serial ports, Raw TCP/UDP bus, CRC16-Modbus & Hex frame spy |
+| `myterm/modules/tunnels` | — | — | Cross-protocol TCP/UDP/Serial relay bridges & temporary HTTP file server |
+| `myterm/modules/opsmon` | — | `wb.TerminalSinkCap` | Live OS processes, listening sockets, Docker/Podman containers & systemd/tmux |
+| `myterm/modules/automation` | — | `wb.TerminalSinkCap`, `wb.URIOpenerCap` | DevOps multi-step playbooks, SSH/CSV session importer & `.cast` player |
+| `myterm/modules/keepass` | `wb.CredentialProviderCap`, `wb.URIOpenerCap` | `wb.CryptoServiceCap`, `wb.URIOpenerCap` | KDBX 3.1/4.x password vault + live RFC 6238 TOTP generator |
+| `myterm/modules/editor` | — | — | Encrypted scratchpad notes, Myers text diff viewer & JSON/KV tree inspector |
 
 ## Ready-to-Build Preset Assemblies
 
@@ -33,35 +42,7 @@
 - **MyDesk E2EE Client / Host / Relay**: `CGO_ENABLED=0 go build ./cmd/mydesk-app`
 - **Standalone File Browser**: `CGO_ENABLED=0 go build ./cmd/filer-app`
 - **CryptoLab + KeePass Vault**: `CGO_ENABLED=0 go build ./cmd/ciphervault`
-- **Full Modular Workbench**: `CGO_ENABLED=0 go build ./cmd/myterm-next`
-
-## Assembling a Custom Tool with AI
-
-Create `cmd/<your-tool>/main.go` and pick only the modules you need:
-
-```go
-package main
-
-import (
-	"log"
-
-	"myterm/modules/filer"
-	"myterm/modules/keepass"
-	"myterm/modules/remote"
-	"myterm/pkg/wb"
-)
-
-func main() {
-	if err := wb.Run(wb.AppSpec{
-		ID:    "ops-sftp-kit",
-		Title: "Ops SFTP & Vault Kit",
-		Modules: []wb.Module{
-			remote.New(remote.WithBookmarksSidebar(true, true)),
-			filer.New(),
-			keepass.New(),
-		},
-	}); err != nil {
-		log.Fatal(err)
-	}
-}
-```
+- **Network Topology & GeoIP Studio**: `CGO_ENABLED=0 go build ./cmd/nettopo-app`
+- **KVM Virtualization Studio**: `CGO_ENABLED=0 go build ./cmd/kvm-studio`
+- **Serial & Hex Bus Analyzer**: `CGO_ENABLED=0 go build ./cmd/serial-analyzer`
+- **Full 16-Module Workbench**: `CGO_ENABLED=0 go build ./cmd/myterm-next`

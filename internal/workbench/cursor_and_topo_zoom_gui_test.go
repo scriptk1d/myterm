@@ -145,7 +145,7 @@ func buildSyntheticTestMMDBForZoom() []byte {
 	return out
 }
 
-func TestKonsoleSmoothCursorAndTopologyProportionalZoomGUI(t *testing.T) {
+func TestSmoothCursorAndTopologyProportionalZoomGUI(t *testing.T) {
 	shotDir := strings.TrimSpace(os.Getenv("MYTERM_TEST_SHOTS_DIR"))
 	if shotDir == "" {
 		shotDir = t.TempDir()
@@ -157,7 +157,7 @@ func TestKonsoleSmoothCursorAndTopologyProportionalZoomGUI(t *testing.T) {
 	app.SetLanguage("zh-CN")
 
 	// =========================================================================
-	// PART 1: KDE Konsole-Style Smooth Cursor Glide, Elastic Stretch & Breathing Blink
+	// PART 1: Smooth Animated Cursor Glide, Elastic Stretch & Breathing Blink
 	// =========================================================================
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -205,11 +205,11 @@ func TestKonsoleSmoothCursorAndTopologyProportionalZoomGUI(t *testing.T) {
 	startX := ac0.Rect.X
 	baseW := ac0.Rect.W
 
-	// Move cursor 16 columns left (like pressing Home/Ctrl+Left across words): verify smooth multi-frame Konsole glide!
+	// Move cursor 16 columns left (like pressing Home/Ctrl+Left across words): verify smooth multi-frame cursor glide!
 	feedAndSync([]byte("\x1b[16D"))
 	tt.Advance(16 * time.Millisecond)
 	acMid1 := sessTab.AnimatedCursorState()
-	savePhase70Shot(t, tt, shotDir, "01_konsole_cursor_block_mid_glide.png")
+	savePhase70Shot(t, tt, shotDir, "01_smooth_cursor_block_mid_glide.png")
 
 	tt.Advance(20 * time.Millisecond)
 	acMid2 := sessTab.AnimatedCursorState()
@@ -224,9 +224,9 @@ func TestKonsoleSmoothCursorAndTopologyProportionalZoomGUI(t *testing.T) {
 	if !(acMid2.Rect.X < acMid1.Rect.X && acMid2.Rect.X >= acMid2.Target.X) {
 		t.Fatalf("expected monotonic leftward glide: mid2.X=%.2f should be < mid1.X=%.2f", acMid2.Rect.X, acMid1.Rect.X)
 	}
-	// Dual-edge Konsole elastic stretch: while gliding horizontally across 16 cells, leading edge leads trailing edge!
+	// Dual-edge smooth elastic stretch: while gliding horizontally across 16 cells, leading edge leads trailing edge!
 	if acMid1.Rect.W <= baseW+0.5 {
-		t.Fatalf("expected Konsole dual-edge motion stretch (Rect.W=%.2f > base cellW=%.2f)", acMid1.Rect.W, baseW)
+		t.Fatalf("expected smooth dual-edge motion stretch (Rect.W=%.2f > base cellW=%.2f)", acMid1.Rect.W, baseW)
 	}
 
 	// Let horizontal glide finish and verify exact convergence + 0px error + exact cell width restored
@@ -242,10 +242,10 @@ func TestKonsoleSmoothCursorAndTopologyProportionalZoomGUI(t *testing.T) {
 	app.Settings.CursorShape.Set("bar")
 	app.ApplyTerminalSettingsLive()
 	tt.Advance(40 * time.Millisecond)
-	feedAndSync([]byte("\r\n  line-1: smooth konsole beam\r\n  line-2: dual-edge interpolation\r\n  line-3: target prompt -> "))
+	feedAndSync([]byte("\r\n  line-1: smooth smooth beam\r\n  line-2: dual-edge interpolation\r\n  line-3: target prompt -> "))
 	tt.Advance(18 * time.Millisecond)
 	acDiag := sessTab.AnimatedCursorState()
-	savePhase70Shot(t, tt, shotDir, "02_konsole_cursor_bar_diagonal_glide.png")
+	savePhase70Shot(t, tt, shotDir, "02_smooth_cursor_bar_diagonal_glide.png")
 	if !acDiag.Gliding || !(acDiag.Rect.Y < acDiag.Target.Y) {
 		t.Fatalf("expected smooth 2D vertical/diagonal glide toward target row, got %+v", acDiag)
 	}
@@ -253,7 +253,7 @@ func TestKonsoleSmoothCursorAndTopologyProportionalZoomGUI(t *testing.T) {
 		tt.Advance(16 * time.Millisecond)
 	}
 
-	// Verify Konsole Smooth Breathing Blink fade transition (between 440ms and 600ms idle, alpha is smoothly between 0 and 1!)
+	// Verify smooth Smooth Breathing Blink fade transition (between 440ms and 600ms idle, alpha is smoothly between 0 and 1!)
 	app.Settings.CursorShape.Set("block")
 	app.Settings.CursorBlink.Set(true)
 	app.ApplyTerminalSettingsLive()
@@ -273,7 +273,7 @@ func TestKonsoleSmoothCursorAndTopologyProportionalZoomGUI(t *testing.T) {
 	app.OpenSettingsDialog("terminal")
 	tt.Advance(60 * time.Millisecond)
 	assertZeroRawCatalogKeysOnScreen(t, tt, "Settings Terminal Smooth Cursor Toggle")
-	savePhase70Shot(t, tt, shotDir, "03_settings_terminal_konsole_cursor_toggle.png")
+	savePhase70Shot(t, tt, shotDir, "03_settings_terminal_smooth_cursor_toggle.png")
 
 	if err := tt.Click(app.T("settings.cursor_smooth_anim")); err != nil {
 		t.Fatalf("click Smooth Cursor Animation toggle in Settings: %v", err)

@@ -4,7 +4,7 @@
 // Package mydesk provides a standalone Zero-Trust E2EE Remote Control Client,
 // Host Server, and Public NAT Relay CLI module for the composable workbench
 // kernel. Powered by pkg/mydesk (X25519 + ChaCha20-Poly1305), it can be
-// assembled alone into a dedicated TeamViewer/RustDesk-like remote support tool
+// assembled alone into a dedicated standalone remote desktop control and support tool
 // or combined with KeePass, Filer, and SSH inside myterm.
 package mydesk
 

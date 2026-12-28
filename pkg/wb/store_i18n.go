@@ -250,6 +250,7 @@ func defaultKernelCatalog() map[string]map[string]string {
 			"wb.search_commands": "Type a command or capability name...",
 			"wb.modules_loaded":  "Modules",
 			"wb.tasks_active":    "Tasks",
+			"wb.all_tools":       "All Tools",
 		},
 		"zh-CN": {
 			"wb.palette":         "命令面板",
@@ -272,6 +273,7 @@ func defaultKernelCatalog() map[string]map[string]string {
 			"wb.search_commands": "输入命令或功能名称快速检索...",
 			"wb.modules_loaded":  "已挂载模块",
 			"wb.tasks_active":    "后台任务",
+			"wb.all_tools":       "全部功能",
 		},
 		"zh-TW": {
 			"wb.palette":         "命令面板",
@@ -294,6 +296,7 @@ func defaultKernelCatalog() map[string]map[string]string {
 			"wb.search_commands": "輸入命令或功能名稱檢索...",
 			"wb.modules_loaded":  "已掛載模組",
 			"wb.tasks_active":    "背景工作",
+			"wb.all_tools":       "全部功能",
 		},
 		"ja": {
 			"wb.palette":         "コマンド",
@@ -316,6 +319,7 @@ func defaultKernelCatalog() map[string]map[string]string {
 			"wb.search_commands": "コマンドまたは機能名を検索...",
 			"wb.modules_loaded":  "モジュール",
 			"wb.tasks_active":    "タスク",
+			"wb.all_tools":       "全ツール",
 		},
 	}
 }

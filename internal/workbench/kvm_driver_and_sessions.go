@@ -33,7 +33,7 @@ import (
 	"myterm/pkg/sysfallback"
 )
 
-// TabKindKVM identifies the dedicated center-workspace KVM Virtualization Workbench tab (virt-manager studio).
+// TabKindKVM identifies the dedicated center-workspace KVM Virtualization Workbench tab (virtualization studio).
 const TabKindKVM TabKind = "kvm"
 
 // RegisterLibvirtDriver registers the pure-Go KVM/Libvirt driver ("libvirt", schemes "libvirt" & "libvirt+ssh").

@@ -1571,7 +1571,7 @@ func xmlEscAttr(s string) string {
 	return strings.ReplaceAll(buf.String(), `"`, "&quot;")
 }
 
-// BuildQuickCreateDomainXML generates a complete, virt-manager-compatible KVM/QEMU Domain XML
+// BuildQuickCreateDomainXML generates a complete, standard Libvirt KVM/QEMU Domain XML
 // with VirtIO storage/network/balloon/rng, USB tablet pointer, VNC graphics, PTY serial console, and QEMU Guest Agent channel.
 func BuildQuickCreateDomainXML(spec QuickCreateVMSpec) (string, error) {
 	name := strings.TrimSpace(spec.Name)

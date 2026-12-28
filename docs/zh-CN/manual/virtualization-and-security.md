@@ -12,7 +12,7 @@
   1. **内嵌 GPU VNC 桌面**：经 SSH 隧道直连 `127.0.0.1:590x` 或 Unix `vnc.sock`，附带顶部 KVM 快捷切换 HUD。
   2. **带外 `VIR_NET_STREAM` 串口控制台**：直连 `vtterm` 终端用于引导与救援。
   3. **三级 Guest OS SSH & SFTP 跳转**：自动探测虚拟机 IP（`dnsmasq` 租约 -> `qemu-guest-agent` -> `/proc/net/arp`）。
-- **7 标签 `virt-manager` 级检查器**：
+- **7 标签 Full 级检查器**：
   - **概览与电源生命周期**：启动、ACPI 关机、强制断电、重启、硬复位、暂停/恢复、托管保存、开机自启、取消定义（内置关机防复启保护，防止重连误拉起已关机虚拟机）。
   - **计算与启动**：无损保留 PCI 拓扑编辑 vCPU、内存与启动顺序。
   - **存储与在线 ISO**：创建 `qcow2` 卷，经远端 SFTP 文件浏览器在线热挂载/弹出 CD-ROM ISO。

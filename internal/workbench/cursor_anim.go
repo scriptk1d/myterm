@@ -3,7 +3,7 @@
 
 /**
  * @file cursor_anim.go
- * @brief KDE Konsole-style smooth animated terminal cursor painter supporting frame-rate-independent
+ * @brief Smooth animated terminal cursor painter supporting frame-rate-independent
  *        dual-edge elastic glide interpolation, inverse glyph clipping over characters in flight,
  *        zero-idle-loop smooth breathing blink, and instant live toggle via Settings -> Terminal.
  * @ingroup workbench
@@ -21,10 +21,10 @@ import (
 )
 
 func init() {
-	uiCatalogs["zh-CN"]["settings.cursor_smooth_anim"] = "启用光标平滑移动与呼吸渐变动画 (Konsole 风格)"
-	uiCatalogs["zh-TW"]["settings.cursor_smooth_anim"] = "啟用游標平滑移動與呼吸漸變動畫 (Konsole 風格)"
-	uiCatalogs["en"]["settings.cursor_smooth_anim"] = "Enable Smooth Cursor Glide & Fade Animation (Konsole Style)"
-	uiCatalogs["ja"]["settings.cursor_smooth_anim"] = "カーソルの滑らか移動・フェードアニメーションを有効化 (Konsole 風)"
+	uiCatalogs["zh-CN"]["settings.cursor_smooth_anim"] = "启用光标平滑移动与呼吸渐变动画"
+	uiCatalogs["zh-TW"]["settings.cursor_smooth_anim"] = "啟用游標平滑移動與呼吸漸變動畫"
+	uiCatalogs["en"]["settings.cursor_smooth_anim"] = "Enable Smooth Cursor Glide & Fade Animation"
+	uiCatalogs["ja"]["settings.cursor_smooth_anim"] = "カーソルの滑らか移動・フェードアニメーションを有効化"
 }
 
 // AnimatedCursorTelemetry captures the most recent painted sub-pixel animated cursor frame on a TabSession.
@@ -37,7 +37,7 @@ type AnimatedCursorTelemetry struct {
 	Valid   bool
 }
 
-type konsoleCursorAnimState struct {
+type smoothCursorAnimState struct {
 	initialized bool
 	wasHidden   bool
 
@@ -61,10 +61,10 @@ type konsoleCursorAnimState struct {
 }
 
 const (
-	konsoleBlinkHalfPeriod = 600 * time.Millisecond
-	konsoleBlinkFullCycle  = 2 * konsoleBlinkHalfPeriod
-	konsoleBlinkPlateau    = 440 * time.Millisecond
-	konsoleBlinkFadeDur    = konsoleBlinkHalfPeriod - konsoleBlinkPlateau // 160ms smooth fade window
+	cursorBlinkHalfPeriod = 600 * time.Millisecond
+	cursorBlinkFullCycle  = 2 * cursorBlinkHalfPeriod
+	cursorBlinkPlateau    = 440 * time.Millisecond
+	cursorBlinkFadeDur    = cursorBlinkHalfPeriod - cursorBlinkPlateau // 160ms smooth fade window
 )
 
 func scaleCursorColorAlpha(col s.Color, alpha float32) s.Color {
@@ -88,9 +88,9 @@ func abs32(v float32) float32 {
 	return v
 }
 
-// MakeTerminalCursorPainterWithApp returns a Konsole-style smooth animated CursorPainter bound to app's live settings and tab.
+// MakeTerminalCursorPainterWithApp returns a smooth animated CursorPainter bound to app's live settings and tab.
 func MakeTerminalCursorPainterWithApp(app *AppState, tab *TabSession) terminal.CursorPainter {
-	st := &konsoleCursorAnimState{wasHidden: true}
+	st := &smoothCursorAnimState{wasHidden: true}
 
 	return func(p *ui.Painter, c terminal.CursorPaint) {
 		if c.Layer == terminal.CursorUnder {
@@ -199,7 +199,7 @@ func MakeTerminalCursorPainterWithApp(app *AppState, tab *TabSession) terminal.C
 					st.lastMoveAt = now
 
 					// Clamp extreme full-screen jumps (such as `clear` jumping 40 rows) so the cursor
-					// performs a crisp local Konsole arrival glide rather than streaking across 40 rows.
+					// performs a crisp local smooth arrival glide rather than streaking across 40 rows.
 					curCX := (st.left + st.right) * 0.5
 					curCY := (st.top + st.bottom) * 0.5
 					tgtCX := (tL + tR) * 0.5
@@ -237,7 +237,7 @@ func MakeTerminalCursorPainterWithApp(app *AppState, tab *TabSession) terminal.C
 					}
 					st.lastStepAt = now
 
-					// Konsole smooth caret dynamics:
+					// Smooth caret dynamics:
 					// - Block cursors moving along a row exhibit subtle dual-edge elastic stretch (capped at 1.85x width).
 					// - Thin Bar (I-Beam) and Underline cursors preserve their crisp 2px thickness throughout 1D/2D glides.
 					sameRowBlock := c.Style == terminal.CursorBlock && abs32(tT-st.top) <= ch*0.35
@@ -296,7 +296,7 @@ func MakeTerminalCursorPainterWithApp(app *AppState, tab *TabSession) terminal.C
 				}
 			}
 
-			// Konsole smooth breathing blink (zero continuous polling on solid plateaus; smoothstep fade transitions).
+			// Smooth breathing blink (zero continuous polling on solid plateaus; smoothstep fade transitions).
 			alpha := float32(1.0)
 			var elapsed time.Duration
 			if st.gliding {
@@ -311,20 +311,20 @@ func MakeTerminalCursorPainterWithApp(app *AppState, tab *TabSession) terminal.C
 				if elapsed < 0 {
 					elapsed = 0
 				}
-				phase := elapsed % konsoleBlinkFullCycle
+				phase := elapsed % cursorBlinkFullCycle
 				switch {
-				case phase < konsoleBlinkPlateau:
+				case phase < cursorBlinkPlateau:
 					alpha = 1.0
-					st.frameRepaintAfter = konsoleBlinkPlateau - phase
-				case phase < konsoleBlinkHalfPeriod:
-					u := float32(phase-konsoleBlinkPlateau) / float32(konsoleBlinkFadeDur)
+					st.frameRepaintAfter = cursorBlinkPlateau - phase
+				case phase < cursorBlinkHalfPeriod:
+					u := float32(phase-cursorBlinkPlateau) / float32(cursorBlinkFadeDur)
 					alpha = 1.0 - u*u*(3.0-2.0*u)
 					st.frameRepaintNext = true
-				case phase < konsoleBlinkHalfPeriod+konsoleBlinkPlateau:
+				case phase < cursorBlinkHalfPeriod+cursorBlinkPlateau:
 					alpha = 0.0
-					st.frameRepaintAfter = (konsoleBlinkHalfPeriod + konsoleBlinkPlateau) - phase
+					st.frameRepaintAfter = (cursorBlinkHalfPeriod + cursorBlinkPlateau) - phase
 				default:
-					u := float32(phase-(konsoleBlinkHalfPeriod+konsoleBlinkPlateau)) / float32(konsoleBlinkFadeDur)
+					u := float32(phase-(cursorBlinkHalfPeriod+cursorBlinkPlateau)) / float32(cursorBlinkFadeDur)
 					alpha = u * u * (3.0 - 2.0*u)
 					st.frameRepaintNext = true
 				}

@@ -12,7 +12,7 @@ Connects directly via RFC 4506 XDR binary RPC to local `libvirtd`/`virtqemud` Un
   1. **Embedded GPU VNC Desktop**: Tunnels loopback `127.0.0.1:590x` or Unix `vnc.sock` over SSH into MyTerm's RFB 3.8 canvas with quick-switch KVM HUD.
   2. **Out-of-Band `VIR_NET_STREAM` Serial Console**: Wires directly into `vtterm` for boot/rescue.
   3. **3-Tier Guest OS SSH & SFTP ProxyJump**: Auto-discovers guest IPs (`dnsmasq` leases -> `qemu-guest-agent` -> `/proc/net/arp`).
-- **7-Tab `virt-manager`-Grade Inspector**:
+- **7-Tab Enterprise Inspector**:
   - **Overview & Power Lifecycle**: Start, ACPI Shutdown, Force Power Off, Reboot, Hard Reset, Pause/Resume, Managed Save, Autostart, Undefine (with shutdown re-power guard preventing auto-reconnect from restarting intentionally powered-off VMs).
   - **Compute & Boot**: Lossless PCI-preserving vCPU, RAM, and boot-order editing.
   - **Storage & Live ISO**: Create `qcow2` volumes, hot-mount/eject CD-ROM ISOs via remote SFTP file browser.

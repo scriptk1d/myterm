@@ -81,7 +81,7 @@ type KVMStudioState struct {
 	NewVolBus       *ui.Signal[string]
 	AttachDiskPath  *ui.Signal[string]
 
-	// Network & Port Forward signals (virt-manager aligned)
+	// Network & Port Forward signals (full-featured)
 	EditingNICIndex   *ui.Signal[int]
 	EditingNICOrigMAC *ui.Signal[string]
 	NICSourcePreset   *ui.Signal[string]
@@ -1383,7 +1383,7 @@ func kvmSectionCardStyle() s.Attr {
 	)
 }
 
-// RenderKVMStudioTab renders the full virt-manager-grade KVM Virtualization Workbench inside a Main-View tab.
+// RenderKVMStudioTab renders the full full-featured KVM Virtualization Workbench inside a Main-View tab.
 func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 	st := getKVMStudioForTab(tab)
 
@@ -1593,7 +1593,7 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 			}
 		})
 
-		// 2. Two-Pane Master (VM Inventory List + Host Pool/Network Footer) / Detail (7-Tab virt-manager Inspector)
+		// 2. Two-Pane Master (VM Inventory List + Host Pool/Network Footer) / Detail (7-Tab VM Inspector)
 		ui.Row().Style(s.Width(s.Fill), s.Height(0), s.MinHeight(0), s.Grow(1)).Children(func() {
 			// Left Master Column
 			ui.Column().Style(
@@ -2851,7 +2851,7 @@ func renderKVMNetworkInspector(app *AppState, studioTab *TabSession, st *KVMStud
 			})
 		}
 
-		// virt-manager Aligned Add / Edit Virtual Network Interface Card
+		// Full-Featured Add / Edit Virtual Network Interface Card
 		nicType := st.NewNICType.Get()
 		presetVal := st.NICSourcePreset.Get()
 		mekanismModels := []string{"virtio", "e1000e", "e1000", "igb", "rtl8139", "vmxnet3"}
@@ -2882,7 +2882,7 @@ func renderKVMNetworkInspector(app *AppState, studioTab *TabSession, st *KVMStud
 		).Children(func() {
 			ui.Text(formTitle).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 
-			// Row 1: Unified virt-manager Network Source Dropdown + Device Model Dropdown
+			// Row 1: Unified Unified Network Source Dropdown + Device Model Dropdown
 			ui.Row().Style(s.Gap(10), s.Width(s.Fill), s.Wrap(true)).Children(func() {
 				ui.Column().Style(s.Gap(3), s.Grow(3), s.MinWidth(230)).Children(func() {
 					kvmFieldLabel(app.T("kvm.nic_source_lbl"))
@@ -3843,7 +3843,7 @@ func RenderKVMModals(app *AppState) {
 					})
 				})
 
-				// virt-manager Aligned Network Source, Device Model & Optional Bridge/Macvtap Fields
+				// Full-Featured Network Source, Device Model & Optional Bridge/Macvtap Fields
 				var wizVNets []libvirt.NetworkSummary
 				var wizNets, wizBridges, wizPhys []string
 				if aux.CreateStudio != nil {

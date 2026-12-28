@@ -4,7 +4,7 @@
  *        1. Checkbox-free explicit Multi-Select mode (`msel.enter_mode`, `msel.exit_mode`, `msel.mode_hint`).
  *        2. Downloaded `cloudflared` binary in-place Update & safe Delete controls (`cftunnel.update_*`, `cftunnel.delete_bin_*`).
  *        3. Unified single-entry MyDesk Relay Server Manager, `MRLY v1` role `0x08` Online Device-ID Discovery,
- *           and zero-CRUD `New Connection -> MyDesk` 4-Stage RustDesk Connection UX.
+ *           and zero-CRUD `New Connection -> MyDesk` 4-Stage Zero-Trust Connection UX.
  * @ingroup workbench
  */
 package workbench
