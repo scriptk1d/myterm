@@ -760,6 +760,10 @@ func (v *view) update(now time.Time, all bool) {
 		}
 	}
 	// The cursor's rows, the old and the new, when it looks otherwise.
+	if v.shownCursor.cursor.Y >= 0 && v.cursor.Visible && v.cursor.InView &&
+		(v.cursor.X != v.shownCursor.cursor.X || v.cursor.Y != v.shownCursor.cursor.Y) {
+		v.blinkStart = now
+	}
 	v.blinkOff = false
 	if v.focused && v.cursor.Blinking && v.cursor.Visible && !t.noBlinkEnabled() {
 		since := now.Sub(v.blinkStart)

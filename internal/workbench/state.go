@@ -176,6 +176,7 @@ type TabSession struct {
 	paintedPaneW      float32
 	paintedPaneH      float32
 	hasPaintedCursor  bool
+	animCursorState   AnimatedCursorTelemetry
 
 	EditorState      *editor.State
 	EditorPath       string
@@ -350,6 +351,19 @@ func (t *TabSession) getPaintedCursor() (x, y, cw, ch, pw, ph float32, ok bool) 
 	t.workDirMu.RLock()
 	defer t.workDirMu.RUnlock()
 	return t.paintedCursorX, t.paintedCursorY, t.paintedCellW, t.paintedCellH, t.paintedPaneW, t.paintedPaneH, t.hasPaintedCursor
+}
+
+func (t *TabSession) recordAnimatedCursor(ac AnimatedCursorTelemetry) {
+	t.workDirMu.Lock()
+	t.animCursorState = ac
+	t.workDirMu.Unlock()
+}
+
+// AnimatedCursorState returns the latest sub-pixel animated cursor frame painted on t.
+func (t *TabSession) AnimatedCursorState() AnimatedCursorTelemetry {
+	t.workDirMu.RLock()
+	defer t.workDirMu.RUnlock()
+	return t.animCursorState
 }
 
 func (t *TabSession) Session() protocol.Session {

@@ -226,31 +226,29 @@ func geoIPBadgeColor(info geoip.Info) s.Color {
 	}
 }
 
-// renderGeoIPBadgePill renders a tiny, non-destructive uppercase country/region pill (e.g., "SG", "US", "LAN").
+// renderGeoIPBadgePill renders a compact, zoom-proportional uppercase country/region pill (e.g., "SG", "US", "GOOG").
 func renderGeoIPBadgePill(info geoip.Info, scale float32) {
 	if !info.Valid() {
 		return
 	}
+	if scale < 0.35 {
+		scale = 0.35
+	} else if scale > 1.80 {
+		scale = 1.80
+	}
 	col := geoIPBadgeColor(info)
-	fs := 8.5 * scale
-	if fs < 7.0 {
-		fs = 7.0
-	} else if fs > 10.5 {
-		fs = 10.5
-	}
-	padH := 4.5 * scale
-	if padH < 3.0 {
-		padH = 3.0
-	} else if padH > 6.0 {
-		padH = 6.0
-	}
+	fs := 8.2 * scale
+	padV := 1.0 * scale
+	padH := 4.0 * scale
+	rad := 3.0 * scale
+	bdrW := max(0.55, 0.8*scale)
 	ui.Box().Style(
-		s.Padding(1, padH),
-		s.Radius(3),
+		s.Padding(padV, padH),
+		s.Radius(rad),
 		s.Shrink(0),
 		s.Background(col.Alpha(0.16)),
-		s.BorderWidth(0.8),
-		s.BorderColor(col.Alpha(0.38)),
+		s.BorderWidth(bdrW),
+		s.BorderColor(col.Alpha(0.42)),
 		s.Align(s.Center),
 		s.Justify(s.Center),
 	).Children(func() {
@@ -259,7 +257,7 @@ func renderGeoIPBadgePill(info geoip.Info, scale float32) {
 			s.FontSize(fs),
 			s.FontWeight(s.Semibold),
 			s.TextColor(col),
-			s.NoWrap(true),
+			s.SingleLine(true),
 		)
 	})
 }

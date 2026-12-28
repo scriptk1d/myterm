@@ -239,6 +239,7 @@ type AppSettings struct {
 	LineHeight            float64 `json:"line_height,omitempty"`
 	CursorShape           string  `json:"cursor_shape,omitempty"` // "block", "bar", "underline"
 	CursorBlink           *bool   `json:"cursor_blink,omitempty"`
+	CursorSmoothAnim      *bool   `json:"cursor_smooth_anim,omitempty"`
 	CopyOnSelect          *bool   `json:"copy_on_select,omitempty"`
 	RightClickAction      string  `json:"right_click_action,omitempty"` // "menu", "copy_or_paste", "paste", "copy"
 	MinContrast           float64 `json:"min_contrast,omitempty"`

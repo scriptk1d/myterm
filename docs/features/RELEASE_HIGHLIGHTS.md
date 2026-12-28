@@ -4,6 +4,16 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.3.6-beta.7 -- Konsole-Style Smooth Terminal Cursor Animation & Proportional Network Topology Zoom Layout
+
+- **KDE Konsole-Style Smooth Animated Terminal Cursor (`internal/workbench/cursor_anim.go`, `settings_view.go`, `pkg/vtterm/cursor_painter.go`, `pkg/vtterm/view.go`, `pkg/vault/vault.go`)**:
+  - Implemented frame-rate-independent exponential glide interpolation across both horizontal and vertical/diagonal cursor movements on the dual-layer GPU terminal cursor pipeline (`CursorUnder` + `CursorOver`).
+  - Added subtle dual-edge elastic stretch on horizontal `CursorBlock` glides (capped at `1.85x` cell width) with live sub-pixel inverse glyph clipping (`DrawText`), while keeping `CursorBar` and `CursorUnderline` at crisp `2px` thickness during 2D glides.
+  - Upgraded idle blinking to a zero-idle-loop breathing fade (`440ms` solid plateau + `160ms` smoothstep transition) that resets to solid `1.0` on any cursor movement, and added a persistent live toggle in `Settings -> Terminal` (`settings.cursor_smooth_anim`, default `true`).
+- **Network Topology Proportional Zoom & Zero-Overlap Node Cards (`internal/workbench/remote_topo_view.go`, `topology_view.go`, `geoip_state.go`, `pkg/nettopo/probe_parse.go`)**:
+  - Removed hardcoded minimum font/badge clamps and unscaled padding/radii/stripes/collapse handles so node typography, GeoIP pills, mid-edge protocol pills, and `-`/`+N` handles scale strictly 1:1 with canvas zoom (`35%..180%`).
+  - Replaced `s.NoWrap(true)` with `s.SingleLine(true)` to eliminate glyph bleeding into right-side badges, switched NIC/Gateway/Peer cards to structured left-aligned `SpaceBetween` headers with `W: 214..220` (`colStepX: 220 + colGapX`), and suppressed redundant private `LAN`/`LO` badges on local Host/NIC/Gateway/Listener titles.
+
 ## v2.3.6-beta.6 -- Standalone KVM Studio Entry Points, virt-manager NIC Parity, QEMU Extended Key Scancodes & Multi-Port Serial Console Switching
 
 - **Standalone KVM Virtualization Studio Entry Points (`internal/workbench/workspace_view.go`, `panels_view.go`, `ops_manager.go`, `kvm_studio_view.go`)**: Added direct single-click Main-View entry points from the Welcome screen quick-studio pill, Right-Dock Toolkit launcher row, Right-Dock Operations VMs header & empty state, Left-Dock Explorer menu & SSH bookmark context menu, and New Connection `libvirt` card (`Open Host KVM Studio` + non-clobbering VM probe).

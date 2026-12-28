@@ -90,36 +90,7 @@ func defaultPacketHistory() []string {
 // and Underline cursors identically to MyGo's native renderer while capturing sub-pixel cursor & grid DIP geometry
 // so the LSP autocomplete popup follows the active cursor smoothly anywhere in the terminal!
 func MakeTerminalCursorPainter(tab *TabSession) terminal.CursorPainter {
-	return func(p *ui.Painter, c terminal.CursorPaint) {
-		if c.Layer == terminal.CursorUnder {
-			if tab != nil && c.CellSize.Width > 0 && c.CellSize.Height > 0 {
-				localX := float32(12) + (c.Cell.X - c.Grid.X)
-				localY := float32(8) + (c.Cell.Y - c.Grid.Y)
-				paneW := c.Grid.W + 24
-				paneH := c.Grid.H + 16
-				tab.recordPaintedCursor(localX, localY, c.CellSize.Width, c.CellSize.Height, paneW, paneH)
-			}
-			if c.Shown && c.Style == terminal.CursorBlock && c.Focused {
-				p.Fill(c.Rect, c.Color, 0)
-			}
-			return
-		}
-
-		// CursorOver layer
-		if !c.Shown {
-			return
-		}
-		if c.Style == terminal.CursorBlock {
-			if c.Focused {
-				c.DrawText(p, c.Rect, c.TextColor)
-			} else {
-				p.Border(c.Rect, c.Color, 1, 0)
-			}
-			return
-		}
-		// CursorBar or CursorUnderline
-		p.Fill(c.Rect, c.Color, 0)
-	}
+	return MakeTerminalCursorPainterWithApp(nil, tab)
 }
 
 // visualColumnWidth estimates terminal column count (counting CJK wide runes as 2 cells).

@@ -102,7 +102,7 @@ func (a *AppState) buildTerminalOptionsForTab(tab *TabSession, gen uint64, conn 
 		Transparent:      true,
 		Font:             a.Settings.ResolvedTerminalFont(),
 		Cursor:           a.Settings.ResolvedCursorStyle(),
-		CursorPainter:    MakeTerminalCursorPainter(tab),
+		CursorPainter:    MakeTerminalCursorPainterWithApp(a, tab),
 		NoBlink:          !a.Settings.CursorBlink.Peek(),
 		Theme:            th,
 		DarkTheme:        th,

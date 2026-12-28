@@ -113,7 +113,8 @@ func (a *AppState) ensureCastPlayerTerminal(cols, rows int) *terminal.Terminal {
 		Theme:        th,
 		DarkTheme:    th,
 		Font:         font,
-		NoBlink:      false,
+		NoBlink:       false,
+		CursorPainter: MakeTerminalCursorPainterWithApp(a, nil),
 		Padding:      terminal.Padding{X: 10, Y: 8},
 		CopyOnSelect: terminal.CopyOnSelectClipboard,
 	})

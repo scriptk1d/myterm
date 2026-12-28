@@ -22,6 +22,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"myterm/pkg/geoip"
 	"myterm/pkg/relay"
 	"myterm/pkg/vault"
 	"myterm/pkg/wireguard"
@@ -1759,7 +1760,7 @@ func renderFabricTopoCanvas(app *AppState, st *TopologyUIState, graph TopologyGr
 				s.Position(s.Absolute),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Dynamic(func() s.Attr {
-					scale := max(0.35, float32(st.ZoomPercent.Get())/100.0)
+					scale := max(0.35, min(1.80, float32(st.ZoomPercent.Get())/100.0))
 					panX := st.PanX.Get()
 					panY := st.PanY.Get()
 					offs := st.NodeOffsets.Get()
@@ -1771,8 +1772,8 @@ func renderFabricTopoCanvas(app *AppState, st *TopologyUIState, graph TopologyGr
 					y2 := (tn.Y+to.DY+tn.H*tFrac)*scale + panY
 					midX := (x1 + x2) * 0.5
 					midY := (y1 + y2) * 0.5
-					boxW := min(114, max(54, float32(88)*scale))
-					boxH := min(22, max(14, float32(18)*scale))
+					boxW := float32(94) * scale
+					boxH := float32(18) * scale
 					return s.Of(
 						s.Left(midX-boxW*0.5),
 						s.Top(midY-boxH*0.5),
@@ -1782,22 +1783,25 @@ func renderFabricTopoCanvas(app *AppState, st *TopologyUIState, graph TopologyGr
 				}),
 			).Children(func() {
 				ui.Box().Style(
-					s.Padding(0, 6), s.Radius(4),
 					s.Background(s.Palette.Surface),
-					s.BorderWidth(1), s.BorderColor(col.Alpha(0.70)),
+					s.BorderColor(col.Alpha(0.70)),
 					s.Align(s.Center), s.Justify(s.Center),
+					s.MaxWidth(s.Fill),
 					s.Dynamic(func() s.Attr {
-						scale := float32(st.ZoomPercent.Get()) / 100.0
-						h := min(21, max(14, float32(18)*scale))
-						return s.Height(h)
+						scale := max(0.35, min(1.80, float32(st.ZoomPercent.Get())/100.0))
+						return s.Of(
+							s.Height(float32(18)*scale),
+							s.Padding(0, float32(5.5)*scale),
+							s.Radius(float32(4)*scale),
+							s.BorderWidth(max(0.6, float32(1.0)*scale)),
+						)
 					}),
 				).Children(func() {
 					ui.Text(badgeTxt).Style(
-						s.Font("monospace"), s.FontWeight(s.Semibold), s.TextColor(col), s.NoWrap(true),
+						s.Font("monospace"), s.FontWeight(s.Semibold), s.TextColor(col), s.SingleLine(true),
 						s.Dynamic(func() s.Attr {
-							scale := float32(st.ZoomPercent.Get()) / 100.0
-							fs := min(11, max(7.5, float32(9.5)*scale))
-							return s.FontSize(fs)
+							scale := max(0.35, min(1.80, float32(st.ZoomPercent.Get())/100.0))
+							return s.FontSize(float32(9.0) * scale)
 						}),
 					)
 				})
@@ -1844,7 +1848,7 @@ func renderFabricTopoNodeCard(app *AppState, st *TopologyUIState, n TopologyNode
 	accent := fabricNodeAccentColor(n)
 	isListener := n.Kind == TopoNodeLocalListen
 	hasLeftStripe := !isListener && n.Kind != TopoNodeLocalHost && (n.Column == 1 || n.Column == 2)
-	centered := n.Kind == TopoNodeLocalHost || isListener || n.Column == 3
+	centered := n.Kind == TopoNodeLocalHost || isListener
 	cardRadius := float32(10)
 	if isListener {
 		cardRadius = 22
@@ -1939,11 +1943,9 @@ func renderFabricTopoNodeCard(app *AppState, st *TopologyUIState, n TopologyNode
 		}
 	}).Style(
 		s.Position(s.Absolute),
-		s.Radius(cardRadius),
-		s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: s.RGBA(0, 0, 0, 0.28)}),
 		s.Cursor(s.CursorGrab),
 		s.Dynamic(func() s.Attr {
-			scale := max(0.35, float32(st.ZoomPercent.Get())/100.0)
+			scale := max(0.35, min(1.80, float32(st.ZoomPercent.Get())/100.0))
 			panX := st.PanX.Get()
 			panY := st.PanY.Get()
 			off := st.NodeOffsets.Get()[n.ID]
@@ -1965,7 +1967,7 @@ func renderFabricTopoNodeCard(app *AppState, st *TopologyUIState, n TopologyNode
 			if selected {
 				bg = accent.Alpha(0.16)
 				borderCol = accent
-				borderW = 2
+				borderW = 2.0
 			}
 
 			x := (n.X+off.DX)*scale + panX
@@ -1974,63 +1976,95 @@ func renderFabricTopoNodeCard(app *AppState, st *TopologyUIState, n TopologyNode
 			h := n.H * scale
 			return s.Of(
 				s.Left(x), s.Top(y), s.Width(w), s.Height(h),
+				s.Radius(cardRadius*scale),
 				s.Background(bg),
-				s.BorderWidth(borderW), s.BorderColor(borderCol),
+				s.BorderWidth(max(0.75, borderW*scale)),
+				s.BorderColor(borderCol),
+				s.Shadow(s.BoxShadow{Y: 4 * scale, Blur: 12 * scale, Color: s.RGBA(0, 0, 0, 0.28)}),
 			)
 		}),
 	).Children(func() {
 		if hasLeftStripe {
 			ui.Box().Style(
-				s.Position(s.Absolute), s.Left(0), s.Top(5), s.Bottom(5),
-				s.Width(4), s.Radius(2), s.Background(accent),
+				s.Position(s.Absolute), s.Left(0), s.Background(accent),
+				s.Dynamic(func() s.Attr {
+					scale := max(0.35, min(1.80, float32(st.ZoomPercent.Get())/100.0))
+					return s.Of(
+						s.Top(5*scale), s.Bottom(5*scale),
+						s.Width(max(2.0, 4.0*scale)), s.Radius(2.0*scale),
+					)
+				}),
 			)
 		}
 
 		alignItems := s.Start
-		padLeft := float32(12)
+		padLeft := float32(11)
 		if centered {
 			alignItems = s.Center
 			padLeft = 10
 		} else if hasLeftStripe {
-			padLeft = 14
+			padLeft = 13
 		}
-		padRight := float32(12)
+		padRight := float32(11)
 		if n.Collapsible {
-			padRight = 18
+			padRight = 16
 		}
 
 		ui.Column().Style(
-			s.Width(s.Fill), s.Height(s.Fill), s.Padding(6, padRight, 6, padLeft),
-			s.Align(alignItems), s.Justify(s.Center), s.Gap(2), s.Overflow(s.Clip),
+			s.Width(s.Fill), s.Height(s.Fill),
+			s.Align(alignItems), s.Justify(s.Center), s.Overflow(s.Clip),
+			s.Dynamic(func() s.Attr {
+				scale := max(0.35, min(1.80, float32(st.ZoomPercent.Get())/100.0))
+				return s.Of(
+					s.Padding(5.0*scale, padRight*scale, 5.0*scale, padLeft*scale),
+					s.Gap(1.8*scale),
+				)
+			}),
 		).Children(func() {
 			titleCol := s.Palette.Text
 			if isListener {
 				titleCol = s.Hex("#fbbf24")
 			}
-			titleJustify := s.Start
-			if alignItems == s.Center {
-				titleJustify = s.Center
-			}
-			ui.Row().Style(
-				s.Width(s.Fill), s.Align(s.Center), s.Justify(titleJustify),
-				s.Gap(4), s.Overflow(s.Clip),
-			).Children(func() {
-				ui.Text(n.Title).Style(
-					s.Font("monospace"), s.FontWeight(s.Semibold), s.TextColor(titleCol),
-					s.NoWrap(true), s.Overflow(s.Clip), s.Shrink(1), s.MinWidth(0),
-					s.Dynamic(func() s.Attr {
-						scale := float32(st.ZoomPercent.Get()) / 100.0
-						fs := min(15, max(8.5, 11.8*scale))
-						return s.FontSize(fs)
-					}),
-				)
-				ui.Dynamic(func() {
-					if !app.ShowGeoIPBadgesReactive() {
-						return
-					}
-					scale := float32(st.ZoomPercent.Get()) / 100.0
+
+			ui.Dynamic(func() {
+				scale := max(0.35, min(1.80, float32(st.ZoomPercent.Get())/100.0))
+				showBadge := false
+				var badgeInfo geoip.Info
+				if app.ShowGeoIPBadgesReactive() {
 					if info, ok := app.LookupGeoIPFirstReactive(n.Address, n.Subtitle, n.Title); ok {
-						renderGeoIPBadgePill(info, scale)
+						if (!isListener && n.Kind != TopoNodeLocalHost) || !info.IsPrivate {
+							showBadge = true
+							badgeInfo = info
+						}
+					}
+				}
+
+				rowJustify := s.Start
+				if showBadge && !centered {
+					rowJustify = s.SpaceBetween
+				} else if centered {
+					rowJustify = s.Center
+				}
+
+				ui.Row().Style(
+					s.Width(s.Fill), s.Align(s.Center), s.Justify(rowJustify),
+					s.Gap(4.0*scale), s.Overflow(s.Clip), s.MinWidth(0),
+				).Children(func() {
+					tAttrs := []s.Attr{
+						s.Font("monospace"),
+						s.FontWeight(s.Semibold),
+						s.TextColor(titleCol),
+						s.FontSize(11.4 * scale),
+						s.SingleLine(true),
+						s.Shrink(1),
+						s.MinWidth(0),
+					}
+					if centered && !showBadge {
+						tAttrs = append(tAttrs, s.Width(s.Fill), s.TextAlign(s.Center))
+					}
+					ui.Text(n.Title).Style(tAttrs...)
+					if showBadge {
+						renderGeoIPBadgePill(badgeInfo, scale)
 					}
 				})
 			})
@@ -2044,14 +2078,21 @@ func renderFabricTopoNodeCard(app *AppState, st *TopologyUIState, n TopologyNode
 				if n.Kind == TopoNodeLocalHost {
 					subCol = accent
 				}
-				ui.Text(subLine).Style(
-					s.Font("monospace"), s.TextColor(subCol), s.NoWrap(true), s.Overflow(s.Clip),
+				subAttrs := []s.Attr{
+					s.Font("monospace"),
+					s.TextColor(subCol),
+					s.SingleLine(true),
+					s.Width(s.Fill),
+					s.MinWidth(0),
 					s.Dynamic(func() s.Attr {
-						scale := float32(st.ZoomPercent.Get()) / 100.0
-						fs := min(12.5, max(7.5, 9.8*scale))
-						return s.FontSize(fs)
+						scale := max(0.35, min(1.80, float32(st.ZoomPercent.Get())/100.0))
+						return s.FontSize(9.6 * scale)
 					}),
-				)
+				}
+				if centered {
+					subAttrs = append(subAttrs, s.TextAlign(s.Center))
+				}
+				ui.Text(subLine).Style(subAttrs...)
 			}
 
 			meta := strings.TrimSpace(n.ScopeLabel)
@@ -2064,20 +2105,26 @@ func renderFabricTopoNodeCard(app *AppState, st *TopologyUIState, n TopologyNode
 				meta = n.TrafficText
 			}
 			if meta != "" && !isListener {
-				ui.Text(meta).Style(
-					s.TextColor(s.Palette.TextMuted), s.NoWrap(true), s.Overflow(s.Clip),
+				metaAttrs := []s.Attr{
+					s.TextColor(s.Palette.TextMuted),
+					s.SingleLine(true),
+					s.Width(s.Fill),
+					s.MinWidth(0),
 					s.Dynamic(func() s.Attr {
-						scale := float32(st.ZoomPercent.Get()) / 100.0
-						fs := min(11.5, max(7.0, 9.0*scale))
-						return s.FontSize(fs)
+						scale := max(0.35, min(1.80, float32(st.ZoomPercent.Get())/100.0))
+						return s.FontSize(8.8 * scale)
 					}),
-				)
+				}
+				if centered {
+					metaAttrs = append(metaAttrs, s.TextAlign(s.Center))
+				}
+				ui.Text(meta).Style(metaAttrs...)
 			}
 		})
 
 		if n.Collapsible {
 			handleLabel := "-"
-			handleW := float32(20)
+			handleBaseW := float32(18)
 			handleBg := s.Palette.Surface
 			handleText := s.Palette.Text
 			if n.Collapsed {
@@ -2085,7 +2132,7 @@ func renderFabricTopoNodeCard(app *AppState, st *TopologyUIState, n TopologyNode
 				handleText = s.Hex("#ffffff")
 				if n.HiddenChildren > 0 {
 					handleLabel = fmt.Sprintf("+%d", n.HiddenChildren)
-					handleW = 28
+					handleBaseW = 26
 				} else {
 					handleLabel = "+"
 				}
@@ -2107,18 +2154,31 @@ func renderFabricTopoNodeCard(app *AppState, st *TopologyUIState, n TopologyNode
 				}
 			}).Style(
 				s.Position(s.Absolute),
-				s.Right(-handleW*0.5),
-				s.Width(handleW), s.Height(20), s.Radius(10),
 				s.Background(handleBg),
-				s.BorderWidth(1), s.BorderColor(accent.Alpha(0.8)),
+				s.BorderColor(accent.Alpha(0.8)),
 				s.Align(s.Center), s.Justify(s.Center),
 				s.Cursor(s.CursorPointer),
 				s.Dynamic(func() s.Attr {
-					scale := max(0.35, float32(st.ZoomPercent.Get())/100.0)
-					return s.Top(n.H*scale*0.5 - 10)
+					scale := max(0.35, min(1.80, float32(st.ZoomPercent.Get())/100.0))
+					hw := handleBaseW * scale
+					hh := float32(18) * scale
+					return s.Of(
+						s.Right(-hw*0.5),
+						s.Top((n.H*scale-hh)*0.5),
+						s.Width(hw),
+						s.Height(hh),
+						s.Radius(hh*0.5),
+						s.BorderWidth(max(0.7, 1.0*scale)),
+					)
 				}),
 			).Children(func() {
-				ui.Text(handleLabel).Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(handleText), s.NoWrap(true))
+				ui.Text(handleLabel).Style(
+					s.FontWeight(s.Bold), s.TextColor(handleText), s.SingleLine(true),
+					s.Dynamic(func() s.Attr {
+						scale := max(0.35, min(1.80, float32(st.ZoomPercent.Get())/100.0))
+						return s.FontSize(9.2 * scale)
+					}),
+				)
 			})
 		}
 	})

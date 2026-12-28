@@ -6,6 +6,9 @@
 package vtterm
 
 import (
+	"math"
+	"time"
+
 	"myterm/pkg/vtterm/internal/vt"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -38,10 +41,16 @@ type CursorPaint struct {
 	// Shown is false while the cursor is hidden, blinked off, out of view
 	// or under an input method's composition; Cell is still its cell.
 	Shown bool
-	// Cell is the cursor's cell (two of them for a wide character), and
-	// Rect what the view's own cursor fills of it: the cell for a block,
-	// a thin part of it for a bar or an underline.
-	Cell, Rect ui.Rect
+	// Visible reports whether the cursor is logically visible in the active viewport
+	// (not hidden by DECTCEM, scrolled out of view, or covered by IME preedit),
+	// independent of the blink phase.
+	Visible bool
+	// Cell is the cursor's cell (two of them for a wide character), Rect what
+	// the view's own static cursor fills when Shown is true, and TargetRect the
+	// cursor's geometric shape rectangle even during the hidden half of a blink cycle.
+	Cell, Rect, TargetRect ui.Rect
+	// BlinkElapsed is the elapsed duration since the cursor last moved, focused, or received input.
+	BlinkElapsed time.Duration
 	// Style is the cursor's shape, as programs set it; a block shows
 	// hollow, the view's own, while the view is not Focused. Blinking
 	// says it blinks, which Shown follows.
@@ -117,11 +126,31 @@ func (v *view) paintCursor(p *ui.Painter, layer CursorLayer, r ui.Rect) {
 		w *= 2
 	}
 	cell := ui.Rect{X: ox + float32(x)*cw, Y: oy + float32(cu.Y)*ch, W: w, H: ch}
+	logicallyVisible := cu.InView && cu.Visible && v.preedit == ""
+	targetRect := cell
+	if logicallyVisible && v.scale > 0 {
+		px := 1 / v.scale
+		sw := max(float32(math.Round(float64(2.0*v.scale))), 2) * px
+		switch cu.Style {
+		case vt.CursorBar:
+			targetRect.W = sw
+		case vt.CursorUnderline:
+			targetRect.Y = targetRect.Y + targetRect.H - sw
+			targetRect.H = sw
+		}
+	} else if !logicallyVisible {
+		targetRect = ui.Rect{}
+	}
 	if c == (style.Color{}) {
 		c, text = v.cursorColors()
 	}
+	var blinkElapsed time.Duration
+	if !v.blinkStart.IsZero() {
+		blinkElapsed = p.Now().Sub(v.blinkStart)
+	}
 	f(p, CursorPaint{
-		Layer: layer, Shown: shown.W > 0, Cell: cell, Rect: shown,
+		Layer: layer, Shown: shown.W > 0, Visible: logicallyVisible, Cell: cell, Rect: shown, TargetRect: targetRect,
+		BlinkElapsed: blinkElapsed,
 		Style: cursorStyleOf(cu.Style), Focused: v.focused, Blinking: cu.Blinking && !v.t.noBlinkEnabled(),
 		Color: c, TextColor: text,
 		Grid:     ui.Rect{X: ox, Y: oy, W: float32(v.cols) * cw, H: float32(v.rows) * ch},

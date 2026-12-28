@@ -54,6 +54,7 @@ type WorkbenchSettings struct {
 	LineHeightStr    *ui.Signal[string] // "1.10" .. "1.35"
 	CursorShape      *ui.Signal[string] // "block", "bar", "underline"
 	CursorBlink      *ui.Signal[bool]
+	CursorSmoothAnim *ui.Signal[bool]
 	CopyOnSelect     *ui.Signal[bool]
 	RightClickAction *ui.Signal[string] // "menu", "copy_or_paste", "paste", "copy"
 	MinContrastStr   *ui.Signal[string] // "1.0", "3.0", "4.5", "7.0"
@@ -137,6 +138,7 @@ func NewWorkbenchSettings() *WorkbenchSettings {
 		LineHeightStr:    ui.NewSignal("1.18"),
 		CursorShape:      ui.NewSignal("block"),
 		CursorBlink:      ui.NewSignal(true),
+		CursorSmoothAnim: ui.NewSignal(true),
 		CopyOnSelect:     ui.NewSignal(true),
 		RightClickAction: ui.NewSignal("menu"),
 		MinContrastStr:   ui.NewSignal("1.0"),
@@ -203,6 +205,7 @@ func (ws *WorkbenchSettings) ResetToDefaults() {
 	ws.LineHeightStr.Set("1.18")
 	ws.CursorShape.Set("block")
 	ws.CursorBlink.Set(true)
+	ws.CursorSmoothAnim.Set(true)
 	ws.CopyOnSelect.Set(true)
 	ws.RightClickAction.Set("menu")
 	ws.MinContrastStr.Set("1.0")
@@ -268,6 +271,7 @@ func (ws *WorkbenchSettings) ToVaultSettings() *vault.AppSettings {
 	startupShell := ws.StartupLocalShell.Peek()
 	launchLogin := ws.LaunchAtLogin.Peek()
 	blink := ws.CursorBlink.Peek()
+	smoothCur := ws.CursorSmoothAnim.Peek()
 	copySel := ws.CopyOnSelect.Peek()
 	autoLog := ws.AutoStartDiskLog.Peek()
 	liveHints := ws.LiveTypingSuggestions.Peek()
@@ -310,6 +314,7 @@ func (ws *WorkbenchSettings) ToVaultSettings() *vault.AppSettings {
 		LineHeight:            lineH,
 		CursorShape:           ws.CursorShape.Peek(),
 		CursorBlink:           &blink,
+		CursorSmoothAnim:      &smoothCur,
 		CopyOnSelect:          &copySel,
 		RightClickAction:      ws.RightClickAction.Peek(),
 		MinContrast:           minC,
@@ -403,6 +408,11 @@ func (ws *WorkbenchSettings) ApplyFromVaultSettings(vs *vault.AppSettings) {
 	}
 	if vs.CursorBlink != nil {
 		ws.CursorBlink.Set(*vs.CursorBlink)
+	}
+	if vs.CursorSmoothAnim != nil {
+		ws.CursorSmoothAnim.Set(*vs.CursorSmoothAnim)
+	} else {
+		ws.CursorSmoothAnim.Set(true)
 	}
 	if vs.CopyOnSelect != nil {
 		ws.CopyOnSelect.Set(*vs.CopyOnSelect)
@@ -1336,6 +1346,9 @@ func renderSettingsTerminalTab(app *AppState, ws *WorkbenchSettings) {
 		})
 
 		renderSettingToggleRow(ws.CursorBlink, app.T("settings.cursor_blink"), func() {
+			saveAndApplyLive(app)
+		})
+		renderSettingToggleRow(ws.CursorSmoothAnim, app.T("settings.cursor_smooth_anim"), func() {
 			saveAndApplyLive(app)
 		})
 	})

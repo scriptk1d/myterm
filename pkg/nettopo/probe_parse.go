@@ -2486,7 +2486,7 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 				NICName:        nic.Name,
 				NICRef:         &nicCopy,
 				Conns:          nicConns,
-				W:              202,
+				W:              214,
 				H:              68,
 			}
 			allNodes = append(allNodes, nicNode)
@@ -2540,7 +2540,7 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 					HopKind:     b.kind,
 					NICRef:      &nicCopy,
 					Conns:       b.conns,
-					W:           204,
+					W:           216,
 					H:           64,
 				}
 				allNodes = append(allNodes, hopNode)
@@ -2603,8 +2603,8 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 						L7Proto:    first.L7Proto,
 						NICRef:     &nicCopy,
 						Conns:      pConns,
-						W:          204,
-						H:          60,
+						W:          220,
+						H:          62,
 					}
 					allNodes = append(allNodes, peerNode)
 					childrenOf[hopID] = append(childrenOf[hopID], peerNode)
@@ -2723,8 +2723,8 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 						L7Proto:    first.L7Proto,
 						NICRef:     &nicCopy,
 						Conns:      pConns,
-						W:          204,
-						H:          60,
+						W:          220,
+						H:          62,
 					}
 					allNodes = append(allNodes, peerNode)
 					childrenOf[lid] = append(childrenOf[lid], peerNode)
@@ -2924,7 +2924,7 @@ func BuildHostTopologyTree(snap HostTopologySnapshot, opts TreeFilterOptions) Tr
 	const (
 		colStartX   float32 = 40
 		colGapX     float32 = 136
-		colStepX    float32 = 204 + colGapX
+		colStepX    float32 = 220 + colGapX
 		rowGapY     float32 = 22
 		subtreeGapY float32 = 24
 		topPadY     float32 = 48
