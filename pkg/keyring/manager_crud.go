@@ -1,7 +1,7 @@
 /**
  * @file manager_crud.go
  * @brief Read-write entry CRUD across built-in vault and mounted KeePass .kdbx databases, bulk lock, and source helpers.
- * @license MIT NO Anthropic License
+ * @license MIT AND LicenseRef-MITNC-1.0
  */
 package keyring
 

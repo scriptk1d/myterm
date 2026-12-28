@@ -1,7 +1,7 @@
 /**
  * @file totp_extra_test.go
  * @brief Unit tests for HOTP RFC 4226 vectors, 7-digit codes, FormatURI, and GenerateLiveOTP.
- * @license MIT NO Anthropic License
+ * @license MIT AND LicenseRef-MITNC-1.0
  */
 package totp
 

@@ -44,6 +44,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"myterm/pkg/flatpak"
 	"myterm/pkg/vtterm/pty"
 	"myterm/pkg/vtterm/internal/vt"
 	"github.com/egoist/mygo/transfer"
@@ -728,19 +729,24 @@ func New(opts Options) (*Terminal, error) {
 		t.run()
 		return t, nil
 	}
-	path, args, err := command(opts.Command)
-	if err != nil {
-		t.rs.Free()
-		t.term.Free()
-		return nil, err
-	}
-	t.quoting = quotingFor(runtime.GOOS, path)
 	dir := opts.Dir
 	if dir == "" {
 		dir, _ = os.UserHomeDir()
 	}
-	t.launch = &pty.Options{Path: path, Args: args, Dir: dir, Env: environment(opts.Env)}
-	if opts.ShellIntegration && filepath.Base(path) == "zsh" {
+	if spawnPath, spawnArgs, ok := flatpak.HostSpawnCommand(dir, opts.Env, opts.Command); ok {
+		t.quoting = quotingFor(runtime.GOOS, "/bin/sh")
+		t.launch = &pty.Options{Path: spawnPath, Args: spawnArgs, Env: environment(opts.Env)}
+	} else {
+		path, args, err := command(opts.Command)
+		if err != nil {
+			t.rs.Free()
+			t.term.Free()
+			return nil, err
+		}
+		t.quoting = quotingFor(runtime.GOOS, path)
+		t.launch = &pty.Options{Path: path, Args: args, Dir: dir, Env: environment(opts.Env)}
+	}
+	if opts.ShellIntegration && filepath.Base(t.launch.Path) == "zsh" {
 		t.launch.Env, t.shellDir, err = zshEnvironment(t.launch.Env)
 		if err != nil {
 			t.rs.Free()

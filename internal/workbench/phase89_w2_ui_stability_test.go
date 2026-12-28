@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-MIT-No-Anthropic AND LicenseRef-MITNC-1.1
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
 /**
  * @file phase89_w2_ui_stability_test.go
  * @brief Concurrency, fault-injection, lifecycle-cancellation, and static UI-thread guard tests.

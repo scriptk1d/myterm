@@ -1,7 +1,7 @@
 # myterm P2P Traversal and Relay Protocol Specification
 
 - **Release**: `v2.2.0`
-- **License**: `MIT NO Anthropic License`
+- **License**: `MIT AND LicenseRef-MITNC-1.0`
 - **Wire Protocols**: `MRLY v1` (TCP Relay & Signaling), `MUDP v1` (UDP STUN, Hole Punching & Reliable SACK Stream), `MRDP v1` (Inner X25519 + ChaCha20-Poly1305 E2EE Desktop, VFS & PTY Session)
 
 This specification defines the complete 4-stage peer-to-peer (P2P) NAT traversal, authenticated relay signaling, multi-NIC subnet-affinity candidate ranking, simultaneous HMAC-authenticated UDP hole punching, zero-allocation reliable framed UDP transport (`UDPStreamConn`), and zero-knowledge TCP relay fallback implemented identically across `myterm` (`pkg/mydesk`) and the standalone zero-dependency C11 daemon `mydeskd` (`mydesk-c/`).

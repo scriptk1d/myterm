@@ -1,7 +1,7 @@
 /**
  * @file import_export_test.go
  * @brief Unit tests for keyring Live OTP helper and OTPAuth/CSV/JSON import/export.
- * @license MIT NO Anthropic License
+ * @license MIT AND LicenseRef-MITNC-1.0
  */
 package keyring
 

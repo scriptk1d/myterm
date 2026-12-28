@@ -1,4 +1,4 @@
-; SPDX-License-Identifier: LicenseRef-MIT-No-Anthropic AND LicenseRef-MITNC-1.1
+; SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
 ; Custom NSIS lifecycle hooks for myterm Windows installer & uninstaller.
 ; 1. Preserves the user's original portable/service directory as the default $INSTDIR when
 ;    InstallLocation is not yet in HKCU (never forcing %LOCALAPPDATA%\Programs\myterm blindly),

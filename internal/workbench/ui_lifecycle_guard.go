@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-MIT-No-Anthropic AND LicenseRef-MITNC-1.1
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
 /**
  * @file ui_lifecycle_guard.go
  * @brief Panic-recovery boundaries, lifecycle contexts, SafeGo workers, and coalesced async Vault persistence.

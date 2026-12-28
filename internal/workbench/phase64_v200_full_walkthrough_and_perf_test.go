@@ -212,8 +212,8 @@ func TestPhase64V200FullWorkbenchClickThroughAndUnifiedUX(t *testing.T) {
 
 	app.OpenAboutDialog()
 	tt.Advance(50 * time.Millisecond)
-	if !tt.HasText("v"+AppVersion) || !tt.HasText("MIT NO Anthropic") {
-		t.Fatalf("expected About dialog to display v%s and MIT NO Anthropic License", AppVersion)
+	if !tt.HasText("v"+AppVersion) || !tt.HasText("MIT & MITNC-1.0") {
+		t.Fatalf("expected About dialog to display v%s and MIT AND LicenseRef-MITNC-1.0", AppVersion)
 	}
 	if shotsDir != "" {
 		exportManualShot(t, tt, shotsDir, "v200_04_about_v200_official.png")

@@ -1,7 +1,7 @@
 /**
  * @file i18n_v130.go
  * @brief Four-language UI translations (`en`, `zh-CN`, `zh-TW`, `ja`) for `myterm v1.30.0`:
- *        1. `MIT NO Anthropic` open-source license notice (`about.license_notice`)
+ *        1. `MIT & MITNC-1.0` open-source license notice (`about.license_notice`)
  *        2. Cloudflare Penetration Tunnels (`cloudflared` Quick Tunnels, Zero-Trust Token Tunnels, Pure-Go Access WebSocket Bridge, 1-click installer)
  * @ingroup workbench
  */
@@ -20,7 +20,7 @@ func init() {
 	}
 
 	mergeV130("en", map[string]string{
-		"about.license_notice": "Dual-licensed under MIT NO Anthropic and MIT + No Capture (MITNC-1.1): free to use, modify, and distribute for everyone except Anthropic, PBC (and its affiliates/AI services) and Excluded Parties under MITNC-1.1.",
+		"about.license_notice": "Dual-licensed under MIT and MIT + NO CLAUDE (MITNC-1.0): free to use, modify, and distribute for everyone except Excluded Parties (Anthropic, PBC and its affiliates/AI services) under MITNC-1.0.",
 
 		"ops.act_logs":                "Logs",
 		"tunnels.filter_cftunnel":     "Cloudflare",
@@ -60,7 +60,7 @@ func init() {
 	})
 
 	mergeV130("zh-CN", map[string]string{
-		"about.license_notice": "本软件采用 MIT NO Anthropic 与 MIT + No Capture (MITNC-1.1) 多重协议发布：除 Anthropic, PBC 及其关联方与 AI 模型/服务，以及 MITNC-1.1 规定的 Excluded Party 外，任何人均可自由使用、修改与分发。",
+		"about.license_notice": "本软件采用 MIT 与 MIT + NO CLAUDE (MITNC-1.0) 双重协议发布：除 MITNC-1.0 规定的 Excluded Party（Anthropic, PBC 及其关联方与 AI 模型/服务）外，任何人均可自由使用、修改与分发。",
 
 		"ops.act_logs":                "日志",
 		"tunnels.filter_cftunnel":     "CF 穿透",
@@ -100,7 +100,7 @@ func init() {
 	})
 
 	mergeV130("zh-TW", map[string]string{
-		"about.license_notice": "本軟體採用 MIT NO Anthropic 與 MIT + No Capture (MITNC-1.1) 多重授權條款發布：除 Anthropic, PBC 及其關係企業與 AI 模型/服務，以及 MITNC-1.1 規範的 Excluded Party 外，任何人皆可自由使用、修改與散佈。",
+		"about.license_notice": "本軟體採用 MIT 與 MIT + NO CLAUDE (MITNC-1.0) 雙重授權條款發布：除 MITNC-1.0 規範的 Excluded Party（Anthropic, PBC 及其關係企業與 AI 模型/服務）外，任何人皆可自由使用、修改與散佈。",
 
 		"ops.act_logs":                "日誌",
 		"tunnels.filter_cftunnel":     "CF 穿透",
@@ -140,7 +140,7 @@ func init() {
 	})
 
 	mergeV130("ja", map[string]string{
-		"about.license_notice": "本ソフトウェアは MIT NO Anthropic および MIT + No Capture (MITNC-1.1) のマルチライセンスで提供されます（Anthropic, PBC とその関連会社・AI サービス、および MITNC-1.1 の Excluded Party を除外し、それ以外のすべての利用者に自由な使用・改変・再配布を許諾します）。",
+		"about.license_notice": "本ソフトウェアは MIT および MIT + NO CLAUDE (MITNC-1.0) のデュアルライセンスで提供されます（MITNC-1.0 の Excluded Party である Anthropic, PBC とその関連会社・AI サービスを除外し、それ以外のすべての利用者に自由な使用・改変・再配布を許諾します）。",
 
 		"ops.act_logs":                "ログ",
 		"tunnels.filter_cftunnel":     "CF トンネル",

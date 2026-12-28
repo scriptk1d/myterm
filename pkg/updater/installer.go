@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-MIT-No-Anthropic AND LicenseRef-MITNC-1.1
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
 // Copyright (c) 2026 scriptk1d
 
 /**
@@ -36,6 +36,7 @@ import (
 	"sync"
 	"time"
 
+	"myterm/pkg/flatpak"
 	"myterm/pkg/sysfallback"
 )
 
@@ -97,6 +98,10 @@ func VerifyManifestEd25519(manifestBytes, sigPayload []byte, pubKeyHex string) e
 
 // ErrElevationRequired indicates that installing a system package (.rpm/.deb) requires administrator authentication.
 var ErrElevationRequired = errors.New("administrator privilege (pkexec or sudo password) is required to install system package")
+
+// ErrFlatpakManagedUpdate indicates that in-app self-update is disabled inside a Flatpak sandbox
+// because updates are managed by Flatpak / Flathub.
+var ErrFlatpakManagedUpdate = errors.New("updates are managed by Flatpak; run: flatpak update io.github.scriptk1d.myterm")
 
 // DownloadProgress reports live streaming download telemetry to the UI.
 type DownloadProgress struct {
@@ -484,6 +489,9 @@ func RequiresLinuxRootInstall(dl DownloadedUpdate) bool {
 
 // ApplyUpdate installs or replaces the active myterm installation from a verified DownloadedUpdate.
 func ApplyUpdate(ctx context.Context, dl DownloadedUpdate, opts ApplyOptions) (ApplyResult, error) {
+	if dl.Env.Method == InstallFlatpak || flatpak.IsFlatpak() {
+		return ApplyResult{}, ErrFlatpakManagedUpdate
+	}
 	if strings.TrimSpace(dl.LocalPath) == "" {
 		return ApplyResult{}, errors.New("downloaded update path is empty")
 	}

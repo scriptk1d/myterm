@@ -1,4 +1,4 @@
-// Copyright (c) 2026 scriptk1d. MIT NO Anthropic License.
+// Copyright (c) 2026 scriptk1d. MIT AND LicenseRef-MITNC-1.0.
 
 /**
  * @file env_detect.go
@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"myterm/pkg/flatpak"
 	"myterm/pkg/sysfallback"
 )
 
@@ -31,6 +32,7 @@ const (
 	InstallRPM      InstallMethod = "rpm"
 	InstallDEB      InstallMethod = "deb"
 	InstallAppImage InstallMethod = "appimage"
+	InstallFlatpak  InstallMethod = "flatpak"
 	InstallPortable InstallMethod = "portable"
 	InstallWinSetup InstallMethod = "win_setup"
 	InstallMacApp   InstallMethod = "mac_app"
@@ -61,6 +63,7 @@ type RuntimeEnv struct {
 	TargetDir             string
 	AppBundlePath         string // Non-empty on macOS when running inside .../myterm.app
 	AppImagePath          string // Non-empty on Linux when running from $APPIMAGE
+	FlatpakID             string // Non-empty on Linux when running inside a Flatpak sandbox
 	Method                InstallMethod
 	Ambiguous             bool
 	PreferredDistroFormat PackageFormat // Hint on Linux when Method is ambiguous (FormatRPM / FormatDEB)
@@ -82,6 +85,7 @@ type EnvProbe struct {
 	GOARCH           string
 	ExecutablePath   string
 	AppImageEnv      string
+	FlatpakID        string
 	OSReleaseContent string
 	ProgramFilesDirs []string
 	DirWritableFn    func(dir string) bool
@@ -113,6 +117,7 @@ func DetectRuntimeEnvironment() RuntimeEnv {
 		GOARCH:           runtime.GOARCH,
 		ExecutablePath:   exe,
 		AppImageEnv:      strings.TrimSpace(os.Getenv("APPIMAGE")),
+		FlatpakID:        flatpak.AppID(),
 		OSReleaseContent: string(osRel),
 		ProgramFilesDirs: pfDirs,
 		DirWritableFn:    isDirectoryWritable,
@@ -180,6 +185,18 @@ func DetectRuntimeEnvironmentWithProbe(p EnvProbe) RuntimeEnv {
 	switch goos {
 	case "linux":
 		env.PreferredDistroFormat = detectLinuxDistroFormatHint(p)
+		if strings.TrimSpace(p.FlatpakID) != "" ||
+			(p.FileExistsFn != nil && p.FileExistsFn(flatpak.FlatpakInfoPath)) ||
+			hasAnyPathPrefix(exe, "/app/") {
+			env.Method = InstallFlatpak
+			env.FlatpakID = strings.TrimSpace(p.FlatpakID)
+			if env.FlatpakID == "" {
+				env.FlatpakID = flatpak.DefaultAppID
+			}
+			env.Ambiguous = false
+			env.DirWritable = false
+			return env
+		}
 		if p.AppImageEnv != "" {
 			env.Method = InstallAppImage
 			env.AppImagePath = p.AppImageEnv
@@ -393,7 +410,7 @@ func ClassifyAssetFormat(name string) (assetOS string, format PackageFormat, ok 
 	if strings.Contains(low, "sha256") || strings.Contains(low, "checksum") ||
 		strings.HasSuffix(low, ".sig") || strings.HasSuffix(low, ".asc") ||
 		strings.HasPrefix(low, "mydeskd") || strings.HasPrefix(low, "myterm-agent") ||
-		strings.HasPrefix(low, "pkgbuild") {
+		strings.HasPrefix(low, "pkgbuild") || strings.HasSuffix(low, ".flatpak") {
 		return "", FormatUnknown, false
 	}
 

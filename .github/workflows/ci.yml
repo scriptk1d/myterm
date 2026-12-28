@@ -274,8 +274,24 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install headless CJK font for deterministic UI text metrics
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-wqy-microhei
+      - name: Install headless CJK font and Flatpak metadata validators
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-wqy-microhei appstream desktop-file-utils
+
+      - name: Validate Flatpak desktop entry, AppStream MetaInfo, and manifests
+        run: |
+          desktop-file-validate packaging/flatpak/io.github.scriptk1d.myterm.desktop
+          appstreamcli validate --pedantic --no-net packaging/flatpak/io.github.scriptk1d.myterm.metainfo.xml
+          python3 - << 'PYCHECK'
+          import json, pathlib, yaml
+          for jf in ("packaging/flatpak/flathub.json", "packaging/flatpak/go-modules.json"):
+              data = json.loads(pathlib.Path(jf).read_text(encoding="utf-8"))
+              assert data, f"empty json: {jf}"
+          for yf in ("packaging/flatpak/io.github.scriptk1d.myterm.yml", "packaging/flatpak/io.github.scriptk1d.myterm.local.yml"):
+              doc = yaml.safe_load(pathlib.Path(yf).read_text(encoding="utf-8"))
+              assert doc.get("id") == "io.github.scriptk1d.myterm", f"unexpected id in {yf}"
+              assert doc.get("command") == "myterm", f"unexpected command in {yf}"
+          print("Flatpak manifests and metadata validated cleanly.")
+          PYCHECK
 
       - name: Set up Go toolchain
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

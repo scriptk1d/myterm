@@ -3,7 +3,7 @@
  * @brief Application version, author (`scriptk1d`), GitHub repository (`scriptk1d/myterm`) & X links,
  *        environment-aware online GitHub Release update checker, in-app downloader with SHA-256 verification,
  *        ambiguous-environment OS+Arch package picker, 1-click install & restart modal, concise scrollable
- *        visual changelog, and Copyright / MIT NO Anthropic & MITNC-1.1 license cards.
+ *        visual changelog, and Copyright / MIT & MITNC-1.0 license cards.
  * @ingroup workbench
  */
 package workbench
@@ -28,7 +28,7 @@ import (
 )
 
 // Build-time overridable version (`-ldflags "-X myterm/internal/workbench.AppVersion=2.3.2"`).
-var AppVersion = "2.3.6-beta.2"
+var AppVersion = "2.3.6-beta.3"
 
 const (
 	AppName           = "myterm"
@@ -40,7 +40,7 @@ const (
 	AppXHandle        = "scriptk1d"
 	AppXURL           = "https://x.com/scriptk1d"
 	AppCopyright      = "Copyright © 2026 scriptk1d. All rights reserved."
-	AppLicenseName    = "MIT NO Anthropic & MITNC-1.1"
+	AppLicenseName    = "MIT & MITNC-1.0"
 )
 
 // UpdaterUIState holds per-AppState reactive signals for environment-aware online GitHub Release checks,
@@ -256,6 +256,10 @@ func (a *AppState) TriggerInAppUpdateDownload() {
 	u := a.UpdaterState()
 	res := u.Result.Peek()
 	if res.Status != updater.StatusUpdateAvailable {
+		return
+	}
+	if res.Env.Method == updater.InstallFlatpak {
+		a.StatusBanner.Set(a.TP("upd.flatpak_managed_hint"))
 		return
 	}
 	// If already downloaded for the currently selected asset, open the Restart & Install modal right away!
@@ -535,6 +539,8 @@ func localizedEnvBadge(app *AppState, env updater.RuntimeEnv, needsChoice bool) 
 		return app.T("upd.env_deb")
 	case updater.InstallAppImage:
 		return app.T("upd.env_appimage")
+	case updater.InstallFlatpak:
+		return app.T("upd.env_flatpak")
 	case updater.InstallPortable:
 		return app.T("upd.env_portable")
 	case updater.InstallWinSetup:
@@ -771,7 +777,16 @@ func RenderAboutInfoContent(app *AppState) {
 						})
 						ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Shrink(0)).Children(func() {
 							if res.Status == updater.StatusUpdateAvailable {
-								if isDL {
+								if res.Env.Method == updater.InstallFlatpak {
+									ui.Text(app.T("upd.flatpak_managed_hint")).Style(
+										s.Font("monospace"),
+										s.FontSize(10.5),
+										s.TextColor(s.Palette.Accent),
+										s.Background(s.Palette.Accent.Alpha(0.12)),
+										s.Padding(3, 7),
+										s.Radius(4),
+									)
+								} else if isDL {
 									GhostPillButton(app.T("upd.btn_cancel_dl"), app.TP("upd.btn_cancel_dl"), false, func() {
 										app.CancelUpdateDownload()
 									})

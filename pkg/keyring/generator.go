@@ -1,7 +1,7 @@
 /**
  * @file generator.go
  * @brief Cryptographically secure password, passphrase, SSH keypair, API token, and TOTP generators.
- * @license MIT NO Anthropic License
+ * @license MIT AND LicenseRef-MITNC-1.0
  */
 package keyring
 

@@ -1,7 +1,7 @@
 /**
  * @file keepass_test.go
  * @brief Unit tests for RFC 9106 Argon2d/i/id, AES-KDF, keyfiles, KDBX 3.1 reader, and KDBX 4.x round-trips.
- * @license MIT NO Anthropic License
+ * @license MIT AND LicenseRef-MITNC-1.0
  */
 package keepass
 

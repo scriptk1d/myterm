@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 myterm contributors
-// MIT NO Anthropic License
+// MIT AND LicenseRef-MITNC-1.0
 
 /**
  * @file magic_presets.go

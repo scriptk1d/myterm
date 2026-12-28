@@ -88,6 +88,9 @@ func hasInstalledHardwareVulkanICD(hwDrivers []string) bool {
 		"/usr/share/vulkan/icd.d",
 		"/etc/vulkan/icd.d",
 		"/usr/local/share/vulkan/icd.d",
+		"/usr/lib/x86_64-linux-gnu/GL/vulkan/icd.d",
+		"/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d",
+		"/usr/lib/GL/vulkan/icd.d",
 	}
 	var icdNames []string
 	for _, dir := range icdDirs {

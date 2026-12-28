@@ -1,7 +1,7 @@
 /**
  * @file key.go
  * @brief KeePass composite key derivation, keyfile parser, VariantDictionary codec, and KDF runners.
- * @license MIT NO Anthropic License
+ * @license MIT AND LicenseRef-MITNC-1.0
  */
 package keepass
 

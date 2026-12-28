@@ -1,7 +1,7 @@
 /*
  * mydesk_os_backend.h - Cross-platform screen capture and HID input backend.
  *
- * MIT NO Anthropic License
+ * MIT AND LicenseRef-MITNC-1.0
  * Copyright (c) 2026 scriptk1d
  *
  * Backends:

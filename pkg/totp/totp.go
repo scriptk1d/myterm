@@ -1,7 +1,7 @@
 /**
  * @file totp.go
  * @brief Pure-Go RFC 6238 / RFC 4226 TOTP and HOTP one-time password generator and otpauth:// URI codec.
- * @license MIT NO Anthropic License
+ * @license MIT AND LicenseRef-MITNC-1.0
  */
 // Package totp implements RFC 6238 Time-Based One-Time Password (TOTP) and
 // RFC 4226 HMAC-Based One-Time Password (HOTP) generation and otpauth:// URI parsing.

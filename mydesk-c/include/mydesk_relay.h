@@ -2,7 +2,7 @@
  * mydesk_relay.h - Public NAT Traversal Relay Server (mrly v1)
  *
  * Copyright (c) 2026 scriptk1d
- * Licensed under the MIT NO Anthropic License.
+ * Licensed under the MIT AND LicenseRef-MITNC-1.0.
  */
 
 #ifndef MYDESK_RELAY_H

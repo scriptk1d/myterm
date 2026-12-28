@@ -2,7 +2,7 @@
  * main.c - Unified standalone CLI daemon (mydeskd) for MRLY v1 Relay Server
  *          and MRDP v1 Controlled Host Agent.
  *
- * MIT NO Anthropic License
+ * MIT AND LicenseRef-MITNC-1.0
  * Copyright (c) 2026 scriptk1d
  */
 
@@ -105,7 +105,7 @@ int main(int argc, char **argv)
         } else if (strcmp(arg, "--version") == 0 || strcmp(arg, "-v") == 0) {
             printf("mydeskd v%s (%s/%s, C11 Zero-Dependency)\n",
                    MYDESKD_VERSION, md_host_os_name(), md_host_arch_name());
-            printf("License: MIT NO Anthropic (Copyright (c) 2026 scriptk1d)\n");
+            printf("License: MIT & MITNC-1.0 (Copyright (c) 2026 scriptk1d)\n");
             return 0;
         } else if (strcmp(arg, "--relay") == 0) {
             mode = MD_MODE_RELAY;

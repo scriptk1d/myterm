@@ -1,0 +1,53 @@
+id: io.github.scriptk1d.myterm
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.golang
+command: myterm
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --filesystem=home
+  # Allow launching the user's host login shell via flatpak-spawn --host
+  - --talk-name=org.freedesktop.Flatpak
+  # Allow encrypted vault integration with the desktop Secret Service keyring
+  - --talk-name=org.freedesktop.secrets
+  - --env=MYTERM_FLATPAK=1
+
+modules:
+  - name: myterm
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/golang/bin
+      env:
+        CGO_ENABLED: '0'
+        GOTOOLCHAIN: local
+        GOPROXY: file:///run/build/myterm/go-mod-cache/cache/download
+        GOSUMDB: 'off'
+        GOMODCACHE: /run/build/myterm/go-mod-cache
+    build-commands:
+      - |
+        APP_VER="$(sed -n 's/^var AppVersion = "\(.*\)"/\1/p' internal/workbench/about_view.go | head -n1)"
+        go build -trimpath -tags mygo_noinspector \
+          -ldflags="-s -w -X myterm/internal/workbench.AppVersion=${APP_VER}" \
+          -o myterm .
+      - install -Dm755 myterm /app/bin/myterm
+      - install -Dm644 packaging/flatpak/io.github.scriptk1d.myterm.desktop /app/share/applications/io.github.scriptk1d.myterm.desktop
+      - install -Dm644 packaging/flatpak/io.github.scriptk1d.myterm.metainfo.xml /app/share/metainfo/io.github.scriptk1d.myterm.metainfo.xml
+      - install -Dm644 assets/icon.svg /app/share/icons/hicolor/scalable/apps/io.github.scriptk1d.myterm.svg
+      - rsvg-convert -w 512 -h 512 assets/icon.svg -o io.github.scriptk1d.myterm.png
+      - install -Dm644 io.github.scriptk1d.myterm.png /app/share/icons/hicolor/512x512/apps/io.github.scriptk1d.myterm.png
+      - install -Dm644 LICENSE /app/share/licenses/io.github.scriptk1d.myterm/LICENSE
+      - install -Dm644 LICENSES/MIT.txt /app/share/licenses/io.github.scriptk1d.myterm/MIT.txt
+      - install -Dm644 LICENSES/MITNC-1.0.txt /app/share/licenses/io.github.scriptk1d.myterm/MITNC-1.0.txt
+    sources:
+      - type: git
+        url: https://github.com/scriptk1d/myterm.git
+        tag: v2.3.5
+        commit: 42ef37b21a6ee05419c470dcc0aec12eccba1264
+      - go-modules.json

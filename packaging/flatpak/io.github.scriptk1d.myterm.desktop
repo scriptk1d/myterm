@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=myterm
+GenericName=Terminal & Infrastructure Workbench
+Comment=Pure-Go multi-protocol terminal, S3 object workbench, KVM studio, and network topology analyzer
+Exec=myterm %U
+Icon=io.github.scriptk1d.myterm
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=ssh;sftp;terminal;rdp;vnc;serial;s3;kvm;libvirt;wireguard;network;
+StartupNotify=true
+StartupWMClass=io.github.scriptk1d.myterm

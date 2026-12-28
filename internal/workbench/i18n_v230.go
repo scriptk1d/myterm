@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 scriptk1d
-// MIT NO Anthropic License
+// MIT AND LicenseRef-MITNC-1.0
 
 /**
  * @file i18n_v230.go
@@ -265,6 +265,8 @@ func init() {
 		"upd.env_rpm":                  {"RPM 发行版", "RPM 發行版", "RPM Package", "RPM パッケージ"},
 		"upd.env_deb":                  {"DEB 发行版", "DEB 發行版", "DEB Package", "DEB パッケージ"},
 		"upd.env_appimage":             {"AppImage", "AppImage", "AppImage", "AppImage"},
+		"upd.env_flatpak":              {"Flatpak (Flathub)", "Flatpak (Flathub)", "Flatpak (Flathub)", "Flatpak (Flathub)"},
+		"upd.flatpak_managed_hint":     {"由 Flatpak 管理更新: flatpak update io.github.scriptk1d.myterm", "由 Flatpak 管理更新: flatpak update io.github.scriptk1d.myterm", "Managed by Flatpak: flatpak update io.github.scriptk1d.myterm", "Flatpak 管理更新: flatpak update io.github.scriptk1d.myterm"},
 		"upd.env_portable":             {"便携目录版", "可攜目錄版", "Portable Dir", "ポータブル版"},
 		"upd.env_win_setup":            {"Windows 安装版", "Windows 安裝版", "Windows Installer", "Windows インストーラ版"},
 		"upd.env_mac_app":              {"macOS 应用包", "macOS 應用套件", "macOS App Bundle", "macOS アプリバンドル"},

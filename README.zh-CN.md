@@ -101,5 +101,5 @@ Copyright © 2026 **scriptk1d** ([GitHub](https://github.com/scriptk1d) · [X](h
 
 本项目同时受以下**两份**源码可用许可证累积约束（详见 [`LICENSE`](./LICENSE)）：
 
-1. **[MIT NO Anthropic License](./LICENSES/MIT-NO-ANTHROPIC.txt)** — 授予类 MIT 广泛许可，同时明确排除 Anthropic, PBC 及其关联方与 Anthropic AI 模型/服务。
-2. **[MIT + No Capture License（`MITNC-1.1`）](./LICENSES/MITNC-1.1.txt)**（[上游条款](https://github.com/the-shop/mitnc)）— 对实施不对称研究限制或 VIP 前沿封锁的被排除方保留全部权利（含 EU 2019/790 第 4(3) 条 TDM 保留）。
+1. **[MIT License](./LICENSES/MIT.txt)** — 标准宽松 MIT 许可条款。
+2. **[MIT + NO CLAUDE License（`MITNC-1.0`）](./LICENSES/MITNC-1.0.txt)**（[上游条款](https://github.com/the-shop/mitnc)）— 类 MIT 宽松许可，对 Anthropic, PBC 及其关联方与 Anthropic AI 模型/服务保留全部权利（含 EU 2019/790 第 4(3) 条 TDM 保留）。

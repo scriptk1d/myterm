@@ -1,7 +1,7 @@
 /**
  * @file import_export.go
  * @brief Live OTP helper plus OTPAuth URI, CSV (KeePassXC/Chrome/Bitwarden), and JSON import/export for keyring entries.
- * @license MIT NO Anthropic License
+ * @license MIT AND LicenseRef-MITNC-1.0
  */
 package keyring
 

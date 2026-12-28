@@ -1,4 +1,4 @@
-// Copyright (c) 2026 scriptk1d. MIT NO Anthropic & MITNC-1.1.
+// Copyright (c) 2026 scriptk1d. MIT & MITNC-1.0.
 
 package mydesk
 

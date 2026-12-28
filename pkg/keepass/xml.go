@@ -1,7 +1,7 @@
 /**
  * @file xml.go
  * @brief Document-order KDBX 3.1/4.x XML parser and serializer preserving protected stream offsets.
- * @license MIT NO Anthropic License
+ * @license MIT AND LicenseRef-MITNC-1.0
  */
 package keepass
 

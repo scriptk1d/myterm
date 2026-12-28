@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 scriptk1d
-// MIT NO Anthropic License
+// MIT AND LicenseRef-MITNC-1.0
 
 /**
  * @file phase67_v230_cryptolab_keepass_keyring_test.go

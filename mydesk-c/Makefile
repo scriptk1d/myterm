@@ -1,4 +1,4 @@
-# MIT NO Anthropic License
+# MIT AND LicenseRef-MITNC-1.0
 # Copyright (c) 2026 scriptk1d
 #
 # Standalone Zero-Dependency Multi-Architecture C11 Build System for mydeskd

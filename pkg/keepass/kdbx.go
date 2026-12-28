@@ -1,7 +1,7 @@
 /**
  * @file kdbx.go
  * @brief KDBX 3.1 reader and KDBX 4.0/4.1 binary container reader, writer, and header inspector.
- * @license MIT NO Anthropic License
+ * @license MIT AND LicenseRef-MITNC-1.0
  */
 package keepass
 

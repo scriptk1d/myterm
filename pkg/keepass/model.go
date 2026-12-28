@@ -1,7 +1,7 @@
 /**
  * @file model.go
  * @brief Domain model for KeePass databases, groups, entries, attachments, and header metadata.
- * @license MIT NO Anthropic License
+ * @license MIT AND LicenseRef-MITNC-1.0
  */
 package keepass
 

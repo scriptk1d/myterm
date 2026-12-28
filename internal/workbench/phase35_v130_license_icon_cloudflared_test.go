@@ -1,7 +1,7 @@
 /**
  * @file phase35_v130_license_icon_cloudflared_test.go
  * @brief End-to-end race-tested verification of myterm v2.3.1 across all three user requirements:
- *        1. Open-source license switched to `MIT NO Anthropic` across `LICENSE`, `mygo.json`, `AppLicenseName`,
+ *        1. Open-source license switched to `MIT & MITNC-1.0` across `LICENSE`, `mygo.json`, `AppLicenseName`,
  *           `FormatVersionAndCopyrightReport()`, About dialog, and 4-language (`en`, `zh-CN`, `zh-TW`, `ja`) notices.
  *        2. Cross-platform application icon fix (`pkg/appicon`, `IconAppBrand` vector emblem with 0 unsupported SVG ops,
  *           512x512 transparent-corner `assets/icon.png`, multi-size `assets/icon.ico` & `assets/icon.icns`, and Windows PE `.syso` COFF resources).
@@ -44,14 +44,14 @@ func TestPhase35AllV130LicenseIconAndCloudflaredEndToEnd(t *testing.T) {
 	if workbench.AppVersion == "" {
 		t.Fatal("expected non-empty AppVersion")
 	}
-	if workbench.AppLicenseName != "MIT NO Anthropic & MITNC-1.1" {
-		t.Fatalf("expected AppLicenseName 'MIT NO Anthropic & MITNC-1.1', got %q", workbench.AppLicenseName)
+	if workbench.AppLicenseName != "MIT & MITNC-1.0" {
+		t.Fatalf("expected AppLicenseName 'MIT & MITNC-1.0', got %q", workbench.AppLicenseName)
 	}
 
-	// 1. Verify MIT NO Anthropic & MITNC-1.1 Multi-License across CLI report, root LICENSE, mygo.json, and all 4 locales
+	// 1. Verify MIT & MITNC-1.0 Multi-License across CLI report, root LICENSE, mygo.json, and all 4 locales
 	report := workbench.FormatVersionAndCopyrightReport()
-	if !strings.Contains(report, "v"+workbench.AppVersion) || !strings.Contains(report, "License:   MIT NO Anthropic & MITNC-1.1") {
-		t.Fatalf("FormatVersionAndCopyrightReport missing v%s or MIT NO Anthropic & MITNC-1.1:\n%s", workbench.AppVersion, report)
+	if !strings.Contains(report, "v"+workbench.AppVersion) || !strings.Contains(report, "License:   MIT & MITNC-1.0") {
+		t.Fatalf("FormatVersionAndCopyrightReport missing v%s or MIT & MITNC-1.0:\n%s", workbench.AppVersion, report)
 	}
 
 	repoRoot := filepath.Clean(filepath.Join("..", ".."))
@@ -61,12 +61,12 @@ func TestPhase35AllV130LicenseIconAndCloudflaredEndToEnd(t *testing.T) {
 	}
 	licText := string(licBytes)
 	for _, needle := range []string{
-		"MIT NO Anthropic License",
-		"ANTHROPIC EXCLUSION CLAUSE",
+		"MIT License",
+		"NO CLAUDE EXCLUSION",
 		"Anthropic, PBC",
 		"Claude",
-		"MIT + No Capture License (MITNC-1.1)",
-		"LicenseRef-MITNC-1.1",
+		"MIT + NO CLAUDE License (MITNC-1.0)",
+		"LicenseRef-MITNC-1.0",
 		"Excluded Party",
 	} {
 		if !strings.Contains(licText, needle) {
@@ -88,7 +88,7 @@ func TestPhase35AllV130LicenseIconAndCloudflaredEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(mygoBytes, &mygoCfg); err != nil {
 		t.Fatalf("Unmarshal mygo.json: %v", err)
 	}
-	if mygoCfg.Version != workbench.AppVersion || !strings.Contains(strings.ToLower(mygoCfg.License), "no-anthropic") || !strings.Contains(strings.ToLower(mygoCfg.License), "mitnc-1.1") {
+	if mygoCfg.Version != workbench.AppVersion || !strings.Contains(strings.ToLower(mygoCfg.License), "mit") || !strings.Contains(strings.ToLower(mygoCfg.License), "mitnc-1.0") {
 		t.Fatalf("unexpected mygo.json version/license: %+v", mygoCfg)
 	}
 	if mygoCfg.Windows.Icon != "assets/icon.ico" {
@@ -122,7 +122,7 @@ func TestPhase35AllV130LicenseIconAndCloudflaredEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 3. Spin up Workbench UI Tester & Verify 4-Language MIT NO Anthropic Notices + About Modal + Tunnels Panel
+	// 3. Spin up Workbench UI Tester & Verify 4-Language MIT & MITNC-1.0 Notices + About Modal + Tunnels Panel
 	app := workbench.NewAppState()
 	defer func() {
 		app.StopAllCloudflareTunnels()
@@ -137,8 +137,8 @@ func TestPhase35AllV130LicenseIconAndCloudflaredEndToEnd(t *testing.T) {
 	for _, lang := range []string{"en", "zh-CN", "zh-TW", "ja"} {
 		app.Locale.Set(lang)
 		notice := app.TP("about.license_notice")
-		if !strings.Contains(notice, "MIT NO Anthropic") || !strings.Contains(notice, "Anthropic") || !strings.Contains(notice, "MITNC-1.1") {
-			t.Fatalf("locale %s about.license_notice missing MIT NO Anthropic / MITNC-1.1 clause: %q", lang, notice)
+		if !strings.Contains(notice, "MIT") || !strings.Contains(notice, "Anthropic") || !strings.Contains(notice, "MITNC-1.0") {
+			t.Fatalf("locale %s about.license_notice missing MIT & MITNC-1.0 / MITNC-1.0 clause: %q", lang, notice)
 		}
 	}
 	app.Locale.Set("zh-CN")

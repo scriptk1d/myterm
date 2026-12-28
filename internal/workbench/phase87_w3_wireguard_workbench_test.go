@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-MIT-No-Anthropic AND LicenseRef-MITNC-1.1
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
 
 /**
  * @file phase87_w3_wireguard_workbench_test.go

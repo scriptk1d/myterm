@@ -1,4 +1,4 @@
-# MIT NO Anthropic License
+# MIT AND LicenseRef-MITNC-1.0
 # Copyright (c) 2026 scriptk1d
 $ErrorActionPreference = "Stop"
 

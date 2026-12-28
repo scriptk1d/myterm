@@ -1,7 +1,7 @@
 /**
  * @file entry.go
  * @brief Unified keyring entry schema and lossless KeePass database conversion helpers.
- * @license MIT NO Anthropic License
+ * @license MIT AND LicenseRef-MITNC-1.0
  */
 package keyring
 

@@ -4,6 +4,13 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.3.6-beta.3 -- Flatpak / Flathub Packaging Support & MIT + MITNC-1.0 License Update
+
+- **Flatpak & Flathub Packaging (`packaging/flatpak/`, `scripts/gen_flatpak_sources.go`, `docs/FLATHUB_PUBLISHING.md`)**: Added Flathub-compliant desktop entry, AppStream 1.0 MetaInfo XML, GNOME 51 runtime manifests (`io.github.scriptk1d.myterm.yml` and `io.github.scriptk1d.myterm.local.yml`), `flathub.json`, and a pure-Go offline module cache source generator (`go-modules.json`).
+- **Flatpak Sandbox Runtime Integration (`pkg/flatpak/`, `pkg/vtterm/terminal.go`, `pkg/updater/`, `gtk_env_linux.go`)**: Automatically routes local terminal shells to the host login shell via `flatpak-spawn --host` inside Flatpak, disables in-app self-update binary overwrite under Flatpak with a localized `flatpak update` hint, and scans Flatpak GL extension Vulkan ICD directories on Linux.
+- **CI & Release Flatpak Automation (`.github/workflows/ci.yml`, `.github/workflows/release.yml`)**: Added `desktop-file-validate` and `appstreamcli validate --pedantic` checks to CI and a `build-flatpak` job to Release to publish `myterm-<version>-linux-x86_64.flatpak`.
+- **Dual License Updated to MIT AND MITNC-1.0 (`LICENSE`, `LICENSES/MIT.txt`, `LICENSES/MITNC-1.0.txt`)**: Switched the repository dual license across source headers, metadata, UI notices, and documentation to `MIT AND LicenseRef-MITNC-1.0`.
+
 ## v2.3.6-beta.1 -- Floating Split Guard, KVM Right-Sidebar Sync, SPICE Bound-SSH & Reboot Error Surfacing, Unclipped Tab-Strip Controls & Live KVM Locale Sync (Discussion #42)
 
 - **Floating & Detached-OS Tab Split Double-Mount Prevention (`internal/workbench/menubar.go`, `workspace_view.go`, `split_tree.go`)**: Guarded docked workspace split items (`Split Up / Down / Left / Right` and `Close Split`) in both `PopulateSessionMenu` and tab-strip context menus whenever the target tab is floating or detached into a native OS window, and hardened `AppState.SplitWorkspaceDirection` to reattach/dock `src` back into Main View before mounting `src.ID` into `SplitRoot`.

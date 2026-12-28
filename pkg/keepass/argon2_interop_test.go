@@ -1,7 +1,7 @@
 /**
  * @file argon2_interop_test.go
  * @brief Regression tests for libargon2 non-divisible memory/parallelism, KDBX 4.1 Argon2d interop, and KeePassXC OTP fields.
- * @license MIT NO Anthropic License
+ * @license MIT AND LicenseRef-MITNC-1.0
  */
 package keepass
 

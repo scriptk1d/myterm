@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: LicenseRef-MIT-No-Anthropic AND LicenseRef-MITNC-1.1
-// Copyright (c) 2026 scriptk1d. MIT NO Anthropic License.
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+// Copyright (c) 2026 scriptk1d. MIT AND LicenseRef-MITNC-1.0.
 
 /**
  * @file updater.go

@@ -1,5 +1,5 @@
 @echo off
-REM MIT NO Anthropic License
+REM MIT AND LicenseRef-MITNC-1.0
 REM Copyright (c) 2026 scriptk1d
 setlocal EnableDelayedExpansion
 

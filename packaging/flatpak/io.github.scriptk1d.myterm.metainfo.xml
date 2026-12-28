@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.scriptk1d.myterm</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary=https://github.com/scriptk1d/myterm/blob/main/LICENSE</project_license>
+
+  <name>myterm</name>
+  <summary>Multi-protocol terminal, S3 workbench, KVM studio, and topology analyzer</summary>
+
+  <developer id="io.github.scriptk1d">
+    <name>scriptk1d</name>
+  </developer>
+
+  <launchable type="desktop-id">io.github.scriptk1d.myterm.desktop</launchable>
+
+  <description>
+    <p>
+      myterm is a pure-Go, zero-CGO native desktop terminal and infrastructure workbench
+      built for system engineers, SREs, and network operators. It unifies daily remote
+      operations into a single GPU-accelerated interface with no external runtime dependencies.
+    </p>
+    <ul>
+      <li>Multi-protocol terminal supporting SSH, SFTP, Telnet, Serial/UART, RDP, VNC, and local host shells</li>
+      <li>Multi-cloud S3 object storage workbench (AWS S3, Cloudflare R2, MinIO, OSS, COS, GCS)</li>
+      <li>KVM/Libvirt virtualization studio with embedded VNC/serial console and VM lifecycle management</li>
+      <li>Live remote host and network topology studio with WireGuard, jump chains, and packet capture analysis</li>
+      <li>Encrypted KeePass/Vault credential manager, split panes, floating workspaces, and multi-host command sync</li>
+    </ul>
+    <p>
+      Source-available under the dual license MIT AND LicenseRef-MITNC-1.0
+      (MIT-style permissive terms with MITNC-1.0 exclusion; see LICENSE for full terms).
+    </p>
+  </description>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#6c5ce7</color>
+    <color type="primary" scheme_preference="dark">#2d2654</color>
+  </branding>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>Multi-protocol terminal workbench and session explorer</caption>
+      <image>https://raw.githubusercontent.com/scriptk1d/myterm/fe021e206a144880a7951feb0ded69c566059c91/docs/images/manual/01_workbench_overview.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Live remote host and network topology studio</caption>
+      <image>https://raw.githubusercontent.com/scriptk1d/myterm/fe021e206a144880a7951feb0ded69c566059c91/docs/images/manual/23_remote_host_topology_live.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>KVM and Libvirt virtualization studio</caption>
+      <image>https://raw.githubusercontent.com/scriptk1d/myterm/fe021e206a144880a7951feb0ded69c566059c91/docs/images/manual/19_kvm_libvirt_virtualization_studio.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Packet capture analyzer and protocol log tree</caption>
+      <image>https://raw.githubusercontent.com/scriptk1d/myterm/fe021e206a144880a7951feb0ded69c566059c91/docs/images/manual/08_log_tree_and_packet_analyzer.png</image>
+    </screenshot>
+  </screenshots>
+
+  <url type="homepage">https://github.com/scriptk1d/myterm</url>
+  <url type="bugtracker">https://github.com/scriptk1d/myterm/issues</url>
+  <url type="vcs-browser">https://github.com/scriptk1d/myterm</url>
+  <url type="help">https://github.com/scriptk1d/myterm/discussions</url>
+
+  <content_rating type="oars-1.1"/>
+
+  <recommends>
+    <control>keyboard</control>
+    <control>pointing</control>
+    <display_length compare="ge">768</display_length>
+  </recommends>
+
+  <releases>
+    <release version="2.3.5" date="2026-12-27">
+      <url type="details">https://github.com/scriptk1d/myterm/releases/tag/v2.3.5</url>
+      <description>
+        <p>Floating workspace snapping and edge-coupled resizing, unified topology style, and KVM studio layout polish.</p>
+      </description>
+    </release>
+  </releases>
+</component>

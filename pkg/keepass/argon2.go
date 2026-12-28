@@ -1,7 +1,7 @@
 /**
  * @file argon2.go
  * @brief Pure-Go RFC 9106 Argon2 (Argon2d, Argon2i, Argon2id) key derivation implementation.
- * @license MIT NO Anthropic License
+ * @license MIT AND LicenseRef-MITNC-1.0
  */
 package keepass
 

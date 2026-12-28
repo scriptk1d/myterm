@@ -1,7 +1,7 @@
 /**
  * @file manager.go
  * @brief Thread-safe multi-source keyring manager combining built-in entries and mounted KeePass vaults.
- * @license MIT NO Anthropic License
+ * @license MIT AND LicenseRef-MITNC-1.0
  */
 package keyring
 

@@ -45,7 +45,7 @@ On Windows, `myterm.exe` is compiled as a native GUI subsystem binary (`-H=windo
 
 ### Headless & Utility CLI Modes
 
-- `./myterm --version`: Print version (`v2.2.0`), target architecture, Go toolchain, author metadata, and `MIT NO Anthropic` license summary.
+- `./myterm --version`: Print version (`v2.2.0`), target architecture, Go toolchain, author metadata, and `MIT & MITNC-1.0` license summary.
 - `./myterm --mydesk-relay 0.0.0.0:21118 [--mydesk-relay-token <secret>]`: Run a standalone headless zero-trust `MyDesk` Public NAT Relay & UDP P2P STUN Rendezvous Hub on a Linux/Windows/macOS server or VPS (the relay never sees plaintext frames or passwords).
 
 ---

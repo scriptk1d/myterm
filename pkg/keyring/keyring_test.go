@@ -1,7 +1,7 @@
 /**
  * @file keyring_test.go
  * @brief Unit tests for keyring generators, KeePass round-trip conversion, and multi-source Manager.
- * @license MIT NO Anthropic License
+ * @license MIT AND LicenseRef-MITNC-1.0
  */
 package keyring
 

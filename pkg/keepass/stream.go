@@ -1,7 +1,7 @@
 /**
  * @file stream.go
  * @brief Outer cipher encryption/decryption, HMAC/hashed block streams, and inner protected stream XOR.
- * @license MIT NO Anthropic License
+ * @license MIT AND LicenseRef-MITNC-1.0
  */
 package keepass
 

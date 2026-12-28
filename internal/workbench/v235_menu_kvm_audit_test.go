@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: LicenseRef-MIT-No-Anthropic AND LicenseRef-MITNC-1.1
-// Copyright (c) 2026 scriptk1d. Dual-licensed under MIT-No-Anthropic and MIT-NC 1.1.
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+// Copyright (c) 2026 scriptk1d. Dual-licensed under MIT and MIT-NC 1.1.
 
 package workbench
 

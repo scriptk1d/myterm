@@ -2,7 +2,7 @@
  * test_relay.c - End-to-end verification suite for mydesk_relay (mrly v1).
  *
  * Copyright (c) 2026 scriptk1d
- * Licensed under the MIT NO Anthropic License.
+ * Licensed under the MIT AND LicenseRef-MITNC-1.0.
  */
 
 #include "mydesk_relay.h"

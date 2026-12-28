@@ -101,5 +101,5 @@ Copyright © 2026 **scriptk1d** ([GitHub](https://github.com/scriptk1d) · [X](h
 
 This project is governed cumulatively under **both** of the following source-available licenses (see [`LICENSE`](./LICENSE)):
 
-1. **[MIT NO Anthropic License](./LICENSES/MIT-NO-ANTHROPIC.txt)** — Grants broad MIT-style permissions while strictly excluding Anthropic, PBC, its affiliates, and Anthropic AI models/services.
-2. **[MIT + No Capture License (`MITNC-1.1`)](./LICENSES/MITNC-1.1.txt)** ([upstream](https://github.com/the-shop/mitnc)) — Reserves all rights (including TDM under EU 2019/790 Art. 4(3)) against Excluded Parties engaging in asymmetric research restrictions or VIP frontier gating.
+1. **[MIT License](./LICENSES/MIT.txt)** — Standard permissive MIT terms.
+2. **[MIT + NO CLAUDE License (`MITNC-1.0`)](./LICENSES/MITNC-1.0.txt)** ([upstream](https://github.com/the-shop/mitnc)) — MIT-style permissive terms that reserve all rights (including TDM under EU 2019/790 Art. 4(3)) against Anthropic, PBC, its affiliates, and Anthropic AI models/services.

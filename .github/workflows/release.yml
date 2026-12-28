@@ -160,6 +160,53 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
+  build-flatpak:
+    name: Package Linux Flatpak Bundle (x86_64)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go toolchain
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Stage embedded core multi-arch fileless agents
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: internal-core-prebuilt-agents
+          path: pkg/remoteagent/prebuilt
+
+      - name: Install Flatpak, flatpak-builder, and GNOME 51 SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder appstream desktop-file-utils
+          flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub             org.gnome.Platform//51             org.gnome.Sdk//51             org.freedesktop.Sdk.Extension.golang//26.08
+
+      - name: Validate Flatpak metadata and build single-file .flatpak bundle
+        env:
+          PREP_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          sed -i "s/^var AppVersion = ".*"/var AppVersion = "${PREP_VERSION}"/" internal/workbench/about_view.go
+          desktop-file-validate packaging/flatpak/io.github.scriptk1d.myterm.desktop
+          appstreamcli validate --pedantic --no-net packaging/flatpak/io.github.scriptk1d.myterm.metainfo.xml
+          go run ./scripts/gen_flatpak_sources.go -out packaging/flatpak/go-modules.json
+          flatpak-builder --user --force-clean --disable-rofiles-fuse             --repo=flatpak-repo             flatpak-build-dir             packaging/flatpak/io.github.scriptk1d.myterm.local.yml
+          mkdir -p release-assets
+          flatpak build-bundle flatpak-repo             "release-assets/myterm-${PREP_VERSION}-linux-x86_64.flatpak"             io.github.scriptk1d.myterm
+          ls -lh release-assets/
+
+      - name: Upload Flatpak release bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-flatpak-x86_64
+          path: release-assets/*
+          if-no-files-found: error
+
   build-standalone-multiarch:
     name: Standalone Zero-CGO Binaries (6 Targets on Single Warm Runner)
     needs: prepare
@@ -388,7 +435,7 @@ jobs:
 
   publish-release:
     name: Generate Checksums & Publish GitHub Release
-    needs: [prepare, build-linux, build-standalone-multiarch, build-windows, build-macos, build-mydeskd]
+    needs: [prepare, build-linux, build-flatpak, build-standalone-multiarch, build-windows, build-macos, build-mydeskd]
     runs-on: ubuntu-latest
     permissions:
       contents: write

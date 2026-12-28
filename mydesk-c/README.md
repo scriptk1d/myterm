@@ -2,7 +2,7 @@
 
 `mydesk-c/` lives as a self-contained C11 subproject inside the `myterm` source tree (`myterm/mydesk-c/`) and compiles completely standalone without Go, OpenSSL, libsodium, libzstd, libjpeg, or any external third-party library (`-std=c11 -O2 -Wall -Wextra -Werror`).
 
-Licensed under the **MIT NO Anthropic License**.
+Licensed under the **MIT AND LicenseRef-MITNC-1.0**.
 
 ## 1. Architecture & 4-Stage RustDesk-Style Connection Pipeline
 

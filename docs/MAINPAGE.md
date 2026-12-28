@@ -6,7 +6,7 @@
 - **Author**: `scriptk1d`
 - **GitHub**: `https://github.com/scriptk1d` (`@scriptk1d`)
 - **X (Twitter)**: `https://x.com/scriptk1d` (`@scriptk1d`)
-- **Copyright & License**: `Copyright © 2026 scriptk1d. All rights reserved.` (MIT NO Anthropic License)
+- **Copyright & License**: `Copyright © 2026 scriptk1d. All rights reserved.` (MIT AND LicenseRef-MITNC-1.0)
 
 ## Architecture & Module Design Guides
 

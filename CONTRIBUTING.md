@@ -44,4 +44,4 @@ CGO_ENABLED=0 go run ./scripts/build_agents.go -tier all -out /tmp/myterm-agents
 
 ## Licensing
 
-By contributing, you agree that your contributions will be licensed under the repository's multi-license terms in [`LICENSE`](./LICENSE) (**MIT NO Anthropic License** and **MIT + No Capture License `MITNC-1.1`**).
+By contributing, you agree that your contributions will be licensed under the repository's multi-license terms in [`LICENSE`](./LICENSE) (**MIT License** and **MIT + NO CLAUDE License `MITNC-1.0`**, SPDX: `MIT AND LicenseRef-MITNC-1.0`).
