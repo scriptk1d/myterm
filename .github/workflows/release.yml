@@ -191,7 +191,7 @@ jobs:
         env:
           PREP_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          sed -i "s/^var AppVersion = ".*"/var AppVersion = "${PREP_VERSION}"/" internal/workbench/about_view.go
+          sed -i "s/^var AppVersion = \".*\"/var AppVersion = \"${PREP_VERSION}\"/" internal/workbench/about_view.go
           desktop-file-validate packaging/flatpak/io.github.scriptk1d.myterm.desktop
           appstreamcli validate --pedantic --no-net packaging/flatpak/io.github.scriptk1d.myterm.metainfo.xml
           go run ./scripts/gen_flatpak_sources.go -out packaging/flatpak/go-modules.json

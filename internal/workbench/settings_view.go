@@ -1223,8 +1223,6 @@ func renderSettingsGeneralTab(app *AppState, ws *WorkbenchSettings) {
 		})
 	})
 
-	renderGeoIPSettingsSection(app, ws)
-
 	renderSettingsSectionCard(app.T("settings.sec_workspace"), func() {
 		renderSettingToggleRow(ws.LaunchAtLogin, app.T("settings.launch_at_login"), func() {
 			next := ws.LaunchAtLogin.Peek()
@@ -1281,6 +1279,8 @@ func renderSettingsGeneralTab(app *AppState, ws *WorkbenchSettings) {
 			})
 		})
 	})
+
+	renderGeoIPSettingsSection(app, ws)
 }
 
 func renderSettingsTerminalTab(app *AppState, ws *WorkbenchSettings) {
