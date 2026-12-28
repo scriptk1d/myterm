@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+// Copyright (c) 2026 scriptk1d
+
+package wb_test
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"unicode"
+
+	"myterm/pkg/vault"
+	"myterm/pkg/wb"
+)
+
+type sampleStruct struct {
+	Host  string `json:"host"`
+	Count int    `json:"count"`
+}
+
+func TestScopedStoreEncryptedAndPlainRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	encStore := wb.NewScopedStore(dir, "s3cr3t-master-passphrase")
+
+	want := sampleStruct{Host: "bastion.internal", Count: 42}
+	if err := encStore.SaveJSON("mod_alpha", want); err != nil {
+		t.Fatalf("SaveJSON encrypted: %v", err)
+	}
+
+	var got sampleStruct
+	ok, err := encStore.LoadJSON("mod_alpha", &got)
+	if err != nil || !ok || got != want {
+		t.Fatalf("LoadJSON encrypted mismatch: ok=%v err=%v got=%+v want=%+v", ok, err, got, want)
+	}
+
+	// Wrong password must fail authentication cleanly.
+	wrongStore := wb.NewScopedStore(dir, "wrong-password")
+	if _, err := wrongStore.LoadJSON("mod_alpha", &got); !errors.Is(err, vault.ErrPasswordRequired) {
+		t.Fatalf("expected ErrPasswordRequired with wrong password, got %v", err)
+	}
+
+	// Cross-namespace AAD binding: copying mod_alpha's ciphertext to mod_beta must fail GCM open!
+	alphaFile := filepath.Join(dir, "modules", "mod_alpha.wbvault")
+	betaFile := filepath.Join(dir, "modules", "mod_beta.wbvault")
+	rawCipher, err := os.ReadFile(alphaFile)
+	if err != nil {
+		t.Fatalf("read raw vault: %v", err)
+	}
+	if err := os.WriteFile(betaFile, rawCipher, 0o600); err != nil {
+		t.Fatalf("write swapped vault: %v", err)
+	}
+	if _, err := encStore.LoadJSON("mod_beta", &got); !errors.Is(err, vault.ErrPasswordRequired) {
+		t.Fatalf("expected AAD namespace tamper rejection, got %v", err)
+	}
+
+	// Ephemeral in-memory fallback when rootDir is empty.
+	memStore := wb.NewScopedStore("", "")
+	if err := memStore.SaveJSON("ephemeral", want); err != nil {
+		t.Fatalf("SaveJSON mem: %v", err)
+	}
+	var gotMem sampleStruct
+	if ok, err := memStore.LoadJSON("ephemeral", &gotMem); err != nil || !ok || gotMem != want {
+		t.Fatalf("LoadJSON mem mismatch: ok=%v err=%v got=%+v", ok, err, gotMem)
+	}
+}
+
+type dummyMod struct {
+	id         string
+	blockClose bool
+	cliFlagVal string
+}
+
+func (d *dummyMod) ID() string { return d.id }
+
+func (d *dummyMod) Register(k *wb.Kernel) error {
+	wb.Provide[wb.URIOpenerCap](k, d)
+	k.RegisterCLIHook(wb.CLIHookSpec{
+		ModuleID: d.id,
+		RegisterFlags: func(fs *flag.FlagSet) {
+			fs.StringVar(&d.cliFlagVal, "demo-daemon", "", "Run demo daemon")
+		},
+		TryHandle: func(_ context.Context) (bool, int, error) {
+			if d.cliFlagVal != "" {
+				return true, 0, nil
+			}
+			return false, 0, nil
+		},
+	})
+	k.RegisterLifecycle(wb.LifecycleSpec{
+		ModuleID: d.id,
+		BeforeClose: func(_ *wb.Kernel) (bool, string) {
+			if d.blockClose {
+				return false, "active job running"
+			}
+			return true, ""
+		},
+	})
+	return nil
+}
+
+func (d *dummyMod) Schemes() []string { return []string{"demo"} }
+func (d *dummyMod) OpenURI(k *wb.Kernel, rawURI string) error {
+	k.SetStatus("opened:" + rawURI)
+	return nil
+}
+
+func TestKernelCapabilitiesCLITasksAndCloseGuard(t *testing.T) {
+	dm := &dummyMod{id: "demo", blockClose: true}
+	k, err := wb.NewKernel(wb.AppSpec{
+		ID:       "test-wb",
+		Title:    "Test Workbench",
+		StoreDir: t.TempDir(),
+		Modules:  []wb.Module{dm},
+	})
+	if err != nil {
+		t.Fatalf("NewKernel: %v", err)
+	}
+	defer k.Shutdown()
+
+	// CLI hook dispatch
+	handled, code, err := k.DispatchCLI(context.Background(), []string{"--demo-daemon=127.0.0.1:9000"})
+	if err != nil || !handled || code != 0 || dm.cliFlagVal != "127.0.0.1:9000" {
+		t.Fatalf("DispatchCLI mismatch: handled=%v code=%d err=%v val=%q", handled, code, err, dm.cliFlagVal)
+	}
+
+	// URI capability routing
+	if err := wb.DispatchURI(k, "demo://hello"); err != nil {
+		t.Fatalf("DispatchURI: %v", err)
+	}
+	if got := k.StatusBanner.Peek(); got != "opened:demo://hello" {
+		t.Fatalf("expected status banner update, got %q", got)
+	}
+	if err := wb.DispatchURI(k, "unknown://target"); !errors.Is(err, wb.ErrCapabilityUnavailable) {
+		t.Fatalf("expected ErrCapabilityUnavailable, got %v", err)
+	}
+
+	// Background task scheduler + cancellation
+	doneCh := make(chan struct{})
+	taskID := k.SpawnTask("demo", "Background Sync", func(ctx context.Context, report func(int, string)) error {
+		defer close(doneCh)
+		report(50, "halfway")
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for k.ActiveTaskCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	k.CancelTask(taskID)
+	<-doneCh
+
+	// Close guard veto & force close override
+	if k.RequestClose() {
+		t.Fatal("expected BeforeClose guard to veto window close")
+	}
+	if !k.CloseGuardOpen.Peek() {
+		t.Fatal("expected CloseGuardOpen modal signal to be true")
+	}
+	k.ConfirmForceClose()
+	if !k.RequestClose() {
+		t.Fatal("expected ConfirmForceClose to allow closing")
+	}
+}
+
+func TestModularArchitectureZeroCouplingASTContract(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("resolve repo root: %v", err)
+	}
+
+	fset := token.NewFileSet()
+	checkRoots := []string{
+		filepath.Join(repoRoot, "pkg", "wb"),
+		filepath.Join(repoRoot, "modules"),
+		filepath.Join(repoRoot, "cmd", "quickterm"),
+		filepath.Join(repoRoot, "cmd", "remotedesk"),
+		filepath.Join(repoRoot, "cmd", "mydesk-app"),
+		filepath.Join(repoRoot, "cmd", "filer-app"),
+		filepath.Join(repoRoot, "cmd", "ciphervault"),
+		filepath.Join(repoRoot, "cmd", "myterm-next"),
+	}
+
+	checkedFiles := 0
+	for _, root := range checkRoots {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") {
+				return nil
+			}
+			checkedFiles++
+			rel, _ := filepath.Rel(repoRoot, path)
+			relSlash := filepath.ToSlash(rel)
+
+			rawBytes, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read %s: %v", relSlash, err)
+			}
+			rawText := string(rawBytes)
+			if !strings.Contains(rawText, "SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0") {
+				t.Errorf("%s: missing dual SPDX header 'MIT AND LicenseRef-MITNC-1.0'", relSlash)
+			}
+
+			fileAST, err := parser.ParseFile(fset, path, rawBytes, parser.ParseComments)
+			if err != nil {
+				t.Fatalf("parse %s: %v", relSlash, err)
+			}
+
+			// 0 CJK in comments across all new modular workbench packages
+			for _, cg := range fileAST.Comments {
+				for _, c := range cg.List {
+					for _, r := range c.Text {
+						if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) {
+							pos := fset.Position(c.Pos())
+							t.Errorf("%s:%d: CJK character %q forbidden in Go comments", relSlash, pos.Line, r)
+							break
+						}
+					}
+				}
+			}
+
+			isTestFile := strings.HasSuffix(relSlash, "_test.go")
+			for _, imp := range fileAST.Imports {
+				impPath := strings.Trim(imp.Path.Value, `"`)
+
+				// Never couple to legacy monolith internal/workbench
+				if impPath == "myterm/internal/workbench" || strings.HasPrefix(impPath, "myterm/internal/") {
+					t.Errorf("%s: forbidden coupling to monolith package %q", relSlash, impPath)
+				}
+
+				// pkg/wb must stay 100% domain-agnostic (zero imports of modules/*)
+				if strings.HasPrefix(relSlash, "pkg/wb/") && strings.HasPrefix(impPath, "myterm/modules/") {
+					t.Errorf("%s: kernel pkg/wb must not import feature module %q", relSlash, impPath)
+				}
+
+				// Feature modules under modules/<name>/ must NEVER import sibling modules/<other>!
+				if strings.HasPrefix(relSlash, "modules/") && !isTestFile {
+					parts := strings.Split(relSlash, "/")
+					if len(parts) >= 3 {
+						ownModPkg := "myterm/modules/" + parts[1]
+						if strings.HasPrefix(impPath, "myterm/modules/") && impPath != ownModPkg && !strings.HasPrefix(impPath, ownModPkg+"/") {
+							t.Errorf("%s: zero-coupling violation: module %q imports sibling module %q", relSlash, ownModPkg, impPath)
+						}
+					}
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", root, err)
+		}
+	}
+
+	if checkedFiles < 14 {
+		t.Fatalf("expected at least 14 checked Go files across kernel, modules, and cmd presets, got %d", checkedFiles)
+	}
+}
