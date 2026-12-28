@@ -1574,6 +1574,8 @@ func renderRemoteTopoToolbar(app *AppState, st *RemoteTopoUIState) {
 				})
 			})
 
+			renderGeoIPToolbarToggleChip(app)
+
 			ui.Dynamic(func() {
 				auto := st.AutoPoll.Get()
 				lbl := app.T("rtopo.auto_poll_5s")
@@ -2361,25 +2363,43 @@ func renderRemoteTopoNodeCard(app *AppState, st *RemoteTopoUIState, snap *nettop
 			s.Width(s.Fill), s.Height(s.Fill), s.Padding(6, padRight, 6, padLeft),
 			s.Align(alignItems), s.Justify(s.Center), s.Gap(2), s.Overflow(s.Clip),
 		).Children(func() {
-			// Line 1: Clean Title (no cramped overlapping corner badge)
+			// Line 1: Clean Title + optional toggleable GeoIP region pill
 			titleCol := s.Palette.Text
 			if n.Dashed {
 				titleCol = s.Hex("#fbbf24")
 			}
-			ui.Text(n.Title).Style(
-				s.FontWeight(s.Semibold), s.TextColor(titleCol),
-				s.NoWrap(true), s.Overflow(s.Clip),
-				s.Dynamic(func() s.Attr {
-					scale := float32(st.ZoomPercent.Get()) / 100.0
-					fs := 12.0 * scale
-					if fs < 8.5 {
-						fs = 8.5
-					} else if fs > 15 {
-						fs = 15
+			titleJustify := s.Start
+			if alignItems == s.Center {
+				titleJustify = s.Center
+			}
+			ui.Row().Style(
+				s.Width(s.Fill), s.Align(s.Center), s.Justify(titleJustify),
+				s.Gap(4), s.Overflow(s.Clip),
+			).Children(func() {
+				ui.Text(n.Title).Style(
+					s.FontWeight(s.Semibold), s.TextColor(titleCol),
+					s.NoWrap(true), s.Overflow(s.Clip), s.Shrink(1), s.MinWidth(0),
+					s.Dynamic(func() s.Attr {
+						scale := float32(st.ZoomPercent.Get()) / 100.0
+						fs := 12.0 * scale
+						if fs < 8.5 {
+							fs = 8.5
+						} else if fs > 15 {
+							fs = 15
+						}
+						return s.FontSize(fs)
+					}),
+				)
+				ui.Dynamic(func() {
+					if !app.ShowGeoIPBadgesReactive() {
+						return
 					}
-					return s.FontSize(fs)
-				}),
-			)
+					scale := float32(st.ZoomPercent.Get()) / 100.0
+					if info, ok := app.LookupGeoIPFirstReactive(n.PeerIP, n.GatewayIP, n.RouteCIDR, n.Subtitle, n.Title); ok {
+						renderGeoIPBadgePill(info, scale)
+					}
+				})
+			})
 
 			// Line 2: Subtitle (IP/CIDR/Gateway/Service)
 			if n.Subtitle != "" {
@@ -2727,6 +2747,12 @@ func renderRemoteTopoInspector(app *AppState, st *RemoteTopoUIState, snap *netto
 						kvRow(app.TP("rtopo.target_host"), node.Title)
 						kvRow(app.TP("rtopo.kv_nic_ip"), node.Subtitle)
 					}
+					ui.Dynamic(func() {
+						loc := app.Locale.Get()
+						if info, ok := app.LookupGeoIPFirstReactive(node.PeerIP, node.GatewayIP, node.RouteCIDR, node.Subtitle, node.Title); ok {
+							kvRow(app.TP("geoip.field_region"), info.FullLabel(loc))
+						}
+					})
 				})
 
 				// Monospace ip -j route entry block

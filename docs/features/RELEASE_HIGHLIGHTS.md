@@ -4,6 +4,12 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.3.6-beta.4 -- Pure-Go GeoIP Region Lookup, Online Loyalsoldier/geoip Updater, Toggleable Topology & Packet Badges & Flatpak Offline Module Fix
+
+- **Pure-Go Zero-Dependency MMDB v2 Engine & Online `Loyalsoldier/geoip` Updater (`pkg/geoip/`)**: Added a bounds-checked MMDB v2 binary reader (`IPv4` / `IPv6`, 24/28/32-bit records, bounded pointer depth), 4-locale (`zh-CN`, `zh-TW`, `en`, `ja`) country and special-scope (`LO`, `LAN`, `CGNAT`, `LL`, `MC`, plus `CF`, `AWS`, `GOOG`, `FST`, `TG`, `META`, `NFLX`) classifier, thread-safe 4,096-entry lookup cache, and atomic online updater defaulting to `Loyalsoldier/geoip` (`Country.mmdb` + `.sha256sum`) with custom URL support, SHA-256 verification, pre-swap `OpenMMDB` validation, and live hot-reload.
+- **Non-Destructive, Toggleable GeoIP Badges Across Topologies, Packet Analyzer & Settings (`internal/workbench/geoip_state.go`, `remote_topo_view.go`, `topology_view.go`, `netdiag_view.go`, `settings_view.go`, `pkg/vault/vault.go`)**: Added 1-click `GeoIP` toolbar toggle chips and compact node country/region pills + localized Inspector region rows to both Host & NICs Topology and Tunnels & Mesh Topology, a `Src -> Dst` GeoIP region strip in the Packet Analyzer detail header, and a dedicated GeoIP management card in `Settings -> General` with Vault persistence (`ShowGeoIPBadges`, `GeoIPSourceURL`).
+- **Flatpak Offline Go Module `.info` Checksum Determinism (`scripts/gen_flatpak_sources.go`)**: Emitted Go module `.info` metadata entries as Flathub `"type": "inline"` sources in `packaging/flatpak/go-modules.json` so `flatpak-builder` never trips on `Origin` metadata byte differences between local `GOMODCACHE` and `proxy.golang.org`, while keeping `.mod` and `.zip` archives SHA-256 verified.
+
 ## v2.3.6-beta.3 -- Flatpak / Flathub Packaging Support & MIT + MITNC-1.0 License Update
 
 - **Flatpak & Flathub Packaging (`packaging/flatpak/`, `scripts/gen_flatpak_sources.go`, `docs/FLATHUB_PUBLISHING.md`)**: Added Flathub-compliant desktop entry, AppStream 1.0 MetaInfo XML, GNOME 51 runtime manifests (`io.github.scriptk1d.myterm.yml` and `io.github.scriptk1d.myterm.local.yml`), `flathub.json`, and a pure-Go offline module cache source generator (`go-modules.json`).

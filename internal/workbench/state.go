@@ -521,6 +521,7 @@ type AppState struct {
 	VaultEncrypted    *ui.Signal[bool]
 	MasterPassword    string
 	Settings          *WorkbenchSettings
+	GeoIP             *GeoIPUIState
 	LockPinInput      *ui.Signal[string]
 	LockError         *ui.Signal[string]
 	LockState         *SessionLockState
@@ -732,6 +733,7 @@ func NewAppState() *AppState {
 		VaultEncrypted:         ui.NewSignal(false),
 		MasterPassword:         "",
 		Settings:               NewWorkbenchSettings(),
+		GeoIP:                  NewGeoIPUIState(),
 		LockPinInput:           ui.NewSignal(""),
 		LockError:              ui.NewSignal(""),
 		LockState:              NewSessionLockState(),

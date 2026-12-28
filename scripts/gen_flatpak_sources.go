@@ -39,8 +39,9 @@ type goModule struct {
 
 type flatpakFileSource struct {
 	Type         string `json:"type"`
-	URL          string `json:"url"`
-	SHA256       string `json:"sha256"`
+	URL          string `json:"url,omitempty"`
+	SHA256       string `json:"sha256,omitempty"`
+	Contents     string `json:"contents,omitempty"`
 	Dest         string `json:"dest"`
 	DestFilename string `json:"dest-filename"`
 }
@@ -114,12 +115,28 @@ func main() {
 		if _, dup := seen[key]; dup {
 			return
 		}
+		seen[key] = struct{}{}
+		// Emit tiny .info metadata files inline so flatpak-builder never fails on
+		// proxy.golang.org vs local GOMODCACHE Origin-field JSON differences.
+		if ext == ".info" {
+			data, err := os.ReadFile(localPath)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "read %s: %v\n", localPath, err)
+				os.Exit(1)
+			}
+			sources = append(sources, flatpakFileSource{
+				Type:         "inline",
+				Contents:     string(data),
+				Dest:         destDir,
+				DestFilename: destName,
+			})
+			return
+		}
 		sum, err := sha256File(localPath)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "sha256 %s: %v\n", localPath, err)
 			os.Exit(1)
 		}
-		seen[key] = struct{}{}
 		sources = append(sources, flatpakFileSource{
 			Type:         "file",
 			URL:          fmt.Sprintf("%s/%s/@v/%s", proxy, escPath, destName),

@@ -1871,6 +1871,54 @@ func renderProtocolDissectionTreePane(app *AppState, nd *NetDiagUIState) {
 					hlE := nd.HighlightEnd.Get()
 
 					ui.Column().Style(s.Width(s.Fill), s.Padding(6, 10, 6, 8), s.Gap(4)).Children(func() {
+						ui.Dynamic(func() {
+							if !app.ShowGeoIPBadgesReactive() {
+								return
+							}
+							loc := app.Locale.Get()
+							srcInfo, srcOK := app.LookupGeoIPReactive(sel.SrcIP)
+							dstInfo, dstOK := app.LookupGeoIPReactive(sel.DstIP)
+							if !srcOK && !dstOK {
+								return
+							}
+							ui.Row().Style(
+								s.Width(s.Fill),
+								s.Padding(4, 8),
+								s.Radius(4),
+								s.Align(s.Center),
+								s.Gap(6),
+								s.Wrap(true),
+								s.Background(s.Palette.Surface),
+								s.BorderWidth(1),
+								s.BorderColor(s.Palette.Border),
+							).Children(func() {
+								ui.Text(app.T("geoip.field_region")+":").Style(
+									s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted),
+								)
+								if srcOK {
+									renderGeoIPBadgePill(srcInfo, 1.0)
+									ui.Text(srcInfo.FullLabel(loc)).Style(
+										s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.Text),
+									)
+								} else {
+									ui.Text(sel.SrcIP).Style(
+										s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted),
+									)
+								}
+								ui.Text("->").Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+								if dstOK {
+									renderGeoIPBadgePill(dstInfo, 1.0)
+									ui.Text(dstInfo.FullLabel(loc)).Style(
+										s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.Text),
+									)
+								} else {
+									ui.Text(sel.DstIP).Style(
+										s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted),
+									)
+								}
+							})
+						})
+
 						if sel.ExpertNote != "" {
 							ui.Row().Style(
 								s.Width(s.Fill),

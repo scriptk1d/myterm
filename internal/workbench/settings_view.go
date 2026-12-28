@@ -22,6 +22,7 @@ import (
 
 	"myterm/pkg/autostart"
 	"myterm/pkg/dataprotect"
+	"myterm/pkg/geoip"
 	"myterm/pkg/updater"
 	"myterm/pkg/vault"
 )
@@ -42,6 +43,8 @@ type WorkbenchSettings struct {
 	DefaultLogDir         *ui.Signal[string]
 	ExperimentalFeatures  *ui.Signal[bool]
 	ShowStatusBarServices    *ui.Signal[bool]
+	ShowGeoIPBadges          *ui.Signal[bool]
+	GeoIPSourceURL           *ui.Signal[string]
 	UpdateChannel            *ui.Signal[string] // "stable" or "prerelease"
 	WinFirewallAuthorizedExe *ui.Signal[string]
 
@@ -124,6 +127,8 @@ func NewWorkbenchSettings() *WorkbenchSettings {
 		DefaultLogDir:         ui.NewSignal(defaultLogDir),
 		ExperimentalFeatures:  ui.NewSignal(false),
 		ShowStatusBarServices:    ui.NewSignal(true),
+		ShowGeoIPBadges:          ui.NewSignal(true),
+		GeoIPSourceURL:           ui.NewSignal(geoip.DefaultLoyalsoldierDownloadURL),
 		UpdateChannel:            ui.NewSignal("stable"),
 		WinFirewallAuthorizedExe: ui.NewSignal(""),
 
@@ -190,6 +195,8 @@ func (ws *WorkbenchSettings) ResetToDefaults() {
 	ws.HostRefreshStr.Set("3")
 	ws.ExperimentalFeatures.Set(false)
 	ws.ShowStatusBarServices.Set(true)
+	ws.ShowGeoIPBadges.Set(true)
+	ws.GeoIPSourceURL.Set(geoip.DefaultLoyalsoldierDownloadURL)
 	ws.UpdateChannel.Set("stable")
 	ws.FontFamily.Set("JetBrains Mono")
 	ws.FontSizeStr.Set("13.5")
@@ -281,6 +288,7 @@ func (ws *WorkbenchSettings) ToVaultSettings() *vault.AppSettings {
 	osc52 := ws.AllowOSC52Write.Peek()
 	expFeat := ws.ExperimentalFeatures.Peek()
 	showSvc := ws.ShowStatusBarServices.Peek()
+	showGeoIP := ws.ShowGeoIPBadges.Peek()
 	remKC := ws.RememberMasterKeychain.Peek()
 	logTS := ws.LogLineTimestamps.Peek()
 	rotMB, _ := strconv.Atoi(strings.TrimSpace(ws.LogRotateMaxMBStr.Peek()))
@@ -293,6 +301,8 @@ func (ws *WorkbenchSettings) ToVaultSettings() *vault.AppSettings {
 		DefaultLogDir:         strings.TrimSpace(ws.DefaultLogDir.Peek()),
 		ExperimentalFeatures:  &expFeat,
 		ShowStatusBarServices:    &showSvc,
+		ShowGeoIPBadges:          &showGeoIP,
+		GeoIPSourceURL:           strings.TrimSpace(ws.GeoIPSourceURL.Peek()),
 		UpdateChannel:            strings.TrimSpace(ws.UpdateChannel.Peek()),
 		WinFirewallAuthorizedExe: strings.TrimSpace(ws.WinFirewallAuthorizedExe.Peek()),
 		FontFamily:            ws.FontFamily.Peek(),
@@ -360,6 +370,16 @@ func (ws *WorkbenchSettings) ApplyFromVaultSettings(vs *vault.AppSettings) {
 		ws.ShowStatusBarServices.Set(*vs.ShowStatusBarServices)
 	} else {
 		ws.ShowStatusBarServices.Set(true)
+	}
+	if vs.ShowGeoIPBadges != nil {
+		ws.ShowGeoIPBadges.Set(*vs.ShowGeoIPBadges)
+	} else {
+		ws.ShowGeoIPBadges.Set(true)
+	}
+	if strings.TrimSpace(vs.GeoIPSourceURL) != "" {
+		ws.GeoIPSourceURL.Set(strings.TrimSpace(vs.GeoIPSourceURL))
+	} else {
+		ws.GeoIPSourceURL.Set(geoip.DefaultLoyalsoldierDownloadURL)
 	}
 	if strings.TrimSpace(vs.UpdateChannel) != "" {
 		ws.UpdateChannel.Set(string(updater.NormalizeChannel(vs.UpdateChannel)))
@@ -1202,6 +1222,8 @@ func renderSettingsGeneralTab(app *AppState, ws *WorkbenchSettings) {
 			_ = app.SaveVault()
 		})
 	})
+
+	renderGeoIPSettingsSection(app, ws)
 
 	renderSettingsSectionCard(app.T("settings.sec_workspace"), func() {
 		renderSettingToggleRow(ws.LaunchAtLogin, app.T("settings.launch_at_login"), func() {

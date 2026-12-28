@@ -1447,6 +1447,8 @@ func renderFabricTopoToolbar(app *AppState, st *TopologyUIState) {
 					Style(s.Width(176), s.Height(24), s.FontSize(10.5), s.Radius(4), s.Padding(0, 8))
 			})
 
+			renderGeoIPToolbarToggleChip(app)
+
 			ui.Dynamic(func() {
 				topoTab := app.findOpenTopologyTabReactive(TabKindTopology)
 				if topoTab == nil || app.IsTabDetachedOS(topoTab.ID) {
@@ -2005,15 +2007,33 @@ func renderFabricTopoNodeCard(app *AppState, st *TopologyUIState, n TopologyNode
 			if isListener {
 				titleCol = s.Hex("#fbbf24")
 			}
-			ui.Text(n.Title).Style(
-				s.Font("monospace"), s.FontWeight(s.Semibold), s.TextColor(titleCol),
-				s.NoWrap(true), s.Overflow(s.Clip),
-				s.Dynamic(func() s.Attr {
+			titleJustify := s.Start
+			if alignItems == s.Center {
+				titleJustify = s.Center
+			}
+			ui.Row().Style(
+				s.Width(s.Fill), s.Align(s.Center), s.Justify(titleJustify),
+				s.Gap(4), s.Overflow(s.Clip),
+			).Children(func() {
+				ui.Text(n.Title).Style(
+					s.Font("monospace"), s.FontWeight(s.Semibold), s.TextColor(titleCol),
+					s.NoWrap(true), s.Overflow(s.Clip), s.Shrink(1), s.MinWidth(0),
+					s.Dynamic(func() s.Attr {
+						scale := float32(st.ZoomPercent.Get()) / 100.0
+						fs := min(15, max(8.5, 11.8*scale))
+						return s.FontSize(fs)
+					}),
+				)
+				ui.Dynamic(func() {
+					if !app.ShowGeoIPBadgesReactive() {
+						return
+					}
 					scale := float32(st.ZoomPercent.Get()) / 100.0
-					fs := min(15, max(8.5, 11.8*scale))
-					return s.FontSize(fs)
-				}),
-			)
+					if info, ok := app.LookupGeoIPFirstReactive(n.Address, n.Subtitle, n.Title); ok {
+						renderGeoIPBadgePill(info, scale)
+					}
+				})
+			})
 
 			subLine := cleanFabricNodeSubtitle(n.Address)
 			if subLine == "" {
@@ -2278,6 +2298,12 @@ func renderFabricTopoInspector(app *AppState, st *TopologyUIState, graph Topolog
 				kv(app.T("topo.field_type"), topologyNodeKindLabel(app, node.Kind))
 				kv(app.T("topo.field_status"), topologyStatusLabel(app, node.Status))
 				kv(app.T("topo.field_addr"), node.Address)
+				ui.Dynamic(func() {
+					loc := app.Locale.Get()
+					if info, ok := app.LookupGeoIPFirstReactive(node.Address, node.Subtitle, node.Title); ok {
+						kv(app.T("geoip.field_region"), info.FullLabel(loc))
+					}
+				})
 				kv(app.T("topo.field_scope"), node.ScopeLabel)
 				kv(app.T("topo.field_latency"), node.LatencyText)
 				kv(app.T("topo.field_traffic"), node.TrafficText)

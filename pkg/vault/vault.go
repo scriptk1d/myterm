@@ -228,6 +228,8 @@ type AppSettings struct {
 	DefaultLogDir          string `json:"default_log_dir,omitempty"`
 	ExperimentalFeatures   *bool  `json:"experimental_features,omitempty"`
 	ShowStatusBarServices    *bool  `json:"show_statusbar_services,omitempty"`
+	ShowGeoIPBadges          *bool  `json:"show_geoip_badges,omitempty"`
+	GeoIPSourceURL           string `json:"geoip_source_url,omitempty"`
 	UpdateChannel            string `json:"update_channel,omitempty"` // "stable" or "prerelease"
 	WinFirewallAuthorizedExe string `json:"win_firewall_authorized_exe,omitempty"`
 
