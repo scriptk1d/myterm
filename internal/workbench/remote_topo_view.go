@@ -490,20 +490,7 @@ func (a *AppState) ensureRemoteTopoAutoPoll() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if !st.AutoPoll.Peek() {
-					continue
-				}
-				if st.ViewMode != nil && st.ViewMode.Peek() == "fabric" {
-					continue
-				}
-				tabOpen := false
-				for _, t := range a.Tabs.Peek() {
-					if t != nil && t.Kind == TabKindRemoteTopo {
-						tabOpen = true
-						break
-					}
-				}
-				if !tabOpen {
+				if a.IsShuttingDown() {
 					st.mu.Lock()
 					if st.pollCancel != nil {
 						st.pollCancel()
@@ -512,7 +499,31 @@ func (a *AppState) ensureRemoteTopoAutoPoll() {
 					st.mu.Unlock()
 					return
 				}
-				a.RefreshRemoteHostTopology()
+				a.PostUI(func() {
+					if a.IsShuttingDown() || !st.AutoPoll.Peek() {
+						return
+					}
+					if st.ViewMode != nil && st.ViewMode.Peek() == "fabric" {
+						return
+					}
+					tabOpen := false
+					for _, t := range a.Tabs.Peek() {
+						if t != nil && t.Kind == TabKindRemoteTopo {
+							tabOpen = true
+							break
+						}
+					}
+					if !tabOpen {
+						st.mu.Lock()
+						if st.pollCancel != nil {
+							st.pollCancel()
+							st.pollCancel = nil
+						}
+						st.mu.Unlock()
+						return
+					}
+					a.RefreshRemoteHostTopology()
+				})
 			}
 		}
 	}()
@@ -1009,10 +1020,24 @@ func (a *AppState) OpenPacketAnalyzerWindow(target *TabSession) {
 	a.closePacketTabSilentForTransfer()
 	zone := a.PanelZones.Peek()[PanelPacket]
 	if zone == "" || zone == ZoneHidden {
-		fw := a.FloatPanelAt(PanelPacket, 240, 380)
+		viewW, viewH := a.currentFloatingArenaSize()
+		w, h := float32(840), float32(430)
+		x, y := float32(36), float32(280)
+		if viewW > 0 {
+			w = min(w, max(float32(320), viewW-40))
+			x = max(float32(16), (viewW-w)/2)
+		}
+		if viewH > 0 {
+			h = min(h, max(float32(220), viewH-40))
+			y = max(float32(16), viewH-h-18)
+		}
+		fw := a.FloatPanelAt(PanelPacket, x, y)
 		if fw != nil {
-			fw.Width.Set(900)
-			fw.Height.Set(440)
+			fw.X.Set(x)
+			fw.Y.Set(y)
+			fw.Width.Set(w)
+			fw.Height.Set(h)
+			fw.EdgePinMask = 0
 		}
 		return
 	}

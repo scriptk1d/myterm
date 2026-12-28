@@ -56,17 +56,6 @@ func RenderCenterWorkspace(app *AppState) {
 	isWorkspaceDropOver := ui.NewSignal(false)
 
 	ui.Column().
-		OnDragOver(func(_ DraggedPanel, over bool) {
-			isWorkspaceDropOver.Set(over)
-		}).
-		OnDrop(func(dp DraggedPanel, pt ui.Point) {
-			isWorkspaceDropOver.Set(false)
-			app.DraggingPanel.Set("")
-			app.FloatPanelAt(dp.ID, pt.X, pt.Y)
-		}).
-		OnDrop(func(dt DraggedTab, pt ui.Point) {
-			app.FloatTabAt(dt.ID, pt.X, pt.Y)
-		}).
 		Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
@@ -74,10 +63,56 @@ func RenderCenterWorkspace(app *AppState) {
 			s.Background(s.Palette.Background),
 		).Children(func() {
 		ui.Show(func() bool { return !app.RemoteFullscreen.Get() }, func() {
-			renderTabStrip(app)
+			ui.Box().
+				OnPressInside(func() {
+					app.SetFocusedTab(app.ActiveTabID.Peek())
+				}).
+				Style(s.Width(s.Fill), s.Shrink(0)).
+				Children(func() {
+					renderTabStrip(app)
+				})
 		})
 
-		ui.Show(func() bool { return app.DraggingPanel.Get() != "" }, func() {
+		var arenaStack ui.Element
+		arenaStack = ui.ZStack().
+			OnDragOver(func(_ DraggedPanel, over bool) {
+				isWorkspaceDropOver.Set(over)
+			}).
+			OnDrop(func(dp DraggedPanel, pt ui.Point) {
+				isWorkspaceDropOver.Set(false)
+				app.DraggingPanel.Set("")
+				lx, ly := pt.X, pt.Y
+				if b := arenaStack.Bounds(); b.W > 0 && b.H > 0 {
+					lx -= b.X
+					ly -= b.Y
+				}
+				app.FloatPanelAt(dp.ID, lx, ly)
+			}).
+			OnDrop(func(dt DraggedTab, pt ui.Point) {
+				lx, ly := pt.X, pt.Y
+				if b := arenaStack.Bounds(); b.W > 0 && b.H > 0 {
+					lx -= b.X
+					ly -= b.Y
+				}
+				app.FloatTabAt(dt.ID, lx, ly)
+			}).
+			Style(
+				s.Width(s.Fill),
+				s.Height(s.Fill),
+				s.Grow(1),
+				s.MinWidth(0),
+				s.MinHeight(0),
+				s.Overflow(s.Clip),
+			)
+		arenaStack.Children(func() {
+			// Layer 0: Docked Main-View Workspace Content
+			ui.Column().
+				OnPressInside(func() {
+					app.SetFocusedTab(app.ActiveTabID.Peek())
+				}).
+				Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).
+				Children(func() {
+					ui.Show(func() bool { return app.DraggingPanel.Get() != "" }, func() {
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Height(26),
@@ -212,6 +247,11 @@ func RenderCenterWorkspace(app *AppState) {
 				return
 			}
 			renderSingleTabBody(app, tab)
+		})
+				})
+
+			// Layer 1: Main-View-Confined Floating Sub-Windows & Floating Tabs Overlay
+			RenderFloatingSubWindowsLayer(app)
 		})
 	})
 }

@@ -19,10 +19,11 @@ const ZoneFloating DockZone = "floating"
 
 const (
 	floatingSnapThreshold        float32 = 14
-	floatingViewportMarginLeft   float32 = 6
-	floatingViewportMarginTop    float32 = 30
-	floatingViewportMarginRight  float32 = 6
-	floatingViewportMarginBottom float32 = 26
+	floatingSnapSeamGap          float32 = 0
+	floatingViewportMarginLeft   float32 = 0
+	floatingViewportMarginTop    float32 = 0
+	floatingViewportMarginRight  float32 = 0
+	floatingViewportMarginBottom float32 = 0
 )
 
 const (
@@ -32,14 +33,174 @@ const (
 	edgePinBottom
 )
 
-func effectiveFloatingMarginBottom(app *AppState) float32 {
-	if app != nil && app.RemoteFullscreen != nil && app.RemoteFullscreen.Peek() {
-		return 6
-	}
+func effectiveFloatingMarginBottom(_ *AppState) float32 {
 	return floatingViewportMarginBottom
 }
 
-// floatingRect represents the screen-space bounds of an open floating sub-window or floating tab.
+func (a *AppState) floatingSnapTickSignal() *ui.Signal[int] {
+	if a == nil {
+		return ui.NewSignal(0)
+	}
+	a.floatingSnapTickOnce.Do(func() {
+		a.floatingSnapTick = ui.NewSignal(0)
+	})
+	return a.floatingSnapTick
+}
+
+func (a *AppState) bumpFloatingSnapTick() {
+	if a == nil {
+		return
+	}
+	sig := a.floatingSnapTickSignal()
+	sig.Set(sig.Peek() + 1)
+}
+
+func clampArenaSplitPane(v, total, gap, firstMin, firstMax, secondMin float32) float32 {
+	const splitMinPane float32 = 40
+	fMin := max(firstMin, splitMinPane)
+	sMin := max(secondMin, splitMinPane)
+	if firstMax > 0 {
+		v = min(v, max(firstMax, fMin))
+	}
+	if total > 0 {
+		room := total - gap
+		v = min(v, room-sMin)
+	}
+	return max(v, fMin)
+}
+
+func zoneMapHasAnyPanel(zones map[PanelID]DockZone, target DockZone) bool {
+	for _, pid := range AllPanelIDs {
+		if zones[pid] == target {
+			return true
+		}
+	}
+	return false
+}
+
+// computeMainArenaMetrics calculates the exact window-space origin (leftOffset, topOffset) and dimensions (arenaW, arenaH)
+// of the Main View content container below the Main View Tab Strip and between Left/Right/Bottom sidebars.
+func (a *AppState) computeMainArenaMetrics(reactive bool) (leftOffset, topOffset, arenaW, arenaH float32) {
+	var ctx *ui.Context
+	if reactive {
+		ctx = ui.Current()
+	} else if a != nil {
+		a.postMu.Lock()
+		ctx = a.uiCtx
+		a.postMu.Unlock()
+	}
+	var winW, winH, barH float32
+	if ctx != nil {
+		if reactive {
+			sz := ctx.Size().Get()
+			winW, winH = sz.Width, sz.Height
+			barH = ctx.TitleBar().Get().Height
+		} else {
+			sz := ctx.Size().Peek()
+			winW, winH = sz.Width, sz.Height
+			barH = ctx.TitleBar().Peek().Height
+		}
+	}
+	if a == nil {
+		return 0, 0, winW, winH
+	}
+
+	var compact, fs, focus, dragging, leftOpen, rightOpen, bottomOpen bool
+	var leftW, rightW, bottomH float32
+	var zones map[PanelID]DockZone
+	if reactive {
+		compact = a.CompactHeaderMode != nil && a.CompactHeaderMode.Get()
+		fs = a.RemoteFullscreen != nil && a.RemoteFullscreen.Get()
+		focus = a.FocusMode != nil && a.FocusMode.Get()
+		dragging = a.DraggingPanel != nil && a.DraggingPanel.Get() != ""
+		zones = a.PanelZones.Get()
+		leftOpen = a.LeftDockOpen != nil && a.LeftDockOpen.Get()
+		rightOpen = a.RightDockOpen != nil && a.RightDockOpen.Get()
+		bottomOpen = a.BottomDockOpen != nil && a.BottomDockOpen.Get()
+		if a.LeftSidebarWidth != nil {
+			leftW = a.LeftSidebarWidth.Get()
+		}
+		if a.RightSidebarWidth != nil {
+			rightW = a.RightSidebarWidth.Get()
+		}
+		if a.BottomDockHeight != nil {
+			bottomH = a.BottomDockHeight.Get()
+		}
+	} else {
+		compact = a.CompactHeaderMode != nil && a.CompactHeaderMode.Peek()
+		fs = a.RemoteFullscreen != nil && a.RemoteFullscreen.Peek()
+		focus = a.FocusMode != nil && a.FocusMode.Peek()
+		dragging = a.DraggingPanel != nil && a.DraggingPanel.Peek() != ""
+		zones = a.PanelZones.Peek()
+		leftOpen = a.LeftDockOpen != nil && a.LeftDockOpen.Peek()
+		rightOpen = a.RightDockOpen != nil && a.RightDockOpen.Peek()
+		bottomOpen = a.BottomDockOpen != nil && a.BottomDockOpen.Peek()
+		if a.LeftSidebarWidth != nil {
+			leftW = a.LeftSidebarWidth.Peek()
+		}
+		if a.RightSidebarWidth != nil {
+			rightW = a.RightSidebarWidth.Peek()
+		}
+		if a.BottomDockHeight != nil {
+			bottomH = a.BottomDockHeight.Peek()
+		}
+	}
+
+	if winW <= 0 || winH <= 0 {
+		return a.floatingViewOriginX, a.floatingViewOriginY, a.floatingViewW, a.floatingViewH
+	}
+
+	topBarH := float32(0)
+	if !compact && !fs {
+		topBarH = max(barH, float32(28))
+	}
+	statusBarH := float32(0)
+	if !fs {
+		statusBarH = 24
+	}
+	midW := winW
+	midH := max(0, winH-topBarH-statusBarH)
+
+	hasLeft := zoneMapHasAnyPanel(zones, ZoneLeftTop) || zoneMapHasAnyPanel(zones, ZoneLeftBottom)
+	leftCollapsed := focus || fs || (!dragging && (!leftOpen || !hasLeft))
+	remainW := midW
+	if !leftCollapsed {
+		lw := clampArenaSplitPane(leftW, midW, 1, 0, 480, 400)
+		leftOffset = lw + 1
+		remainW = max(0, midW-leftOffset)
+	}
+
+	hasRight := zoneMapHasAnyPanel(zones, ZoneRightTop) || zoneMapHasAnyPanel(zones, ZoneRightBottom)
+	rightCollapsed := focus || fs || (!dragging && (!rightOpen || !hasRight))
+	arenaW = remainW
+	if !rightCollapsed {
+		rw := clampArenaSplitPane(rightW, remainW, 1, 0, 500, 360)
+		arenaW = max(0, remainW-(rw+1))
+	}
+
+	hasBottom := zoneMapHasAnyPanel(zones, ZoneBottom)
+	bottomCollapsed := focus || fs || (!dragging && (!bottomOpen || !hasBottom))
+	centerH := midH
+	if !bottomCollapsed {
+		bh := clampArenaSplitPane(bottomH, midH, 1, 0, 440, 160)
+		centerH = max(0, midH-(bh+1))
+	}
+
+	tabStripH := float32(0)
+	if !fs {
+		tabStripH = 30
+	}
+	topOffset = topBarH + tabStripH
+	arenaH = max(0, centerH-tabStripH)
+	return leftOffset, topOffset, arenaW, arenaH
+}
+
+// FloatingArenaMetricsPeek returns the non-reactive snapshot of the Main View floating arena origin and size.
+func (a *AppState) FloatingArenaMetricsPeek() (leftOffset, topOffset, arenaW, arenaH float32) {
+	return a.computeMainArenaMetrics(false)
+}
+
+// floatingRect represents the arena-local bounds of an open floating sub-window or floating tab.
 type floatingRect struct {
 	Key string
 	X   float32
@@ -113,7 +274,7 @@ func (a *AppState) otherFloatingRects(excludeKey string) []floatingRect {
 	return out
 }
 
-// snapFloatingPosition applies magnetic edge snapping during drag against viewport edges and peer floating windows.
+// snapFloatingPosition applies magnetic edge snapping during drag against Main-View arena edges and peer floating windows.
 func snapFloatingPosition(x, y, w, h, viewW, viewH float32, peers []floatingRect) (float32, float32) {
 	return snapFloatingPositionWithBottom(x, y, w, h, viewW, viewH, floatingViewportMarginBottom, peers)
 }
@@ -139,7 +300,7 @@ func snapFloatingPositionWithBottom(x, y, w, h, viewW, viewH, bottomMargin float
 		}
 	}
 
-	// Viewport magnetic edges
+	// Main-View arena magnetic edges
 	tryX(floatingViewportMarginLeft)
 	tryY(floatingViewportMarginTop)
 	if viewW > 0 {
@@ -165,21 +326,21 @@ func snapFloatingPositionWithBottom(x, y, w, h, viewW, viewH, bottomMargin float
 		}
 	}
 
-	// Clamp to keep the titlebar reachable inside the viewport
-	if snappedX < 4 {
-		snappedX = 4
+	// Clamp strictly inside the Main-View arena so titlebars remain reachable and never exceed arena top/left
+	if snappedX < 0 {
+		snappedX = 0
 	}
-	if snappedY < 28 {
-		snappedY = 28
+	if snappedY < 0 {
+		snappedY = 0
 	}
 	if viewW > 0 {
-		maxX := max(float32(4), viewW-60)
+		maxX := max(float32(0), viewW-60)
 		if snappedX > maxX {
 			snappedX = maxX
 		}
 	}
 	if viewH > 0 {
-		maxY := max(float32(28), viewH-36)
+		maxY := max(float32(0), viewH-30)
 		if snappedY > maxY {
 			snappedY = maxY
 		}
@@ -187,7 +348,7 @@ func snapFloatingPositionWithBottom(x, y, w, h, viewW, viewH, bottomMargin float
 	return snappedX, snappedY
 }
 
-// FloatingSnapZone identifies desktop-style edge/corner tiling targets inside the main window viewport.
+// FloatingSnapZone identifies desktop-style edge/corner tiling targets inside the Main View arena.
 type FloatingSnapZone string
 
 const (
@@ -202,6 +363,22 @@ const (
 	SnapBottomRight FloatingSnapZone = "bottom_right"
 )
 
+func snapZoneIsLeft(z FloatingSnapZone) bool {
+	return z == SnapLeft || z == SnapTopLeft || z == SnapBottomLeft
+}
+
+func snapZoneIsRight(z FloatingSnapZone) bool {
+	return z == SnapRight || z == SnapTopRight || z == SnapBottomRight
+}
+
+func snapZoneIsTop(z FloatingSnapZone) bool {
+	return z == SnapTop || z == SnapTopLeft || z == SnapTopRight
+}
+
+func snapZoneIsBottom(z FloatingSnapZone) bool {
+	return z == SnapBottom || z == SnapBottomLeft || z == SnapBottomRight
+}
+
 func floatingSnapPreviewSignal(app *AppState) *ui.Signal[FloatingSnapZone] {
 	if app == nil {
 		return ui.NewSignal(SnapNone)
@@ -212,7 +389,7 @@ func floatingSnapPreviewSignal(app *AppState) *ui.Signal[FloatingSnapZone] {
 	return app.floatingSnapSig
 }
 
-// detectFloatingSnapZone inspects pointer coordinates during a titlebar drag and returns
+// detectFloatingSnapZone inspects arena-local pointer coordinates during a titlebar drag and returns
 // the matching desktop Aero-Snap edge or corner tile across all 8 zones
 // (Left, Right, Top, Bottom, TopLeft, BottomLeft, TopRight, BottomRight).
 func detectFloatingSnapZone(cursorX, cursorY, viewW, viewH float32) FloatingSnapZone {
@@ -221,8 +398,8 @@ func detectFloatingSnapZone(cursorX, cursorY, viewW, viewH float32) FloatingSnap
 	}
 	const (
 		edgeBandX      float32 = 24
-		cornerBandY    float32 = 116
-		topBottomEdgeY float32 = 44
+		cornerBandY    float32 = 104
+		topBottomEdgeY float32 = 38
 		cornerBandX    float32 = 168
 	)
 	nearLeft := cursorX <= edgeBandX
@@ -269,7 +446,7 @@ func detectFloatingSnapZone(cursorX, cursorY, viewW, viewH float32) FloatingSnap
 	return SnapNone
 }
 
-// computeFloatingSnapRect returns the default 50%/100% tiled target rectangle inside the main window for zone.
+// computeFloatingSnapRect returns the default 50%/100% tiled target rectangle inside the Main View arena for zone.
 func computeFloatingSnapRect(zone FloatingSnapZone, viewW, viewH float32) (x, y, w, h float32, ok bool) {
 	return computeFloatingSnapRectForApp(nil, zone, 0, 0, 100, 80, viewW, viewH)
 }
@@ -279,7 +456,7 @@ func computeFloatingSnapRectForApp(
 	zone FloatingSnapZone,
 	ratioW, ratioH, minW, minH, viewW, viewH float32,
 ) (x, y, w, h float32, ok bool) {
-	if zone == SnapNone || viewW < 320 || viewH < 240 {
+	if zone == SnapNone || viewW < 240 || viewH < 180 {
 		return 0, 0, 0, 0, false
 	}
 	left := floatingViewportMarginLeft
@@ -287,43 +464,352 @@ func computeFloatingSnapRectForApp(
 	bottomMargin := effectiveFloatingMarginBottom(app)
 	totalW := viewW - left - floatingViewportMarginRight
 	totalH := viewH - top - bottomMargin
-	if totalW < 200 || totalH < 160 {
+	if totalW < 200 || totalH < 150 {
 		return 0, 0, 0, 0, false
 	}
-	const tileGap float32 = 4
-	halfW := (totalW - tileGap) * 0.5
+	usableW := max(float32(1), totalW-floatingSnapSeamGap)
+	usableH := max(float32(1), totalH-floatingSnapSeamGap)
+
+	rW := float32(0.5)
 	if ratioW > 0 {
-		effMinW := min(minW, totalW)
-		effMaxW := max(effMinW, totalW-40)
-		halfW = min(effMaxW, max(effMinW, totalW*ratioW))
+		rW = ratioW
 	}
-	halfH := (totalH - tileGap) * 0.5
+	effMinW := min(minW, usableW*0.5)
+	effMaxW := max(effMinW, usableW-effMinW)
+	leftRatioW := rW
+	if snapZoneIsRight(zone) {
+		leftRatioW = 1.0 - rW
+	}
+	leftTileW := float32(int(min(effMaxW, max(effMinW, usableW*leftRatioW)) + 0.5))
+	rightTileX := left + leftTileW + floatingSnapSeamGap
+	rightTileW := max(float32(1), usableW-leftTileW)
+
+	rH := float32(0.5)
 	if ratioH > 0 {
-		effMinH := min(minH, totalH)
-		effMaxH := max(effMinH, totalH-40)
-		halfH = min(effMaxH, max(effMinH, totalH*ratioH))
+		rH = ratioH
 	}
+	effMinH := min(minH, usableH*0.5)
+	effMaxH := max(effMinH, usableH-effMinH)
+	topRatioH := rH
+	if snapZoneIsBottom(zone) {
+		topRatioH = 1.0 - rH
+	}
+	topTileH := float32(int(min(effMaxH, max(effMinH, usableH*topRatioH)) + 0.5))
+	botTileY := top + topTileH + floatingSnapSeamGap
+	botTileH := max(float32(1), usableH-topTileH)
 
 	switch zone {
 	case SnapLeft:
-		return left, top, halfW, totalH, true
+		return left, top, leftTileW, totalH, true
 	case SnapRight:
-		return left + totalW - halfW, top, halfW, totalH, true
+		return rightTileX, top, rightTileW, totalH, true
 	case SnapTop:
-		return left, top, totalW, halfH, true
+		return left, top, totalW, topTileH, true
 	case SnapBottom:
-		return left, top + totalH - halfH, totalW, halfH, true
+		return left, botTileY, totalW, botTileH, true
 	case SnapTopLeft:
-		return left, top, halfW, halfH, true
+		return left, top, leftTileW, topTileH, true
 	case SnapBottomLeft:
-		return left, top + totalH - halfH, halfW, halfH, true
+		return left, botTileY, leftTileW, botTileH, true
 	case SnapTopRight:
-		return left + totalW - halfW, top, halfW, halfH, true
+		return rightTileX, top, rightTileW, topTileH, true
 	case SnapBottomRight:
-		return left + totalW - halfW, top + totalH - halfH, halfW, halfH, true
+		return rightTileX, botTileY, rightTileW, botTileH, true
 	default:
 		return 0, 0, 0, 0, false
 	}
+}
+
+type activeSnappedTile struct {
+	key        string
+	minW, minH float32
+	zone       FloatingSnapZone
+	getRatioW  func() float32
+	getRatioH  func() float32
+	setRatioW  func(float32)
+	setRatioH  func(float32)
+	setRect    func(x, y, w, h float32)
+}
+
+func (a *AppState) collectActiveSnappedTiles() []activeSnappedTile {
+	if a == nil {
+		return nil
+	}
+	var out []activeSnappedTile
+	if a.FloatingWindows != nil {
+		zones := a.PanelZones.Peek()
+		for _, item := range a.FloatingWindows.Peek() {
+			fw := item
+			if fw == nil || zones[fw.Panel] != ZoneFloating || fw.SnapZone == SnapNone {
+				continue
+			}
+			if fw.Maximized != nil && fw.Maximized.Peek() {
+				continue
+			}
+			out = append(out, activeSnappedTile{
+				key:       "panel:" + string(fw.Panel),
+				minW:      220,
+				minH:      140,
+				zone:      fw.SnapZone,
+				getRatioW: func() float32 { return fw.SnapRatioW },
+				getRatioH: func() float32 { return fw.SnapRatioH },
+				setRatioW: func(v float32) { fw.SnapRatioW = v },
+				setRatioH: func(v float32) { fw.SnapRatioH = v },
+				setRect: func(x, y, w, h float32) {
+					fw.X.Set(x)
+					fw.Y.Set(y)
+					fw.Width.Set(w)
+					fw.Height.Set(h)
+				},
+			})
+		}
+	}
+	if a.FloatingTabs != nil {
+		for _, item := range a.FloatingTabs.Peek() {
+			ft := item
+			if ft == nil || ft.SnapZone == SnapNone {
+				continue
+			}
+			if ft.Maximized != nil && ft.Maximized.Peek() {
+				continue
+			}
+			out = append(out, activeSnappedTile{
+				key:       "tab:" + ft.TabID,
+				minW:      240,
+				minH:      150,
+				zone:      ft.SnapZone,
+				getRatioW: func() float32 { return ft.SnapRatioW },
+				getRatioH: func() float32 { return ft.SnapRatioH },
+				setRatioW: func(v float32) { ft.SnapRatioW = v },
+				setRatioH: func(v float32) { ft.SnapRatioH = v },
+				setRect: func(x, y, w, h float32) {
+					ft.X.Set(x)
+					ft.Y.Set(y)
+					ft.Width.Set(w)
+					ft.Height.Set(h)
+				},
+			})
+		}
+	}
+	return out
+}
+
+// complementarySnapRatios inspects already-snapped peers so snapping a window next to resized tiles
+// inherits the exact matching/complementary split ratio and keeps the + cross seam straight.
+func (a *AppState) complementarySnapRatios(excludeKey string, zone FloatingSnapZone) (ratioW, ratioH float32) {
+	tiles := a.collectActiveSnappedTiles()
+	if snapZoneIsLeft(zone) {
+		for _, t := range tiles {
+			if t.key != excludeKey && snapZoneIsLeft(t.zone) && t.getRatioW() > 0 {
+				ratioW = t.getRatioW()
+				break
+			}
+		}
+		if ratioW == 0 {
+			for _, t := range tiles {
+				if t.key != excludeKey && snapZoneIsRight(t.zone) && t.getRatioW() > 0 {
+					ratioW = 1.0 - t.getRatioW()
+					break
+				}
+			}
+		}
+	} else if snapZoneIsRight(zone) {
+		for _, t := range tiles {
+			if t.key != excludeKey && snapZoneIsRight(t.zone) && t.getRatioW() > 0 {
+				ratioW = t.getRatioW()
+				break
+			}
+		}
+		if ratioW == 0 {
+			for _, t := range tiles {
+				if t.key != excludeKey && snapZoneIsLeft(t.zone) && t.getRatioW() > 0 {
+					ratioW = 1.0 - t.getRatioW()
+					break
+				}
+			}
+		}
+	}
+	if snapZoneIsTop(zone) {
+		for _, t := range tiles {
+			if t.key != excludeKey && snapZoneIsTop(t.zone) && t.getRatioH() > 0 {
+				ratioH = t.getRatioH()
+				break
+			}
+		}
+		if ratioH == 0 {
+			for _, t := range tiles {
+				if t.key != excludeKey && snapZoneIsBottom(t.zone) && t.getRatioH() > 0 {
+					ratioH = 1.0 - t.getRatioH()
+					break
+				}
+			}
+		}
+	} else if snapZoneIsBottom(zone) {
+		for _, t := range tiles {
+			if t.key != excludeKey && snapZoneIsBottom(t.zone) && t.getRatioH() > 0 {
+				ratioH = t.getRatioH()
+				break
+			}
+		}
+		if ratioH == 0 {
+			for _, t := range tiles {
+				if t.key != excludeKey && snapZoneIsTop(t.zone) && t.getRatioH() > 0 {
+					ratioH = 1.0 - t.getRatioH()
+					break
+				}
+			}
+		}
+	}
+	return ratioW, ratioH
+}
+
+// applyCoupledSplitRatios updates all open snapped tiles sharing the vertical (leftRatioW > 0)
+// and/or horizontal (topRatioH > 0) split dividers in lockstep.
+func (a *AppState) applyCoupledSplitRatios(leftRatioW, topRatioH, viewW, viewH float32, adjustW, adjustH bool) {
+	if a == nil || viewW < 240 || viewH < 180 {
+		return
+	}
+	totalW := viewW - floatingViewportMarginLeft - floatingViewportMarginRight
+	totalH := viewH - floatingViewportMarginTop - effectiveFloatingMarginBottom(a)
+	usableW := max(float32(1), totalW-floatingSnapSeamGap)
+	usableH := max(float32(1), totalH-floatingSnapSeamGap)
+
+	tiles := a.collectActiveSnappedTiles()
+	if adjustW {
+		minLeftW := float32(180)
+		minRightW := float32(180)
+		for _, t := range tiles {
+			if snapZoneIsLeft(t.zone) && t.minW > minLeftW {
+				minLeftW = t.minW
+			}
+			if snapZoneIsRight(t.zone) && t.minW > minRightW {
+				minRightW = t.minW
+			}
+		}
+		minRatioW := min(float32(0.45), minLeftW/usableW)
+		maxRatioW := max(float32(0.55), 1.0-(minRightW/usableW))
+		leftRatioW = min(maxRatioW, max(minRatioW, leftRatioW))
+	}
+	if adjustH {
+		minTopH := float32(130)
+		minBotH := float32(130)
+		for _, t := range tiles {
+			if snapZoneIsTop(t.zone) && t.minH > minTopH {
+				minTopH = t.minH
+			}
+			if snapZoneIsBottom(t.zone) && t.minH > minBotH {
+				minBotH = t.minH
+			}
+		}
+		minRatioH := min(float32(0.45), minTopH/usableH)
+		maxRatioH := max(float32(0.55), 1.0-(minBotH/usableH))
+		topRatioH = min(maxRatioH, max(minRatioH, topRatioH))
+	}
+
+	for _, t := range tiles {
+		if adjustW {
+			if snapZoneIsLeft(t.zone) {
+				t.setRatioW(leftRatioW)
+			} else if snapZoneIsRight(t.zone) {
+				t.setRatioW(1.0 - leftRatioW)
+			}
+		}
+		if adjustH {
+			if snapZoneIsTop(t.zone) {
+				t.setRatioH(topRatioH)
+			} else if snapZoneIsBottom(t.zone) {
+				t.setRatioH(1.0 - topRatioH)
+			}
+		}
+		if sx, sy, sw, sh, ok := computeFloatingSnapRectForApp(a, t.zone, t.getRatioW(), t.getRatioH(), t.minW, t.minH, viewW, viewH); ok {
+			t.setRect(sx, sy, sw, sh)
+		}
+	}
+	a.bumpFloatingSnapTick()
+}
+
+func (a *AppState) applyCoupledSnapInnerResize(
+	zone FloatingSnapZone,
+	resOrigW, resOrigH, dx, dy, viewW, viewH float32,
+	adjustW, adjustH bool,
+) {
+	totalW := viewW - floatingViewportMarginLeft - floatingViewportMarginRight
+	totalH := viewH - floatingViewportMarginTop - effectiveFloatingMarginBottom(a)
+	usableW := max(float32(1), totalW-floatingSnapSeamGap)
+	usableH := max(float32(1), totalH-floatingSnapSeamGap)
+
+	var leftRatioW, topRatioH float32
+	if adjustW {
+		if snapZoneIsLeft(zone) {
+			leftRatioW = (resOrigW + dx) / usableW
+		} else if snapZoneIsRight(zone) {
+			rightRatioW := (resOrigW - dx) / usableW
+			leftRatioW = 1.0 - rightRatioW
+		}
+	}
+	if adjustH {
+		if snapZoneIsTop(zone) {
+			topRatioH = (resOrigH + dy) / usableH
+		} else if snapZoneIsBottom(zone) {
+			botRatioH := (resOrigH - dy) / usableH
+			topRatioH = 1.0 - botRatioH
+		}
+	}
+	a.applyCoupledSplitRatios(leftRatioW, topRatioH, viewW, viewH, adjustW, adjustH)
+}
+
+// activeSnapCrossIntersection returns the live (splitX, splitY) center cross point whenever active snapped tiles
+// span both a horizontal split (Left/Right) and a vertical split (Top/Bottom).
+func (a *AppState) activeSnapCrossIntersection(viewW, viewH float32) (splitX, splitY, leftRatioW, topRatioH float32, ok bool) {
+	if a == nil || viewW < 240 || viewH < 180 {
+		return 0, 0, 0, 0, false
+	}
+	tiles := a.collectActiveSnappedTiles()
+	if len(tiles) < 2 {
+		return 0, 0, 0, 0, false
+	}
+	hasH := false
+	hasV := false
+	leftRatioW = 0.5
+	topRatioH = 0.5
+	gotRW := false
+	gotRH := false
+	for _, t := range tiles {
+		if snapZoneIsLeft(t.zone) {
+			hasH = true
+			if !gotRW && t.getRatioW() > 0 {
+				leftRatioW = t.getRatioW()
+				gotRW = true
+			}
+		} else if snapZoneIsRight(t.zone) {
+			hasH = true
+			if !gotRW && t.getRatioW() > 0 {
+				leftRatioW = 1.0 - t.getRatioW()
+				gotRW = true
+			}
+		}
+		if snapZoneIsTop(t.zone) {
+			hasV = true
+			if !gotRH && t.getRatioH() > 0 {
+				topRatioH = t.getRatioH()
+				gotRH = true
+			}
+		} else if snapZoneIsBottom(t.zone) {
+			hasV = true
+			if !gotRH && t.getRatioH() > 0 {
+				topRatioH = 1.0 - t.getRatioH()
+				gotRH = true
+			}
+		}
+	}
+	if !hasH || !hasV {
+		return 0, 0, 0, 0, false
+	}
+	usableW := max(float32(1), viewW-floatingViewportMarginLeft-floatingViewportMarginRight-floatingSnapSeamGap)
+	usableH := max(float32(1), viewH-floatingViewportMarginTop-effectiveFloatingMarginBottom(a)-floatingSnapSeamGap)
+	splitX = floatingViewportMarginLeft + usableW*leftRatioW
+	splitY = floatingViewportMarginTop + usableH*topRatioH
+	return splitX, splitY, leftRatioW, topRatioH, true
 }
 
 // isSnapInnerResizeDir reports whether resizing along dir adjusts only the free inner border(s) of zone
@@ -408,111 +894,118 @@ func computeFloatingEdgePins(app *AppState, x, y, w, h float32, shaded bool, vie
 	return mask
 }
 
-func reflowFreeFloatingBounds(
+func reflowFreeFloatingBoundsWithOffset(
 	app *AppState,
 	x, y, w, h, minW, minH float32,
 	shaded bool,
 	pins uint8,
-	oldW, oldH, newW, newH float32,
+	deltaLeft, deltaTop, oldW, oldH, newW, newH float32,
 ) (nx, ny, nw, nh float32, nextPins uint8) {
 	nx, ny, nw, nh = x, y, w, h
 	if newW <= 0 || newH <= 0 {
 		return nx, ny, nw, nh, pins
 	}
 	bottomMargin := effectiveFloatingMarginBottom(app)
-	availW := max(minW, newW-floatingViewportMarginLeft-floatingViewportMarginRight)
-	availH := max(minH, newH-floatingViewportMarginTop-bottomMargin)
+	availW := max(min(minW, newW), newW-floatingViewportMarginLeft-floatingViewportMarginRight)
+	availH := max(min(minH, newH), newH-floatingViewportMarginTop-bottomMargin)
 
 	if oldW > 0 && oldH > 0 {
 		effPins := pins
-		if effPins == 0 {
-			effPins = computeFloatingEdgePins(app, x, y, w, h, shaded, oldW, oldH)
-		}
 
-		// Horizontal axis: honor dual-pinned stretch, right-edge magnetic follow, left-edge pin, or overflow clamp
+		// Horizontal axis: honor dual-pinned stretch, right-edge/sidebar follow, left-edge/sidebar follow,
+		// or keep unpinned free-floating windows stationary in window space (-deltaLeft) unless pushed by overflow.
 		switch {
 		case (effPins&edgePinLeft) != 0 && (effPins&edgePinRight) != 0:
 			nx = floatingViewportMarginLeft
 			nw = availW
 		case (effPins & edgePinRight) != 0:
 			nw = min(w, availW)
-			nx = max(float32(4), newW-floatingViewportMarginRight-nw)
+			nx = max(float32(0), newW-floatingViewportMarginRight-nw)
 		case (effPins & edgePinLeft) != 0:
 			nx = floatingViewportMarginLeft
-			nw = min(w, max(minW, newW-nx-floatingViewportMarginRight))
+			nw = min(w, availW)
 		default:
+			nx = x - deltaLeft
+			if nw > availW {
+				nw = availW
+			}
+			if nx < floatingViewportMarginLeft {
+				nx = floatingViewportMarginLeft
+			}
 			if nx+nw > newW-floatingViewportMarginRight {
 				nx = max(floatingViewportMarginLeft, newW-floatingViewportMarginRight-nw)
-				if nx+nw > newW-floatingViewportMarginRight {
-					nw = max(minW, newW-floatingViewportMarginRight-nx)
-				}
 			}
-			maxReachX := max(float32(4), newW-60)
+			maxReachX := max(float32(0), newW-60)
 			if nx > maxReachX {
 				nx = maxReachX
 			}
 		}
 
-		// Vertical axis: honor dual-pinned stretch, bottom-edge magnetic follow, top-edge pin, or overflow clamp
+		// Vertical axis: honor dual-pinned stretch, bottom-edge/dock follow, top-edge follow, or stationary (-deltaTop).
 		switch {
 		case !shaded && (effPins&edgePinTop) != 0 && (effPins&edgePinBottom) != 0:
 			ny = floatingViewportMarginTop
 			nh = availH
 		case !shaded && (effPins&edgePinBottom) != 0:
 			nh = min(h, availH)
-			ny = max(float32(28), newH-bottomMargin-nh)
+			ny = max(float32(0), newH-bottomMargin-nh)
 		case (effPins & edgePinTop) != 0:
 			ny = floatingViewportMarginTop
 			if !shaded {
-				nh = min(h, max(minH, newH-ny-bottomMargin))
+				nh = min(h, availH)
 			}
 		default:
+			ny = y - deltaTop
+			if ny < floatingViewportMarginTop {
+				ny = floatingViewportMarginTop
+			}
 			if shaded {
-				maxReachY := max(float32(28), newH-36)
+				maxReachY := max(float32(0), newH-30)
 				if ny > maxReachY {
 					ny = maxReachY
 				}
 			} else {
+				if nh > availH {
+					nh = availH
+				}
 				if ny+nh > newH-bottomMargin {
 					ny = max(floatingViewportMarginTop, newH-bottomMargin-nh)
-					if ny+nh > newH-bottomMargin {
-						nh = max(minH, newH-bottomMargin-ny)
-					}
 				}
-				maxReachY := max(float32(28), newH-36)
+				maxReachY := max(float32(0), newH-30)
 				if ny > maxReachY {
 					ny = maxReachY
 				}
 			}
 		}
-		nextPins = computeFloatingEdgePins(app, nx, ny, nw, nh, shaded, newW, newH)
-		if (effPins&edgePinRight) != 0 && newW < floatingViewportMarginLeft+floatingViewportMarginRight+minW {
-			nextPins |= edgePinRight
-		}
-		if !shaded && (effPins&edgePinBottom) != 0 && newH < floatingViewportMarginTop+bottomMargin+minH {
-			nextPins |= edgePinBottom
-		}
-		return nx, ny, nw, nh, nextPins
+		return nx, ny, nw, nh, effPins
 	}
 
-	// Initial viewport observation (oldW == 0): clamp only if overflowing and initialize magnetic edge-pin flags.
+	// Initial arena observation (oldW == 0): clamp inside arena and initialize magnetic edge-pin flags.
+	if nw > availW {
+		nw = availW
+	}
+	if nx < floatingViewportMarginLeft {
+		nx = floatingViewportMarginLeft
+	}
 	if nx+nw > newW-floatingViewportMarginRight {
 		nx = max(floatingViewportMarginLeft, newW-floatingViewportMarginRight-nw)
-		if nx+nw > newW-floatingViewportMarginRight {
-			nw = max(minW, newW-floatingViewportMarginRight-nx)
-		}
 	}
-	if !shaded && ny+nh > newH-bottomMargin {
-		ny = max(floatingViewportMarginTop, newH-bottomMargin-nh)
+	if !shaded {
+		if nh > availH {
+			nh = availH
+		}
 		if ny+nh > newH-bottomMargin {
-			nh = max(minH, newH-bottomMargin-ny)
+			ny = max(floatingViewportMarginTop, newH-bottomMargin-nh)
 		}
 	}
-	maxReachX := max(float32(4), newW-60)
+	if ny < floatingViewportMarginTop {
+		ny = floatingViewportMarginTop
+	}
+	maxReachX := max(float32(0), newW-60)
 	if nx > maxReachX {
 		nx = maxReachX
 	}
-	maxReachY := max(float32(28), newH-36)
+	maxReachY := max(float32(0), newH-30)
 	if ny > maxReachY {
 		ny = maxReachY
 	}
@@ -520,15 +1013,19 @@ func reflowFreeFloatingBounds(
 	return nx, ny, nw, nh, nextPins
 }
 
-// reflowFloatingWindowsForViewport updates all Aero-Snapped, magnetically edge-pinned, and overflowing
-// free-floating panels and tabs synchronously whenever the main window viewport size or fullscreen bar changes.
 func (a *AppState) reflowFloatingWindowsForViewport(oldW, oldH, newW, newH float32) {
+	a.reflowFloatingWindowsForArena(0, 0, oldW, oldH, newW, newH)
+}
+
+// reflowFloatingWindowsForArena updates all Aero-Snapped, sidebar-adsorbed, and free-floating panels and tabs
+// synchronously whenever the Main View arena origin or size changes (OS window resize, Left/Right/Bottom sidebar toggle or splitter drag).
+func (a *AppState) reflowFloatingWindowsForArena(deltaLeft, deltaTop, oldW, oldH, newW, newH float32) {
 	if a == nil || newW <= 0 || newH <= 0 {
 		return
 	}
 	a.floatingViewW = newW
 	a.floatingViewH = newH
-	viewportChanged := oldW != newW || oldH != newH
+	arenaChanged := oldW != newW || oldH != newH || deltaLeft != 0 || deltaTop != 0
 
 	if a.FloatingWindows != nil {
 		zones := a.PanelZones.Peek()
@@ -537,7 +1034,7 @@ func (a *AppState) reflowFloatingWindowsForViewport(oldW, oldH, newW, newH float
 				continue
 			}
 			if fw.SnapZone != SnapNone {
-				if sx, sy, sw, sh, ok := computeFloatingSnapRectForApp(a, fw.SnapZone, fw.SnapRatioW, fw.SnapRatioH, 250, 180, newW, newH); ok {
+				if sx, sy, sw, sh, ok := computeFloatingSnapRectForApp(a, fw.SnapZone, fw.SnapRatioW, fw.SnapRatioH, 220, 140, newW, newH); ok {
 					if fw.X.Peek() != sx {
 						fw.X.Set(sx)
 					}
@@ -553,20 +1050,20 @@ func (a *AppState) reflowFloatingWindowsForViewport(oldW, oldH, newW, newH float
 				}
 				continue
 			}
-			if !viewportChanged {
+			if !arenaChanged {
 				continue
 			}
 			if fw.Maximized != nil && fw.Maximized.Peek() {
 				continue
 			}
 			shaded := fw.Shaded != nil && fw.Shaded.Peek()
-			nx, ny, nw, nh, nextPins := reflowFreeFloatingBounds(
+			nx, ny, nw, nh, nextPins := reflowFreeFloatingBoundsWithOffset(
 				a,
 				fw.X.Peek(), fw.Y.Peek(), fw.Width.Peek(), fw.Height.Peek(),
-				250, 180,
+				220, 140,
 				shaded,
 				fw.EdgePinMask,
-				oldW, oldH, newW, newH,
+				deltaLeft, deltaTop, oldW, oldH, newW, newH,
 			)
 			fw.EdgePinMask = nextPins
 			if fw.X.Peek() != nx {
@@ -590,7 +1087,7 @@ func (a *AppState) reflowFloatingWindowsForViewport(oldW, oldH, newW, newH float
 				continue
 			}
 			if ft.SnapZone != SnapNone {
-				if sx, sy, sw, sh, ok := computeFloatingSnapRectForApp(a, ft.SnapZone, ft.SnapRatioW, ft.SnapRatioH, 360, 240, newW, newH); ok {
+				if sx, sy, sw, sh, ok := computeFloatingSnapRectForApp(a, ft.SnapZone, ft.SnapRatioW, ft.SnapRatioH, 240, 150, newW, newH); ok {
 					if ft.X.Peek() != sx {
 						ft.X.Set(sx)
 					}
@@ -606,20 +1103,20 @@ func (a *AppState) reflowFloatingWindowsForViewport(oldW, oldH, newW, newH float
 				}
 				continue
 			}
-			if !viewportChanged {
+			if !arenaChanged {
 				continue
 			}
 			if ft.Maximized != nil && ft.Maximized.Peek() {
 				continue
 			}
 			shaded := ft.Shaded != nil && ft.Shaded.Peek()
-			nx, ny, nw, nh, nextPins := reflowFreeFloatingBounds(
+			nx, ny, nw, nh, nextPins := reflowFreeFloatingBoundsWithOffset(
 				a,
 				ft.X.Peek(), ft.Y.Peek(), ft.Width.Peek(), ft.Height.Peek(),
-				360, 240,
+				240, 150,
 				shaded,
 				ft.EdgePinMask,
-				oldW, oldH, newW, newH,
+				deltaLeft, deltaTop, oldW, oldH, newW, newH,
 			)
 			ft.EdgePinMask = nextPins
 			if ft.X.Peek() != nx {
@@ -635,6 +1132,9 @@ func (a *AppState) reflowFloatingWindowsForViewport(oldW, oldH, newW, newH float
 				ft.Height.Set(nh)
 			}
 		}
+	}
+	if arenaChanged {
+		a.bumpFloatingSnapTick()
 	}
 }
 
@@ -716,8 +1216,8 @@ func snapFloatingResize8WayWithBottom(
 				tryLeft(p.X + p.W)
 			}
 		}
-		if snappedX < 4 {
-			snappedX = 4
+		if snappedX < 0 {
+			snappedX = 0
 		}
 		nw = min(maxW, max(minW, rightAnchor-snappedX))
 		nx = rightAnchor - nw
@@ -755,7 +1255,7 @@ func snapFloatingResize8WayWithBottom(
 		bestDY := floatingSnapThreshold + 1
 		snappedY := candY
 		tryTop := func(targetTop float32) {
-			if targetTop < 28 {
+			if targetTop < 0 {
 				return
 			}
 			ch := bottomAnchor - targetTop
@@ -775,8 +1275,8 @@ func snapFloatingResize8WayWithBottom(
 				tryTop(p.Y + p.H)
 			}
 		}
-		if snappedY < 28 {
-			snappedY = 28
+		if snappedY < 0 {
+			snappedY = 0
 		}
 		nh = min(maxH, max(minH, bottomAnchor-snappedY))
 		ny = bottomAnchor - nh
@@ -851,7 +1351,7 @@ func renderFloatingEightWayResizeHandles(
 		makeHandle("e", "", s.CursorResizeEW, s.Of(s.Right(0), s.Top(28), s.Bottom(15), s.Width(5)), true)
 
 		// 4 Corners (ne stays strictly in the outer 5x4px corner clear of the Close button; se preserves legacy accessibility label)
-		makeHandle("nw", "", s.CursorResizeNWSE, s.Of(s.Left(0), s.Top(0), s.Width(10), s.Height(8)), false)
+		makeHandle("nw", "", s.CursorResizeNWSE, s.Of(s.Left(0), s.Top(0), s.Width(11), s.Height(11)), false)
 		makeHandle("ne", "", s.CursorResizeNESW, s.Of(s.Right(0), s.Top(0), s.Width(5), s.Height(4)), false)
 		makeHandle("sw", "", s.CursorResizeNESW, s.Of(s.Left(0), s.Bottom(0), s.Width(11), s.Height(11)), false)
 		makeHandle("se", seLabel, s.CursorResizeNWSE, s.Of(
@@ -964,11 +1464,64 @@ func (a *AppState) IsPanelFloatingPeek(pid PanelID) bool {
 	return a.PanelZones.Peek()[pid] == ZoneFloating
 }
 
+func (a *AppState) currentFloatingArenaSize() (viewW, viewH float32) {
+	if a == nil {
+		return 0, 0
+	}
+	_, _, viewW, viewH = a.FloatingArenaMetricsPeek()
+	if viewW <= 0 {
+		viewW = a.floatingViewW
+	}
+	if viewH <= 0 {
+		viewH = a.floatingViewH
+	}
+	return viewW, viewH
+}
+
+func (a *AppState) clampFloatingBoxToArena(x, y, w, h, minW, minH, margin float32) (nx, ny, nw, nh float32) {
+	nx, ny, nw, nh = max(0, x), max(0, y), w, h
+	viewW, viewH := a.currentFloatingArenaSize()
+	if viewW > 0 {
+		maxW := max(min(minW, viewW), viewW-margin*2)
+		if nw > maxW {
+			nw = maxW
+		}
+		if nx+nw > viewW-margin {
+			nx = max(margin, viewW-margin-nw)
+		}
+		if nx+nw > viewW {
+			nx = max(0, viewW-nw)
+		}
+	}
+	if viewH > 0 {
+		maxH := max(min(minH, viewH), viewH-margin*2)
+		if nh > maxH {
+			nh = maxH
+		}
+		if ny+nh > viewH-margin {
+			ny = max(margin, viewH-margin-nh)
+		}
+		if ny+nh > viewH {
+			ny = max(0, viewH-nh)
+		}
+	}
+	return nx, ny, nw, nh
+}
+
 // FloatPanel pops pid out of its current dock slot into a floating, draggable sub-window at a cascade position.
 func (a *AppState) FloatPanel(pid PanelID) *FloatingWindow {
 	count := len(a.FloatingWindows.Peek())
 	cascade := float32(count%5) * 26
-	return a.FloatPanelAt(pid, 310+cascade, 84+cascade)
+	fw := a.FloatPanelAt(pid, 32+cascade, 20+cascade)
+	if fw != nil {
+		nx, ny, nw, nh := a.clampFloatingBoxToArena(fw.X.Peek(), fw.Y.Peek(), fw.Width.Peek(), fw.Height.Peek(), 220, 140, 16)
+		fw.X.Set(nx)
+		fw.Y.Set(ny)
+		fw.Width.Set(nw)
+		fw.Height.Set(nh)
+		fw.EdgePinMask = 0
+	}
+	return fw
 }
 
 // FloatPanelAt pops pid out of its dock slot into a floating sub-window positioned at (x, y) DIPs.
@@ -976,11 +1529,11 @@ func (a *AppState) FloatPanelAt(pid PanelID, x, y float32) *FloatingWindow {
 	if a != nil && a.IsPanelDetachedOSPeek(pid) {
 		a.closeDetachedPanelSilentForTransfer(pid)
 	}
-	if x < 12 {
-		x = 12
+	if x < 0 {
+		x = 0
 	}
-	if y < 32 {
-		y = 32
+	if y < 0 {
+		y = 0
 	}
 
 	curZones := a.PanelZones.Peek()
@@ -1038,26 +1591,52 @@ func (a *AppState) FloatPanelAt(pid PanelID, x, y float32) *FloatingWindow {
 		if existing.Maximized != nil {
 			existing.Maximized.Set(false)
 		}
+		viewW, viewH := a.currentFloatingArenaSize()
+		ew, eh := existing.Width.Peek(), existing.Height.Peek()
+		if viewW > 0 && ew > viewW {
+			ew = max(220, viewW)
+			existing.Width.Set(ew)
+		}
+		if viewH > 0 && eh > viewH {
+			eh = max(140, viewH)
+			existing.Height.Set(eh)
+		}
+		if viewW > 0 && x+ew > viewW-floatingViewportMarginRight {
+			x = max(floatingViewportMarginLeft, viewW-floatingViewportMarginRight-ew)
+		}
+		if viewH > 0 {
+			bm := effectiveFloatingMarginBottom(a)
+			if y+eh > viewH-bm {
+				y = max(floatingViewportMarginTop, viewH-bm-eh)
+			}
+		}
 		existing.X.Set(x)
 		existing.Y.Set(y)
 		existing.Shaded.Set(false)
-		existing.EdgePinMask = computeFloatingEdgePins(a, x, y, existing.Width.Peek(), existing.Height.Peek(), false, a.floatingViewW, a.floatingViewH)
+		existing.EdgePinMask = computeFloatingEdgePins(a, x, y, ew, eh, false, viewW, viewH)
 		if prevZone != ZoneFloating && prevZone != ZoneHidden {
 			existing.LastZone = prevZone
 		}
 		rest = append(rest, existing)
 		a.FloatingWindows.Set(rest)
 	} else {
+		viewW, viewH := a.currentFloatingArenaSize()
 		defW, defH := defaultFloatingSize(pid)
-		if a.floatingViewW > 0 {
-			if x+defW > a.floatingViewW-floatingViewportMarginRight {
-				x = max(floatingViewportMarginLeft, a.floatingViewW-floatingViewportMarginRight-defW)
+		if viewW > 0 && defW > viewW-32 {
+			defW = max(min(float32(220), viewW), viewW-32)
+		}
+		if viewH > 0 && defH > viewH-32 {
+			defH = max(min(float32(140), viewH), viewH-32)
+		}
+		if viewW > 0 {
+			if x+defW > viewW-floatingViewportMarginRight {
+				x = max(floatingViewportMarginLeft, viewW-floatingViewportMarginRight-defW)
 			}
 		}
-		if a.floatingViewH > 0 {
+		if viewH > 0 {
 			bm := effectiveFloatingMarginBottom(a)
-			if y+defH > a.floatingViewH-bm {
-				y = max(floatingViewportMarginTop, a.floatingViewH-bm-defH)
+			if y+defH > viewH-bm {
+				y = max(floatingViewportMarginTop, viewH-bm-defH)
 			}
 		}
 		existing = &FloatingWindow{
@@ -1069,7 +1648,7 @@ func (a *AppState) FloatPanelAt(pid PanelID, x, y float32) *FloatingWindow {
 			Shaded:      ui.NewSignal(false),
 			Maximized:   ui.NewSignal(false),
 			LastZone:    prevZone,
-			EdgePinMask: computeFloatingEdgePins(a, x, y, defW, defH, false, a.floatingViewW, a.floatingViewH),
+			EdgePinMask: computeFloatingEdgePins(a, x, y, defW, defH, false, viewW, viewH),
 		}
 		rest = append(rest, existing)
 		a.FloatingWindows.Set(rest)
@@ -1213,81 +1792,82 @@ func (a *AppState) removeFloatingZKey(key string) {
 	}
 }
 
-// RenderFloatingSubWindowsLayer mounts the transparent pass-through overlay layer inside RenderRootView's ZStack,
-// rendering all capability-supported floating sub-windows with smooth pointer drag, 8-way resize, 8-zone Aero-Snap,
-// live main-window resize reflow, shade, and 1-click dock back.
+// RenderFloatingSubWindowsLayer mounts the Main-View-confined pass-through overlay layer below the Main View Tab Strip,
+// rendering all floating panels and tabs with arena-local drag, 8-way resize, 8-zone Aero-Snap, 1px crisp seams,
+// coupled neighbor & + cross-intersection resizing, and live sidebar open/close/splitter reflow.
 func RenderFloatingSubWindowsLayer(app *AppState) {
-	winSize := ui.Current().Size()
 	layerEl := ui.Box().
 		PassThrough(true).
 		Style(
 			s.Width(s.Fill),
 			s.Height(s.Fill),
+			s.Overflow(s.Clip),
 		)
-	getViewport := func() (float32, float32) {
-		sz := winSize.Peek()
-		if sz.Width > 0 && sz.Height > 0 {
-			return sz.Width, sz.Height
-		}
+
+	getArenaBounds := func() ui.Rect {
 		b := layerEl.Bounds()
 		if b.W > 0 && b.H > 0 {
-			return b.W, b.H
+			return b
 		}
-		return app.floatingViewW, app.floatingViewH
+		lx, ty, aw, ah := app.FloatingArenaMetricsPeek()
+		return ui.Rect{X: lx, Y: ty, W: aw, H: ah}
 	}
 
-	var prevViewW, prevViewH float32
-	var prevFS bool
-	var fsInit bool
+	var prevLeft, prevTop, prevW, prevH float32
+	var hasPrev bool
 	ui.Effect(func() {
-		sz := winSize.Get()
-		fs := app.RemoteFullscreen != nil && app.RemoteFullscreen.Get()
+		lx, ty, aw, ah := app.computeMainArenaMetrics(true)
 		if app.FloatingWindows != nil {
 			_ = app.FloatingWindows.Get()
 		}
 		if app.FloatingTabs != nil {
 			_ = app.FloatingTabs.Get()
 		}
-		if sz.Width <= 0 || sz.Height <= 0 {
+		if aw <= 0 || ah <= 0 {
 			return
 		}
-		oldW, oldH := prevViewW, prevViewH
-		if fsInit && fs != prevFS && oldW == sz.Width && oldH == sz.Height {
-			// Force vertical edge-pin & snap recalculation when the 24px status bar hides/shows
-			oldH = sz.Height + 0.01
+		app.floatingViewOriginX = lx
+		app.floatingViewOriginY = ty
+		var dLeft, dTop, oldW, oldH float32
+		if hasPrev {
+			dLeft = lx - prevLeft
+			dTop = ty - prevTop
+			oldW = prevW
+			oldH = prevH
 		}
-		app.reflowFloatingWindowsForViewport(oldW, oldH, sz.Width, sz.Height)
-		prevViewW = sz.Width
-		prevViewH = sz.Height
-		prevFS = fs
-		fsInit = true
+		app.reflowFloatingWindowsForArena(dLeft, dTop, oldW, oldH, aw, ah)
+		prevLeft, prevTop, prevW, prevH = lx, ty, aw, ah
+		hasPrev = true
 	})
 
 	snapSig := floatingSnapPreviewSignal(app)
+	tickSig := app.floatingSnapTickSignal()
 	layerEl.Children(func() {
 		ui.Dynamic(func() {
 			z := snapSig.Get()
 			if z == SnapNone {
 				return
 			}
-			sz := winSize.Get()
-			viewW, viewH := sz.Width, sz.Height
+			_, _, viewW, viewH := app.computeMainArenaMetrics(true)
 			if viewW <= 0 || viewH <= 0 {
-				viewW, viewH = getViewport()
+				b := getArenaBounds()
+				viewW, viewH = b.W, b.H
 			}
-			sx, sy, sw, sh, ok := computeFloatingSnapRectForApp(app, z, 0, 0, 100, 80, viewW, viewH)
+			rw, rh := app.complementarySnapRatios("", z)
+			sx, sy, sw, sh, ok := computeFloatingSnapRectForApp(app, z, rw, rh, 100, 80, viewW, viewH)
 			if !ok {
 				return
 			}
 			ui.Box().PassThrough(true).Style(
 				s.Position(s.Absolute),
 				s.Left(sx), s.Top(sy), s.Width(sw), s.Height(sh),
-				s.Radius(8),
+				s.Radius(2),
 				s.Background(s.Palette.Accent.Alpha(0.15)),
-				s.BorderWidth(2),
+				s.BorderWidth(1.5),
 				s.BorderColor(s.Palette.Accent.Alpha(0.85)),
 			)
 		})
+
 		if app.FloatingZOrder != nil {
 			ui.For(app.FloatingZOrder, func(key string) string { return key }, func(key string) {
 				if len(key) > 6 && key[:6] == "panel:" {
@@ -1297,7 +1877,7 @@ func RenderFloatingSubWindowsLayer(app *AppState) {
 						ui.Show(func() bool {
 							return app.PanelZones.Get()[fw.Panel] == ZoneFloating && app.IsPanelSupportedForActiveTab(fw.Panel)
 						}, func() {
-							renderSingleFloatingWindow(app, fw, getViewport)
+							renderSingleFloatingWindow(app, fw, getArenaBounds)
 						})
 					}
 				} else if len(key) > 4 && key[:4] == "tab:" {
@@ -1305,16 +1885,76 @@ func RenderFloatingSubWindowsLayer(app *AppState) {
 					ft := app.FindFloatingTabWindow(tabID)
 					if ft != nil {
 						if tab := app.findTabByIDPeek(tabID); tab != nil {
-							renderSingleFloatingTabWindow(app, ft, tab, getViewport)
+							renderSingleFloatingTabWindow(app, ft, tab, getArenaBounds)
 						}
 					}
 				}
 			})
 		}
+
+		// Dedicated 2D + Cross-Intersection Drag Handle when complementary horizontal & vertical snapped tiles meet.
+		// Positioned at [splitX-5..splitX+11, splitY-10..splitY+4] so it never overlaps Bottom-Left's Close [x] button (Right 6..28, Top 4..26).
+		ui.Dynamic(func() {
+			_ = tickSig.Get()
+			if app.FloatingWindows != nil {
+				_ = app.FloatingWindows.Get()
+			}
+			if app.FloatingTabs != nil {
+				_ = app.FloatingTabs.Get()
+			}
+			_, _, viewW, viewH := app.computeMainArenaMetrics(true)
+			splitX, splitY, initRW, initRH, ok := app.activeSnapCrossIntersection(viewW, viewH)
+			if !ok {
+				return
+			}
+			var crossActive bool
+			var startWX, startWY float32
+			var origRW, origRH float32
+			ui.Box().
+				PassThrough(false).
+				Label("Floating snap cross intersection").
+				OnPointer(func(ev ui.PointerEvent) {
+					switch ev.Kind {
+					case ui.PointerPress:
+						if ev.Button == 0 {
+							b := getArenaBounds()
+							_, _, curRW, curRH, hasCross := app.activeSnapCrossIntersection(b.W, b.H)
+							if !hasCross {
+								return
+							}
+							crossActive = true
+							startWX = ev.Window.X
+							startWY = ev.Window.Y
+							origRW = curRW
+							origRH = curRH
+						}
+					case ui.PointerMove:
+						if crossActive {
+							b := getArenaBounds()
+							usableW := max(float32(1), b.W-floatingSnapSeamGap)
+							usableH := max(float32(1), b.H-floatingSnapSeamGap)
+							dx := ev.Window.X - startWX
+							dy := ev.Window.Y - startWY
+							app.applyCoupledSplitRatios(origRW+dx/usableW, origRH+dy/usableH, b.W, b.H, true, true)
+						}
+					case ui.PointerRelease, ui.PointerCancel:
+						crossActive = false
+					}
+				}).
+				Style(
+					s.Position(s.Absolute),
+					s.Left(splitX-5),
+					s.Top(splitY-10),
+					s.Width(16),
+					s.Height(14),
+					s.Cursor(s.CursorMove),
+				)
+			_, _ = initRW, initRH
+		})
 	})
 }
 
-func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport func() (float32, float32)) {
+func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getArenaBounds func() ui.Rect) {
 	pid := fw.Panel
 	meta := PanelMetaFor(pid)
 
@@ -1328,6 +1968,7 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 	var resKeepSnap bool
 	var resAdjustsW, resAdjustsH bool
 	snapSig := floatingSnapPreviewSignal(app)
+	tickSig := app.floatingSnapTickSignal()
 
 	ui.Column().
 		PassThrough(false).
@@ -1336,28 +1977,29 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 		}).
 		Style(
 			s.Position(s.Absolute),
-			s.Radius(5),
 			s.Background(s.Palette.Surface),
-			s.BorderWidth(1.5),
 			s.BorderColor(s.Palette.BorderStrong),
-			s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.48)}),
 			s.Overflow(s.Clip),
 			s.Dynamic(func() s.Attr {
-				bottomMargin := floatingViewportMarginBottom
-				if app.RemoteFullscreen != nil && app.RemoteFullscreen.Get() {
-					bottomMargin = 6
+				_ = tickSig.Get()
+				isMax := fw.Maximized != nil && fw.Maximized.Get()
+				isTiled := isMax || fw.SnapZone != SnapNone
+				rad := float32(6)
+				bw := float32(1.5)
+				sh := s.Shadow(s.BoxShadow{Y: 14, Blur: 36, Color: s.RGBA(0, 0, 0, 0.48)})
+				if isTiled {
+					rad = 0
+					bw = 1
+					sh = s.Of()
 				}
-				if fw.Maximized != nil && fw.Maximized.Get() {
+				if isMax {
 					if fw.Shaded.Get() {
-						return s.Of(s.Left(floatingViewportMarginLeft), s.Top(floatingViewportMarginTop), s.Right(floatingViewportMarginRight), s.Width(s.Auto), s.Height(30))
+						return s.Of(s.Radius(rad), s.BorderWidth(bw), sh, s.Left(0), s.Top(0), s.Right(0), s.Width(s.Auto), s.Height(30))
 					}
 					return s.Of(
-						s.Left(floatingViewportMarginLeft),
-						s.Top(floatingViewportMarginTop),
-						s.Right(floatingViewportMarginRight),
-						s.Bottom(bottomMargin),
-						s.Width(s.Auto),
-						s.Height(s.Auto),
+						s.Radius(rad), s.BorderWidth(bw), sh,
+						s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
+						s.Width(s.Auto), s.Height(s.Auto),
 					)
 				}
 				x := fw.X.Get()
@@ -1368,6 +2010,9 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 					h = 30
 				}
 				return s.Of(
+					s.Radius(rad),
+					s.BorderWidth(bw),
+					sh,
 					s.Left(x),
 					s.Top(y),
 					s.Width(w),
@@ -1386,6 +2031,7 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 							if ev.Clicks >= 2 && fw.Maximized != nil {
 								fw.Shaded.Set(false)
 								fw.Maximized.Update(func(v bool) bool { return !v })
+								app.bumpFloatingSnapTick()
 								dragActive = false
 								return
 							}
@@ -1411,17 +2057,25 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 							if !dragMoved {
 								return
 							}
-							var viewW, viewH float32
-							if getViewport != nil {
-								viewW, viewH = getViewport()
+							var b ui.Rect
+							if getArenaBounds != nil {
+								b = getArenaBounds()
 							}
-							// Smoothly tear off maximized or Aero-Snapped windows back to floating dimensions under the cursor
+							viewW, viewH := b.W, b.H
+							localStartX := dragStartMouseX - b.X
+							localStartY := dragStartMouseY - b.Y
+							localCurX := ev.Window.X - b.X
+							localCurY := ev.Window.Y - b.Y
+
+							// Smoothly tear off maximized or Aero-Snapped windows back to floating dimensions under the arena-local cursor
 							if dragWasMaximized && fw.Maximized != nil && fw.Maximized.Peek() {
 								fw.Maximized.Set(false)
 								restW, restH := fw.Width.Peek(), fw.Height.Peek()
 								if fw.SnapZone != SnapNone && fw.RestoreW > 0 && fw.RestoreH > 0 {
 									restW, restH = fw.RestoreW, fw.RestoreH
 								}
+								restW = min(restW, max(220, viewW))
+								restH = min(restH, max(140, viewH))
 								fw.SnapZone = SnapNone
 								fw.SnapRatioW = 0
 								fw.SnapRatioH = 0
@@ -1429,23 +2083,27 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 								fw.Height.Set(restH)
 								ratio := float32(0.5)
 								if viewW > 0 {
-									ratio = min(0.85, max(0.15, dragStartMouseX/viewW))
+									ratio = min(0.85, max(0.15, localStartX/viewW))
 								}
-								dragOrigX = dragStartMouseX - restW*ratio
-								dragOrigY = max(floatingViewportMarginTop, dragStartMouseY-15)
+								dragOrigX = localStartX - restW*ratio
+								dragOrigY = max(float32(0), localStartY-15)
 								dragWasMaximized = false
+								app.bumpFloatingSnapTick()
 							} else if fw.SnapZone != SnapNone && fw.RestoreW > 0 && fw.RestoreH > 0 {
 								curW := fw.Width.Peek()
 								ratio := float32(0.5)
 								if curW > 0 {
-									ratio = min(0.85, max(0.15, (dragStartMouseX-dragOrigX)/curW))
+									ratio = min(0.85, max(0.15, (localStartX-dragOrigX)/curW))
 								}
-								fw.Width.Set(fw.RestoreW)
-								fw.Height.Set(fw.RestoreH)
-								dragOrigX = dragStartMouseX - fw.RestoreW*ratio
+								restW := min(fw.RestoreW, max(220, viewW))
+								restH := min(fw.RestoreH, max(140, viewH))
+								fw.Width.Set(restW)
+								fw.Height.Set(restH)
+								dragOrigX = localStartX - restW*ratio
 								fw.SnapZone = SnapNone
 								fw.SnapRatioW = 0
 								fw.SnapRatioH = 0
+								app.bumpFloatingSnapTick()
 							}
 							rawX := dragOrigX + dx
 							rawY := dragOrigY + dy
@@ -1455,7 +2113,7 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 							}
 							zone := SnapNone
 							if !fw.Shaded.Peek() {
-								zone = detectFloatingSnapZone(ev.Window.X, ev.Window.Y, viewW, viewH)
+								zone = detectFloatingSnapZone(localCurX, localCurY, viewW, viewH)
 							}
 							snapSig.Set(zone)
 							bm := effectiveFloatingMarginBottom(app)
@@ -1465,24 +2123,27 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 						}
 					case ui.PointerRelease, ui.PointerCancel:
 						if dragActive && dragMoved && ev.Kind == ui.PointerRelease {
-							var viewW, viewH float32
-							if getViewport != nil {
-								viewW, viewH = getViewport()
+							var b ui.Rect
+							if getArenaBounds != nil {
+								b = getArenaBounds()
 							}
+							viewW, viewH := b.W, b.H
 							if z := snapSig.Peek(); z != SnapNone {
-								if sx, sy, sw, sh, ok := computeFloatingSnapRectForApp(app, z, 0, 0, 250, 180, viewW, viewH); ok {
+								rw, rh := app.complementarySnapRatios("panel:"+string(pid), z)
+								if sx, sy, sw, sh, ok := computeFloatingSnapRectForApp(app, z, rw, rh, 220, 140, viewW, viewH); ok {
 									if fw.SnapZone == SnapNone {
 										fw.RestoreW = fw.Width.Peek()
 										fw.RestoreH = fw.Height.Peek()
 									}
 									fw.SnapZone = z
-									fw.SnapRatioW = 0
-									fw.SnapRatioH = 0
+									fw.SnapRatioW = rw
+									fw.SnapRatioH = rh
 									fw.EdgePinMask = 0
 									fw.X.Set(sx)
 									fw.Y.Set(sy)
 									fw.Width.Set(sw)
 									fw.Height.Set(sh)
+									app.bumpFloatingSnapTick()
 								}
 							} else {
 								fw.EdgePinMask = computeFloatingEdgePins(app, fw.X.Peek(), fw.Y.Peek(), fw.Width.Peek(), fw.Height.Peek(), fw.Shaded.Peek(), viewW, viewH)
@@ -1510,22 +2171,32 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 					s.Shrink(0),
 				).
 				Children(func() {
-					ui.Icon(meta.Icon).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.Accent))
+					ui.Icon(meta.Icon).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.Accent), s.Shrink(0))
 					ui.Text(func() string { return app.PanelTitle(pid) }).Style(
 						s.FontSize(11.5),
 						s.FontWeight(s.Semibold),
 						s.SingleLine(true),
+						s.Grow(1),
+						s.Shrink(1),
+						s.MinWidth(0),
 					)
-					ui.Text(func() string { return app.T("float.badge") }).Style(
-						s.FontSize(9.5),
-						s.TextColor(s.Palette.TextMuted),
-						s.Padding(0, 4),
-						s.SingleLine(true),
-					)
+					ui.Show(func() bool {
+						return (fw.Maximized != nil && fw.Maximized.Get()) || fw.Width.Get() >= 430
+					}, func() {
+						ui.Text(func() string { return app.T("float.badge") }).Style(
+							s.FontSize(9.5),
+							s.TextColor(s.Palette.TextMuted),
+							s.Padding(0, 4),
+							s.SingleLine(true),
+							s.Shrink(0),
+						)
+					})
 
-					ui.Spacer()
-
-					renderPanelHeaderActions(app, pid)
+					ui.Show(func() bool {
+						return (fw.Maximized != nil && fw.Maximized.Get()) || fw.Width.Get() >= 330
+					}, func() {
+						renderPanelHeaderActions(app, pid)
+					})
 
 					// 1-Click Shade / Roll-Up Floating Window button
 					ui.ButtonBase().
@@ -1567,15 +2238,16 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 								fw.Shaded.Set(false)
 								nextMax := !fw.Maximized.Peek()
 								fw.Maximized.Set(nextMax)
-								if !nextMax && fw.SnapZone != SnapNone && getViewport != nil {
-									vw, vh := getViewport()
-									if sx, sy, sw, sh, ok := computeFloatingSnapRectForApp(app, fw.SnapZone, fw.SnapRatioW, fw.SnapRatioH, 250, 180, vw, vh); ok {
+								if !nextMax && fw.SnapZone != SnapNone && getArenaBounds != nil {
+									b := getArenaBounds()
+									if sx, sy, sw, sh, ok := computeFloatingSnapRectForApp(app, fw.SnapZone, fw.SnapRatioW, fw.SnapRatioH, 220, 140, b.W, b.H); ok {
 										fw.X.Set(sx)
 										fw.Y.Set(sy)
 										fw.Width.Set(sw)
 										fw.Height.Set(sh)
 									}
 								}
+								app.bumpFloatingSnapTick()
 							}).
 							Style(
 								s.Width(22),
@@ -1592,7 +2264,7 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 							})
 					})
 
-					// 1-Click Detach into Independent Native OS Window
+					// 1-Click Detach into Independent Native OS Window (compact icon-only below 410px)
 					ui.ButtonBase().
 						Label("Detach OS window " + string(pid)).
 						Tooltip(app.TP("float.os_win_menu")).
@@ -1601,7 +2273,7 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 						}).
 						Style(
 							s.Height(21),
-							s.Padding(0, 6),
+							s.Padding(0, 5),
 							s.Gap(4),
 							s.Align(s.Center),
 							s.Justify(s.Center),
@@ -1616,14 +2288,18 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 						).
 						Children(func() {
 							ui.Icon(IconFloat).Style(s.Width(10.5), s.Height(10.5), s.Shrink(0))
-							ui.Text(func() string { return app.T("float.os_win_btn") }).Style(
-								s.FontSize(10.5),
-								s.FontWeight(s.Medium),
-								s.SingleLine(true),
-							)
+							ui.Show(func() bool {
+								return (fw.Maximized != nil && fw.Maximized.Get()) || fw.Width.Get() >= 410
+							}, func() {
+								ui.Text(func() string { return app.T("float.os_win_btn") }).Style(
+									s.FontSize(10.5),
+									s.FontWeight(s.Medium),
+									s.SingleLine(true),
+								)
+							})
 						})
 
-					// 1-Click Unfloat / Dock Back into Sidebar/Bottom slot or Main Tab Bar
+					// 1-Click Unfloat / Dock Back into Sidebar/Bottom slot or Main Tab Bar (compact icon-only below 410px)
 					ui.ButtonBase().
 						Label("Dock floating " + string(pid)).
 						Tooltip(app.TP("float.dock_back")).
@@ -1632,7 +2308,7 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 						}).
 						Style(
 							s.Height(21),
-							s.Padding(0, 6),
+							s.Padding(0, 5),
 							s.Gap(4),
 							s.Align(s.Center),
 							s.Justify(s.Center),
@@ -1647,11 +2323,15 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 						).
 						Children(func() {
 							ui.Icon(IconDockIn).Style(s.Width(11), s.Height(11), s.Shrink(0))
-							ui.Text(func() string { return app.T("float.unfloat_btn") }).Style(
-								s.FontSize(10.5),
-								s.FontWeight(s.Medium),
-								s.SingleLine(true),
-							)
+							ui.Show(func() bool {
+								return (fw.Maximized != nil && fw.Maximized.Get()) || fw.Width.Get() >= 410
+							}, func() {
+								ui.Text(func() string { return app.T("float.unfloat_btn") }).Style(
+									s.FontSize(10.5),
+									s.FontWeight(s.Medium),
+									s.SingleLine(true),
+								)
+							})
 						})
 
 					// Close Floating Sub-Window
@@ -1699,6 +2379,7 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 						fw.SnapZone = SnapNone
 						fw.SnapRatioW = 0
 						fw.SnapRatioH = 0
+						app.bumpFloatingSnapTick()
 					}
 					resOrigX = fw.X.Peek()
 					resOrigY = fw.Y.Peek()
@@ -1706,31 +2387,26 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getViewport f
 					resOrigH = fw.Height.Peek()
 				},
 				func(dir string, dx, dy float32) {
-					var viewW, viewH float32
-					if getViewport != nil {
-						viewW, viewH = getViewport()
+					var b ui.Rect
+					if getArenaBounds != nil {
+						b = getArenaBounds()
+					}
+					viewW, viewH := b.W, b.H
+					if resKeepSnap && fw.SnapZone != SnapNone {
+						app.applyCoupledSnapInnerResize(fw.SnapZone, resOrigW, resOrigH, dx, dy, viewW, viewH, resAdjustsW, resAdjustsH)
+						return
 					}
 					bm := effectiveFloatingMarginBottom(app)
-					nx, ny, nw, nh := snapFloatingResize8WayWithBottom(dir, resOrigX, resOrigY, resOrigW, resOrigH, dx, dy, 250, 180, 1880, 1240, viewW, viewH, bm, app.otherFloatingRects("panel:"+string(pid)))
+					nx, ny, nw, nh := snapFloatingResize8WayWithBottom(dir, resOrigX, resOrigY, resOrigW, resOrigH, dx, dy, 220, 140, 1880, 1240, viewW, viewH, bm, app.otherFloatingRects("panel:"+string(pid)))
 					fw.X.Set(nx)
 					fw.Y.Set(ny)
 					fw.Width.Set(nw)
 					fw.Height.Set(nh)
-					if resKeepSnap && fw.SnapZone != SnapNone && viewW > 320 && viewH > 240 {
-						totalW := viewW - floatingViewportMarginLeft - floatingViewportMarginRight
-						totalH := viewH - floatingViewportMarginTop - bm
-						if resAdjustsW && totalW > 0 {
-							fw.SnapRatioW = min(0.92, max(0.15, nw/totalW))
-						}
-						if resAdjustsH && totalH > 0 {
-							fw.SnapRatioH = min(0.92, max(0.15, nh/totalH))
-						}
-					}
 				},
 				func(_ string) {
-					if fw.SnapZone == SnapNone && getViewport != nil {
-						vw, vh := getViewport()
-						fw.EdgePinMask = computeFloatingEdgePins(app, fw.X.Peek(), fw.Y.Peek(), fw.Width.Peek(), fw.Height.Peek(), fw.Shaded.Peek(), vw, vh)
+					if fw.SnapZone == SnapNone && getArenaBounds != nil {
+						b := getArenaBounds()
+						fw.EdgePinMask = computeFloatingEdgePins(app, fw.X.Peek(), fw.Y.Peek(), fw.Width.Peek(), fw.Height.Peek(), fw.Shaded.Peek(), b.W, b.H)
 					}
 				},
 			)
@@ -1800,7 +2476,16 @@ func (a *AppState) FloatTab(tabID string) *FloatingTabWindow {
 	}
 	count := len(a.FloatingTabs.Peek())
 	cascade := float32(count%5) * 28
-	return a.FloatTabAt(tabID, 140+cascade, 68+cascade)
+	ft := a.FloatTabAt(tabID, 36+cascade, 22+cascade)
+	if ft != nil {
+		nx, ny, nw, nh := a.clampFloatingBoxToArena(ft.X.Peek(), ft.Y.Peek(), ft.Width.Peek(), ft.Height.Peek(), 240, 150, 18)
+		ft.X.Set(nx)
+		ft.Y.Set(ny)
+		ft.Width.Set(nw)
+		ft.Height.Set(nh)
+		ft.EdgePinMask = 0
+	}
+	return ft
 }
 
 // FloatTabAt pops a Main-View tab out into a floating window positioned at (x, y) DIPs.
@@ -1812,11 +2497,11 @@ func (a *AppState) FloatTabAt(tabID string, x, y float32) *FloatingTabWindow {
 	if tab == nil {
 		return nil
 	}
-	if x < 16 {
-		x = 16
+	if x < 0 {
+		x = 0
 	}
-	if y < 34 {
-		y = 34
+	if y < 0 {
+		y = 0
 	}
 	// Remove from split layout first so the tab is never dual-mounted in a split pane and floating layer simultaneously.
 	if a.SplitRoot != nil && a.SplitRoot.Peek() != nil {
@@ -1846,26 +2531,52 @@ func (a *AppState) FloatTabAt(tabID string, x, y float32) *FloatingTabWindow {
 		if existing.Maximized != nil {
 			existing.Maximized.Set(false)
 		}
+		viewW, viewH := a.currentFloatingArenaSize()
+		ew, eh := existing.Width.Peek(), existing.Height.Peek()
+		if viewW > 0 && ew > viewW {
+			ew = max(240, viewW)
+			existing.Width.Set(ew)
+		}
+		if viewH > 0 && eh > viewH {
+			eh = max(150, viewH)
+			existing.Height.Set(eh)
+		}
+		if viewW > 0 && x+ew > viewW-floatingViewportMarginRight {
+			x = max(floatingViewportMarginLeft, viewW-floatingViewportMarginRight-ew)
+		}
+		if viewH > 0 {
+			bm := effectiveFloatingMarginBottom(a)
+			if y+eh > viewH-bm {
+				y = max(floatingViewportMarginTop, viewH-bm-eh)
+			}
+		}
 		existing.X.Set(x)
 		existing.Y.Set(y)
 		existing.Shaded.Set(false)
-		existing.EdgePinMask = computeFloatingEdgePins(a, x, y, existing.Width.Peek(), existing.Height.Peek(), false, a.floatingViewW, a.floatingViewH)
+		existing.EdgePinMask = computeFloatingEdgePins(a, x, y, ew, eh, false, viewW, viewH)
 		rest = append(rest, existing)
 		a.FloatingTabs.Set(rest)
 	} else {
+		viewW, viewH := a.currentFloatingArenaSize()
 		defW, defH := float32(920), float32(580)
 		if tab.Kind == TabKindRemoteTopo || tab.Kind == TabKindTopology {
 			defW, defH = 1040, 640
 		}
-		if a.floatingViewW > 0 {
-			if x+defW > a.floatingViewW-floatingViewportMarginRight {
-				x = max(floatingViewportMarginLeft, a.floatingViewW-floatingViewportMarginRight-defW)
+		if viewW > 0 && defW > viewW-36 {
+			defW = max(min(float32(240), viewW), viewW-36)
+		}
+		if viewH > 0 && defH > viewH-36 {
+			defH = max(min(float32(150), viewH), viewH-36)
+		}
+		if viewW > 0 {
+			if x+defW > viewW-floatingViewportMarginRight {
+				x = max(floatingViewportMarginLeft, viewW-floatingViewportMarginRight-defW)
 			}
 		}
-		if a.floatingViewH > 0 {
+		if viewH > 0 {
 			bm := effectiveFloatingMarginBottom(a)
-			if y+defH > a.floatingViewH-bm {
-				y = max(floatingViewportMarginTop, a.floatingViewH-bm-defH)
+			if y+defH > viewH-bm {
+				y = max(floatingViewportMarginTop, viewH-bm-defH)
 			}
 		}
 		existing = &FloatingTabWindow{
@@ -1876,7 +2587,7 @@ func (a *AppState) FloatTabAt(tabID string, x, y float32) *FloatingTabWindow {
 			Height:      ui.NewSignal(defH),
 			Shaded:      ui.NewSignal(false),
 			Maximized:   ui.NewSignal(false),
-			EdgePinMask: computeFloatingEdgePins(a, x, y, defW, defH, false, a.floatingViewW, a.floatingViewH),
+			EdgePinMask: computeFloatingEdgePins(a, x, y, defW, defH, false, viewW, viewH),
 		}
 		rest = append(rest, existing)
 		a.FloatingTabs.Set(rest)
@@ -1976,7 +2687,7 @@ func (a *AppState) BringFloatingTabToFront(tabID string) {
 	}
 }
 
-func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *TabSession, getViewport func() (float32, float32)) {
+func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *TabSession, getArenaBounds func() ui.Rect) {
 	tabID := ft.TabID
 
 	var dragActive bool
@@ -1989,6 +2700,7 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 	var resKeepSnap bool
 	var resAdjustsW, resAdjustsH bool
 	snapSig := floatingSnapPreviewSignal(app)
+	tickSig := app.floatingSnapTickSignal()
 
 	ui.Column().
 		PassThrough(false).
@@ -1997,28 +2709,29 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 		}).
 		Style(
 			s.Position(s.Absolute),
-			s.Radius(6),
 			s.Background(s.Palette.Surface),
-			s.BorderWidth(1.5),
 			s.BorderColor(s.Palette.BorderStrong),
-			s.Shadow(s.BoxShadow{Y: 16, Blur: 40, Color: s.RGBA(0, 0, 0, 0.52)}),
 			s.Overflow(s.Clip),
 			s.Dynamic(func() s.Attr {
-				bottomMargin := floatingViewportMarginBottom
-				if app.RemoteFullscreen != nil && app.RemoteFullscreen.Get() {
-					bottomMargin = 6
+				_ = tickSig.Get()
+				isMax := ft.Maximized != nil && ft.Maximized.Get()
+				isTiled := isMax || ft.SnapZone != SnapNone
+				rad := float32(6)
+				bw := float32(1.5)
+				sh := s.Shadow(s.BoxShadow{Y: 16, Blur: 40, Color: s.RGBA(0, 0, 0, 0.52)})
+				if isTiled {
+					rad = 0
+					bw = 1
+					sh = s.Of()
 				}
-				if ft.Maximized != nil && ft.Maximized.Get() {
+				if isMax {
 					if ft.Shaded.Get() {
-						return s.Of(s.Left(floatingViewportMarginLeft), s.Top(floatingViewportMarginTop), s.Right(floatingViewportMarginRight), s.Width(s.Auto), s.Height(30))
+						return s.Of(s.Radius(rad), s.BorderWidth(bw), sh, s.Left(0), s.Top(0), s.Right(0), s.Width(s.Auto), s.Height(30))
 					}
 					return s.Of(
-						s.Left(floatingViewportMarginLeft),
-						s.Top(floatingViewportMarginTop),
-						s.Right(floatingViewportMarginRight),
-						s.Bottom(bottomMargin),
-						s.Width(s.Auto),
-						s.Height(s.Auto),
+						s.Radius(rad), s.BorderWidth(bw), sh,
+						s.Left(0), s.Top(0), s.Right(0), s.Bottom(0),
+						s.Width(s.Auto), s.Height(s.Auto),
 					)
 				}
 				x := ft.X.Get()
@@ -2029,6 +2742,9 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 					h = 30
 				}
 				return s.Of(
+					s.Radius(rad),
+					s.BorderWidth(bw),
+					sh,
 					s.Left(x),
 					s.Top(y),
 					s.Width(w),
@@ -2047,6 +2763,7 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 								ft.Shaded.Set(false)
 								app.BringFloatingTabToFront(tabID)
 								ft.Maximized.Update(func(v bool) bool { return !v })
+								app.bumpFloatingSnapTick()
 								dragActive = false
 								return
 							}
@@ -2073,16 +2790,24 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 							if !dragMoved {
 								return
 							}
-							var viewW, viewH float32
-							if getViewport != nil {
-								viewW, viewH = getViewport()
+							var b ui.Rect
+							if getArenaBounds != nil {
+								b = getArenaBounds()
 							}
+							viewW, viewH := b.W, b.H
+							localStartX := dragStartMouseX - b.X
+							localStartY := dragStartMouseY - b.Y
+							localCurX := ev.Window.X - b.X
+							localCurY := ev.Window.Y - b.Y
+
 							if dragWasMaximized && ft.Maximized != nil && ft.Maximized.Peek() {
 								ft.Maximized.Set(false)
 								restW, restH := ft.Width.Peek(), ft.Height.Peek()
 								if ft.SnapZone != SnapNone && ft.RestoreW > 0 && ft.RestoreH > 0 {
 									restW, restH = ft.RestoreW, ft.RestoreH
 								}
+								restW = min(restW, max(240, viewW))
+								restH = min(restH, max(150, viewH))
 								ft.SnapZone = SnapNone
 								ft.SnapRatioW = 0
 								ft.SnapRatioH = 0
@@ -2090,23 +2815,27 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 								ft.Height.Set(restH)
 								ratio := float32(0.5)
 								if viewW > 0 {
-									ratio = min(0.85, max(0.15, dragStartMouseX/viewW))
+									ratio = min(0.85, max(0.15, localStartX/viewW))
 								}
-								dragOrigX = dragStartMouseX - restW*ratio
-								dragOrigY = max(floatingViewportMarginTop, dragStartMouseY-15)
+								dragOrigX = localStartX - restW*ratio
+								dragOrigY = max(float32(0), localStartY-15)
 								dragWasMaximized = false
+								app.bumpFloatingSnapTick()
 							} else if ft.SnapZone != SnapNone && ft.RestoreW > 0 && ft.RestoreH > 0 {
 								curW := ft.Width.Peek()
 								ratio := float32(0.5)
 								if curW > 0 {
-									ratio = min(0.85, max(0.15, (dragStartMouseX-dragOrigX)/curW))
+									ratio = min(0.85, max(0.15, (localStartX-dragOrigX)/curW))
 								}
-								ft.Width.Set(ft.RestoreW)
-								ft.Height.Set(ft.RestoreH)
-								dragOrigX = dragStartMouseX - ft.RestoreW*ratio
+								restW := min(ft.RestoreW, max(240, viewW))
+								restH := min(ft.RestoreH, max(150, viewH))
+								ft.Width.Set(restW)
+								ft.Height.Set(restH)
+								dragOrigX = localStartX - restW*ratio
 								ft.SnapZone = SnapNone
 								ft.SnapRatioW = 0
 								ft.SnapRatioH = 0
+								app.bumpFloatingSnapTick()
 							}
 							rawX := dragOrigX + dx
 							rawY := dragOrigY + dy
@@ -2116,7 +2845,7 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 							}
 							zone := SnapNone
 							if !ft.Shaded.Peek() {
-								zone = detectFloatingSnapZone(ev.Window.X, ev.Window.Y, viewW, viewH)
+								zone = detectFloatingSnapZone(localCurX, localCurY, viewW, viewH)
 							}
 							snapSig.Set(zone)
 							bm := effectiveFloatingMarginBottom(app)
@@ -2126,24 +2855,27 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 						}
 					case ui.PointerRelease, ui.PointerCancel:
 						if dragActive && dragMoved && ev.Kind == ui.PointerRelease {
-							var viewW, viewH float32
-							if getViewport != nil {
-								viewW, viewH = getViewport()
+							var b ui.Rect
+							if getArenaBounds != nil {
+								b = getArenaBounds()
 							}
+							viewW, viewH := b.W, b.H
 							if z := snapSig.Peek(); z != SnapNone {
-								if sx, sy, sw, sh, ok := computeFloatingSnapRectForApp(app, z, 0, 0, 360, 240, viewW, viewH); ok {
+								rw, rh := app.complementarySnapRatios("tab:"+tabID, z)
+								if sx, sy, sw, sh, ok := computeFloatingSnapRectForApp(app, z, rw, rh, 240, 150, viewW, viewH); ok {
 									if ft.SnapZone == SnapNone {
 										ft.RestoreW = ft.Width.Peek()
 										ft.RestoreH = ft.Height.Peek()
 									}
 									ft.SnapZone = z
-									ft.SnapRatioW = 0
-									ft.SnapRatioH = 0
+									ft.SnapRatioW = rw
+									ft.SnapRatioH = rh
 									ft.EdgePinMask = 0
 									ft.X.Set(sx)
 									ft.Y.Set(sy)
 									ft.Width.Set(sw)
 									ft.Height.Set(sh)
+									app.bumpFloatingSnapTick()
 								}
 							} else {
 								ft.EdgePinMask = computeFloatingEdgePins(app, ft.X.Peek(), ft.Y.Peek(), ft.Width.Peek(), ft.Height.Peek(), ft.Shaded.Peek(), viewW, viewH)
@@ -2184,15 +2916,21 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 						s.FontSize(11.5),
 						s.FontWeight(s.Semibold),
 						s.SingleLine(true),
+						s.Grow(1),
+						s.Shrink(1),
+						s.MinWidth(0),
 					)
-					ui.Text(func() string { return app.T("float.badge") }).Style(
-						s.FontSize(9.5),
-						s.TextColor(s.Palette.TextMuted),
-						s.Padding(0, 4),
-						s.SingleLine(true),
-					)
-
-					ui.Spacer()
+					ui.Show(func() bool {
+						return (ft.Maximized != nil && ft.Maximized.Get()) || ft.Width.Get() >= 360
+					}, func() {
+						ui.Text(func() string { return app.T("float.badge") }).Style(
+							s.FontSize(9.5),
+							s.TextColor(s.Palette.TextMuted),
+							s.Padding(0, 4),
+							s.SingleLine(true),
+							s.Shrink(0),
+						)
+					})
 
 					// Shade / Roll-up
 					ui.ButtonBase().
@@ -2239,15 +2977,16 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 								app.BringFloatingTabToFront(tabID)
 								nextMax := !ft.Maximized.Peek()
 								ft.Maximized.Set(nextMax)
-								if !nextMax && ft.SnapZone != SnapNone && getViewport != nil {
-									vw, vh := getViewport()
-									if sx, sy, sw, sh, ok := computeFloatingSnapRectForApp(app, ft.SnapZone, ft.SnapRatioW, ft.SnapRatioH, 360, 240, vw, vh); ok {
+								if !nextMax && ft.SnapZone != SnapNone && getArenaBounds != nil {
+									b := getArenaBounds()
+									if sx, sy, sw, sh, ok := computeFloatingSnapRectForApp(app, ft.SnapZone, ft.SnapRatioW, ft.SnapRatioH, 240, 150, b.W, b.H); ok {
 										ft.X.Set(sx)
 										ft.Y.Set(sy)
 										ft.Width.Set(sw)
 										ft.Height.Set(sh)
 									}
 								}
+								app.bumpFloatingSnapTick()
 							}).
 							Style(
 								s.Width(22), s.Height(22), s.Align(s.Center), s.Justify(s.Center), s.Radius(4),
@@ -2260,7 +2999,7 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 							})
 					})
 
-					// 1-Click Detach Tab into Independent Native OS Window
+					// 1-Click Detach Tab into Independent Native OS Window (compact icon-only below 340px)
 					ui.ButtonBase().
 						Label("Detach OS window tab " + tabID).
 						Tooltip(app.TP("float.os_win_menu")).
@@ -2268,7 +3007,7 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 							app.DetachTabToOSWindow(tabID)
 						}).
 						Style(
-							s.Height(21), s.Padding(0, 6), s.Gap(4), s.Align(s.Center), s.Justify(s.Center), s.Radius(4),
+							s.Height(21), s.Padding(0, 5), s.Gap(4), s.Align(s.Center), s.Justify(s.Center), s.Radius(4),
 							s.BorderWidth(1), s.BorderColor(s.Palette.Accent.Alpha(0.65)), s.Background(s.Palette.Accent.Alpha(0.14)),
 							s.TextColor(s.Palette.Accent),
 							s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.Accent), s.TextColor(s.Palette.Accent)),
@@ -2277,14 +3016,18 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 						).
 						Children(func() {
 							ui.Icon(IconFloat).Style(s.Width(10.5), s.Height(10.5), s.Shrink(0))
-							ui.Text(func() string { return app.T("float.os_win_btn") }).Style(
-								s.FontSize(10.5),
-								s.FontWeight(s.Medium),
-								s.SingleLine(true),
-							)
+							ui.Show(func() bool {
+								return (ft.Maximized != nil && ft.Maximized.Get()) || ft.Width.Get() >= 340
+							}, func() {
+								ui.Text(func() string { return app.T("float.os_win_btn") }).Style(
+									s.FontSize(10.5),
+									s.FontWeight(s.Medium),
+									s.SingleLine(true),
+								)
+							})
 						})
 
-					// 1-Click Unfloat / Dock Back into Main Tab Bar
+					// 1-Click Unfloat / Dock Back into Main Tab Bar (compact icon-only below 340px)
 					ui.ButtonBase().
 						Label("Dock floating tab " + tabID).
 						Tooltip(app.TP("tab.dock_back")).
@@ -2292,7 +3035,7 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 							app.DockFloatingTabBack(tabID)
 						}).
 						Style(
-							s.Height(21), s.Padding(0, 6), s.Gap(4), s.Align(s.Center), s.Justify(s.Center), s.Radius(4),
+							s.Height(21), s.Padding(0, 5), s.Gap(4), s.Align(s.Center), s.Justify(s.Center), s.Radius(4),
 							s.BorderWidth(1), s.BorderColor(s.Palette.BorderStrong), s.Background(s.Palette.Surface),
 							s.TextColor(s.Palette.Accent),
 							s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.Accent)),
@@ -2301,11 +3044,15 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 						).
 						Children(func() {
 							ui.Icon(IconDockIn).Style(s.Width(11), s.Height(11), s.Shrink(0))
-							ui.Text(func() string { return app.T("float.unfloat_btn") }).Style(
-								s.FontSize(10.5),
-								s.FontWeight(s.Medium),
-								s.SingleLine(true),
-							)
+							ui.Show(func() bool {
+								return (ft.Maximized != nil && ft.Maximized.Get()) || ft.Width.Get() >= 340
+							}, func() {
+								ui.Text(func() string { return app.T("float.unfloat_btn") }).Style(
+									s.FontSize(10.5),
+									s.FontWeight(s.Medium),
+									s.SingleLine(true),
+								)
+							})
 						})
 
 					// Close Tab
@@ -2349,6 +3096,7 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 						ft.SnapZone = SnapNone
 						ft.SnapRatioW = 0
 						ft.SnapRatioH = 0
+						app.bumpFloatingSnapTick()
 					}
 					resOrigX = ft.X.Peek()
 					resOrigY = ft.Y.Peek()
@@ -2356,31 +3104,26 @@ func renderSingleFloatingTabWindow(app *AppState, ft *FloatingTabWindow, tab *Ta
 					resOrigH = ft.Height.Peek()
 				},
 				func(dir string, dx, dy float32) {
-					var viewW, viewH float32
-					if getViewport != nil {
-						viewW, viewH = getViewport()
+					var b ui.Rect
+					if getArenaBounds != nil {
+						b = getArenaBounds()
+					}
+					viewW, viewH := b.W, b.H
+					if resKeepSnap && ft.SnapZone != SnapNone {
+						app.applyCoupledSnapInnerResize(ft.SnapZone, resOrigW, resOrigH, dx, dy, viewW, viewH, resAdjustsW, resAdjustsH)
+						return
 					}
 					bm := effectiveFloatingMarginBottom(app)
-					nx, ny, nw, nh := snapFloatingResize8WayWithBottom(dir, resOrigX, resOrigY, resOrigW, resOrigH, dx, dy, 360, 240, 1880, 1240, viewW, viewH, bm, app.otherFloatingRects("tab:"+tabID))
+					nx, ny, nw, nh := snapFloatingResize8WayWithBottom(dir, resOrigX, resOrigY, resOrigW, resOrigH, dx, dy, 240, 150, 1880, 1240, viewW, viewH, bm, app.otherFloatingRects("tab:"+tabID))
 					ft.X.Set(nx)
 					ft.Y.Set(ny)
 					ft.Width.Set(nw)
 					ft.Height.Set(nh)
-					if resKeepSnap && ft.SnapZone != SnapNone && viewW > 320 && viewH > 240 {
-						totalW := viewW - floatingViewportMarginLeft - floatingViewportMarginRight
-						totalH := viewH - floatingViewportMarginTop - bm
-						if resAdjustsW && totalW > 0 {
-							ft.SnapRatioW = min(0.92, max(0.15, nw/totalW))
-						}
-						if resAdjustsH && totalH > 0 {
-							ft.SnapRatioH = min(0.92, max(0.15, nh/totalH))
-						}
-					}
 				},
 				func(_ string) {
-					if ft.SnapZone == SnapNone && getViewport != nil {
-						vw, vh := getViewport()
-						ft.EdgePinMask = computeFloatingEdgePins(app, ft.X.Peek(), ft.Y.Peek(), ft.Width.Peek(), ft.Height.Peek(), ft.Shaded.Peek(), vw, vh)
+					if ft.SnapZone == SnapNone && getArenaBounds != nil {
+						b := getArenaBounds()
+						ft.EdgePinMask = computeFloatingEdgePins(app, ft.X.Peek(), ft.Y.Peek(), ft.Width.Peek(), ft.Height.Peek(), ft.Shaded.Peek(), b.W, b.H)
 					}
 				},
 			)

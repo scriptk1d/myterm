@@ -352,10 +352,11 @@ func TestFloatingSubWindowsCategorizedConnectionsDataStudioContainersVMsAndX11Wa
 		t.Fatal("expected FindFloatingWindow(PanelContainers) != nil")
 	}
 
-	// Drag the floating window's title bar across the workspace using real pointer events (`tt.Drag`)!
+	// Drag the floating window's title bar across the Main View arena using real pointer events (`tt.Drag`)!
+	ax, ay, _, _ := app.FloatingArenaMetricsPeek()
 	origX, origY := fw.X.Peek(), fw.Y.Peek()
-	dragStart := ui.Point{X: origX + 90, Y: origY + 14}
-	dragEnd := ui.Point{X: 450, Y: 135}
+	dragStart := ui.Point{X: ax + origX + 90, Y: ay + origY + 14}
+	dragEnd := ui.Point{X: ax + 260, Y: ay + 135}
 	tt.Drag(dragStart, dragEnd)
 	tt.Advance(30 * time.Millisecond)
 	if fw.X.Peek() == origX || fw.Y.Peek() == origY {

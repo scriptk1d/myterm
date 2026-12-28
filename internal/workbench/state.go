@@ -421,6 +421,10 @@ type AppState struct {
 	detachedOS             *detachedOSRegistry
 	floatingSnapOnce       sync.Once
 	floatingSnapSig        *ui.Signal[FloatingSnapZone]
+	floatingSnapTickOnce   sync.Once
+	floatingSnapTick       *ui.Signal[int]
+	floatingViewOriginX    float32
+	floatingViewOriginY    float32
 	floatingViewW          float32
 	floatingViewH          float32
 	DraggingPanel          *ui.Signal[string]

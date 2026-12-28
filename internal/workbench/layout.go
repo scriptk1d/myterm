@@ -316,9 +316,6 @@ func RenderRootView(app *AppState) {
 									ui.SplitVertical(app.BottomDockHeight,
 										func() {
 											ui.Column().
-												OnPressInside(func() {
-													app.SetFocusedTab(app.ActiveTabID.Peek())
-												}).
 												Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).
 												Children(func() {
 													RenderCenterWorkspace(app)
@@ -352,8 +349,6 @@ func RenderRootView(app *AppState) {
 					})
 				})
 
-				// Draggable, Resizable Floating Sub-Window Layer (PassThrough outside floating cards)
-				RenderFloatingSubWindowsLayer(app)
 				RenderRemoteFullscreenHUD(app)
 			})
 		})

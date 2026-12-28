@@ -697,14 +697,14 @@ func TestDisc36AllFixesAndPacketRightSplitClosesFloat(t *testing.T) {
 }
 
 func TestFloatingWindowMagneticSnapAndUnfloatRestore(t *testing.T) {
-	// 1. Viewport edge magnetic snapping during drag
-	sx, sy := snapFloatingPosition(16, 40, 400, 300, 1400, 900, nil)
+	// 1. Main-View arena edge magnetic snapping during drag (within 14px threshold of 0px arena margins)
+	sx, sy := snapFloatingPosition(10, 11, 400, 300, 1400, 900, nil)
 	if sx != floatingViewportMarginLeft || sy != floatingViewportMarginTop {
 		t.Fatalf("expected top-left viewport snap (%v,%v), got (%v,%v)",
 			floatingViewportMarginLeft, floatingViewportMarginTop, sx, sy)
 	}
-	// Right and bottom viewport edge snap
-	sx, sy = snapFloatingPosition(985, 566, 400, 300, 1400, 900, nil)
+	// Right and bottom arena edge snap
+	sx, sy = snapFloatingPosition(989, 589, 400, 300, 1400, 900, nil)
 	wantRightX := float32(1400) - floatingViewportMarginRight - 400
 	wantBotY := float32(900) - floatingViewportMarginBottom - 300
 	if sx != wantRightX || sy != wantBotY {
@@ -724,7 +724,7 @@ func TestFloatingWindowMagneticSnapAndUnfloatRestore(t *testing.T) {
 	}
 
 	// 3. Magnetic resize snapping to viewport right/bottom and peer edges
-	sw, sh := snapFloatingResize(100, 100, 492, 768, 250, 180, 1840, 1200, 1400, 900, []floatingRect{
+	sw, sh := snapFloatingResize(100, 100, 492, 790, 250, 180, 1840, 1200, 1400, 900, []floatingRect{
 		{Key: "tab:t1", X: 600, Y: 120, W: 300, H: 300},
 	})
 	wantBottomH := float32(900) - floatingViewportMarginBottom - 100
@@ -1141,7 +1141,7 @@ func TestFloatingWindowEightWayResizeAndSixZoneAeroSnap(t *testing.T) {
 		}
 		if tc.want != SnapNone {
 			sx, sy, sw, sh, ok := computeFloatingSnapRect(tc.want, vw, vh)
-			if !ok || sw <= 300 || sh <= 200 || sx < 0 || sy < 28 {
+			if !ok || sw <= 300 || sh <= 200 || sx < 0 || sy < 0 {
 				t.Fatalf("invalid tile rect for %q: (%v,%v,%v,%v) ok=%v", tc.want, sx, sy, sw, sh, ok)
 			}
 		}
@@ -1362,9 +1362,9 @@ func TestDisc41AllFindingsRegression(t *testing.T) {
 	if fw == nil {
 		t.Fatal("expected floating PanelPacket")
 	}
-	fw.X.Set(260)
-	fw.Y.Set(120)
-	fw.Width.Set(760)
+	fw.X.Set(60)
+	fw.Y.Set(60)
+	fw.Width.Set(720)
 	fw.Height.Set(480)
 	tt.Advance(40 * time.Millisecond)
 
@@ -1375,7 +1375,7 @@ func TestDisc41AllFindingsRegression(t *testing.T) {
 	rStart := ui.Point{X: resizeRect.X + resizeRect.W/2, Y: resizeRect.Y + resizeRect.H/2}
 	tt.Drag(rStart, ui.Point{X: rStart.X + 36, Y: rStart.Y + 28})
 	tt.Advance(30 * time.Millisecond)
-	if fw.Width.Peek() <= 760 || fw.Height.Peek() <= 480 {
+	if fw.Width.Peek() <= 720 || fw.Height.Peek() <= 480 {
 		t.Fatalf("expected dragging 'Resize floating packet' to enlarge window, got (%.0f, %.0f)", fw.Width.Peek(), fw.Height.Peek())
 	}
 
@@ -1567,25 +1567,26 @@ func TestFloatingSnapAllEightZonesAndMainWindowResizeReflow(t *testing.T) {
 		}
 	}
 
-	// 2. Real GUI Drag to SnapRight -> Resize Main Window Larger (1800x1080) & Smaller (1120x720)
+	// 2. Real GUI Drag to SnapRight inside Main View Arena -> Resize Main Window Larger (1800x1080) & Smaller (1120x720)
 	app.OpenPacketAnalyzerWindow(nil)
 	fw := app.FindFloatingWindow(PanelPacket)
 	if fw == nil {
 		t.Fatal("expected floating PanelPacket")
 	}
-	fw.X.Set(260)
-	fw.Y.Set(140)
-	fw.Width.Set(780)
-	fw.Height.Set(440)
+	fw.X.Set(60)
+	fw.Y.Set(80)
+	fw.Width.Set(680)
+	fw.Height.Set(420)
 	tt.Advance(40 * time.Millisecond)
 
-	// Drag titlebar to right edge (X=1434, Y=450 -> SnapRight)
-	tt.Drag(ui.Point{X: 380, Y: 155}, ui.Point{X: 1434, Y: 450})
+	ax, ay, aw, ah := app.FloatingArenaMetricsPeek()
+	// Drag titlebar to right edge of Main View arena (SnapRight)
+	tt.Drag(ui.Point{X: ax + fw.X.Peek() + 120, Y: ay + fw.Y.Peek() + 14}, ui.Point{X: ax + aw - 6, Y: ay + ah/2})
 	tt.Advance(40 * time.Millisecond)
 	if fw.SnapZone != SnapRight {
 		t.Fatalf("expected SnapRight after dragging titlebar to right edge, got %q", fw.SnapZone)
 	}
-	wantX, wantY, wantW, wantH, _ := computeFloatingSnapRect(SnapRight, 1440, 900)
+	wantX, wantY, wantW, wantH, _ := computeFloatingSnapRect(SnapRight, aw, ah)
 	if fw.X.Peek() != wantX || fw.Y.Peek() != wantY || fw.Width.Peek() != wantW || fw.Height.Peek() != wantH {
 		t.Fatalf("1440x900 SnapRight rect mismatch: got (%v,%v,%v,%v), want (%v,%v,%v,%v)",
 			fw.X.Peek(), fw.Y.Peek(), fw.Width.Peek(), fw.Height.Peek(), wantX, wantY, wantW, wantH)
@@ -1594,7 +1595,8 @@ func TestFloatingSnapAllEightZonesAndMainWindowResizeReflow(t *testing.T) {
 	// Enlarge main window to 1800x1080: SnapRight floating window MUST dynamically resize & reposition!
 	tt.Resize(1800, 1080)
 	tt.Advance(30 * time.Millisecond)
-	wantX, wantY, wantW, wantH, _ = computeFloatingSnapRect(SnapRight, 1800, 1080)
+	_, _, aw, ah = app.FloatingArenaMetricsPeek()
+	wantX, wantY, wantW, wantH, _ = computeFloatingSnapRect(SnapRight, aw, ah)
 	if fw.X.Peek() != wantX || fw.Y.Peek() != wantY || fw.Width.Peek() != wantW || fw.Height.Peek() != wantH {
 		t.Fatalf("1800x1080 SnapRight reflow mismatch: got (%v,%v,%v,%v), want (%v,%v,%v,%v)",
 			fw.X.Peek(), fw.Y.Peek(), fw.Width.Peek(), fw.Height.Peek(), wantX, wantY, wantW, wantH)
@@ -1603,19 +1605,22 @@ func TestFloatingSnapAllEightZonesAndMainWindowResizeReflow(t *testing.T) {
 	// Shrink main window to 1120x720: SnapRight floating window MUST shrink & shift in lockstep!
 	tt.Resize(1120, 720)
 	tt.Advance(30 * time.Millisecond)
-	wantX, wantY, wantW, wantH, _ = computeFloatingSnapRect(SnapRight, 1120, 720)
+	_, _, aw, ah = app.FloatingArenaMetricsPeek()
+	wantX, wantY, wantW, wantH, _ = computeFloatingSnapRect(SnapRight, aw, ah)
 	if fw.X.Peek() != wantX || fw.Y.Peek() != wantY || fw.Width.Peek() != wantW || fw.Height.Peek() != wantH {
 		t.Fatalf("1120x720 SnapRight reflow mismatch: got (%v,%v,%v,%v), want (%v,%v,%v,%v)",
 			fw.X.Peek(), fw.Y.Peek(), fw.Width.Peek(), fw.Height.Peek(), wantX, wantY, wantW, wantH)
 	}
 
 	// 3. Drag inner west ("w") border of SnapRight window to custom width: SnapZone stays SnapRight and scales proportionally!
+	tt.Resize(1440, 900)
+	tt.Advance(30 * time.Millisecond)
 	wHandle, ok := tt.Find("Floating panel packet resize w")
 	if !ok {
 		t.Fatal("expected west resize handle on SnapRight floating window")
 	}
 	wStart := ui.Point{X: wHandle.X + wHandle.W/2, Y: wHandle.Y + wHandle.H/2}
-	tt.Drag(wStart, ui.Point{X: wStart.X + 110, Y: wStart.Y})
+	tt.Drag(wStart, ui.Point{X: wStart.X + 80, Y: wStart.Y})
 	tt.Advance(30 * time.Millisecond)
 	if fw.SnapZone != SnapRight || fw.SnapRatioW <= 0 || fw.SnapRatioW >= 0.48 {
 		t.Fatalf("expected inner-edge resize to preserve SnapRight with custom SnapRatioW < 0.48, got zone=%q ratioW=%v", fw.SnapZone, fw.SnapRatioW)
@@ -1623,17 +1628,18 @@ func TestFloatingSnapAllEightZonesAndMainWindowResizeReflow(t *testing.T) {
 	savedRatioW := fw.SnapRatioW
 	tt.Resize(1600, 960)
 	tt.Advance(30 * time.Millisecond)
-	if absFloat32((fw.X.Peek()+fw.Width.Peek())-(1600-floatingViewportMarginRight)) > 0.5 || fw.Y.Peek() != floatingViewportMarginTop || fw.Height.Peek() != 960-floatingViewportMarginTop-floatingViewportMarginBottom {
-		t.Fatalf("expected custom-ratio SnapRight to stay flush right/top/bottom at 1600x960, got (%v,%v,%v,%v)", fw.X.Peek(), fw.Y.Peek(), fw.Width.Peek(), fw.Height.Peek())
+	ax, ay, aw, ah = app.FloatingArenaMetricsPeek()
+	if absFloat32((fw.X.Peek()+fw.Width.Peek())-(aw-floatingViewportMarginRight)) > 0.5 || fw.Y.Peek() != floatingViewportMarginTop || fw.Height.Peek() != ah-floatingViewportMarginTop-floatingViewportMarginBottom {
+		t.Fatalf("expected custom-ratio SnapRight to stay flush right/top/bottom at 1600x960, got (%v,%v,%v,%v) in arena (%v,%v)", fw.X.Peek(), fw.Y.Peek(), fw.Width.Peek(), fw.Height.Peek(), aw, ah)
 	}
-	totalW1600 := float32(1600) - floatingViewportMarginLeft - floatingViewportMarginRight
-	if absFloat32(fw.Width.Peek()-totalW1600*savedRatioW) > 1.0 {
-		t.Fatalf("expected custom-ratio SnapRight width ~%.1f, got %.1f", totalW1600*savedRatioW, fw.Width.Peek())
+	usableW1600 := aw - floatingViewportMarginLeft - floatingViewportMarginRight - floatingSnapSeamGap
+	if absFloat32(fw.Width.Peek()-usableW1600*savedRatioW) > 1.0 {
+		t.Fatalf("expected custom-ratio SnapRight width ~%.1f, got %.1f", usableW1600*savedRatioW, fw.Width.Peek())
 	}
 
 	// 4. SnapTop + SnapBottom Dual Horizontal Tiling & Synchronous Main-Window Resize Reflow
-	// Drag PanelPacket titlebar from right half to Top Center (X=800, Y=36 -> SnapTop)
-	tt.Drag(ui.Point{X: fw.X.Peek() + 120, Y: fw.Y.Peek() + 14}, ui.Point{X: 800, Y: 36})
+	// Drag PanelPacket titlebar from right half to Top Center of Main View arena (SnapTop)
+	tt.Drag(ui.Point{X: ax + fw.X.Peek() + 120, Y: ay + fw.Y.Peek() + 14}, ui.Point{X: ax + aw/2, Y: ay + 12})
 	tt.Advance(40 * time.Millisecond)
 	if fw.SnapZone != SnapTop {
 		t.Fatalf("expected SnapTop after dragging to top center, got %q", fw.SnapZone)
@@ -1644,11 +1650,14 @@ func TestFloatingSnapAllEightZonesAndMainWindowResizeReflow(t *testing.T) {
 	if ft == nil {
 		t.Fatal("expected floating Topology tab")
 	}
-	ft.X.Set(220)
-	ft.Y.Set(240)
+	ft.X.Set(80)
+	ft.Y.Set(180)
+	ft.Width.Set(680)
+	ft.Height.Set(420)
 	tt.Advance(40 * time.Millisecond)
-	// Drag floating Topology tab titlebar to Bottom Center (X=800, Y=942 -> SnapBottom)
-	tt.Drag(ui.Point{X: ft.X.Peek() + 140, Y: ft.Y.Peek() + 14}, ui.Point{X: 800, Y: 942})
+	ax, ay, aw, ah = app.FloatingArenaMetricsPeek()
+	// Drag floating Topology tab titlebar to Bottom Center of Main View arena (SnapBottom)
+	tt.Drag(ui.Point{X: ax + ft.X.Peek() + 140, Y: ay + ft.Y.Peek() + 14}, ui.Point{X: ax + aw/2, Y: ay + ah - 10})
 	tt.Advance(40 * time.Millisecond)
 	if ft.SnapZone != SnapBottom {
 		t.Fatalf("expected SnapBottom after dragging floating tab to bottom center, got %q", ft.SnapZone)
@@ -1656,8 +1665,9 @@ func TestFloatingSnapAllEightZonesAndMainWindowResizeReflow(t *testing.T) {
 
 	tt.Resize(1360, 840)
 	tt.Advance(30 * time.Millisecond)
-	topX, topY, topW, topH, _ := computeFloatingSnapRect(SnapTop, 1360, 840)
-	botX, botY, botW, botH, _ := computeFloatingSnapRect(SnapBottom, 1360, 840)
+	_, _, aw, ah = app.FloatingArenaMetricsPeek()
+	topX, topY, topW, topH, _ := computeFloatingSnapRect(SnapTop, aw, ah)
+	botX, botY, botW, botH, _ := computeFloatingSnapRect(SnapBottom, aw, ah)
 	if fw.X.Peek() != topX || fw.Y.Peek() != topY || fw.Width.Peek() != topW || fw.Height.Peek() != topH {
 		t.Fatalf("1360x840 SnapTop reflow mismatch: got (%v,%v,%v,%v), want (%v,%v,%v,%v)", fw.X.Peek(), fw.Y.Peek(), fw.Width.Peek(), fw.Height.Peek(), topX, topY, topW, topH)
 	}
@@ -1668,24 +1678,28 @@ func TestFloatingSnapAllEightZonesAndMainWindowResizeReflow(t *testing.T) {
 	tt.Advance(20 * time.Millisecond)
 
 	// 5. Magnetic Right-Edge Pinning (SnapZone == SnapNone): window magnetically flush at right border follows main window resize!
+	ax, ay, aw, ah = app.FloatingArenaMetricsPeek()
 	// Tear PanelPacket off SnapTop into free-floating middle, then place magnetically flush at right margin (cursor outside 24px Aero-Snap band).
-	tt.Drag(ui.Point{X: 600, Y: fw.Y.Peek() + 14}, ui.Point{X: 480, Y: 220})
+	tt.Drag(ui.Point{X: ax + aw/2, Y: ay + fw.Y.Peek() + 14}, ui.Point{X: ax + 120, Y: ay + 180})
 	tt.Advance(30 * time.Millisecond)
 	if fw.SnapZone != SnapNone {
 		t.Fatalf("expected SnapNone after tearing off SnapTop, got %q", fw.SnapZone)
 	}
+	fw.Width.Set(480)
+	tt.Advance(20 * time.Millisecond)
 	curW := fw.Width.Peek()
-	targetFlushX := 1360 - floatingViewportMarginRight - curW
-	// Drag cursor so window lands within 14px of right margin while cursor X stays around targetFlushX + 120 (well inside 1360-24)
-	tt.Drag(ui.Point{X: fw.X.Peek() + 120, Y: fw.Y.Peek() + 14}, ui.Point{X: targetFlushX + 120, Y: 220})
+	targetFlushX := aw - floatingViewportMarginRight - curW
+	// Drag cursor so window lands within 14px of right margin while cursor X stays well inside aw-24
+	tt.Drag(ui.Point{X: ax + fw.X.Peek() + 120, Y: ay + fw.Y.Peek() + 14}, ui.Point{X: ax + targetFlushX + 120, Y: ay + 180})
 	tt.Advance(30 * time.Millisecond)
 	if fw.SnapZone != SnapNone || (fw.EdgePinMask&edgePinRight) == 0 {
 		t.Fatalf("expected magnetic right-edge pin (SnapNone + edgePinRight), got zone=%q mask=%d x=%v w=%v", fw.SnapZone, fw.EdgePinMask, fw.X.Peek(), fw.Width.Peek())
 	}
 	tt.Resize(1640, 920)
 	tt.Advance(30 * time.Millisecond)
-	if absFloat32((fw.X.Peek()+fw.Width.Peek())-(1640-floatingViewportMarginRight)) > 0.5 {
-		t.Fatalf("expected magnetically right-pinned window to follow right edge at 1640x920, got x=%v w=%v (right=%v)", fw.X.Peek(), fw.Width.Peek(), fw.X.Peek()+fw.Width.Peek())
+	_, _, aw, _ = app.FloatingArenaMetricsPeek()
+	if absFloat32((fw.X.Peek()+fw.Width.Peek())-(aw-floatingViewportMarginRight)) > 0.5 {
+		t.Fatalf("expected magnetically right-pinned window to follow right edge at 1640x920, got x=%v w=%v (right=%v vs aw=%v)", fw.X.Peek(), fw.Width.Peek(), fw.X.Peek()+fw.Width.Peek(), aw)
 	}
 
 	// 6. Audit Bug #2 Regression: MovePanelToZone(ZoneHidden) removes Z-order key cleanly so reopening binds fresh controller.
@@ -1702,13 +1716,14 @@ func TestFloatingSnapAllEightZonesAndMainWindowResizeReflow(t *testing.T) {
 	if fw2 == nil {
 		t.Fatal("expected reopened floating PanelPacket")
 	}
-	fw2.X.Set(120)
+	fw2.X.Set(80)
 	fw2.Y.Set(90)
 	fw2.Width.Set(640)
 	tt.Advance(30 * time.Millisecond)
+	ax, _, _, _ = app.FloatingArenaMetricsPeek()
 	closeBtnRect, ok := tt.Find("Close floating packet")
-	if !ok || closeBtnRect.X > 780 {
-		t.Fatalf("expected DOM Close button to track fresh fw2 at X=120..760, got ok=%v rect=%+v", ok, closeBtnRect)
+	if !ok || closeBtnRect.X > ax+740 {
+		t.Fatalf("expected DOM Close button to track fresh fw2 at arena X=80..720 (win X=%v..%v), got ok=%v rect=%+v", ax+80, ax+720, ok, closeBtnRect)
 	}
 }
 

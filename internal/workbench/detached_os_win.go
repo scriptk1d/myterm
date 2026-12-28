@@ -432,8 +432,12 @@ func (a *AppState) ReattachPanelFromOSWindow(pid PanelID, dockToSlot bool) {
 		fw := a.FloatPanel(pid)
 		if fw != nil {
 			fw.LastZone = ctrl.LastZone
-			fw.Width.Set(ctrl.Width)
-			fw.Height.Set(ctrl.Height)
+			nx, ny, nw, nh := a.clampFloatingBoxToArena(fw.X.Peek(), fw.Y.Peek(), ctrl.Width, ctrl.Height, 220, 140, 16)
+			fw.X.Set(nx)
+			fw.Y.Set(ny)
+			fw.Width.Set(nw)
+			fw.Height.Set(nh)
+			fw.EdgePinMask = 0
 		}
 		return
 	}
@@ -640,8 +644,12 @@ func (a *AppState) ReattachTabFromOSWindow(tabID string, dockToMain bool) {
 	} else {
 		ft := a.FloatTab(tabID)
 		if ft != nil {
-			ft.Width.Set(ctrl.Width)
-			ft.Height.Set(ctrl.Height)
+			nx, ny, nw, nh := a.clampFloatingBoxToArena(ft.X.Peek(), ft.Y.Peek(), ctrl.Width, ctrl.Height, 240, 150, 18)
+			ft.X.Set(nx)
+			ft.Y.Set(ny)
+			ft.Width.Set(nw)
+			ft.Height.Set(nh)
+			ft.EdgePinMask = 0
 		}
 	}
 }
