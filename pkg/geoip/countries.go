@@ -23,6 +23,7 @@ var builtinCountryNames = map[string]countryNameSet{
 	"LO":      {EN: "Localhost", ZhCN: "本机回环", ZhTW: "本機迴環", JA: "ローカルホスト"},
 	"LAN":     {EN: "Private LAN", ZhCN: "私有内网", ZhTW: "私有內網", JA: "プライベートLAN"},
 	"CGNAT":   {EN: "CGNAT / Mesh", ZhCN: "共享地址/组网", ZhTW: "共享位址/組網", JA: "CGNAT / メッシュ"},
+	"TUN":     {EN: "TUN / Fake-IP", ZhCN: "虚拟隧道/Fake-IP", ZhTW: "虛擬隧道/Fake-IP", JA: "仮想TUN/Fake-IP"},
 	"LL":      {EN: "Link-Local", ZhCN: "链路本地", ZhTW: "鏈路本地", JA: "リンクローカル"},
 	"MC":      {EN: "Multicast", ZhCN: "组播地址", ZhTW: "群播位址", JA: "マルチキャスト"},
 	"PRIVATE": {EN: "Private Network", ZhCN: "私有网络", ZhTW: "私有網路", JA: "プライベート網"},

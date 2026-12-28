@@ -63,6 +63,30 @@ func collectLocalPOSIXSnapshot(ctx context.Context, prev *HostTopologySnapshot, 
 	}
 	if len(snap.NICs) == 0 {
 		snap.NICs = collectLocalNICsFromStdlib()
+	} else if runtime.GOOS != "linux" {
+		// Backfill exact Go stdlib CIDR prefix lengths, MTU, and MACs on macOS/BSD while preserving RX/TX counters.
+		stdNICs := collectLocalNICsFromStdlib()
+		stdByName := make(map[string]NICInfo, len(stdNICs))
+		for _, sn := range stdNICs {
+			stdByName[sn.Name] = sn
+		}
+		for i := range snap.NICs {
+			if sn, ok := stdByName[snap.NICs[i].Name]; ok {
+				if len(sn.IPv4s) > 0 {
+					snap.NICs[i].IPv4s = sn.IPv4s
+				}
+				if len(sn.IPv6s) > 0 {
+					snap.NICs[i].IPv6s = sn.IPv6s
+				}
+				if snap.NICs[i].MAC == "" && sn.MAC != "" {
+					snap.NICs[i].MAC = sn.MAC
+				}
+				if snap.NICs[i].MTU == 0 && sn.MTU > 0 {
+					snap.NICs[i].MTU = sn.MTU
+				}
+				snap.NICs[i].Type = classifyNIC(snap.NICs[i])
+			}
+		}
 	}
 	if err != nil && strings.TrimSpace(raw) == "" && len(snap.NICs) == 0 {
 		return snap, err

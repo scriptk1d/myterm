@@ -156,6 +156,8 @@ func linkTypeHumanName(lt uint32) string {
 		return "Raw IP (101)"
 	case LinkTypeNull, LinkTypeLoop:
 		return "BSD Loopback (0)"
+	case LinkTypeApplePKTAP, LinkTypeApplePKTAP149:
+		return fmt.Sprintf("Apple PKTAP (%d)", lt)
 	default:
 		return fmt.Sprintf("DLT %d", lt)
 	}
@@ -299,6 +301,57 @@ func dissectLinkLayer(row *DiagPacketRow, data []byte, linkType uint32) (uint16,
 			return 0x86dd, 4
 		}
 		return 0, -1
+
+	case LinkTypeApplePKTAP, LinkTypeApplePKTAP149:
+		// Apple XNU struct pktap_header:
+		//   offset 0:  uint32 pth_length (LE)
+		//   offset 8:  uint32 pth_dlt (LE)
+		//   offset 12: char   pth_ifname[24]
+		if len(data) < 36 {
+			return 0, -1
+		}
+		hdrLen := int(binary.LittleEndian.Uint32(data[0:4]))
+		if hdrLen < 36 || hdrLen >= len(data) {
+			return 0, -1
+		}
+		innerDLT := binary.LittleEndian.Uint32(data[8:12])
+		ifBytes := data[12:36]
+		if nul := strings.IndexByte(string(ifBytes), 0); nul >= 0 {
+			ifBytes = ifBytes[:nul]
+		}
+		ifName := strings.TrimSpace(string(ifBytes))
+		if ifName != "" {
+			row.Interface = ifName
+		}
+		row.Layers = append(row.Layers, ProtocolLayer{
+			ID:        "pktap",
+			Title:     fmt.Sprintf("Apple PKTAP Header (%s, inner DLT %d)", ifName, innerDLT),
+			ByteStart: 0,
+			ByteEnd:   hdrLen,
+			Fields: []LayerField{
+				{Key: "Header Length", Value: strconv.Itoa(hdrLen), ByteStart: 0, ByteEnd: 4},
+				{Key: "Inner DLT", Value: strconv.FormatUint(uint64(innerDLT), 10), ByteStart: 8, ByteEnd: 12},
+				{Key: "Interface", Value: ifName, ByteStart: 12, ByteEnd: 36},
+			},
+		})
+		if innerDLT == LinkTypeApplePKTAP || innerDLT == LinkTypeApplePKTAP149 {
+			return 0, -1
+		}
+		prevLayerCnt := len(row.Layers)
+		etype, innerOff := dissectLinkLayer(row, data[hdrLen:], innerDLT)
+		for i := prevLayerCnt; i < len(row.Layers); i++ {
+			row.Layers[i].ByteStart += hdrLen
+			row.Layers[i].ByteEnd += hdrLen
+			for j := range row.Layers[i].Fields {
+				row.Layers[i].Fields[j].ByteStart += hdrLen
+				row.Layers[i].Fields[j].ByteEnd += hdrLen
+			}
+		}
+		if innerOff < 0 {
+			return 0, -1
+		}
+		return etype, hdrLen + innerOff
+
 	default:
 		return 0, -1
 	}

@@ -4,6 +4,15 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.3.6-beta.5 -- macOS & BSD Live Network Topology Parity, Apple PKTAP Dissection, RFC 2544 TUN GeoIP Scope & Flatpak Module Cache Cleanup Fix
+
+- **macOS (`Darwin`) & BSD Network Topology Full Support (`pkg/nettopo/probe_parse.go`, `local_probe.go`, `internal/workbench/remote_topo_view.go`)**:
+  - Replaced Linux-only `netstat -tunap` fallback on macOS/BSD with native `netstat -anv -p tcp` + `netstat -anv -p udp` (Darwin) and `sockstat -46` / `netstat -an` (FreeBSD/BSD), paired with `ps -axo pid=,comm=` PID-to-executable enrichment.
+  - Added BSD dot-separated `host.port` / `*.port` / `*.*` / IPv6 `addr%zone.port` parsing, 4/5-column BSD `netstat -rn -f inet` & `inet6` route parsing (including abbreviated prefixes such as `127`, `169.254`, `192.168.10`, `198.18/15`, and `link#N` on-link hops while skipping cloned ARP L2 cache rows), zero-padded BSD `arp -an` MAC normalization, BSD `ifconfig` hex netmasks (`0xffffff00`) + live `netstat -ibn` RX/TX throughput rates, dynamic `lo0` loopback attribution, active-LAN priority for wildcard listeners, and Darwin `/dev/bpf0` capture preflight without Linux-only `setcap` options.
+- **Apple `LINKTYPE_PKTAP` (`tcpdump -i any`) Packet Dissection (`pkg/netdiag/pcap.go`, `dissect.go`)**: Unwrapped Apple XNU `pktap_header` frames (`DLT 258` / `149`) with per-packet interface extraction (`en0`, `lo0`, `utun*`) and inner DLT offset rebasing.
+- **RFC 2544 (`198.18.0.0/15`) `TUN` GeoIP Classification (`pkg/geoip/`)**: Classified `198.18.0.0/15` TUN / Fake-IP ranges offline across all 4 locales.
+- **Flatpak Build Cleanup Permission Fix (`packaging/flatpak/*.yml`)**: Added `GOFLAGS: -modcacherw` so `flatpak-builder` can cleanly remove Go module cache directories after building.
+
 ## v2.3.6-beta.4 -- Pure-Go GeoIP Region Lookup, Online Loyalsoldier/geoip Updater, Toggleable Topology & Packet Badges & Flatpak Offline Module Fix
 
 - **Pure-Go Zero-Dependency MMDB v2 Engine & Online `Loyalsoldier/geoip` Updater (`pkg/geoip/`)**: Added a bounds-checked MMDB v2 binary reader (`IPv4` / `IPv6`, 24/28/32-bit records, bounded pointer depth), 4-locale (`zh-CN`, `zh-TW`, `en`, `ja`) country and special-scope (`LO`, `LAN`, `CGNAT`, `LL`, `MC`, plus `CF`, `AWS`, `GOOG`, `FST`, `TG`, `META`, `NFLX`) classifier, thread-safe 4,096-entry lookup cache, and atomic online updater defaulting to `Loyalsoldier/geoip` (`Country.mmdb` + `.sha256sum`) with custom URL support, SHA-256 verification, pre-swap `OpenMMDB` validation, and live hot-reload.

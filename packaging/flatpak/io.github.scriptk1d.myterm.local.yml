@@ -26,6 +26,7 @@ modules:
         CGO_ENABLED: '0'
         GOTOOLCHAIN: local
         GOPROXY: file:///run/build/myterm/go-mod-cache/cache/download
+        GOFLAGS: '-modcacherw'
         GOSUMDB: 'off'
         GOMODCACHE: /run/build/myterm/go-mod-cache
     build-commands:
@@ -43,6 +44,7 @@ modules:
       - install -Dm644 LICENSE /app/share/licenses/io.github.scriptk1d.myterm/LICENSE
       - install -Dm644 LICENSES/MIT.txt /app/share/licenses/io.github.scriptk1d.myterm/MIT.txt
       - install -Dm644 LICENSES/MITNC-1.0.txt /app/share/licenses/io.github.scriptk1d.myterm/MITNC-1.0.txt
+      - chmod -R u+w /run/build/myterm/go-mod-cache 2>/dev/null || true
     sources:
       - type: dir
         path: ../..

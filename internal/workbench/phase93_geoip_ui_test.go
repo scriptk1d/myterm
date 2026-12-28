@@ -356,3 +356,148 @@ func TestPhase93_GeoIPOnlineUpdateVaultAndRealGUIVisualAudit(t *testing.T) {
 	tt.Advance(80 * time.Millisecond)
 	encPNG("04_packet_analyzer_geoip.png")
 }
+
+func TestPhase93_DarwinTopologyAndElevationModalGUI(t *testing.T) {
+	app, tt := newIsolatedTestApp(t)
+	dbPath := filepath.Join(t.TempDir(), "geoip", "Country.mmdb")
+	app.GeoIP.Manager = geoip.NewManager(dbPath)
+	if err := app.GeoIP.Manager.LoadBytes(buildTestGeoIPMMDB(), geoip.DBMeta{Version: "test"}); err != nil {
+		t.Fatalf("LoadBytes: %v", err)
+	}
+	app.GeoIP.Revision.Set(app.GeoIP.Revision.Peek() + 1)
+
+	encPNG := func(name string) {
+		t.Helper()
+		outDir := strings.TrimSpace(os.Getenv("MYTERM_GUI_VERIFY_DIR"))
+		if outDir == "" {
+			return
+		}
+		if err := os.MkdirAll(outDir, 0o700); err != nil {
+			t.Fatalf("MkdirAll(%s): %v", outDir, err)
+		}
+		fp := filepath.Join(outDir, name)
+		f, err := os.OpenFile(fp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatalf("OpenFile(%s): %v", fp, err)
+		}
+		enc := png.Encoder{CompressionLevel: png.BestCompression}
+		if err := enc.Encode(f, tt.Image()); err != nil {
+			_ = f.Close()
+			t.Fatalf("png.Encode(%s): %v", fp, err)
+		}
+		_ = f.Close()
+	}
+
+	darwinRaw := strings.Join([]string{
+		"===MYTERM_NETTOPO_META===",
+		"HOST=macbook-northeast-03",
+		"USER=u",
+		"UID=501",
+		"OS=Darwin",
+		"===MYTERM_NETTOPO_ADDR===",
+		"lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384",
+		"\tinet 127.0.0.1 netmask 0xff000000",
+		"gif0: flags=8010<POINTOPOINT,MULTICAST> mtu 1280",
+		"stf0: flags=0<> mtu 1280",
+		"anpi0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500",
+		"\tstatus: inactive",
+		"anpi1: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500",
+		"\tstatus: inactive",
+		"en1: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500",
+		"\tstatus: inactive",
+		"en2: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500",
+		"\tstatus: inactive",
+		"en3: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500",
+		"\tstatus: inactive",
+		"bridge0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500",
+		"\tstatus: inactive",
+		"ap1: flags=8843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST> mtu 1500",
+		"\tstatus: inactive",
+		"en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500",
+		"\tether 60:3e:5f:1a:6e:12",
+		"\tinet 192.168.10.6 netmask 0xffffff00 broadcast 192.168.10.255",
+		"\tstatus: active",
+		"awdl0: flags=8843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST> mtu 1484",
+		"\tstatus: active",
+		"llw0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500",
+		"\tstatus: inactive",
+		"utun0: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1380",
+		"utun1: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 2000",
+		"utun2: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1000",
+		"utun3: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 9000",
+		"\tinet 198.18.0.1 --> 198.18.0.1 netmask 0xffff0000",
+		"===MYTERM_NETTOPO_IFSTAT===",
+		"Name       Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll",
+		"en0        1500  <Link#14>   60:3e:5f:1a:6e:12   850120     0  104857600   412300     0   52428800     0",
+		"utun3      9000  <Link#20>                        42000     0   18200000    31000     0    9100000     0",
+		"===MYTERM_NETTOPO_ROUTE4===",
+		"Destination        Gateway            Flags               Netif Expire",
+		"default            192.168.10.1       UGScg                 en0",
+		"127                127.0.0.1          UCS                   lo0",
+		"192.168.10         link#14            UCS                   en0      !",
+		"198.18/15          198.18.0.1         UGSc                utun3",
+		"===MYTERM_NETTOPO_NEIGH===",
+		"? (192.168.10.1) at aa:bb:cc:1:2:3 on en0 ifscope [ethernet]",
+		"===MYTERM_NETTOPO_SS===",
+		"Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)      rhiwat shiwat    pid   epid  state    options",
+		"tcp4       0      0  192.168.10.6.54321     8.8.8.8.443            ESTABLISHED  131072 131072  Google Chrome He:4821 0 0x0102 0x00000020",
+		"tcp4       0      0  192.168.10.6.54322     142.250.190.46.443     ESTABLISHED  131072 131072  myterm:7300     0 0x0102 0x00000020",
+		"tcp4       0      0  198.18.0.1.58100       198.18.0.2.443         ESTABLISHED  131072 131072  sing-box:6200   0 0x0102 0x00000020",
+		"tcp4       0      0  127.0.0.1.59200        127.0.0.1.6379         ESTABLISHED  131072 131072  myterm:7300     0 0x0102 0x00000020",
+		"tcp4       0      0  127.0.0.1.6379         *.*                    LISTEN       131072 131072  redis-server:810 0 0x0100 0x00000004",
+		"udp4       0      0  *.5353                 *.*                                 786896   9216  mDNSResponder:412 0 0x0000 0x00000004",
+		"===MYTERM_NETTOPO_PS===",
+		" 4821 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome Helper",
+		" 7300 /Applications/myterm.app/Contents/MacOS/myterm",
+		"===MYTERM_NETTOPO_PREFLIGHT===",
+		"TCPDUMP=/usr/sbin/tcpdump",
+		"TDVER=tcpdump version 4.99.4",
+		"GROUPS=staff admin",
+		"HAS_SUDO=1",
+		"SUDO_NOPASS=0",
+		"DISTRO=Darwin",
+		"===MYTERM_NETTOPO_END===",
+	}, "\n")
+
+	t0 := time.Now().Add(-2 * time.Second)
+	snap0 := nettopo.ParseProbeOutput(darwinRaw, "127.0.0.1", nil, t0)
+	snap0.NICs[9].RxBytes = 100_000_000
+	snap0.NICs[9].TxBytes = 50_000_000
+	snap := nettopo.ParseProbeOutput(darwinRaw, "127.0.0.1", &snap0, time.Now())
+
+	if len(snap.Connections) != 4 || len(snap.Listeners) != 2 {
+		t.Fatalf("expected 4 Darwin connections and 2 listeners, got conns=%d listeners=%d", len(snap.Connections), len(snap.Listeners))
+	}
+
+	app.OpenRemoteHostTopology(nil)
+	st := RemoteTopoState(app)
+	st.AutoPoll.Set(false)
+	for i := 0; i < 20 && st.Loading.Peek(); i++ {
+		tt.Advance(20 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
+	}
+	defCol := nettopo.DefaultCollapsedNodes(snap)
+	st.CollapsedIDs.Set(defCol)
+	st.Snapshot.Set(&snap)
+	tree := nettopo.BuildHostTopologyTree(snap, nettopo.TreeFilterOptions{Direction: "all", Protocol: "all", Collapsed: defCol})
+	for _, n := range tree.Nodes {
+		if n.NICName == "en0" && n.Kind == nettopo.NodeKindNIC {
+			st.SelectedNodeID.Set(n.ID)
+			break
+		}
+	}
+	st.FitToTree(tree, true)
+	st.bump()
+	tt.Advance(80 * time.Millisecond)
+	encPNG("05_darwin_topology_en0_utun_lo0.png")
+
+	// Open Elevation Modal on Darwin and verify Linux-only setcap card is hidden.
+	spec := nettopo.BuildScopedCaptureSpec(snap, &nettopo.TreeNode{Kind: nettopo.NodeKindNIC, NICName: "en0"}, true)
+	st.PendingCaptureSpec.Set(spec)
+	st.ElevModalOpen.Set(true)
+	tt.Advance(60 * time.Millisecond)
+	if tt.HasText(app.TP("rtopo.elev_opt_setcap")) {
+		t.Fatal("Darwin elevation modal must NOT display Linux-only setcap option")
+	}
+	encPNG("06_darwin_elevation_modal_no_setcap.png")
+}

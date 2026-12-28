@@ -31,7 +31,10 @@ const (
 	maxLookupCacheEntries = 4096
 )
 
-var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+var (
+	cgnatPrefix      = netip.MustParsePrefix("100.64.0.0/10")
+	rfc2544TunPrefix = netip.MustParsePrefix("198.18.0.0/15")
+)
 
 // Info represents a resolved GeoIP region/country result for an IP address.
 type Info struct {
@@ -320,6 +323,9 @@ func resolveAddr(db *MMDB, addr netip.Addr) Info {
 	}
 	if addr.Is4() && cgnatPrefix.Contains(addr) {
 		return Info{IP: ipStr, Code: "CGNAT", IsPrivate: true}
+	}
+	if addr.Is4() && rfc2544TunPrefix.Contains(addr) {
+		return Info{IP: ipStr, Code: "TUN", IsPrivate: true}
 	}
 	if addr.IsPrivate() {
 		return Info{IP: ipStr, Code: "LAN", IsPrivate: true}

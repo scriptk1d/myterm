@@ -26,8 +26,10 @@ const (
 	LinkTypeRawLegacy uint32 = 12  // OpenBSD / DLT_RAW
 	LinkTypeRawIP     uint32 = 101 // Raw IPv4 / IPv6
 	LinkTypeLoop      uint32 = 108 // OpenBSD loopback
-	LinkTypeLinuxSLL  uint32 = 113 // Linux "cooked" capture v1 (`tcpdump -i any`)
-	LinkTypeLinuxSLL2 uint32 = 276 // Linux "cooked" capture v2 (`tcpdump -i any` on libpcap >= 1.10)
+	LinkTypeLinuxSLL      uint32 = 113 // Linux "cooked" capture v1 (`tcpdump -i any`)
+	LinkTypeApplePKTAP149 uint32 = 149 // Legacy macOS DLT_PKTAP (`tcpdump -i any`)
+	LinkTypeApplePKTAP    uint32 = 258 // macOS LINKTYPE_PKTAP (`tcpdump -i any`)
+	LinkTypeLinuxSLL2     uint32 = 276 // Linux "cooked" capture v2 (`tcpdump -i any` on libpcap >= 1.10)
 )
 
 const (

@@ -14,8 +14,10 @@ package nettopo
 import (
 	"encoding/json"
 	"fmt"
+	"math/bits"
 	"net"
 	"net/netip"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,10 +27,12 @@ import (
 const (
 	markerMeta      = "===MYTERM_NETTOPO_META==="
 	markerAddr      = "===MYTERM_NETTOPO_ADDR==="
+	markerIfStat    = "===MYTERM_NETTOPO_IFSTAT==="
 	markerRoute4    = "===MYTERM_NETTOPO_ROUTE4==="
 	markerRoute6    = "===MYTERM_NETTOPO_ROUTE6==="
 	markerNeigh     = "===MYTERM_NETTOPO_NEIGH==="
 	markerSS        = "===MYTERM_NETTOPO_SS==="
+	markerPS        = "===MYTERM_NETTOPO_PS==="
 	markerProcNet   = "===MYTERM_NETTOPO_PROCNET==="
 	markerProcFD    = "===MYTERM_NETTOPO_PROCFD==="
 	markerPreflight = "===MYTERM_NETTOPO_PREFLIGHT==="
@@ -36,25 +40,32 @@ const (
 )
 
 // BuildProbeCommand returns a single self-contained, strictly read-only POSIX shell command
-// that gathers NICs, routes, neighbors, active sockets, and capture pre-flight telemetry.
+// that gathers NICs, routes, neighbors, active sockets, and capture pre-flight telemetry
+// across Linux, macOS (Darwin), FreeBSD, OpenBSD, and NetBSD.
 func BuildProbeCommand() string {
 	return strings.Join([]string{
+		`export LC_ALL=C PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/homebrew/sbin:/opt/homebrew/bin"`,
+		`_MT_OS="$(uname -s 2>/dev/null || echo Linux)"`,
 		`printf '%s\n' '` + markerMeta + `'`,
 		`printf 'HOST=%s\n' "$(hostname 2>/dev/null || uname -n 2>/dev/null || echo remote)"`,
 		`printf 'USER=%s\n' "$(id -un 2>/dev/null || whoami 2>/dev/null || echo user)"`,
 		`printf 'UID=%s\n' "$(id -u 2>/dev/null || echo 1000)"`,
-		`printf 'OS=%s\n' "$(uname -s 2>/dev/null || echo Linux)"`,
+		`printf 'OS=%s\n' "$_MT_OS"`,
 		`printf 'SSH_CONN=%s\n' "${SSH_CONNECTION:-}"`,
 		`printf '%s\n' '` + markerAddr + `'`,
 		`ip -j -s addr show 2>/dev/null || ifconfig -a 2>/dev/null || true`,
+		`printf '\n%s\n' '` + markerIfStat + `'`,
+		`if ! command -v ip >/dev/null 2>&1 && command -v netstat >/dev/null 2>&1; then netstat -ibn 2>/dev/null || true; fi`,
 		`printf '\n%s\n' '` + markerRoute4 + `'`,
-		`ip -j route show table all 2>/dev/null || ip -j route show 2>/dev/null || netstat -rn 2>/dev/null || cat /proc/net/route 2>/dev/null || true`,
+		`ip -j route show table all 2>/dev/null || ip -j route show 2>/dev/null || netstat -rn -f inet 2>/dev/null || netstat -rn 2>/dev/null || cat /proc/net/route 2>/dev/null || true`,
 		`printf '\n%s\n' '` + markerRoute6 + `'`,
-		`ip -6 -j route show 2>/dev/null || true`,
+		`ip -6 -j route show 2>/dev/null || netstat -rn -f inet6 2>/dev/null || true`,
 		`printf '\n%s\n' '` + markerNeigh + `'`,
 		`ip -j neigh show 2>/dev/null || arp -an 2>/dev/null || cat /proc/net/arp 2>/dev/null || true`,
 		`printf '\n%s\n' '` + markerSS + `'`,
-		`_MT_SS=$(ss -tunapH 2>/dev/null || ss -tunap 2>/dev/null || netstat -tunap 2>/dev/null || true); printf '%s\n' "$_MT_SS"`,
+		`if command -v ss >/dev/null 2>&1; then _MT_SS=$(ss -tunapH 2>/dev/null || ss -tunap 2>/dev/null || true); elif [ "$_MT_OS" = "Darwin" ]; then _MT_SS=$({ netstat -anv -p tcp 2>/dev/null; netstat -anv -p udp 2>/dev/null; }); else _MT_SS=$(netstat -tunap 2>/dev/null || sockstat -46 2>/dev/null || { netstat -an -p tcp 2>/dev/null; netstat -an -p udp 2>/dev/null; } || netstat -an 2>/dev/null || true); fi; printf '%s\n' "$_MT_SS"`,
+		`printf '\n%s\n' '` + markerPS + `'`,
+		`if [ ! -d /proc ] && command -v ps >/dev/null 2>&1; then ps -axo pid=,comm= 2>/dev/null || true; fi`,
 		`_MT_NEED_PROC=0; case "$_MT_SS" in *users:\(\(*) ;; *) _MT_NEED_PROC=1 ;; esac; [ -z "$_MT_SS" ] && _MT_NEED_PROC=1`,
 		`printf '\n%s\n' '` + markerProcNet + `'`,
 		`if [ "$_MT_NEED_PROC" = "1" ]; then [ -r /proc/net/tcp ] && { printf '__TCP4__\n'; cat /proc/net/tcp 2>/dev/null; }; [ -r /proc/net/tcp6 ] && { printf '__TCP6__\n'; cat /proc/net/tcp6 2>/dev/null; }; [ -r /proc/net/udp ] && { printf '__UDP4__\n'; cat /proc/net/udp 2>/dev/null; }; [ -r /proc/net/udp6 ] && { printf '__UDP6__\n'; cat /proc/net/udp6 2>/dev/null; }; fi`,
@@ -65,11 +76,12 @@ func BuildProbeCommand() string {
 		`printf 'TCPDUMP=%s\n' "$TD"`,
 		`if [ -n "$TD" ]; then printf 'TDVER=%s\n' "$("$TD" --version 2>&1 | head -n 1)"; fi`,
 		`printf 'GROUPS=%s\n' "$(id -nG 2>/dev/null || true)"`,
+		`if [ -r /dev/bpf0 ]; then printf 'BPF_READ=1\n'; fi`,
 		`if [ -n "$TD" ] && command -v getcap >/dev/null 2>&1; then printf 'GETCAP=%s\n' "$(getcap "$TD" 2>/dev/null || true)"; fi`,
 		`if command -v sudo >/dev/null 2>&1; then printf 'HAS_SUDO=1\n'; else printf 'HAS_SUDO=0\n'; fi`,
 		`if [ -n "$TD" ] && command -v sudo >/dev/null 2>&1 && sudo -n "$TD" --version >/dev/null 2>&1; then printf 'SUDO_NOPASS=1\n'; else printf 'SUDO_NOPASS=0\n'; fi`,
 		`printf 'NNP=%s\n' "$(awk '/^NoNewPrivs:/{print $2}' /proc/self/status 2>/dev/null || echo 0)"`,
-		`printf 'DISTRO=%s\n' "$(awk -F= '/^ID=/{gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || echo unknown)"`,
+		`printf 'DISTRO=%s\n' "$(awk -F= '/^ID=/{gsub(/"/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || uname -s 2>/dev/null || echo unknown)"`,
 		`printf '%s\n' '` + markerEnd + `'`,
 	}, "; ")
 }
@@ -116,7 +128,8 @@ func ParseProbeOutput(raw string, hostAddr string, prev *HostTopologySnapshot, n
 	nics, okAddrJSON := parseIPAddrJSON(sections[markerAddr])
 	if !okAddrJSON {
 		nics = parseIfconfigFallback(sections[markerAddr])
-		if len(nics) > 0 {
+		applyNetstatIBNCounters(nics, sections[markerIfStat])
+		if len(nics) > 0 && snap.OSFamily == "linux" {
 			snap.PartialTelemetry = true
 		}
 	}
@@ -142,18 +155,21 @@ func ParseProbeOutput(raw string, hostAddr string, prev *HostTopologySnapshot, n
 	}
 	snap.NICs = nics
 
-	// 2. Parse Routes (IPv4 + IPv6, with netstat and /proc/net/route fallback)
+	// 2. Parse Routes (IPv4 + IPv6, with BSD/Linux netstat -rn and /proc/net/route fallback)
 	r4, okR4 := parseIPRouteJSON(sections[markerRoute4], false)
 	if !okR4 {
 		r4 = parseProcRouteFallback(sections[markerRoute4])
 		if len(r4) == 0 {
-			r4 = parseNetstatRouteFallback(sections[markerRoute4])
+			r4 = parseNetstatRouteFallback(sections[markerRoute4], false)
 		}
-		if len(r4) > 0 {
+		if len(r4) > 0 && snap.OSFamily == "linux" {
 			snap.PartialTelemetry = true
 		}
 	}
-	r6, _ := parseIPRouteJSON(sections[markerRoute6], true)
+	r6, okR6 := parseIPRouteJSON(sections[markerRoute6], true)
+	if !okR6 && sections[markerRoute6] != "" {
+		r6 = parseNetstatRouteFallback(sections[markerRoute6], true)
+	}
 	snap.Routes = append(r4, r6...)
 
 	// 3. Parse Neighbors (ARP / NDP, with arp -an and /proc/net/arp fallback)
@@ -166,8 +182,8 @@ func ParseProbeOutput(raw string, hostAddr string, prev *HostTopologySnapshot, n
 	}
 	snap.Neighbors = neigh
 
-	// 4. Parse Sockets (ss -tunap / netstat -tunap merged with /proc/net/* & /proc/<pid>/fd)
-	conns, listeners := parseSocketsWithProc(sections[markerSS], sections[markerProcNet], sections[markerProcFD], snap.NICs)
+	// 4. Parse Sockets (ss / Linux netstat / Darwin netstat -anv / BSD sockstat merged with /proc or ps)
+	conns, listeners := parseSocketsWithProcAndPS(sections[markerSS], sections[markerProcNet], sections[markerProcFD], sections[markerPS], snap.NICs)
 	// Resolve routes & next-hop gateways for every active connection
 	for i := range conns {
 		resolveConnectionRoute(&conns[i], snap.NICs, snap.Routes, snap.Neighbors)
@@ -182,7 +198,7 @@ func ParseProbeOutput(raw string, hostAddr string, prev *HostTopologySnapshot, n
 
 func splitMarkerSections(raw string) map[string]string {
 	markers := []string{
-		markerMeta, markerAddr, markerRoute4, markerRoute6, markerNeigh, markerSS, markerProcNet, markerProcFD, markerPreflight, markerEnd,
+		markerMeta, markerAddr, markerIfStat, markerRoute4, markerRoute6, markerNeigh, markerSS, markerPS, markerProcNet, markerProcFD, markerPreflight, markerEnd,
 	}
 	out := make(map[string]string, len(markers))
 	cur := ""
@@ -338,6 +354,22 @@ func isPublicIP(addr netip.Addr) bool {
 	return true
 }
 
+func parseIfconfigNetmaskBits(tok string) int {
+	tok = strings.TrimSpace(strings.TrimPrefix(tok, "Mask:"))
+	if strings.HasPrefix(tok, "0x") || strings.HasPrefix(tok, "0X") {
+		if v, err := strconv.ParseUint(tok[2:], 16, 32); err == nil {
+			return bits.OnesCount32(uint32(v))
+		}
+	}
+	if ip := net.ParseIP(tok); ip != nil {
+		if ip4 := ip.To4(); ip4 != nil {
+			ones, _ := net.IPMask(ip4).Size()
+			return ones
+		}
+	}
+	return 24
+}
+
 func parseIfconfigFallback(raw string) []NICInfo {
 	var out []NICInfo
 	var cur *NICInfo
@@ -357,20 +389,92 @@ func parseIfconfigFallback(raw string) []NICInfo {
 			}
 			name := strings.TrimSuffix(fields[0], ":")
 			state := "UP"
-			if !strings.Contains(line, "UP") {
+			if !strings.Contains(line, "<UP") && !strings.Contains(line, " UP ") && !strings.HasSuffix(strings.TrimSpace(line), "UP") {
 				state = "DOWN"
 			}
-			cur = &NICInfo{Name: name, State: state}
+			mtu := 0
+			for i := 0; i < len(fields); i++ {
+				if strings.EqualFold(fields[i], "mtu") && i+1 < len(fields) {
+					mtu, _ = strconv.Atoi(fields[i+1])
+				} else if strings.HasPrefix(strings.ToLower(fields[i]), "mtu:") {
+					mtu, _ = strconv.Atoi(fields[i][4:])
+				}
+			}
+			cur = &NICInfo{Name: name, State: state, MTU: mtu}
 		} else if cur != nil {
 			fields := strings.Fields(line)
+			if len(fields) >= 2 && fields[0] == "status:" && fields[1] == "inactive" {
+				cur.State = "DOWN"
+			}
 			for i := 0; i < len(fields); i++ {
-				if fields[i] == "inet" && i+1 < len(fields) {
-					ip := strings.TrimPrefix(fields[i+1], "addr:")
-					if net.ParseIP(ip) != nil {
-						cur.IPv4s = append(cur.IPv4s, ip+"/24")
+				switch fields[i] {
+				case "inet":
+					if i+1 >= len(fields) {
+						continue
 					}
-				} else if (fields[i] == "ether" || fields[i] == "HWaddr") && i+1 < len(fields) {
-					cur.MAC = fields[i+1]
+					ipToken := strings.TrimPrefix(fields[i+1], "addr:")
+					if strings.Contains(ipToken, "/") {
+						if pfx, err := netip.ParsePrefix(ipToken); err == nil && pfx.Addr().Is4() {
+							cur.IPv4s = append(cur.IPv4s, pfx.String())
+						}
+						continue
+					}
+					addr, err := netip.ParseAddr(ipToken)
+					if err != nil || !addr.Is4() {
+						continue
+					}
+					maskBits := 24
+					if addr.IsLoopback() {
+						maskBits = 8
+					}
+					for j := i + 2; j < len(fields); j++ {
+						if fields[j] == "netmask" && j+1 < len(fields) {
+							maskBits = parseIfconfigNetmaskBits(fields[j+1])
+							break
+						} else if strings.HasPrefix(fields[j], "Mask:") {
+							maskBits = parseIfconfigNetmaskBits(fields[j])
+							break
+						}
+					}
+					cur.IPv4s = append(cur.IPv4s, fmt.Sprintf("%s/%d", addr.String(), maskBits))
+				case "inet6":
+					if i+1 >= len(fields) {
+						continue
+					}
+					ipToken := fields[i+1]
+					if ipToken == "addr:" && i+2 < len(fields) {
+						ipToken = fields[i+2]
+					}
+					ipStr, pfxPart, hasSlash := strings.Cut(ipToken, "/")
+					if pct := strings.IndexByte(ipStr, '%'); pct >= 0 {
+						ipStr = ipStr[:pct]
+					}
+					addr, err := netip.ParseAddr(ipStr)
+					if err != nil || !addr.Is6() {
+						continue
+					}
+					maskBits := 64
+					if hasSlash {
+						if b, bErr := strconv.Atoi(pfxPart); bErr == nil && b >= 0 && b <= 128 {
+							maskBits = b
+						}
+					} else {
+						for j := i + 2; j < len(fields)-1; j++ {
+							if fields[j] == "prefixlen" {
+								if b, bErr := strconv.Atoi(fields[j+1]); bErr == nil && b >= 0 && b <= 128 {
+									maskBits = b
+								}
+								break
+							}
+						}
+					}
+					cur.IPv6s = append(cur.IPv6s, fmt.Sprintf("%s/%d", addr.String(), maskBits))
+				case "ether", "HWaddr", "lladdr":
+					if i+1 < len(fields) {
+						if normMAC := normalizeMACString(fields[i+1]); normMAC != "" {
+							cur.MAC = normMAC
+						}
+					}
 				}
 			}
 		}
@@ -380,6 +484,65 @@ func parseIfconfigFallback(raw string) []NICInfo {
 		out = append(out, *cur)
 	}
 	return out
+}
+
+// applyNetstatIBNCounters merges cumulative per-interface RX/TX byte counters from
+// macOS/BSD `netstat -ibn` (`<Link#N>` rows) into nics so live throughput deltas work.
+func applyNetstatIBNCounters(nics []NICInfo, raw string) {
+	if len(nics) == 0 || strings.TrimSpace(raw) == "" {
+		return
+	}
+	ibIdx, obIdx := -1, -1
+	rxByNIC := map[string]uint64{}
+	txByNIC := map[string]uint64{}
+
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 7 {
+			continue
+		}
+		if strings.EqualFold(fields[0], "Name") {
+			// Measure Ibytes and Obytes offsets from the right of the header because
+			// interfaces without a MAC address omit the Address column token.
+			for idx, h := range fields {
+				if strings.EqualFold(h, "Ibytes") {
+					ibIdx = len(fields) - idx
+				} else if strings.EqualFold(h, "Obytes") {
+					obIdx = len(fields) - idx
+				}
+			}
+			continue
+		}
+		if !strings.HasPrefix(fields[2], "<Link#") {
+			continue
+		}
+		name := strings.TrimSuffix(fields[0], "*")
+		rOffI, rOffO := 5, 2
+		if ibIdx > 0 && obIdx > 0 && len(fields) > ibIdx && len(fields) > obIdx {
+			rOffI, rOffO = ibIdx, obIdx
+		}
+		if len(fields) <= rOffI || len(fields) <= rOffO {
+			continue
+		}
+		rx, err1 := strconv.ParseUint(fields[len(fields)-rOffI], 10, 64)
+		tx, err2 := strconv.ParseUint(fields[len(fields)-rOffO], 10, 64)
+		if err1 == nil && err2 == nil {
+			if rx > rxByNIC[name] {
+				rxByNIC[name] = rx
+			}
+			if tx > txByNIC[name] {
+				txByNIC[name] = tx
+			}
+		}
+	}
+	for i := range nics {
+		if rx, ok := rxByNIC[nics[i].Name]; ok && nics[i].RxBytes == 0 {
+			nics[i].RxBytes = rx
+		}
+		if tx, ok := txByNIC[nics[i].Name]; ok && nics[i].TxBytes == 0 {
+			nics[i].TxBytes = tx
+		}
+	}
 }
 
 type ipRouteJSONEntry struct {
@@ -454,32 +617,239 @@ func parseIPRouteJSON(raw string, isV6 bool) ([]RouteEntry, bool) {
 	return out, true
 }
 
-func parseNetstatRouteFallback(raw string) []RouteEntry {
+func normalizeBSDRouteDest(dst string, flags string, genmask string, isV6 bool) (string, bool) {
+	dst = strings.TrimSpace(dst)
+	if dst == "" {
+		return "", false
+	}
+	// Strip IPv6 scope zone inside prefix (e.g. "fe80::%en0/64" -> "fe80::/64", "fe80::1%en0" -> "fe80::1")
+	if pct := strings.IndexByte(dst, '%'); pct >= 0 {
+		if slash := strings.IndexByte(dst[pct:], '/'); slash >= 0 {
+			dst = dst[:pct] + dst[pct+slash:]
+		} else {
+			dst = dst[:pct]
+		}
+	}
+	if dst == "default" {
+		if isV6 {
+			return "::/0", true
+		}
+		return "0.0.0.0/0", true
+	}
+	if genmask != "" {
+		if addr, err := netip.ParseAddr(dst); err == nil && addr.Is4() {
+			if dst == "0.0.0.0" && genmask == "0.0.0.0" {
+				return "0.0.0.0/0", true
+			}
+			bits := parseIfconfigNetmaskBits(genmask)
+			return fmt.Sprintf("%s/%d", addr.String(), bits), true
+		}
+	}
+	if strings.Contains(dst, "/") {
+		base, bitsStr, _ := strings.Cut(dst, "/")
+		if !isV6 && !strings.Contains(base, ":") {
+			parts := strings.Split(base, ".")
+			if len(parts) >= 1 && len(parts) <= 4 {
+				allNum := true
+				for _, pt := range parts {
+					if !isAllDigits(pt) {
+						allNum = false
+						break
+					}
+				}
+				if allNum {
+					for len(parts) < 4 {
+						parts = append(parts, "0")
+					}
+					base = strings.Join(parts, ".")
+				}
+			}
+		}
+		if pfx, err := netip.ParsePrefix(base + "/" + bitsStr); err == nil {
+			if pfx.Addr().Is6() == isV6 {
+				return pfx.Masked().String(), true
+			}
+		}
+		return "", false
+	}
+	if addr, err := netip.ParseAddr(dst); err == nil {
+		if addr.Is6() != isV6 {
+			return "", false
+		}
+		if isV6 {
+			if addr.IsUnspecified() {
+				return "::/0", true
+			}
+			return addr.String() + "/128", true
+		}
+		if dst == "0.0.0.0" {
+			return "0.0.0.0/0", true
+		}
+		if strings.Contains(flags, "H") {
+			return addr.String() + "/32", true
+		}
+		if strings.HasSuffix(dst, ".0") {
+			return addr.String() + "/24", true
+		}
+		return addr.String() + "/32", true
+	}
+	// BSD abbreviated IPv4 network destinations ("127", "169.254", "192.168.10")
+	if !isV6 && !strings.Contains(dst, ":") {
+		parts := strings.Split(dst, ".")
+		if len(parts) >= 1 && len(parts) <= 3 {
+			for _, pt := range parts {
+				v, err := strconv.Atoi(pt)
+				if err != nil || v < 0 || v > 255 {
+					return "", false
+				}
+			}
+			bits := len(parts) * 8
+			for len(parts) < 4 {
+				parts = append(parts, "0")
+			}
+			if pfx, err := netip.ParsePrefix(fmt.Sprintf("%s/%d", strings.Join(parts, "."), bits)); err == nil {
+				return pfx.String(), true
+			}
+		}
+	}
+	return "", false
+}
+
+func looksLikeMACToken(s string) bool {
+	if strings.Count(s, ":") != 5 {
+		return false
+	}
+	for _, part := range strings.Split(s, ":") {
+		if len(part) == 0 || len(part) > 2 {
+			return false
+		}
+		if _, err := strconv.ParseUint(part, 16, 8); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeMACString(s string) string {
+	s = strings.TrimSpace(strings.ToLower(s))
+	if !looksLikeMACToken(s) {
+		return ""
+	}
+	parts := strings.Split(s, ":")
+	for i, pt := range parts {
+		if len(pt) == 1 {
+			parts[i] = "0" + pt
+		}
+	}
+	return strings.Join(parts, ":")
+}
+
+func parseNetstatRouteFallback(raw string, isV6 bool) []RouteEntry {
 	var out []RouteEntry
+	isLinuxGenmask := false
+	netifCol := -1
+	inOtherFamily := false
+
 	for _, line := range strings.Split(raw, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 6 {
+		tr := strings.TrimSpace(line)
+		if tr == "" {
 			continue
 		}
-		if fields[0] == "Destination" || fields[0] == "Kernel" || fields[0] == "Routing" {
+		if tr == "Internet:" {
+			inOtherFamily = isV6
 			continue
 		}
-		dst := fields[0]
-		gw := fields[1]
-		dev := fields[len(fields)-1]
-		if dst == "default" || dst == "0.0.0.0" {
-			dst = "0.0.0.0/0"
-		} else if !strings.Contains(dst, "/") && net.ParseIP(dst) != nil {
-			dst += "/24"
+		if tr == "Internet6:" {
+			inOtherFamily = !isV6
+			continue
 		}
-		if gw == "0.0.0.0" || gw == "*" {
+		if inOtherFamily {
+			continue
+		}
+		fields := strings.Fields(tr)
+		if len(fields) < 4 {
+			continue
+		}
+		if fields[0] == "Destination" {
+			isLinuxGenmask = false
+			netifCol = -1
+			for idx, h := range fields {
+				if h == "Genmask" {
+					isLinuxGenmask = true
+				} else if h == "Netif" || h == "Iface" || h == "Interface" {
+					netifCol = idx
+				}
+			}
+			continue
+		}
+		if fields[0] == "Kernel" || fields[0] == "Routing" || fields[0] == "Internet:" || fields[0] == "Internet6:" {
+			continue
+		}
+
+		var dstRaw, gwRaw, genmask, flags, dev string
+		if isLinuxGenmask || (netifCol < 0 && len(fields) >= 8 && net.ParseIP(fields[2]) != nil) {
+			if len(fields) < 8 {
+				continue
+			}
+			dstRaw = fields[0]
+			gwRaw = fields[1]
+			genmask = fields[2]
+			flags = fields[3]
+			dev = fields[len(fields)-1]
+		} else {
+			// BSD / macOS `netstat -rn`: Destination Gateway Flags [Refs Use] Netif [Expire]
+			dstRaw = fields[0]
+			gwRaw = fields[1]
+			flags = fields[2]
+			if netifCol >= 3 && netifCol < len(fields) {
+				dev = fields[netifCol]
+			} else if len(fields) == 4 {
+				dev = fields[3]
+			} else if len(fields) == 5 {
+				if fields[4] == "!" || isAllDigits(fields[4]) {
+					dev = fields[3]
+				} else {
+					dev = fields[4]
+				}
+			} else if len(fields) >= 6 {
+				last := fields[len(fields)-1]
+				if last == "!" || isAllDigits(last) {
+					dev = fields[len(fields)-2]
+				} else {
+					dev = last
+				}
+			}
+		}
+
+		if !strings.Contains(flags, "U") || strings.ContainsAny(flags, "BRW") {
+			continue
+		}
+		// Skip BSD ARP/NDP L2 neighbor clone rows embedded inside `netstat -rn`
+		if looksLikeMACToken(gwRaw) {
+			continue
+		}
+
+		dst, ok := normalizeBSDRouteDest(dstRaw, flags, genmask, isV6)
+		if !ok {
+			continue
+		}
+
+		gw := gwRaw
+		if pct := strings.IndexByte(gw, '%'); pct >= 0 {
+			gw = gw[:pct]
+		}
+		if gw == "0.0.0.0" || gw == "::" || gw == "*" || strings.HasPrefix(gw, "link#") || !strings.Contains(flags, "G") {
+			gw = ""
+		} else if gwAddr, err := netip.ParseAddr(gw); err != nil || gwAddr.IsLoopback() {
 			gw = ""
 		}
+
 		out = append(out, RouteEntry{
 			Dst:     dst,
 			Gateway: gw,
 			Dev:     dev,
 			Table:   "main",
+			IsIPv6:  isV6,
 			RawLine: strings.Join(fields, " "),
 		})
 	}
@@ -520,23 +890,26 @@ func parseIPNeighJSON(raw string) ([]NeighborEntry, bool) {
 func parseArpFallback(raw string) []NeighborEntry {
 	var out []NeighborEntry
 	for _, line := range strings.Split(raw, "\n") {
-		// ? (10.10.0.254) at ac:1f:6b:99:00:fe [ether] on eth1
+		// Linux & macOS/BSD: ? (10.10.0.254) at ac:1f:6b:99:0:fe on en0 ifscope [ethernet]
 		s1 := strings.IndexByte(line, '(')
 		s2 := strings.IndexByte(line, ')')
 		if s1 < 0 || s2 <= s1 {
 			continue
 		}
-		ip := line[s1+1 : s2]
+		ip := strings.TrimSpace(line[s1+1 : s2])
+		if _, err := netip.ParseAddr(ip); err != nil {
+			continue
+		}
 		fields := strings.Fields(line[s2+1:])
 		var mac, dev string
 		for i := 0; i < len(fields); i++ {
 			if fields[i] == "at" && i+1 < len(fields) {
-				mac = strings.ToLower(fields[i+1])
+				mac = normalizeMACString(fields[i+1])
 			} else if fields[i] == "on" && i+1 < len(fields) {
 				dev = fields[i+1]
 			}
 		}
-		if ip != "" && mac != "" && mac != "<incomplete>" {
+		if ip != "" && mac != "" {
 			out = append(out, NeighborEntry{Dst: ip, Dev: dev, LLAddr: mac})
 		}
 	}
@@ -808,11 +1181,11 @@ func normalizeSocketState(st string) string {
 		return "CLOSE-WAIT"
 	case "SYN_SENT", "SYN-SENT":
 		return "SYN-SENT"
-	case "SYN_RECV", "SYN-RECV":
+	case "SYN_RECV", "SYN-RECV", "SYN_RCVD":
 		return "SYN-RECV"
-	case "FIN_WAIT1", "FIN-WAIT-1":
+	case "FIN_WAIT1", "FIN_WAIT_1", "FIN-WAIT-1":
 		return "FIN-WAIT-1"
-	case "FIN_WAIT2", "FIN-WAIT-2":
+	case "FIN_WAIT2", "FIN_WAIT_2", "FIN-WAIT-2":
 		return "FIN-WAIT-2"
 	case "LAST_ACK", "LAST-ACK":
 		return "LAST-ACK"
@@ -855,6 +1228,72 @@ func isAllDigits(s string) bool {
 	return true
 }
 
+// parseDarwinNetstatVerboseProc extracts (processName, pid) from the tail tokens after
+// `rhiwat shiwat` in macOS `netstat -anv` output. Handles both modern macOS `procname:pid`
+// (including multi-word process names with spaces like `Google Chrome He:4821`) and older
+// macOS bare numeric `pid` columns.
+func parseDarwinNetstatVerboseProc(tail []string) (string, int) {
+	if len(tail) == 0 {
+		return "", 0
+	}
+	maxScan := len(tail)
+	if maxScan > 6 {
+		maxScan = 6
+	}
+	for k := 0; k < maxScan; k++ {
+		tok := tail[k]
+		if colon := strings.LastIndexByte(tok, ':'); colon >= 0 {
+			pidPart := tok[colon+1:]
+			if isAllDigits(pidPart) {
+				pid, _ := strconv.Atoi(pidPart)
+				var nameParts []string
+				for j := 0; j < k; j++ {
+					nameParts = append(nameParts, tail[j])
+				}
+				if colon > 0 {
+					nameParts = append(nameParts, tok[:colon])
+				}
+				return strings.TrimSpace(strings.Join(nameParts, " ")), pid
+			}
+		}
+	}
+	if isAllDigits(tail[0]) {
+		pid, _ := strconv.Atoi(tail[0])
+		return "", pid
+	}
+	return "", 0
+}
+
+func parsePSCommMap(raw string) map[int]string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	out := make(map[int]string)
+	for _, line := range strings.Split(raw, "\n") {
+		tr := strings.TrimSpace(line)
+		if tr == "" {
+			continue
+		}
+		sp := strings.IndexAny(tr, " \t")
+		if sp <= 0 {
+			continue
+		}
+		pid, err := strconv.Atoi(tr[:sp])
+		if err != nil || pid <= 0 {
+			continue
+		}
+		comm := strings.TrimSpace(tr[sp+1:])
+		if comm == "" {
+			continue
+		}
+		base := path.Base(comm)
+		if base != "" && base != "." && base != "/" {
+			out[pid] = base
+		}
+	}
+	return out
+}
+
 func parseSSOrNetstatLines(raw string) []rawSocketRow {
 	var rows []rawSocketRow
 	for _, line := range strings.Split(raw, "\n") {
@@ -862,6 +1301,42 @@ func parseSSOrNetstatLines(raw string) []rawSocketRow {
 		if len(fields) < 5 {
 			continue
 		}
+		// FreeBSD `sockstat -46`: USER COMMAND PID FD PROTO LOCAL_ADDRESS FOREIGN_ADDRESS
+		if len(fields) >= 7 && isAllDigits(fields[2]) && isAllDigits(fields[3]) {
+			p4 := strings.ToLower(fields[4])
+			if strings.HasPrefix(p4, "tcp") || strings.HasPrefix(p4, "udp") {
+				protoNorm := "tcp"
+				if strings.HasPrefix(p4, "udp") {
+					protoNorm = "udp"
+				}
+				pid, _ := strconv.Atoi(fields[2])
+				procName := fields[1]
+				localAddr, localPort := splitHostPortFlexible(fields[5])
+				remoteAddr, remotePort := splitHostPortFlexible(fields[6])
+				isWildRem := remotePort == 0 || remoteAddr == "*" || remoteAddr == "0.0.0.0" || remoteAddr == "::"
+				state := "ESTAB"
+				if isWildRem {
+					if protoNorm == "tcp" {
+						state = "LISTEN"
+					} else {
+						state = "UNCONN"
+					}
+				}
+				rows = append(rows, rawSocketRow{
+					Proto:      protoNorm,
+					State:      state,
+					LocalIP:    localAddr,
+					LocalPort:  localPort,
+					RemoteIP:   remoteAddr,
+					RemotePort: remotePort,
+					PID:        pid,
+					Process:    procName,
+					IsListen:   state == "LISTEN" || (protoNorm == "udp" && isWildRem),
+				})
+				continue
+			}
+		}
+
 		proto := strings.ToLower(fields[0])
 		if !strings.HasPrefix(proto, "tcp") && !strings.HasPrefix(proto, "udp") {
 			continue
@@ -870,29 +1345,44 @@ func parseSSOrNetstatLines(raw string) []rawSocketRow {
 		if strings.HasPrefix(proto, "udp") {
 			protoNorm = "udp"
 		}
+		isDualStackWildcard := (proto == "tcp46" || proto == "udp46")
 
 		var state, localAddr, remoteAddr, procName string
 		var localPort, remotePort, pid int
 
 		if isAllDigits(fields[1]) && isAllDigits(fields[2]) {
-			// netstat -tunap: Proto Recv-Q Send-Q Local Foreign [State] [PID/Program]
+			// Linux `netstat -tunap` OR macOS/BSD `netstat -anv` / `netstat -an`
 			localAddr, localPort = splitHostPortFlexible(fields[3])
 			remoteAddr, remotePort = splitHostPortFlexible(fields[4])
 			if len(fields) >= 6 {
-				if strings.Contains(fields[5], "/") || fields[5] == "-" {
+				if protoNorm == "udp" && len(fields) >= 8 && isAllDigits(fields[5]) && isAllDigits(fields[6]) {
+					// macOS `netstat -anv -p udp`: (state) column is blank spaces, so fields[5..6] are rhiwat/shiwat
+					state = "UNCONN"
+					if remotePort > 0 && remoteAddr != "*" && remoteAddr != "0.0.0.0" && remoteAddr != "::" {
+						state = "ESTAB"
+					}
+					procName, pid = parseDarwinNetstatVerboseProc(fields[7:])
+				} else if strings.Contains(fields[5], "/") || fields[5] == "-" {
+					// Linux `netstat -tunap` UDP without state column
 					procName, pid = parseNetstatProcess(fields[5])
 					state = "UNCONN"
 				} else {
 					state = normalizeSocketState(fields[5])
-					if len(fields) >= 7 {
+					if len(fields) >= 9 && isAllDigits(fields[6]) && isAllDigits(fields[7]) {
+						// macOS `netstat -anv -p tcp`: fields[6..7] are rhiwat/shiwat, fields[8:] has procname:pid or pid
+						procName, pid = parseDarwinNetstatVerboseProc(fields[8:])
+					} else if len(fields) >= 7 {
 						procName, pid = parseNetstatProcess(fields[6])
 					}
 				}
 			} else if protoNorm == "udp" {
 				state = "UNCONN"
+				if remotePort > 0 && remoteAddr != "*" && remoteAddr != "0.0.0.0" && remoteAddr != "::" {
+					state = "ESTAB"
+				}
 			}
 		} else {
-			// ss -tunapH: Netid State Recv-Q Send-Q Local Peer [Process]
+			// Linux `ss -tunapH`: Netid State Recv-Q Send-Q Local Peer [Process]
 			if len(fields) < 6 {
 				continue
 			}
@@ -903,6 +1393,19 @@ func parseSSOrNetstatLines(raw string) []rawSocketRow {
 		}
 
 		isListen := state == "LISTEN" || (protoNorm == "udp" && (remotePort == 0 || remoteAddr == "*" || remoteAddr == "0.0.0.0" || remoteAddr == "::"))
+		if isDualStackWildcard && isListen && (localAddr == "*" || localAddr == "0.0.0.0" || localAddr == "::") {
+			rows = append(rows,
+				rawSocketRow{
+					Proto: protoNorm, State: state, LocalIP: "0.0.0.0", LocalPort: localPort,
+					RemoteIP: remoteAddr, RemotePort: remotePort, PID: pid, Process: procName, IsListen: true,
+				},
+				rawSocketRow{
+					Proto: protoNorm, State: state, LocalIP: "::", LocalPort: localPort,
+					RemoteIP: remoteAddr, RemotePort: remotePort, PID: pid, Process: procName, IsListen: true,
+				},
+			)
+			continue
+		}
 		rows = append(rows, rawSocketRow{
 			Proto:      protoNorm,
 			State:      state,
@@ -931,7 +1434,24 @@ func parseSockets(raw string, nics []NICInfo) ([]SocketConn, []SocketListener) {
 }
 
 func parseSocketsWithProc(ssRaw, procNetRaw, procFDRaw string, nics []NICInfo) ([]SocketConn, []SocketListener) {
+	return parseSocketsWithProcAndPS(ssRaw, procNetRaw, procFDRaw, "", nics)
+}
+
+func parseSocketsWithProcAndPS(ssRaw, procNetRaw, procFDRaw, psRaw string, nics []NICInfo) ([]SocketConn, []SocketListener) {
 	ssRows := parseSSOrNetstatLines(ssRaw)
+	psMap := parsePSCommMap(psRaw)
+	if len(psMap) > 0 {
+		for i := range ssRows {
+			if ssRows[i].PID > 0 {
+				if fullComm, ok := psMap[ssRows[i].PID]; ok && fullComm != "" {
+					// Prefer ps full basename when netstat -anv truncated procname to 16 chars or gave bare PID
+					if ssRows[i].Process == "" || len(ssRows[i].Process) >= 15 {
+						ssRows[i].Process = fullComm
+					}
+				}
+			}
+		}
+	}
 	fdMap := parseProcFDMap(procFDRaw)
 	procRows := parseProcNetSockets(procNetRaw, fdMap)
 
@@ -1064,26 +1584,123 @@ func parseSocketsWithProc(ssRaw, procNetRaw, procFDRaw string, nics []NICInfo) (
 	return conns, listeners
 }
 
-func splitHostPortFlexible(tok string) (string, int) {
-	tok = strings.TrimSpace(tok)
-	// Strip interface suffix like 10.0.0.1%eth0:22
-	idx := strings.LastIndexByte(tok, ':')
-	if idx < 0 {
-		return tok, 0
-	}
-	host := tok[:idx]
-	portStr := tok[idx+1:]
+func cleanSocketHostToken(host string) string {
+	host = strings.TrimSpace(host)
 	host = strings.TrimPrefix(host, "[")
 	host = strings.TrimSuffix(host, "]")
 	host = strings.TrimPrefix(host, "::ffff:")
 	if pct := strings.IndexByte(host, '%'); pct >= 0 {
 		host = host[:pct]
 	}
+	return host
+}
+
+func parsePortToken(portStr string) (int, bool) {
 	if portStr == "*" {
-		return host, 0
+		return 0, true
 	}
-	p, _ := strconv.Atoi(portStr)
-	return host, p
+	if isAllDigits(portStr) {
+		p, err := strconv.Atoi(portStr)
+		if err == nil && p >= 0 && p <= 65535 {
+			return p, true
+		}
+	}
+	return 0, false
+}
+
+func splitHostPortFlexible(tok string) (string, int) {
+	tok = strings.TrimSpace(tok)
+	if tok == "" {
+		return "", 0
+	}
+	// 1. Bracketed IPv6: [::1]:8080 or [fe80::1%en0]:53
+	if strings.HasPrefix(tok, "[") {
+		if closeIdx := strings.IndexByte(tok, ']'); closeIdx > 0 {
+			host := cleanSocketHostToken(tok[1:closeIdx])
+			rest := tok[closeIdx+1:]
+			if strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, ".") {
+				if p, ok := parsePortToken(rest[1:]); ok {
+					return host, p
+				}
+			}
+			return host, 0
+		}
+	}
+
+	// 2. Bare valid IP without port (e.g. "192.168.10.6" or "::1")
+	cleanedWhole := cleanSocketHostToken(tok)
+	if _, err := netip.ParseAddr(cleanedWhole); err == nil {
+		return cleanedWhole, 0
+	}
+
+	lastColon := strings.LastIndexByte(tok, ':')
+	lastDot := strings.LastIndexByte(tok, '.')
+
+	// 3. BSD/macOS dot-separated host.port:
+	//    - IPv4/wildcard: "192.168.10.6.54321", "127.0.0.1.*", "*.22", "*.*" (lastColon < 0)
+	//    - IPv6: "::1.8080", "fe80::1%en0.5353", "fe80::1%en0.*", "2606:4700::1111.443" (lastDot > lastColon)
+	if lastDot >= 0 && lastDot > lastColon {
+		if p, ok := parsePortToken(tok[lastDot+1:]); ok {
+			candHost := cleanSocketHostToken(tok[:lastDot])
+			if candHost == "*" || candHost == "" {
+				return "*", p
+			}
+			if _, err := netip.ParseAddr(candHost); err == nil {
+				return candHost, p
+			}
+		}
+	}
+
+	// 4. Linux / Windows colon-separated host:port ("10.0.0.1:22", "0.0.0.0:*", ":::22", "::ffff:10.0.0.1:443")
+	if lastColon >= 0 {
+		host := cleanSocketHostToken(tok[:lastColon])
+		portStr := tok[lastColon+1:]
+		if p, ok := parsePortToken(portStr); ok {
+			return host, p
+		}
+		p, _ := strconv.Atoi(portStr)
+		return host, p
+	}
+
+	// 5. Fallback for non-numeric service name suffix in BSD `netstat -a` (e.g. "192.168.10.6.https", "localhost.ssh")
+	if lastDot > 0 {
+		candHost := cleanSocketHostToken(tok[:lastDot])
+		svc := strings.ToLower(tok[lastDot+1:])
+		svcPort := wellKnownServicePort(svc)
+		if candHost == "localhost" {
+			return "127.0.0.1", svcPort
+		}
+		if candHost == "*" || candHost == "" {
+			return "*", svcPort
+		}
+		if _, err := netip.ParseAddr(candHost); err == nil {
+			return candHost, svcPort
+		}
+	}
+	return tok, 0
+}
+
+func wellKnownServicePort(svc string) int {
+	switch svc {
+	case "ssh":
+		return 22
+	case "domain", "dns":
+		return 53
+	case "http":
+		return 80
+	case "https":
+		return 443
+	case "mdns":
+		return 5353
+	case "ipp":
+		return 631
+	case "microsoft-ds", "smb":
+		return 445
+	case "rfb", "vnc":
+		return 5900
+	default:
+		return 0
+	}
 }
 
 func parseSSProcess(tail string) (string, int) {
@@ -1106,23 +1723,35 @@ func parseSSProcess(tail string) (string, int) {
 	return proc, pid
 }
 
+func loopbackNICName(nics []NICInfo) string {
+	for _, n := range nics {
+		if n.Type == NICTypeLoopback {
+			return n.Name
+		}
+	}
+	return "lo"
+}
+
 func resolveListenerNICAndExposure(bindIP string, nics []NICInfo) (string, ExposureScope) {
 	ip := strings.TrimSpace(bindIP)
 	if ip == "127.0.0.1" || ip == "::1" || strings.HasPrefix(ip, "127.") {
-		return "lo", ExposureLoopback
+		return loopbackNICName(nics), ExposureLoopback
 	}
 	if ip == "0.0.0.0" || ip == "::" || ip == "*" || ip == "" {
+		for _, n := range nics {
+			if n.Type == NICTypeWAN && n.State == "UP" {
+				return n.Name, ExposurePublic
+			}
+		}
 		for _, n := range nics {
 			if n.Type == NICTypeWAN {
 				return n.Name, ExposurePublic
 			}
 		}
-		for _, n := range nics {
-			if n.Type != NICTypeLoopback {
-				return n.Name, ExposureLAN
-			}
+		if primary := firstNonLoopbackNIC(nics); primary != "" && primary != loopbackNICName(nics) {
+			return primary, ExposureLAN
 		}
-		return "lo", ExposureLoopback
+		return loopbackNICName(nics), ExposureLoopback
 	}
 	for _, n := range nics {
 		for _, cidr := range append(append([]string(nil), n.IPv4s...), n.IPv6s...) {
@@ -1145,6 +1774,21 @@ func resolveListenerNICAndExposure(bindIP string, nics []NICInfo) (string, Expos
 }
 
 func firstNonLoopbackNIC(nics []NICInfo) string {
+	for _, n := range nics {
+		if n.State == "UP" && (n.Type == NICTypeWAN || n.Type == NICTypeLAN) {
+			return n.Name
+		}
+	}
+	for _, n := range nics {
+		if n.Type == NICTypeWAN || n.Type == NICTypeLAN {
+			return n.Name
+		}
+	}
+	for _, n := range nics {
+		if n.Type != NICTypeLoopback && n.State == "UP" && (len(n.IPv4s) > 0 || len(n.IPv6s) > 0) {
+			return n.Name
+		}
+	}
 	for _, n := range nics {
 		if n.Type != NICTypeLoopback {
 			return n.Name
@@ -1267,12 +1911,26 @@ func resolveConnectionRoute(c *SocketConn, nics []NICInfo, routes []RouteEntry, 
 			break
 		}
 	}
-	if r, ok := ResolveRouteForIP(c.RemoteIP, routes); ok {
-		c.OutNIC = r.Dev
-		c.GatewayIP = r.Gateway
-		c.RouteCIDR = r.Dst
-		c.RouteRaw = r.RawLine
-		c.RouteMetric = r.Metric
+	if remAddr, err := netip.ParseAddr(strings.TrimSpace(c.RemoteIP)); err == nil && remAddr.IsLoopback() {
+		loName := loopbackNICName(nics)
+		if _, hasLo := nicByName[loName]; hasLo {
+			c.OutNIC = loName
+			c.GatewayIP = ""
+			if remAddr.Is6() {
+				c.RouteCIDR = "::1/128"
+			} else {
+				c.RouteCIDR = "127.0.0.0/8"
+			}
+		}
+	}
+	if c.OutNIC == "" {
+		if r, ok := ResolveRouteForIP(c.RemoteIP, routes); ok {
+			c.OutNIC = r.Dev
+			c.GatewayIP = r.Gateway
+			c.RouteCIDR = r.Dst
+			c.RouteRaw = r.RawLine
+			c.RouteMetric = r.Metric
+		}
 	}
 	// For inbound traffic accepted on a specific local NIC IP (e.g. ens192:3000 from a container subnet),
 	// attribute the connection to the receiving NIC while preserving the resolved return route metadata.
@@ -1324,11 +1982,11 @@ func parseCapturePreflight(kv map[string]string, uid int, username string) Captu
 	capInfo.InstallHint = distroTcpdumpInstallCommand(capInfo.DistroID)
 
 	getcapOut := strings.ToLower(kv["GETCAP"])
-	capInfo.HasCapNetRaw = strings.Contains(getcapOut, "cap_net_raw")
+	capInfo.HasCapNetRaw = strings.Contains(getcapOut, "cap_net_raw") || kv["BPF_READ"] == "1"
 
 	for _, g := range strings.Fields(kv["GROUPS"]) {
 		lg := strings.ToLower(g)
-		if lg == "pcap" || lg == "wireshark" || lg == "tcpdump" {
+		if lg == "pcap" || lg == "wireshark" || lg == "tcpdump" || (lg == "access_bpf" && kv["BPF_READ"] == "1") {
 			capInfo.InCaptureGroup = true
 			break
 		}
@@ -1477,7 +2135,9 @@ func BuildScopedCaptureSpec(snap HostTopologySnapshot, node *TreeNode, excludeSS
 	}
 	spec.DirectCmd = baseArgs
 	spec.SudoOneShotCmd = "sudo -S -p '' " + baseArgs
-	spec.SetcapCmd = fmt.Sprintf("sudo -S -p '' setcap cap_net_raw,cap_net_admin=eip %s", tdPath)
+	if snap.OSFamily != "darwin" && snap.OSFamily != "bsd" {
+		spec.SetcapCmd = fmt.Sprintf("sudo -S -p '' setcap cap_net_raw,cap_net_admin=eip %s", tdPath)
+	}
 	return spec
 }
 

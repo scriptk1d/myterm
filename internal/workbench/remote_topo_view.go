@@ -721,7 +721,7 @@ func (a *AppState) TriggerRemoteTopoCaptureForNode(node *nettopo.TreeNode) {
 		if iface == "" {
 			iface = "any"
 		}
-		probe := fmt.Sprintf("if tcpdump -i %s -c 0 >/dev/null 2>&1; then echo DIRECT_OK; elif sudo -n true >/dev/null 2>&1; then echo SUDO_NP_OK; else echo NEED_PASS; fi", iface)
+		probe := fmt.Sprintf("if ( [ \"$(uname -s 2>/dev/null)\" = \"Darwin\" ] && [ -r /dev/bpf0 ] ) || tcpdump -i %s -c 0 >/dev/null 2>&1; then echo DIRECT_OK; elif sudo -n true >/dev/null 2>&1; then echo SUDO_NP_OK; else echo NEED_PASS; fi", iface)
 		applyProbeResult := func(out string) {
 			a.PostUI(func() {
 				switch {
@@ -2998,7 +2998,11 @@ func renderRemoteTopoElevationModal(app *AppState, st *RemoteTopoUIState) {
 				})
 			}
 
-			optCard(rtopoElevSetcap, app.TP("rtopo.elev_opt_setcap"), app.TP("rtopo.elev_opt_setcap_desc"))
+			if spec.SetcapCmd != "" {
+				optCard(rtopoElevSetcap, app.TP("rtopo.elev_opt_setcap"), app.TP("rtopo.elev_opt_setcap_desc"))
+			} else if method == rtopoElevSetcap {
+				method = rtopoElevSudoOnce
+			}
 			optCard(rtopoElevSudoOnce, app.TP("rtopo.elev_opt_sudo"), app.TP("rtopo.elev_opt_sudo_desc"))
 
 			// Password input
