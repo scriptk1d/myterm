@@ -778,7 +778,7 @@ func parsePerPackageCoverage(testOut string) map[string]float64 {
 }
 
 func checkVersionSync(repoRoot string) error {
-	aboutBytes, err := os.ReadFile(filepath.Join(repoRoot, "internal", "workbench", "about_view.go"))
+	aboutBytes, err := os.ReadFile(filepath.Join(repoRoot, "pkg", "workbench", "about_view.go"))
 	if err != nil {
 		return err
 	}
