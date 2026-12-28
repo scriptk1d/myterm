@@ -555,7 +555,12 @@ func TestPhase44_ActiveRemoteConnectionCloseGuardAndSystemTrayLifecycle(t *testi
 		t.Fatal("Disconnect All and Quit button not found in CloseGuardDialog")
 	}
 	tester.Click("Disconnect All and Quit")
-	tester.Advance(25 * time.Millisecond)
+	for i := 0; i < 20; i++ {
+		tester.Advance(25 * time.Millisecond)
+		if app.ForceQuitConfirmed() && forceQuitFired.Load() && !app.MyDeskHost.IsRunning() {
+			break
+		}
+	}
 
 	if !app.ForceQuitConfirmed() || !forceQuitFired.Load() {
 		t.Fatal("expected ForceQuitConfirmed and OnQuitConfirmedHook to fire after Disconnect All and Quit")

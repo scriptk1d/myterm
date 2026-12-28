@@ -272,6 +272,15 @@ func (a *AppState) SplitWorkspaceDirection(src *TabSession, dir SplitDirection) 
 		return src
 	}
 
+	// Prevent double-mounting: if src is currently floating or detached into a native OS window,
+	// dock it back into Main View before mounting its ID into SplitRoot.
+	if a.IsTabDetachedOSPeek(src.ID) {
+		a.ReattachTabFromOSWindow(src.ID, true)
+	}
+	if a.IsTabFloatingPeek(src.ID) {
+		a.DockFloatingTabBack(src.ID)
+	}
+
 	targetID := src.ID
 	cloned := a.CloneTabToCurrentTarget(src)
 	if cloned == nil || cloned.ID == targetID {

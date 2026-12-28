@@ -42,8 +42,13 @@ type KVMStudioState struct {
 	UseSudo        *ui.Signal[bool]
 	SudoPassword   *ui.Signal[string]
 
-	HostSummary *ui.Signal[string]
-	HostArch    *ui.Signal[string]
+	HostSummary  *ui.Signal[string]
+	HostArch     *ui.Signal[string]
+	hostNodeName string
+	hostCPUs     int32
+	hostMemGiB   float64
+	hostSockPath string
+	hasHostNode  bool
 	Domains     *ui.Signal[[]libvirt.DomainSummary]
 	Pools       *ui.Signal[[]libvirt.StoragePoolSummary]
 	Networks    *ui.Signal[[]string]
@@ -175,6 +180,12 @@ type KVMAuxUIState struct {
 	// Dual-Mode SPICE Compatibility Modal
 	SPICEOpen       *ui.Signal[bool]
 	SPICEHostURI    *ui.Signal[string]
+	SPICEHostTabID  *ui.Signal[string]
+	SPICEBoundSSH   *protocol.SSHSession
+	SPICEStudio     *KVMStudioState
+	SPICEUseSudo    *ui.Signal[bool]
+	SPICESudoPass   *ui.Signal[string]
+	SPICEError      *ui.Signal[string]
 	SPICEVMName     *ui.Signal[string]
 	SPICEGfx        libvirt.DomainGraphics
 	SPICEBusy       *ui.Signal[bool]
@@ -298,6 +309,10 @@ func (a *AppState) ensureKVMAux() *KVMAuxUIState {
 
 		SPICEOpen:       ui.NewSignal(false),
 		SPICEHostURI:    ui.NewSignal(""),
+		SPICEHostTabID:  ui.NewSignal(""),
+		SPICEUseSudo:    ui.NewSignal(false),
+		SPICESudoPass:   ui.NewSignal(""),
+		SPICEError:      ui.NewSignal(""),
 		SPICEVMName:     ui.NewSignal(""),
 		SPICEBusy:       ui.NewSignal(false),
 		SPICENeedReboot: ui.NewSignal(false),
@@ -456,6 +471,119 @@ func (a *AppState) resolveBoundHostTabForKVM(studioTab *TabSession, st *KVMStudi
 	return hostTab, boundSSH
 }
 
+func (a *AppState) syncKVMStudioTabTitleAndSubtitle(tb *TabSession, st *KVMStudioState) {
+	if a == nil || tb == nil || tb.Kind != TabKindKVM {
+		return
+	}
+	hostURI := strings.TrimSpace(tb.RawURI)
+	if st != nil && strings.TrimSpace(st.TargetURI.Peek()) != "" {
+		hostURI = strings.TrimSpace(st.TargetURI.Peek())
+	}
+	title := a.TP("kvm.studio_tab_title")
+	if parsed, pErr := ParseLibvirtConnectionURI(hostURI); pErr == nil && parsed.IsSSH && parsed.SSHHost != "" && parsed.SSHHost != "ssh-bookmark" {
+		title += " · " + parsed.SSHHost
+	} else if st != nil {
+		if ht, _ := a.resolveBoundHostTabForKVM(tb, st); ht != nil && !ht.IsLocalTerm {
+			title += " · " + a.CompactTabLabel(ht)
+		}
+	}
+	locked := tb.CustomTitleLocked != nil && tb.CustomTitleLocked.Peek()
+	if !locked && tb.Title != nil {
+		tb.Title.Set(title)
+	}
+	if tb.Subtitle != nil {
+		tb.Subtitle.Set(formatRedactedLibvirtEndpoint(a, hostURI))
+	}
+	if st != nil && st.hasHostNode {
+		st.HostSummary.Set(fmt.Sprintf(a.TP("kvm.host_summary_fmt"), st.hostNodeName, st.HostArch.Peek(), st.hostCPUs, st.hostMemGiB, st.hostSockPath))
+	}
+}
+
+func (a *AppState) resolveHypervisorContextByURI(rawHypervisorURI string) (*TabSession, *protocol.SSHSession, bool, string) {
+	if a == nil {
+		return nil, nil, false, ""
+	}
+	wantKey := canonicalLibvirtHostDedupKey(rawHypervisorURI)
+	for _, tb := range a.Tabs.Peek() {
+		if tb != nil && tb.Kind == TabKindKVM {
+			st := getKVMStudioForTab(tb)
+			if wantKey != "" && canonicalLibvirtHostDedupKey(st.TargetURI.Peek()) == wantKey {
+				ht, bs := a.resolveBoundHostTabForKVM(tb, st)
+				useSudo := st.UseSudo.Peek()
+				sudoPW := st.SudoPassword.Peek()
+				if sudoPW == "" && ht != nil {
+					if pw := a.CachedSessionSudoPassword(ht); pw != "" {
+						sudoPW = pw
+						useSudo = true
+					} else if ht.OpsState != nil {
+						sudoPW = ht.OpsState.SudoPassword.Peek()
+						useSudo = useSudo || ht.OpsState.UseSudo.Peek() || sudoPW != ""
+					}
+				}
+				return ht, bs, useSudo, sudoPW
+			}
+		}
+	}
+	parsed, err := ParseLibvirtConnectionURI(rawHypervisorURI)
+	if err != nil || !parsed.IsSSH {
+		return nil, nil, false, ""
+	}
+	wantHost := strings.ToLower(strings.TrimSpace(parsed.SSHHost))
+	wantPort := parsed.SSHPort
+	if wantPort <= 0 {
+		wantPort = 22
+	}
+	wantUser := strings.TrimSpace(parsed.SSHUser)
+	if (wantHost == "" || wantHost == "ssh-bookmark") && parsed.SSHBookmarkID != "" {
+		for _, bm := range a.Bookmarks.Peek() {
+			if bm.ID == parsed.SSHBookmarkID && ExtractURIScheme(bm.URI) == "ssh" {
+				if _, bcfg, bErr := protocol.ParseURI(bm.URI); bErr == nil {
+					wantHost = strings.ToLower(strings.TrimSpace(bcfg.String("host")))
+					if p := bcfg.Int("port"); p > 0 {
+						wantPort = p
+					}
+					if u := strings.TrimSpace(bcfg.String("user")); u != "" {
+						wantUser = u
+					}
+				}
+				break
+			}
+		}
+	}
+	if wantHost == "" || wantHost == "ssh-bookmark" {
+		return nil, nil, false, ""
+	}
+	for _, tb := range a.Tabs.Peek() {
+		if tb == nil || tb.Disconnected.Peek() || ExtractURIScheme(tb.RawURI) != "ssh" {
+			continue
+		}
+		s, ok := tb.Session().(*protocol.SSHSession)
+		if !ok || s == nil {
+			continue
+		}
+		if _, tcfg, tErr := protocol.ParseURI(tb.RawURI); tErr == nil {
+			tHost := strings.ToLower(strings.TrimSpace(tcfg.String("host")))
+			tPort := tcfg.Int("port")
+			if tPort <= 0 {
+				tPort = 22
+			}
+			tUser := strings.TrimSpace(tcfg.String("user"))
+			if tHost == wantHost && tPort == wantPort && (wantUser == "" || tUser == "" || tUser == wantUser) {
+				useSudo := false
+				sudoPW := a.CachedSessionSudoPassword(tb)
+				if sudoPW != "" {
+					useSudo = true
+				} else if tb.OpsState != nil {
+					sudoPW = tb.OpsState.SudoPassword.Peek()
+					useSudo = tb.OpsState.UseSudo.Peek() || sudoPW != ""
+				}
+				return tb, s, useSudo, sudoPW
+			}
+		}
+	}
+	return nil, nil, false, ""
+}
+
 // RefreshKVMStudio queries domains, hypervisor node info, storage pools, networks, and snapshots over pure-Go Libvirt XDR RPC.
 func (a *AppState) RefreshKVMStudio(studioTab *TabSession, st *KVMStudioState) {
 	if a == nil || st == nil || st.Loading.Peek() {
@@ -535,6 +663,11 @@ func (a *AppState) RefreshKVMStudio(studioTab *TabSession, st *KVMStudioState) {
 				arch = "x86_64"
 			}
 			st.HostArch.Set(arch)
+			st.hostNodeName = hostName
+			st.hostCPUs = ni.CPUs
+			st.hostMemGiB = memGiB
+			st.hostSockPath = sockUsed
+			st.hasHostNode = true
 			st.HostSummary.Set(fmt.Sprintf(a.TP("kvm.host_summary_fmt"), hostName, arch, ni.CPUs, memGiB, sockUsed))
 			st.Domains.Set(doms)
 			st.Pools.Set(pools)
@@ -543,14 +676,20 @@ func (a *AppState) RefreshKVMStudio(studioTab *TabSession, st *KVMStudioState) {
 			if len(pools) > 0 && st.NewVolPool.Peek() == "" {
 				st.NewVolPool.Set(pools[0].Ref.Name)
 			}
+			selChanged := false
 			if curSel != "" && st.SelectedVM.Peek() != curSel {
 				st.SelectedVM.Set(curSel)
+				selChanged = true
 			}
+			activeSel := st.SelectedVM.Peek()
 			for _, d := range doms {
-				if d.Ref.Name == st.SelectedVM.Peek() {
+				if d.Ref.Name == activeSel {
 					st.syncInspectorFieldsFromSummary(d, false)
 					break
 				}
+			}
+			if studioTab != nil && activeSel != "" && (selChanged || studioTab.HostInfo.Peek().Hostname != activeSel) {
+				a.RefreshActiveHostTelemetry(studioTab)
 			}
 		})
 	})
@@ -818,13 +957,113 @@ func (a *AppState) ExecuteKVMLifecycleAction(studioTab *TabSession, st *KVMStudi
 
 // OpenKVMSPICECompatModal opens the dual-mode SPICE compatibility dialog for SPICE-only virtual machines.
 func (a *AppState) OpenKVMSPICECompatModal(rawHypervisorURI, vmName string, spiceGfx libvirt.DomainGraphics) {
+	a.OpenKVMSPICECompatModalWithContext(nil, nil, nil, rawHypervisorURI, vmName, spiceGfx)
+}
+
+// OpenKVMSPICECompatModalWithContext opens the SPICE compatibility dialog while preserving bound SSH session and sudo elevation state.
+func (a *AppState) OpenKVMSPICECompatModalWithContext(
+	studio *KVMStudioState,
+	hostTab *TabSession,
+	boundSSH *protocol.SSHSession,
+	rawHypervisorURI string,
+	vmName string,
+	spiceGfx libvirt.DomainGraphics,
+) {
 	aux := a.ensureKVMAux()
+	if rawHypervisorURI == "" && studio != nil {
+		rawHypervisorURI = studio.TargetURI.Peek()
+	}
+	useSudo := false
+	sudoPW := ""
+	if studio != nil {
+		useSudo = studio.UseSudo.Peek()
+		sudoPW = studio.SudoPassword.Peek()
+		if hostTab == nil {
+			if id := studio.BoundHostTabID.Peek(); id != "" {
+				hostTab = a.findTabByIDPeek(id)
+			}
+		}
+	}
+	if hostTab == nil || boundSSH == nil || (!useSudo && sudoPW == "") {
+		rt, rs, ru, rp := a.resolveHypervisorContextByURI(rawHypervisorURI)
+		if hostTab == nil {
+			hostTab = rt
+		}
+		if boundSSH == nil {
+			boundSSH = rs
+		}
+		if !useSudo && sudoPW == "" {
+			useSudo = ru
+			sudoPW = rp
+		}
+	}
+	if hostTab != nil {
+		if boundSSH == nil {
+			boundSSH, _ = hostTab.Session().(*protocol.SSHSession)
+		}
+		if sudoPW == "" {
+			if pw := a.CachedSessionSudoPassword(hostTab); pw != "" {
+				sudoPW = pw
+				useSudo = true
+			} else if hostTab.OpsState != nil {
+				sudoPW = hostTab.OpsState.SudoPassword.Peek()
+				useSudo = useSudo || hostTab.OpsState.UseSudo.Peek() || sudoPW != ""
+			}
+		}
+		aux.SPICEHostTabID.Set(hostTab.ID)
+	} else {
+		aux.SPICEHostTabID.Set("")
+	}
+	aux.SPICEStudio = studio
+	aux.SPICEBoundSSH = boundSSH
+	aux.SPICEUseSudo.Set(useSudo)
+	aux.SPICESudoPass.Set(sudoPW)
+	aux.SPICEError.Set("")
 	aux.SPICEHostURI.Set(rawHypervisorURI)
 	aux.SPICEVMName.Set(vmName)
 	aux.SPICEGfx = spiceGfx
 	aux.SPICEBusy.Set(false)
 	aux.SPICENeedReboot.Set(false)
 	aux.SPICEOpen.Set(true)
+}
+
+func (a *AppState) resolveSPICEModalHostContext(aux *KVMAuxUIState) (*TabSession, *protocol.SSHSession, bool, string) {
+	if a == nil || aux == nil {
+		return nil, nil, false, ""
+	}
+	hostURI := aux.SPICEHostURI.Peek()
+	var hostTab *TabSession
+	if id := aux.SPICEHostTabID.Peek(); id != "" {
+		hostTab = a.findTabByIDPeek(id)
+	}
+	boundSSH := aux.SPICEBoundSSH
+	if boundSSH == nil && hostTab != nil && !hostTab.Disconnected.Peek() {
+		boundSSH, _ = hostTab.Session().(*protocol.SSHSession)
+	}
+	useSudo := aux.SPICEUseSudo.Peek()
+	sudoPW := aux.SPICESudoPass.Peek()
+	if aux.SPICEStudio != nil {
+		if !useSudo && aux.SPICEStudio.UseSudo.Peek() {
+			useSudo = true
+		}
+		if sudoPW == "" {
+			sudoPW = aux.SPICEStudio.SudoPassword.Peek()
+		}
+	}
+	if hostTab == nil || boundSSH == nil || (!useSudo && sudoPW == "") {
+		rt, rs, ru, rp := a.resolveHypervisorContextByURI(hostURI)
+		if hostTab == nil {
+			hostTab = rt
+		}
+		if boundSSH == nil {
+			boundSSH = rs
+		}
+		if !useSudo && sudoPW == "" {
+			useSudo = ru
+			sudoPW = rp
+		}
+	}
+	return hostTab, boundSSH, useSudo, sudoPW
 }
 
 // OpenKVMQuickCreateWizard opens the Quick-Create KVM Virtual Machine Wizard modal targeting hostURI.
@@ -1163,10 +1402,11 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 						chosen := st.TargetURI.Peek()
 						st.BoundHostTabID.Set(tabMap[chosen])
 						st.SelectedVM.Set("")
-						if tab != nil && tab.Subtitle != nil {
-							tab.Subtitle.Set(formatRedactedLibvirtEndpoint(app, chosen))
+						if tab != nil {
+							app.syncKVMStudioTabTitleAndSubtitle(tab, st)
 						}
 						app.RefreshKVMStudio(tab, st)
+						app.RefreshActiveHostTelemetry(tab)
 					}).Style(s.Width(272), s.Height(26), s.FontSize(11), s.MinWidth(0))
 
 					if hostSum != "" {
@@ -1347,6 +1587,7 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 										st.SelectedVM.Set(d.Ref.Name)
 										st.syncInspectorFieldsFromSummary(d, true)
 										app.RefreshKVMStudio(tab, st)
+										app.RefreshActiveHostTelemetry(tab)
 									}).
 									ContextMenu(func(m *ui.Menu) {
 										ht, _ := app.resolveBoundHostTabForKVM(tab, st)
@@ -1601,7 +1842,7 @@ func renderKVMOverviewInspector(app *AppState, studioTab *TabSession, st *KVMStu
 						_, hasVNC := d.Config.PreferredVNC()
 						spGfx, hasSPICE := d.Config.PreferredSPICE()
 						if !hasVNC && hasSPICE {
-							app.OpenKVMSPICECompatModal(hostURI, d.Ref.Name, spGfx)
+							app.OpenKVMSPICECompatModalWithContext(st, hostTab, nil, hostURI, d.Ref.Name, spGfx)
 							return
 						}
 						app.OpenKVMDirectVMView(hostURI, hostTab, d.Ref.Name, "vnc")
@@ -2394,6 +2635,12 @@ func renderKVMDisplayInspector(app *AppState, studioTab *TabSession, st *KVMStud
 			ui.Text(app.T("kvm.display_section")).Style(s.FontSize(12.5), s.FontWeight(s.Bold))
 			ui.Row().Style(s.Gap(6)).Children(func() {
 				RenderUniformVMControlBtn(app.T("kvm.btn_vnc"), d.Ref.Name, false, false, func() {
+					_, hasVNC := d.Config.PreferredVNC()
+					spGfx, hasSPICE := d.Config.PreferredSPICE()
+					if !hasVNC && hasSPICE {
+						app.OpenKVMSPICECompatModalWithContext(st, hostTab, nil, hostURI, d.Ref.Name, spGfx)
+						return
+					}
 					app.OpenKVMDirectVMView(hostURI, hostTab, d.Ref.Name, "vnc")
 				})
 				RenderUniformVMControlBtn(app.T("kvm.btn_console"), d.Ref.Name, false, false, func() {
@@ -2817,6 +3064,7 @@ func RenderKVMModals(app *AppState) {
 			hostURI := aux.SPICEHostURI.Get()
 			busy := aux.SPICEBusy.Get()
 			needReboot := aux.SPICENeedReboot.Get()
+			errTxt := aux.SPICEError.Get()
 
 			ui.Column().Style(s.Gap(12), s.Width(s.Fill)).Children(func() {
 				ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
@@ -2831,26 +3079,68 @@ func RenderKVMModals(app *AppState) {
 
 				ui.Text(app.T("kvm.spice_compat_desc")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 
+				if errTxt != "" {
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Padding(6, 10),
+						s.Radius(4),
+						s.Background(s.Palette.Danger.Alpha(0.12)),
+						s.BorderWidth(1),
+						s.BorderColor(s.Palette.Danger),
+					).Children(func() {
+						ui.Text(errTxt).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Danger))
+					})
+				}
+
 				if needReboot {
 					ui.Column().Style(s.Gap(8), s.Padding(10, 12), s.Radius(6), s.Background(s.Palette.Accent.Alpha(0.10)), s.BorderWidth(1), s.BorderColor(s.Palette.Accent)).Children(func() {
 						ui.Text(app.T("kvm.vnc_enabled_reboot")).Style(s.FontSize(11.5), s.TextColor(s.Palette.Accent))
 						ui.Row().Style(s.Justify(s.End), s.Width(s.Fill)).Children(func() {
 							kvmPrimaryBtn28(app.T("kvm.btn_reboot_open_vnc"), busy, func() {
+								hostTab, boundSSH, useSudo, sudoPW := app.resolveSPICEModalHostContext(aux)
 								aux.SPICEBusy.Set(true)
+								aux.SPICEError.Set("")
 								go func() {
 									ctx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
 									defer cancel()
-									if h, err := app.ConnectKVMHypervisor(ctx, hostURI, nil, nil, nil, false, ""); err == nil {
-										if dom, lErr := h.Client.LookupDomainByName(ctx, vmName); lErr == nil {
-											_ = h.Client.DestroyDomain(ctx, dom)
-											_ = h.Client.StartDomain(ctx, dom)
+									h, rbErr := app.ConnectKVMHypervisor(ctx, hostURI, hostTab, boundSSH, nil, useSudo, sudoPW)
+									if rbErr == nil {
+										defer h.Close()
+										var dom libvirt.DomainRef
+										dom, rbErr = h.Client.LookupDomainByName(ctx, vmName)
+										if rbErr == nil {
+											info, iErr := h.Client.GetDomainInfo(ctx, dom)
+											if iErr == nil && info.State.IsActive() {
+												rbErr = h.Client.DestroyDomain(ctx, dom)
+											}
+											if rbErr == nil {
+												app.ClearKVMVMIntentionalPowerDown(h.HostName, vmName)
+												rbErr = h.Client.StartDomain(ctx, dom)
+											}
 										}
-										_ = h.Close()
 									}
 									app.PostUI(func() {
 										aux.SPICEBusy.Set(false)
+										if rbErr != nil {
+											if pe, isPerm := libvirt.AsPermissionDenied(rbErr); isPerm && hostTab != nil {
+												app.RequestSudoPasswordModal(hostTab, "libvirt-sock ("+vmName+")", pe.Error(), func(pw string) {
+													aux.SPICEUseSudo.Set(true)
+													aux.SPICESudoPass.Set(pw)
+													if aux.SPICEStudio != nil {
+														aux.SPICEStudio.UseSudo.Set(true)
+														aux.SPICEStudio.SudoPassword.Set(pw)
+													}
+												})
+											}
+											aux.SPICEError.Set(rbErr.Error())
+											app.StatusBanner.Set("Reboot VM failed: " + rbErr.Error())
+											return
+										}
 										aux.SPICEOpen.Set(false)
-										app.OpenKVMDirectVMView(hostURI, nil, vmName, "vnc")
+										if hostTab != nil {
+											app.RefreshServerWorkloads(hostTab)
+										}
+										app.OpenKVMDirectVMView(hostURI, hostTab, vmName, "vnc")
 									})
 								}()
 							})
@@ -2878,15 +3168,28 @@ func RenderKVMModals(app *AppState) {
 							s.Radius(3),
 						)
 						kvmPrimaryBtn28(app.T("kvm.btn_enable_vnc"), busy, func() {
+							hostTab, boundSSH, useSudo, sudoPW := app.resolveSPICEModalHostContext(aux)
 							aux.SPICEBusy.Set(true)
+							aux.SPICEError.Set("")
 							go func() {
 								ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 								defer cancel()
-								h, err := app.ConnectKVMHypervisor(ctx, hostURI, nil, nil, nil, false, "")
+								h, err := app.ConnectKVMHypervisor(ctx, hostURI, hostTab, boundSSH, nil, useSudo, sudoPW)
 								if err != nil {
 									app.PostUI(func() {
 										aux.SPICEBusy.Set(false)
-										app.StatusBanner.Set(err.Error())
+										if pe, isPerm := libvirt.AsPermissionDenied(err); isPerm && hostTab != nil {
+											app.RequestSudoPasswordModal(hostTab, "libvirt-sock ("+vmName+")", pe.Error(), func(pw string) {
+												aux.SPICEUseSudo.Set(true)
+												aux.SPICESudoPass.Set(pw)
+												if aux.SPICEStudio != nil {
+													aux.SPICEStudio.UseSudo.Set(true)
+													aux.SPICEStudio.SudoPassword.Set(pw)
+												}
+											})
+										}
+										aux.SPICEError.Set(err.Error())
+										app.StatusBanner.Set("Enable VNC failed: " + err.Error())
 									})
 									return
 								}
@@ -2895,7 +3198,8 @@ func RenderKVMModals(app *AppState) {
 								if err != nil {
 									app.PostUI(func() {
 										aux.SPICEBusy.Set(false)
-										app.StatusBanner.Set(err.Error())
+										aux.SPICEError.Set(err.Error())
+										app.StatusBanner.Set("Enable VNC failed: " + err.Error())
 									})
 									return
 								}
@@ -2915,6 +3219,7 @@ func RenderKVMModals(app *AppState) {
 								app.PostUI(func() {
 									aux.SPICEBusy.Set(false)
 									if err != nil {
+										aux.SPICEError.Set(err.Error())
 										app.StatusBanner.Set("Enable VNC failed: " + err.Error())
 										return
 									}
@@ -2922,7 +3227,7 @@ func RenderKVMModals(app *AppState) {
 										aux.SPICENeedReboot.Set(true)
 									} else {
 										aux.SPICEOpen.Set(false)
-										app.OpenKVMDirectVMView(hostURI, nil, vmName, "vnc")
+										app.OpenKVMDirectVMView(hostURI, hostTab, vmName, "vnc")
 									}
 								})
 							}()
@@ -2951,8 +3256,9 @@ func RenderKVMModals(app *AppState) {
 							s.Radius(3),
 						)
 						kvmSecondaryBtn28(app.T("kvm.btn_spice_viewer"), busy, func() {
+							hostTab, boundSSH, useSudo, sudoPW := app.resolveSPICEModalHostContext(aux)
 							aux.SPICEOpen.Set(false)
-							app.LaunchSPICEExternalViewerViaTunnel(hostURI, vmName, aux.SPICEGfx)
+							app.LaunchSPICEExternalViewerViaTunnelWithContext(hostURI, hostTab, boundSSH, useSudo, sudoPW, vmName, aux.SPICEGfx)
 						})
 					})
 					ui.Text(app.T("kvm.spice_opt_b_desc")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))

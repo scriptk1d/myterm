@@ -350,7 +350,8 @@ func renderTabStrip(app *AppState) {
 				})
 			})
 
-			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Overflow(s.Clip), s.Align(s.Center), s.Gap(2)).Children(func() {
+			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(2)).Children(func() {
+				ui.Row().Style(s.Shrink(1), s.MinWidth(0), s.Overflow(s.Clip), s.Align(s.Center), s.Gap(2)).Children(func() {
 			ui.For(app.Tabs, func(t *TabSession) string { return t.ID }, func(tab *TabSession) {
 				ui.Dynamic(func() {
 					_ = app.Locale.Get()
@@ -456,18 +457,20 @@ func renderTabStrip(app *AppState) {
 								m.Item(app.TP("menu.clone_target")).Shortcut(ui.Cmd|ui.Shift, ui.KeyD).OnClick(func() {
 									app.CloneTabToCurrentTarget(tab)
 								})
-								m.Item(app.TP("menu.split_up")).OnClick(func() {
-									app.SplitWorkspaceDirection(tab, SplitUp)
-								})
-								m.Item(app.TP("menu.split_down")).Shortcut(ui.Cmd|ui.Shift, ui.KeyO).OnClick(func() {
-									app.SplitWorkspaceDirection(tab, SplitDown)
-								})
-								m.Item(app.TP("menu.split_left")).OnClick(func() {
-									app.SplitWorkspaceDirection(tab, SplitLeft)
-								})
-								m.Item(app.TP("menu.split_right")).Shortcut(ui.Cmd|ui.Shift, ui.KeyE).OnClick(func() {
-									app.SplitWorkspaceDirection(tab, SplitRight)
-								})
+								if !app.IsTabFloatingPeek(tab.ID) && !app.IsTabDetachedOSPeek(tab.ID) {
+									m.Item(app.TP("menu.split_up")).OnClick(func() {
+										app.SplitWorkspaceDirection(tab, SplitUp)
+									})
+									m.Item(app.TP("menu.split_down")).Shortcut(ui.Cmd|ui.Shift, ui.KeyO).OnClick(func() {
+										app.SplitWorkspaceDirection(tab, SplitDown)
+									})
+									m.Item(app.TP("menu.split_left")).OnClick(func() {
+										app.SplitWorkspaceDirection(tab, SplitLeft)
+									})
+									m.Item(app.TP("menu.split_right")).Shortcut(ui.Cmd|ui.Shift, ui.KeyE).OnClick(func() {
+										app.SplitWorkspaceDirection(tab, SplitRight)
+									})
+								}
 								m.Item(app.TP("menu.new_win_target")).Shortcut(ui.Alt|ui.Shift, ui.KeyN).OnClick(func() {
 									_ = app.OpenCurrentTargetInNewWindow(tab)
 								})
@@ -643,10 +646,13 @@ func renderTabStrip(app *AppState) {
 						})
 				})
 			})
+				})
 
-			ui.Dynamic(func() { GhostIconButton(IconPlus, app.T("menu.new_shell")+" (Ctrl+Shift+T)", false, func() {
-				app.OpenLocalShellTab(app.TP("shell.local_default"), "#10b981")
-			}) })
+			ui.Box().Style(s.Shrink(0)).Children(func() {
+				ui.Dynamic(func() { GhostIconButton(IconPlus, app.T("menu.new_shell")+" (Ctrl+Shift+T)", false, func() {
+					app.OpenLocalShellTab(app.TP("shell.local_default"), "#10b981")
+				}) })
+			})
 
 			ui.ButtonBase().
 				Label("New Session Menu").
@@ -699,6 +705,7 @@ func renderTabStrip(app *AppState) {
 				Style(
 					s.Width(20),
 					s.Height(24),
+					s.Shrink(0),
 					s.Align(s.Center),
 					s.Justify(s.Center),
 					s.Radius(4),

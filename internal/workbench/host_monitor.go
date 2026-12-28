@@ -117,11 +117,13 @@ type HostDeltaState struct {
 	prevCPUTot  uint64
 	prevCPUIdle uint64
 	prevSampleT        time.Time
+	prevVMKey          string
 	prevVMCPUTimeNanos uint64
 	prevVMCPUSampleT   time.Time
 	prevNetRX          map[string]uint64
-	prevNetTX   map[string]uint64
-	probing     bool
+	prevNetTX          map[string]uint64
+	probing            bool
+	pendingReprobe     bool
 }
 
 func NewHostDeltaState() *HostDeltaState {
@@ -352,22 +354,33 @@ func collectKVMVMTelemetry(ctx context.Context, client *libvirt.Client, vmName, 
 
 	cpuPct := 0.0
 	hasCPUPct := false
-	if delta != nil && info.State.IsActive() {
+	vmSampleKey := hostEndpoint + "|" + vmName
+	if delta != nil {
 		delta.mu.Lock()
-		if !delta.prevVMCPUSampleT.IsZero() && info.CPUTimeNanos >= delta.prevVMCPUTimeNanos {
-			wallNanos := now.Sub(delta.prevVMCPUSampleT).Nanoseconds()
-			if wallNanos > 0 {
-				vcpus := info.NrVirtCPU
-				if vcpus == 0 {
-					vcpus = 1
-				}
-				dCPU := float64(info.CPUTimeNanos - delta.prevVMCPUTimeNanos)
-				cpuPct = clampPct((dCPU / (float64(wallNanos) * float64(vcpus))) * 100.0)
-				hasCPUPct = true
-			}
+		if delta.prevVMKey != vmSampleKey {
+			delta.prevVMKey = vmSampleKey
+			delta.prevVMCPUTimeNanos = 0
+			delta.prevVMCPUSampleT = time.Time{}
 		}
-		delta.prevVMCPUTimeNanos = info.CPUTimeNanos
-		delta.prevVMCPUSampleT = now
+		if info.State.IsActive() {
+			if !delta.prevVMCPUSampleT.IsZero() && info.CPUTimeNanos >= delta.prevVMCPUTimeNanos {
+				wallNanos := now.Sub(delta.prevVMCPUSampleT).Nanoseconds()
+				if wallNanos > 0 {
+					vcpus := info.NrVirtCPU
+					if vcpus == 0 {
+						vcpus = 1
+					}
+					dCPU := float64(info.CPUTimeNanos - delta.prevVMCPUTimeNanos)
+					cpuPct = clampPct((dCPU / (float64(wallNanos) * float64(vcpus))) * 100.0)
+					hasCPUPct = true
+				}
+			}
+			delta.prevVMCPUTimeNanos = info.CPUTimeNanos
+			delta.prevVMCPUSampleT = now
+		} else {
+			delta.prevVMCPUTimeNanos = 0
+			delta.prevVMCPUSampleT = time.Time{}
+		}
 		delta.mu.Unlock()
 	}
 
@@ -450,10 +463,12 @@ func (a *AppState) RefreshActiveHostTelemetry(tab *TabSession) {
 
 	tab.hostDelta.mu.Lock()
 	if tab.hostDelta.probing {
+		tab.hostDelta.pendingReprobe = true
 		tab.hostDelta.mu.Unlock()
 		return
 	}
 	tab.hostDelta.probing = true
+	tab.hostDelta.pendingReprobe = false
 	tab.hostDelta.mu.Unlock()
 
 	prevUpdated := tab.HostInfo.Peek().UpdatedAt
@@ -463,6 +478,8 @@ func (a *AppState) RefreshActiveHostTelemetry(tab *TabSession) {
 	tab.SafeGo(a, "host-telemetry", func(parentCtx context.Context) {
 		defer func() {
 			tab.hostDelta.mu.Lock()
+			reprobe := tab.hostDelta.pendingReprobe
+			tab.hostDelta.pendingReprobe = false
 			tab.hostDelta.probing = false
 			tab.hostDelta.mu.Unlock()
 			a.PostUI(func() {
@@ -470,6 +487,9 @@ func (a *AppState) RefreshActiveHostTelemetry(tab *TabSession) {
 					return
 				}
 				tab.HostProbing.Set(false)
+				if reprobe {
+					a.RefreshActiveHostTelemetry(tab)
+				}
 			})
 		}()
 
@@ -607,7 +627,13 @@ func (a *AppState) RefreshActiveHostTelemetry(tab *TabSession) {
 			if tab.IsClosed() || a.IsShuttingDown() {
 				return
 			}
-			if tab.HostInfo.Peek().UpdatedAt != prevUpdated && !a.HostAutoRefresh.Peek() {
+			if kvmSnap.isKVMStudio {
+				curSnap := a.snapshotKVMTelemetryTargetUI(tab)
+				if curSnap.selectedVM != kvmSnap.selectedVM || curSnap.targetURI != kvmSnap.targetURI {
+					a.RefreshActiveHostTelemetry(tab)
+					return
+				}
+			} else if tab.HostInfo.Peek().UpdatedAt != prevUpdated && !a.HostAutoRefresh.Peek() {
 				return
 			}
 			tab.HostInfo.Set(snap)

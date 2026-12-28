@@ -379,22 +379,25 @@ func PopulateSessionMenu(m *ui.Menu, app *AppState) {
 			m.Item(app.TP("menu.clone_target")).Shortcut(ui.Cmd|ui.Shift, ui.KeyD).OnClick(func() {
 				app.CloneTabToCurrentTarget(cur)
 			})
-			m.Item(app.TP("menu.split_up")).OnClick(func() {
-				app.SplitWorkspaceDirection(cur, SplitUp)
-			})
-			m.Item(app.TP("menu.split_down")).Shortcut(ui.Cmd|ui.Shift, ui.KeyO).OnClick(func() {
-				app.SplitWorkspaceDirection(cur, SplitDown)
-			})
-			m.Item(app.TP("menu.split_left")).OnClick(func() {
-				app.SplitWorkspaceDirection(cur, SplitLeft)
-			})
-			m.Item(app.TP("menu.split_right")).Shortcut(ui.Cmd|ui.Shift, ui.KeyE).OnClick(func() {
-				app.SplitWorkspaceDirection(cur, SplitRight)
-			})
+			isDockedInMain := !app.IsTabFloatingPeek(cur.ID) && !app.IsTabDetachedOSPeek(cur.ID)
+			if isDockedInMain {
+				m.Item(app.TP("menu.split_up")).OnClick(func() {
+					app.SplitWorkspaceDirection(cur, SplitUp)
+				})
+				m.Item(app.TP("menu.split_down")).Shortcut(ui.Cmd|ui.Shift, ui.KeyO).OnClick(func() {
+					app.SplitWorkspaceDirection(cur, SplitDown)
+				})
+				m.Item(app.TP("menu.split_left")).OnClick(func() {
+					app.SplitWorkspaceDirection(cur, SplitLeft)
+				})
+				m.Item(app.TP("menu.split_right")).Shortcut(ui.Cmd|ui.Shift, ui.KeyE).OnClick(func() {
+					app.SplitWorkspaceDirection(cur, SplitRight)
+				})
+			}
 			m.Item(app.TP("menu.new_win_target")).Shortcut(ui.Alt|ui.Shift, ui.KeyN).OnClick(func() {
 				_ = app.OpenCurrentTargetInNewWindow(cur)
 			})
-			if app.IsWorkspaceSplit() {
+			if isDockedInMain && app.IsWorkspaceSplit() {
 				m.Item(app.TP("menu.close_split")).Shortcut(ui.Alt|ui.Shift, ui.KeyW).OnClick(func() {
 					app.CloseWorkspaceSplit()
 				})

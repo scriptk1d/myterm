@@ -470,19 +470,58 @@ func (a *AppState) ConnectKVMHypervisor(
 			sshURI = su.String()
 		}
 
-		// Reuse an already-open healthy SSH tab to the exact same URI if present!
-		for _, t := range a.Tabs.Peek() {
-			if t != nil && !t.Disconnected.Peek() && t.RawURI == sshURI {
-				if s, ok := t.Session().(*protocol.SSHSession); ok && s != nil {
-					sshSess = s
-					if sudoPassword == "" {
-						sudoPassword = a.CachedSessionSudoPassword(t)
-						if sudoPassword != "" {
-							useSudo = true
-						}
-					}
-					break
+		// Reuse an already-open healthy SSH tab matching the exact URI or canonical (user, host, port).
+		wantHost := strings.ToLower(strings.TrimSpace(parsed.SSHHost))
+		wantPort := parsed.SSHPort
+		if wantPort <= 0 {
+			wantPort = 22
+		}
+		wantUser := strings.TrimSpace(parsed.SSHUser)
+		if sshURI != "" && (wantHost == "" || wantHost == "ssh-bookmark") {
+			if _, scfg, sErr := protocol.ParseURI(sshURI); sErr == nil {
+				wantHost = strings.ToLower(strings.TrimSpace(scfg.String("host")))
+				if p := scfg.Int("port"); p > 0 {
+					wantPort = p
 				}
+				if u := strings.TrimSpace(scfg.String("user")); u != "" {
+					wantUser = u
+				}
+			}
+		}
+		for _, t := range a.Tabs.Peek() {
+			if t == nil || t.Disconnected.Peek() {
+				continue
+			}
+			s, ok := t.Session().(*protocol.SSHSession)
+			if !ok || s == nil {
+				continue
+			}
+			matched := t.RawURI == sshURI
+			if !matched && wantHost != "" && wantHost != "ssh-bookmark" && ExtractURIScheme(t.RawURI) == "ssh" {
+				if _, tcfg, tErr := protocol.ParseURI(t.RawURI); tErr == nil {
+					tHost := strings.ToLower(strings.TrimSpace(tcfg.String("host")))
+					tPort := tcfg.Int("port")
+					if tPort <= 0 {
+						tPort = 22
+					}
+					tUser := strings.TrimSpace(tcfg.String("user"))
+					if tHost == wantHost && tPort == wantPort && (wantUser == "" || tUser == "" || tUser == wantUser) {
+						matched = true
+					}
+				}
+			}
+			if matched {
+				sshSess = s
+				if boundTab == nil {
+					boundTab = t
+				}
+				if sudoPassword == "" {
+					sudoPassword = a.CachedSessionSudoPassword(t)
+					if sudoPassword != "" {
+						useSudo = true
+					}
+				}
+				break
 			}
 		}
 
@@ -538,9 +577,15 @@ func (a *AppState) ConnectKVMHypervisor(
 		if pw := a.CachedSessionSudoPassword(boundTab); pw != "" {
 			sudoPassword = pw
 			useSudo = true
-		} else if boundTab.OpsState != nil && boundTab.OpsState.SudoPassword.Peek() != "" {
+		} else if boundTab.OpsState != nil && (boundTab.OpsState.UseSudo.Peek() || boundTab.OpsState.SudoPassword.Peek() != "") {
 			sudoPassword = boundTab.OpsState.SudoPassword.Peek()
-			useSudo = boundTab.OpsState.UseSudo.Peek() || true
+			useSudo = boundTab.OpsState.UseSudo.Peek() || sudoPassword != ""
+		}
+	}
+	if !useSudo && sudoPassword == "" {
+		if _, _, stUseSudo, stSudoPW := a.resolveHypervisorContextByURI(rawURI); stUseSudo || stSudoPW != "" {
+			useSudo = stUseSudo || stSudoPW != ""
+			sudoPassword = stSudoPW
 		}
 	}
 
@@ -840,8 +885,12 @@ func (a *AppState) openLibvirtVMSessionBlocking(ctx context.Context, req protoco
 		if !hasVNC && hasSPICE {
 			rawCopy := req.URI
 			vmCopy := domRef.Name
+			preservedSSH := boundSSH
+			if preservedSSH == nil && handle != nil && !handle.OwnsSSH {
+				preservedSSH = handle.SSHSess
+			}
 			a.PostUI(func() {
-				a.OpenKVMSPICECompatModal(rawCopy, vmCopy, spiceGfx)
+				a.OpenKVMSPICECompatModalWithContext(nil, nil, preservedSSH, rawCopy, vmCopy, spiceGfx)
 			})
 		}
 	}
@@ -1100,9 +1149,23 @@ func (s *KVMSerialConsoleSession) Close() error {
 // private SPICE TCP port or Unix domain socket, copies the spice://127.0.0.1:<port> URL to clipboard,
 // and launches local remote-viewer / virt-viewer asynchronously without blocking the Main UI Thread.
 func (a *AppState) LaunchSPICEExternalViewerViaTunnel(rawHypervisorURI, vmName string, spiceGfx libvirt.DomainGraphics) {
+	hostTab, boundSSH, useSudo, sudoPW := a.resolveHypervisorContextByURI(rawHypervisorURI)
+	a.LaunchSPICEExternalViewerViaTunnelWithContext(rawHypervisorURI, hostTab, boundSSH, useSudo, sudoPW, vmName, spiceGfx)
+}
+
+// LaunchSPICEExternalViewerViaTunnelWithContext preserves bound SSH session and sudo elevation when dialing the hypervisor SPICE endpoint.
+func (a *AppState) LaunchSPICEExternalViewerViaTunnelWithContext(
+	rawHypervisorURI string,
+	hostTab *TabSession,
+	boundSSH *protocol.SSHSession,
+	useSudo bool,
+	sudoPW string,
+	vmName string,
+	spiceGfx libvirt.DomainGraphics,
+) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-		handle, err := a.ConnectKVMHypervisor(ctx, rawHypervisorURI, nil, nil, nil, false, "")
+		handle, err := a.ConnectKVMHypervisor(ctx, rawHypervisorURI, hostTab, boundSSH, nil, useSudo, sudoPW)
 		cancel()
 		if err != nil {
 			a.PostUI(func() {

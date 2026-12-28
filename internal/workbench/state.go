@@ -960,6 +960,8 @@ func (a *AppState) SetLanguage(tag string) {
 					tb.Subtitle.Set(a.TP("netdiag.title"))
 				}
 			}
+		case TabKindKVM:
+			a.syncKVMStudioTabTitleAndSubtitle(tb, getKVMStudioForTab(tb))
 		}
 	}
 	if w := a.Window(); w != nil {
