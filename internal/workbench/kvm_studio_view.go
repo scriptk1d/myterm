@@ -49,9 +49,12 @@ type KVMStudioState struct {
 	hostMemGiB   float64
 	hostSockPath string
 	hasHostNode  bool
-	Domains     *ui.Signal[[]libvirt.DomainSummary]
-	Pools       *ui.Signal[[]libvirt.StoragePoolSummary]
-	Networks    *ui.Signal[[]string]
+	Domains          *ui.Signal[[]libvirt.DomainSummary]
+	Pools            *ui.Signal[[]libvirt.StoragePoolSummary]
+	Networks         *ui.Signal[[]string]
+	NetworkDetails   *ui.Signal[[]libvirt.NetworkSummary]
+	HostBridges      *ui.Signal[[]string]
+	HostPhysicalNICs *ui.Signal[[]string]
 
 	FilterQuery  *ui.Signal[string]
 	StateFilter  *ui.Signal[string] // "all", "running", "shutoff"
@@ -78,18 +81,29 @@ type KVMStudioState struct {
 	NewVolBus       *ui.Signal[string]
 	AttachDiskPath  *ui.Signal[string]
 
-	// Network & Port Forward signals
-	NewNICType      *ui.Signal[string]
-	NewNICSource    *ui.Signal[string]
-	NewNICModel     *ui.Signal[string]
-	FwdLocalPort    *ui.Signal[string]
-	FwdGuestPort    *ui.Signal[string]
-	ActiveForwards  *ui.Signal[[]KVMLocalForwardItem]
-	fwdMu           sync.Mutex
-	fwdClosers      map[string]func()
+	// Network & Port Forward signals (virt-manager aligned)
+	EditingNICIndex   *ui.Signal[int]
+	EditingNICOrigMAC *ui.Signal[string]
+	NICSourcePreset   *ui.Signal[string]
+	NewNICType        *ui.Signal[string]
+	NewNICSource      *ui.Signal[string]
+	NewNICMode        *ui.Signal[string]
+	NewNICModel       *ui.Signal[string]
+	NewNICMAC         *ui.Signal[string]
+	NewNICPortGroup   *ui.Signal[string]
+	NewNICOVS         *ui.Signal[bool]
+	NewNICLinkUp      *ui.Signal[bool]
+	NewNICQueues      *ui.Signal[string]
+	NewNICMTU         *ui.Signal[string]
+	FwdLocalPort      *ui.Signal[string]
+	FwdGuestPort      *ui.Signal[string]
+	ActiveForwards    *ui.Signal[[]KVMLocalForwardItem]
+	fwdMu             sync.Mutex
+	fwdClosers        map[string]func()
 
-	// Display VNC Password & Snapshots & Raw XML
+	// Display VNC Password, Keymap & Snapshots & Raw XML
 	EditVNCPasswd   *ui.Signal[string]
+	EditVNCKeymap   *ui.Signal[string]
 	Snapshots       *ui.Signal[[]libvirt.SnapshotInfo]
 	NewSnapName     *ui.Signal[string]
 	NewSnapDesc     *ui.Signal[string]
@@ -113,9 +127,12 @@ func NewKVMStudioState(initialURI string) *KVMStudioState {
 		SudoPassword:   ui.NewSignal(""),
 		HostSummary:    ui.NewSignal(""),
 		HostArch:       ui.NewSignal("x86_64"),
-		Domains:        ui.NewSignalFunc([]libvirt.DomainSummary{}, nil),
-		Pools:          ui.NewSignalFunc([]libvirt.StoragePoolSummary{}, nil),
-		Networks:       ui.NewSignalFunc([]string{"default"}, nil),
+		Domains:          ui.NewSignalFunc([]libvirt.DomainSummary{}, nil),
+		Pools:            ui.NewSignalFunc([]libvirt.StoragePoolSummary{}, nil),
+		Networks:         ui.NewSignalFunc([]string{"default"}, nil),
+		NetworkDetails:   ui.NewSignalFunc([]libvirt.NetworkSummary{}, nil),
+		HostBridges:      ui.NewSignalFunc([]string{}, nil),
+		HostPhysicalNICs: ui.NewSignalFunc([]string{}, nil),
 		FilterQuery:    ui.NewSignal(""),
 		StateFilter:    ui.NewSignal("all"),
 		SelectedVM:     ui.NewSignal(""),
@@ -136,14 +153,25 @@ func NewKVMStudioState(initialURI string) *KVMStudioState {
 		NewVolFormat:   ui.NewSignal("qcow2"),
 		NewVolBus:      ui.NewSignal("virtio"),
 		AttachDiskPath: ui.NewSignal(""),
-		NewNICType:     ui.NewSignal("network"),
-		NewNICSource:   ui.NewSignal("default"),
-		NewNICModel:    ui.NewSignal("virtio"),
-		FwdLocalPort:   ui.NewSignal("18080"),
-		FwdGuestPort:   ui.NewSignal("80"),
-		ActiveForwards: ui.NewSignalFunc([]KVMLocalForwardItem{}, nil),
-		fwdClosers:     make(map[string]func()),
-		EditVNCPasswd:  ui.NewSignal(""),
+		EditingNICIndex:   ui.NewSignal(-1),
+		EditingNICOrigMAC: ui.NewSignal(""),
+		NICSourcePreset:   ui.NewSignal("net:default"),
+		NewNICType:        ui.NewSignal("network"),
+		NewNICSource:      ui.NewSignal("default"),
+		NewNICMode:        ui.NewSignal("bridge"),
+		NewNICModel:       ui.NewSignal("virtio"),
+		NewNICMAC:         ui.NewSignal(""),
+		NewNICPortGroup:   ui.NewSignal(""),
+		NewNICOVS:         ui.NewSignal(false),
+		NewNICLinkUp:      ui.NewSignal(true),
+		NewNICQueues:      ui.NewSignal(""),
+		NewNICMTU:         ui.NewSignal(""),
+		FwdLocalPort:      ui.NewSignal("18080"),
+		FwdGuestPort:      ui.NewSignal("80"),
+		ActiveForwards:    ui.NewSignalFunc([]KVMLocalForwardItem{}, nil),
+		fwdClosers:        make(map[string]func()),
+		EditVNCPasswd:     ui.NewSignal(""),
+		EditVNCKeymap:     ui.NewSignal(""),
 		Snapshots:      ui.NewSignalFunc([]libvirt.SnapshotInfo{}, nil),
 		NewSnapName:    ui.NewSignal(""),
 		NewSnapDesc:    ui.NewSignal(""),
@@ -171,8 +199,12 @@ type KVMAuxUIState struct {
 	WizDiskSizeGB   *ui.Signal[string]
 	WizDiskPath     *ui.Signal[string]
 	WizISOPath      *ui.Signal[string]
+	WizNetPreset    *ui.Signal[string]
 	WizNetType      *ui.Signal[string]
 	WizNetSource    *ui.Signal[string]
+	WizNetMode      *ui.Signal[string]
+	WizNICModel     *ui.Signal[string]
+	WizNICMAC       *ui.Signal[string]
 	WizStartNow     *ui.Signal[bool]
 	WizBusy         *ui.Signal[bool]
 	WizError        *ui.Signal[string]
@@ -301,8 +333,12 @@ func (a *AppState) ensureKVMAux() *KVMAuxUIState {
 		WizDiskSizeGB:   ui.NewSignal("40"),
 		WizDiskPath:     ui.NewSignal(""),
 		WizISOPath:      ui.NewSignal(""),
+		WizNetPreset:    ui.NewSignal("net:default"),
 		WizNetType:      ui.NewSignal("network"),
 		WizNetSource:    ui.NewSignal("default"),
+		WizNetMode:      ui.NewSignal("bridge"),
+		WizNICModel:     ui.NewSignal("virtio"),
+		WizNICMAC:       ui.NewSignal(""),
 		WizStartNow:     ui.NewSignal(true),
 		WizBusy:         ui.NewSignal(false),
 		WizError:        ui.NewSignal(""),
@@ -396,7 +432,14 @@ func (a *AppState) OpenKVMWorkbenchTab(rawURI string, hostTab *TabSession, focus
 		}
 		parsed.VMName = ""
 		parsed.View = ""
+		parsed.ConsoleDev = ""
 		hostStudioURI = BuildCanonicalLibvirtURI(parsed)
+	}
+	var recoveredSSH *protocol.SSHSession
+	var recoveredSudo bool
+	var recoveredSudoPW string
+	if hostTab == nil {
+		hostTab, recoveredSSH, recoveredSudo, recoveredSudoPW = a.resolveHypervisorContextByURI(hostStudioURI)
 	}
 
 	newHostKey := canonicalLibvirtHostDedupKey(hostStudioURI)
@@ -444,6 +487,15 @@ func (a *AppState) OpenKVMWorkbenchTab(rawURI string, hostTab *TabSession, focus
 			st.UseSudo.Set(hostTab.OpsState.UseSudo.Peek())
 			st.SudoPassword.Set(hostTab.OpsState.SudoPassword.Peek())
 		}
+	}
+	if tab.BoundRemoteSSH == nil && recoveredSSH != nil {
+		tab.BoundRemoteSSH = recoveredSSH
+	}
+	if recoveredSudo && !st.UseSudo.Peek() {
+		st.UseSudo.Set(true)
+	}
+	if recoveredSudoPW != "" && st.SudoPassword.Peek() == "" {
+		st.SudoPassword.Set(recoveredSudoPW)
 	}
 	if focusVM != "" {
 		st.SelectedVM.Set(focusVM)
@@ -621,13 +673,14 @@ func (a *AppState) RefreshKVMStudio(studioTab *TabSession, st *KVMStudioState) {
 		ni, _ := handle.Client.GetNodeInfo(ctx)
 		doms, dErr := handle.Client.ListDomainSummaries(ctx)
 		pools, _ := handle.Client.ListStoragePools(ctx)
-		netRefs, _ := handle.Client.ListNetworks(ctx)
+		netInv := DiscoverHypervisorNetInventory(ctx, handle)
 		var netNames []string
-		for _, nr := range netRefs {
-			netNames = append(netNames, nr.Name)
+		for _, ns := range netInv.VirtualNetworks {
+			netNames = append(netNames, ns.Ref.Name)
 		}
 		if len(netNames) == 0 {
 			netNames = []string{"default"}
+			netInv.VirtualNetworks = []libvirt.NetworkSummary{{Ref: libvirt.NetworkRef{Name: "default"}, Active: true, ForwardMode: "nat"}}
 		}
 
 		curSel := initSel
@@ -672,6 +725,9 @@ func (a *AppState) RefreshKVMStudio(studioTab *TabSession, st *KVMStudioState) {
 			st.Domains.Set(doms)
 			st.Pools.Set(pools)
 			st.Networks.Set(netNames)
+			st.NetworkDetails.Set(netInv.VirtualNetworks)
+			st.HostBridges.Set(netInv.HostBridges)
+			st.HostPhysicalNICs.Set(netInv.HostPhysicalNICs)
 			st.Snapshots.Set(snaps)
 			if len(pools) > 0 && st.NewVolPool.Peek() == "" {
 				st.NewVolPool.Set(pools[0].Ref.Name)
@@ -747,10 +803,17 @@ func (st *KVMStudioState) syncInspectorFieldsFromSummary(d libvirt.DomainSummary
 		}
 	}
 	st.EditISOPath.Set(isoFound)
+	st.EditingNICIndex.Set(-1)
+	st.EditingNICOrigMAC.Set("")
 	if vnc, ok := d.Config.PreferredVNC(); ok {
 		st.EditVNCPasswd.Set(vnc.Passwd)
+		st.EditVNCKeymap.Set(vnc.Keymap)
+	} else if inactVNC, okInact := d.InactiveConfig.PreferredVNC(); okInact {
+		st.EditVNCPasswd.Set(inactVNC.Passwd)
+		st.EditVNCKeymap.Set(inactVNC.Keymap)
 	} else {
 		st.EditVNCPasswd.Set("")
+		st.EditVNCKeymap.Set("")
 	}
 	xmlForEdit := d.InactiveXML
 	if xmlForEdit == "" {
@@ -762,6 +825,23 @@ func (st *KVMStudioState) syncInspectorFieldsFromSummary(d libvirt.DomainSummary
 
 // OpenKVMDirectVMView opens an individual VM tab in "vnc", "console", or "ssh" view from KVM Studio, Right-Dock, or HUD.
 func (a *AppState) OpenKVMDirectVMView(baseHypervisorURI string, hostTab *TabSession, vmName string, view string) *TabSession {
+	return a.OpenKVMDirectVMViewWithSSH(baseHypervisorURI, hostTab, nil, vmName, view, "")
+}
+
+// OpenKVMDirectVMConsolePort opens (or switches an existing console tab to) a specific VM serial/console device (e.g. "serial0", "serial1", "console0").
+func (a *AppState) OpenKVMDirectVMConsolePort(baseHypervisorURI string, hostTab *TabSession, boundSSH *protocol.SSHSession, vmName string, consoleDev string) *TabSession {
+	return a.OpenKVMDirectVMViewWithSSH(baseHypervisorURI, hostTab, boundSSH, vmName, "console", consoleDev)
+}
+
+// OpenKVMDirectVMViewWithSSH opens a VM tab while preserving explicit or auto-resolved bound SSH hypervisor sessions and console port selection.
+func (a *AppState) OpenKVMDirectVMViewWithSSH(
+	baseHypervisorURI string,
+	hostTab *TabSession,
+	boundSSH *protocol.SSHSession,
+	vmName string,
+	view string,
+	consoleDev string,
+) *TabSession {
 	if a == nil || strings.TrimSpace(vmName) == "" {
 		return nil
 	}
@@ -774,6 +854,13 @@ func (a *AppState) OpenKVMDirectVMView(baseHypervisorURI string, hostTab *TabSes
 	}
 	parsed.VMName = strings.TrimSpace(vmName)
 	parsed.View = view
+	if view == "console" {
+		if strings.TrimSpace(consoleDev) != "" {
+			parsed.ConsoleDev = strings.TrimSpace(consoleDev)
+		}
+	} else {
+		parsed.ConsoleDev = ""
+	}
 	parsed.AutoStartVM = !a.IsKVMVMAutoStartSuppressed(parsed.SSHHost, vmName)
 	fullURI := BuildCanonicalLibvirtURI(parsed)
 
@@ -783,15 +870,20 @@ func (a *AppState) OpenKVMDirectVMView(baseHypervisorURI string, hostTab *TabSes
 	if view == "console" {
 		mode = ViewModeVT
 		title = "TTY · " + vmName
+		if parsed.ConsoleDev != "" {
+			title += " (" + parsed.ConsoleDev + ")"
+		}
 		badge = "#a855f7"
 	} else if view == "ssh" {
 		mode = ViewModeVT
 		title = "SSH · " + vmName
 		badge = "#10b981"
 	}
-	var boundSSH *protocol.SSHSession
-	if hostTab != nil {
+	if hostTab != nil && boundSSH == nil {
 		boundSSH, _ = hostTab.Session().(*protocol.SSHSession)
+	}
+	if boundSSH == nil {
+		_, boundSSH, _, _ = a.resolveHypervisorContextByURI(fullURI)
 	}
 	return a.openProtocolSessionInternal(title, fullURI, badge, mode, nil, nil, boundSSH)
 }
@@ -1847,9 +1939,17 @@ func renderKVMOverviewInspector(app *AppState, studioTab *TabSession, st *KVMStu
 						}
 						app.OpenKVMDirectVMView(hostURI, hostTab, d.Ref.Name, "vnc")
 					})
-					RenderUniformVMControlBtn(app.T("kvm.btn_console"), app.TP("kvm.btn_console"), false, false, func() {
-						app.OpenKVMDirectVMView(hostURI, hostTab, d.Ref.Name, "console")
-					})
+					if len(d.Config.Consoles) > 1 {
+						renderKVMConsolePortMenuBtn(app, hostURI, hostTab, d.Ref.Name, d.Config.Consoles)
+					} else {
+						RenderUniformVMControlBtn(app.T("kvm.btn_console"), app.TP("kvm.btn_console"), false, false, func() {
+							dev := ""
+							if len(d.Config.Consoles) == 1 {
+								dev = d.Config.Consoles[0].DevName
+							}
+							app.OpenKVMDirectVMConsolePort(hostURI, hostTab, nil, d.Ref.Name, dev)
+						})
+					}
 					RenderUniformVMControlBtn(app.T("kvm.btn_guest_ssh"), app.TP("kvm.btn_guest_ssh"), false, false, func() {
 						app.OpenKVMDirectVMView(hostURI, hostTab, d.Ref.Name, "ssh")
 					})
@@ -2340,48 +2440,362 @@ func renderKVMStorageAndISOInspector(app *AppState, studioTab *TabSession, st *K
 	})
 }
 
+func renderKVMConsolePortMenuBtn(app *AppState, hostURI string, hostTab *TabSession, vmName string, consoles []libvirt.DomainConsoleDevice) {
+	lbl := app.T("kvm.btn_console") + " ▾"
+	ui.ButtonBase().
+		Label(app.T("kvm.btn_console")).
+		Tooltip(app.TP("kvm.btn_console")).
+		PopoverMenuButton(func(m *ui.Menu) {
+			for _, cDev := range consoles {
+				cd := cDev
+				m.Item(cd.DisplayLabel()).OnClick(func() {
+					app.OpenKVMDirectVMConsolePort(hostURI, hostTab, nil, vmName, cd.DevName)
+				})
+			}
+		}).
+		Style(
+			s.Height(24),
+			s.Padding(0, 9),
+			s.Radius(4),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Background(s.Palette.Surface),
+			s.BorderWidth(1),
+			s.BorderColor(s.Palette.BorderStrong),
+			s.TextColor(s.Palette.Text),
+			s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.Accent)),
+			s.Cursor(s.CursorPointer),
+			s.Shrink(0),
+		).
+		Children(func() {
+			ui.Text(lbl).Style(s.FontSize(11), s.FontWeight(s.Medium), s.SingleLine(true))
+		})
+}
+
+type kvmNICSourceChoice struct {
+	Key     string
+	Label   string
+	NICType string
+	Source  string
+}
+
+func buildVirtManagerNICSourceChoices(
+	app *AppState,
+	vnets []libvirt.NetworkSummary,
+	fallbackNets []string,
+	hostBridges []string,
+	hostPhys []string,
+) []kvmNICSourceChoice {
+	var choices []kvmNICSourceChoice
+	seenNet := make(map[string]bool)
+	for _, vn := range vnets {
+		if vn.Ref.Name == "" || seenNet[vn.Ref.Name] {
+			continue
+		}
+		seenNet[vn.Ref.Name] = true
+		modeDesc := strings.ToUpper(vn.ForwardMode)
+		if modeDesc == "" {
+			modeDesc = "NAT"
+		}
+		if vn.Bridge != "" {
+			modeDesc += " (" + vn.Bridge + ")"
+		}
+		choices = append(choices, kvmNICSourceChoice{
+			Key:     "net:" + vn.Ref.Name,
+			Label:   fmt.Sprintf(app.T("kvm.nic_src_vnet_fmt"), vn.Ref.Name, modeDesc),
+			NICType: "network",
+			Source:  vn.Ref.Name,
+		})
+	}
+	for _, fn := range fallbackNets {
+		if fn == "" || seenNet[fn] {
+			continue
+		}
+		seenNet[fn] = true
+		choices = append(choices, kvmNICSourceChoice{
+			Key:     "net:" + fn,
+			Label:   fmt.Sprintf(app.T("kvm.nic_src_vnet_fmt"), fn, "NAT"),
+			NICType: "network",
+			Source:  fn,
+		})
+	}
+	if len(choices) == 0 {
+		choices = append(choices, kvmNICSourceChoice{
+			Key:     "net:default",
+			Label:   fmt.Sprintf(app.T("kvm.nic_src_vnet_fmt"), "default", "NAT"),
+			NICType: "network",
+			Source:  "default",
+		})
+	}
+	for _, br := range hostBridges {
+		choices = append(choices, kvmNICSourceChoice{
+			Key:     "bridge:" + br,
+			Label:   fmt.Sprintf(app.T("kvm.nic_src_bridge_fmt"), br),
+			NICType: "bridge",
+			Source:  br,
+		})
+	}
+	choices = append(choices, kvmNICSourceChoice{
+		Key:     "bridge_custom",
+		Label:   app.T("kvm.nic_src_bridge_custom"),
+		NICType: "bridge",
+		Source:  "",
+	})
+	for _, ph := range hostPhys {
+		choices = append(choices, kvmNICSourceChoice{
+			Key:     "direct:" + ph,
+			Label:   fmt.Sprintf(app.T("kvm.nic_src_macvtap_fmt"), ph),
+			NICType: "direct",
+			Source:  ph,
+		})
+	}
+	choices = append(choices,
+		kvmNICSourceChoice{
+			Key:     "direct_custom",
+			Label:   app.T("kvm.nic_src_macvtap_custom"),
+			NICType: "direct",
+			Source:  "",
+		},
+		kvmNICSourceChoice{
+			Key:     "user",
+			Label:   app.T("kvm.nic_src_usermode"),
+			NICType: "user",
+			Source:  "",
+		},
+	)
+	return choices
+}
+
+func resolveNICPresetKeyForTypeAndSource(choices []kvmNICSourceChoice, nicType, nicSrc string) string {
+	nicType = strings.ToLower(strings.TrimSpace(nicType))
+	nicSrc = strings.TrimSpace(nicSrc)
+	switch nicType {
+	case "user":
+		return "user"
+	case "bridge":
+		want := "bridge:" + nicSrc
+		for _, c := range choices {
+			if c.Key == want {
+				return want
+			}
+		}
+		return "bridge_custom"
+	case "direct":
+		want := "direct:" + nicSrc
+		for _, c := range choices {
+			if c.Key == want {
+				return want
+			}
+		}
+		return "direct_custom"
+	default:
+		if nicSrc == "" {
+			nicSrc = "default"
+		}
+		want := "net:" + nicSrc
+		for _, c := range choices {
+			if c.Key == want {
+				return want
+			}
+		}
+		return choices[0].Key
+	}
+}
+
+func formatVirtManagerNICSummary(app *AppState, nic libvirt.DomainNIC) string {
+	switch strings.ToLower(strings.TrimSpace(nic.Type)) {
+	case "user":
+		return app.T("kvm.nic_src_usermode")
+	case "bridge":
+		lbl := fmt.Sprintf(app.T("kvm.nic_src_bridge_fmt"), nic.Source)
+		if nic.VirtualPortType != "" {
+			lbl += " [" + nic.VirtualPortType + "]"
+		}
+		return lbl
+	case "direct":
+		mode := nic.Mode
+		if mode == "" {
+			mode = "bridge"
+		}
+		return fmt.Sprintf(app.T("kvm.nic_src_macvtap_fmt"), nic.Source) + " [" + mode + "]"
+	default:
+		src := nic.Source
+		if src == "" {
+			src = "default"
+		}
+		lbl := fmt.Sprintf(app.T("kvm.nic_card_vnet_fmt"), src)
+		if nic.PortGroup != "" {
+			lbl += " (portgroup=" + nic.PortGroup + ")"
+		}
+		return lbl
+	}
+}
+
+func loadNICIntoStudioForm(st *KVMStudioState, choices []kvmNICSourceChoice, idx int, nic libvirt.DomainNIC) {
+	st.EditingNICIndex.Set(idx)
+	st.EditingNICOrigMAC.Set(nic.MAC)
+	nType := nic.Type
+	if nType == "" {
+		nType = "network"
+	}
+	st.NewNICType.Set(nType)
+	st.NewNICSource.Set(nic.Source)
+	st.NICSourcePreset.Set(resolveNICPresetKeyForTypeAndSource(choices, nType, nic.Source))
+	mode := nic.Mode
+	if mode == "" {
+		mode = "bridge"
+	}
+	st.NewNICMode.Set(mode)
+	mdl := nic.Model
+	if mdl == "" {
+		mdl = "virtio"
+	}
+	st.NewNICModel.Set(mdl)
+	st.NewNICMAC.Set(nic.MAC)
+	st.NewNICPortGroup.Set(nic.PortGroup)
+	st.NewNICOVS.Set(strings.EqualFold(nic.VirtualPortType, "openvswitch"))
+	st.NewNICLinkUp.Set(!strings.EqualFold(nic.LinkState, "down"))
+	if nic.DriverQueues > 1 {
+		st.NewNICQueues.Set(strconv.Itoa(nic.DriverQueues))
+	} else {
+		st.NewNICQueues.Set("")
+	}
+	if nic.MTU > 0 {
+		st.NewNICMTU.Set(strconv.Itoa(nic.MTU))
+	} else {
+		st.NewNICMTU.Set("")
+	}
+}
+
+func resetNICStudioFormToAdd(st *KVMStudioState, choices []kvmNICSourceChoice) {
+	st.EditingNICIndex.Set(-1)
+	st.EditingNICOrigMAC.Set("")
+	defType := "network"
+	defSrc := "default"
+	defKey := "net:default"
+	if len(choices) > 0 {
+		defKey = choices[0].Key
+		defType = choices[0].NICType
+		defSrc = choices[0].Source
+	}
+	st.NICSourcePreset.Set(defKey)
+	st.NewNICType.Set(defType)
+	st.NewNICSource.Set(defSrc)
+	st.NewNICMode.Set("bridge")
+	st.NewNICModel.Set("virtio")
+	st.NewNICMAC.Set("")
+	st.NewNICPortGroup.Set("")
+	st.NewNICOVS.Set(false)
+	st.NewNICLinkUp.Set(true)
+	st.NewNICQueues.Set("")
+	st.NewNICMTU.Set("")
+}
+
 func renderKVMNetworkInspector(app *AppState, studioTab *TabSession, st *KVMStudioState, hostTab *TabSession, d libvirt.DomainSummary) {
 	hostURI := st.TargetURI.Peek()
 	nets := st.Networks.Get()
+	vnets := st.NetworkDetails.Get()
+	hostBridges := st.HostBridges.Get()
+	hostPhys := st.HostPhysicalNICs.Get()
+	editIdx := st.EditingNICIndex.Get()
+
+	choices := buildVirtManagerNICSourceChoices(app, vnets, nets, hostBridges, hostPhys)
+	choiceKeys := make([]string, 0, len(choices))
+	choiceMap := make(map[string]kvmNICSourceChoice, len(choices))
+	for _, c := range choices {
+		choiceKeys = append(choiceKeys, c.Key)
+		choiceMap[c.Key] = c
+	}
+	// Ensure NICSourcePreset stays synchronized if NewNICType/NewNICSource was updated externally or host switched.
+	expectedPreset := resolveNICPresetKeyForTypeAndSource(choices, st.NewNICType.Get(), st.NewNICSource.Get())
+	if _, ok := choiceMap[st.NICSourcePreset.Get()]; !ok {
+		st.NICSourcePreset.Set(expectedPreset)
+	}
 
 	ui.Column().Style(kvmSectionCardStyle()).Children(func() {
 		ui.Text(app.T("kvm.nics_section")).Style(s.FontSize(12.5), s.FontWeight(s.Bold))
 
-		for _, nicItem := range d.Config.Interfaces {
+		for idx, nicItem := range d.Config.Interfaces {
+			nicIdx := idx
 			nic := nicItem
 			isDown := strings.EqualFold(nic.LinkState, "down")
+			isEditingThis := editIdx == nicIdx
 			linkCol := s.Palette.Success
 			linkBadge := "UP"
 			if isDown {
 				linkCol = s.Palette.Warning
 				linkBadge = "DOWN"
 			}
+			bdrCol := s.Palette.Border
+			if isEditingThis {
+				bdrCol = s.Palette.Accent
+			}
+			var perNICIPs []string
+			if d.NICIPs != nil && nic.MAC != "" {
+				perNICIPs = d.NICIPs[strings.ToLower(strings.TrimSpace(nic.MAC))]
+			}
+
 			ui.Row().Style(
 				s.Width(s.Fill),
-				s.Padding(7, 10),
+				s.Padding(8, 10),
 				s.Gap(8),
 				s.Align(s.Center),
 				s.Justify(s.SpaceBetween),
 				s.Radius(5),
 				s.Background(s.Palette.Background),
 				s.BorderWidth(1),
-				s.BorderColor(s.Palette.Border),
+				s.BorderColor(bdrCol),
 			).Children(func() {
-				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-					ui.Text(linkBadge).Style(
-						s.Font("monospace"),
-						s.FontSize(9.5),
-						s.FontWeight(s.Bold),
-						s.TextColor(linkCol),
-						s.Background(linkCol.Alpha(0.14)),
-						s.Padding(1, 6),
-						s.Radius(3),
-						s.Shrink(0),
-					)
-					ui.Text(fmt.Sprintf("%s · src=%s · model=%s · MAC=%s", nic.Type, nic.Source, nic.Model, nic.MAC)).
-						Style(s.Font("monospace"), s.FontSize(11), s.Grow(1), s.MinWidth(0), s.SingleLine(true))
+				ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Wrap(true)).Children(func() {
+						ui.Text(linkBadge).Style(
+							s.Font("monospace"),
+							s.FontSize(9.5),
+							s.FontWeight(s.Bold),
+							s.TextColor(linkCol),
+							s.Background(linkCol.Alpha(0.14)),
+							s.Padding(1, 6),
+							s.Radius(3),
+							s.Shrink(0),
+						)
+						ui.Text(formatVirtManagerNICSummary(app, nic)).
+							Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.SingleLine(true))
+						if len(perNICIPs) > 0 {
+							ui.Text(strings.Join(perNICIPs, ", ")).Style(
+								s.Font("monospace"),
+								s.FontSize(10),
+								s.TextColor(s.Palette.Accent),
+								s.Background(s.Palette.Accent.Alpha(0.12)),
+								s.Padding(1, 6),
+								s.Radius(3),
+							)
+						}
+					})
+					metaParts := []string{
+						"model=" + nic.Model,
+						"MAC=" + nic.MAC,
+					}
+					if nic.TargetDev != "" {
+						metaParts = append(metaParts, "dev="+nic.TargetDev)
+					}
+					if nic.DriverQueues > 1 {
+						metaParts = append(metaParts, fmt.Sprintf("queues=%d", nic.DriverQueues))
+					}
+					if nic.MTU > 0 {
+						metaParts = append(metaParts, fmt.Sprintf("mtu=%d", nic.MTU))
+					}
+					ui.Text(strings.Join(metaParts, " · ")).
+						Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 				})
-				ui.Row().Style(s.Gap(5), s.Shrink(0)).Children(func() {
+
+				ui.Row().Style(s.Gap(5), s.Shrink(0), s.Align(s.Center)).Children(func() {
+					RenderUniformVMControlBtn(app.T("kvm.btn_edit_nic"), nic.MAC, false, isEditingThis, func() {
+						if st.EditingNICIndex.Peek() == nicIdx {
+							resetNICStudioFormToAdd(st, choices)
+						} else {
+							loadNICIntoStudioForm(st, choices, nicIdx, nic)
+						}
+					})
 					toggleLbl := app.T("kvm.btn_link_down")
 					if isDown {
 						toggleLbl = app.T("kvm.btn_link_up")
@@ -2397,17 +2811,34 @@ func renderKVMNetworkInspector(app *AppState, studioTab *TabSession, st *KVMStud
 								if uErr := h.Client.UpdateDomainDevice(ctx, dom, ifaceXML, libvirt.DomainAffectLive|libvirt.DomainAffectConfig); uErr == nil {
 									return "[OK] NIC link updated", nil
 								}
+								_ = h.Client.UpdateDomainDevice(ctx, dom, ifaceXML, libvirt.DomainAffectLive)
+							}
+							if d.InactiveXML != "" && d.InactiveXML != d.RawXML {
+								if _, inactFull, iErr := libvirt.SetNICLinkStateXML(d.InactiveXML, nic.MAC, nextUp); iErr == nil {
+									fullXML = inactFull
+								}
 							}
 							_, err = h.Client.DefineDomainXML(ctx, fullXML)
 							return "[OK] NIC link updated", err
 						})
 					})
 					RenderUniformVMControlBtn(app.T("kvm.btn_remove_nic"), nic.MAC, true, false, func() {
+						if st.EditingNICIndex.Peek() == nicIdx {
+							resetNICStudioFormToAdd(st, choices)
+						}
 						baseXML := d.InactiveXML
 						if baseXML == "" {
 							baseXML = d.RawXML
 						}
-						app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, _ libvirt.DomainRef) (string, error) {
+						app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, dom libvirt.DomainRef) (string, error) {
+							if d.Info.State.IsActive() {
+								if devXML, fErr := libvirt.FindNICDeviceXML(d.RawXML, nic.MAC, nicIdx); fErr == nil {
+									if dErr := h.Client.DetachDomainDevice(ctx, dom, devXML, libvirt.DomainAffectLive|libvirt.DomainAffectConfig); dErr == nil {
+										return "[OK] Hot-unplugged NIC " + nic.MAC, nil
+									}
+									_ = h.Client.DetachDomainDevice(ctx, dom, devXML, libvirt.DomainAffectLive)
+								}
+							}
 							updated, err := libvirt.DetachNICFromDomainXML(baseXML, nic.MAC)
 							if err != nil {
 								return "", err
@@ -2420,61 +2851,282 @@ func renderKVMNetworkInspector(app *AppState, studioTab *TabSession, st *KVMStud
 			})
 		}
 
-		// Labeled Add NIC Grid
+		// virt-manager Aligned Add / Edit Virtual Network Interface Card
+		nicType := st.NewNICType.Get()
+		presetVal := st.NICSourcePreset.Get()
+		mekanismModels := []string{"virtio", "e1000e", "e1000", "igb", "rtl8139", "vmxnet3"}
+		modelLabels := map[string]string{
+			"virtio":  "virtio (VirtIO Paravirt)",
+			"e1000e":  "e1000e (Intel 82574L PCIe)",
+			"e1000":   "e1000 (Intel 82540EM PCI)",
+			"igb":     "igb (Intel 82576 Multi-Q)",
+			"rtl8139": "rtl8139 (Realtek 10/100)",
+			"vmxnet3": "vmxnet3 (VMware Paravirt)",
+		}
+
+		formBorder := s.Palette.Border
+		formTitle := app.T("kvm.nic_form_add_title")
+		if editIdx >= 0 {
+			formBorder = s.Palette.Accent
+			formTitle = fmt.Sprintf(app.T("kvm.nic_form_edit_fmt"), st.EditingNICOrigMAC.Get())
+		}
+
 		ui.Column().Style(
 			s.Width(s.Fill),
-			s.Padding(10, 10),
-			s.Gap(8),
-			s.Radius(5),
+			s.Padding(11, 12),
+			s.Gap(9),
+			s.Radius(6),
 			s.Background(s.Palette.Background),
 			s.BorderWidth(1),
-			s.BorderColor(s.Palette.Border),
+			s.BorderColor(formBorder),
 		).Children(func() {
-			ui.Row().Style(s.Gap(8), s.Align(s.End), s.Width(s.Fill), s.Wrap(true)).Children(func() {
-				ui.Column().Style(s.Gap(3), s.Width(112), s.Shrink(0)).Children(func() {
-					kvmFieldLabel(app.T("kvm.lbl_nic_type"))
-					ui.Select(st.NewNICType, []string{"network", "bridge", "direct", "user"}).Style(s.Width(s.Fill), s.MinWidth(0), s.Height(28))
-				})
-				ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(105)).Children(func() {
-					kvmFieldLabel(app.T("kvm.lbl_nic_source"))
-					ui.TextInput(st.NewNICSource).Placeholder("default / br0").Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
-				})
-				ui.Column().Style(s.Gap(3), s.Width(110), s.Shrink(0)).Children(func() {
-					kvmFieldLabel(app.T("kvm.lbl_nic_model"))
-					ui.Select(st.NewNICModel, []string{"virtio", "e1000e", "rtl8139"}).Style(s.Width(s.Fill), s.MinWidth(0), s.Height(28))
-				})
-				kvmPrimaryBtn28(app.T("kvm.btn_add_nic"), false, func() {
-					baseXML := d.InactiveXML
-					if baseXML == "" {
-						baseXML = d.RawXML
-					}
-					nType := st.NewNICType.Peek()
-					nSrc := st.NewNICSource.Peek()
-					nMdl := st.NewNICModel.Peek()
-					app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, _ libvirt.DomainRef) (string, error) {
-						updated, err := libvirt.AttachNICToDomainXML(baseXML, libvirt.DomainNIC{
-							Type:   nType,
-							Source: nSrc,
-							Model:  nMdl,
-						})
-						if err != nil {
-							return "", err
+			ui.Text(formTitle).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+
+			// Row 1: Unified virt-manager Network Source Dropdown + Device Model Dropdown
+			ui.Row().Style(s.Gap(10), s.Width(s.Fill), s.Wrap(true)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Grow(3), s.MinWidth(230)).Children(func() {
+					kvmFieldLabel(app.T("kvm.nic_source_lbl"))
+					ui.SelectNamed(st.NICSourcePreset, choiceKeys, func(k string) string {
+						if c, ok := choiceMap[k]; ok {
+							return c.Label
 						}
-						_, err = h.Client.DefineDomainXML(ctx, updated)
-						return "[OK] Attached virtual NIC", err
-					})
+						return k
+					}).OnChange(func() {
+						chosen := st.NICSourcePreset.Peek()
+						if c, ok := choiceMap[chosen]; ok {
+							st.NewNICType.Set(c.NICType)
+							if c.Source != "" {
+								st.NewNICSource.Set(c.Source)
+							} else if c.NICType == "user" {
+								st.NewNICSource.Set("")
+							} else if c.NICType == "bridge" && (st.NewNICSource.Peek() == "" || st.NewNICSource.Peek() == "default") {
+								if len(hostBridges) > 0 {
+									st.NewNICSource.Set(hostBridges[0])
+								} else {
+									st.NewNICSource.Set("br0")
+								}
+							} else if c.NICType == "direct" && (st.NewNICSource.Peek() == "" || st.NewNICSource.Peek() == "default") {
+								if len(hostPhys) > 0 {
+									st.NewNICSource.Set(hostPhys[0])
+								} else {
+									st.NewNICSource.Set("eth0")
+								}
+							}
+						}
+					}).Style(s.Width(s.Fill), s.Height(28))
+				})
+
+				ui.Column().Style(s.Gap(3), s.Grow(2), s.MinWidth(200)).Children(func() {
+					kvmFieldLabel(app.T("kvm.lbl_nic_model"))
+					ui.SelectNamed(st.NewNICModel, mekanismModels, func(k string) string {
+						if l := modelLabels[k]; l != "" {
+							return l
+						}
+						return k
+					}).Style(s.Width(s.Fill), s.Height(28))
 				})
 			})
-			if len(nets) > 0 {
-				ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Wrap(true)).Children(func() {
-					for _, netName := range nets {
-						nn := netName
-						ChipButton(nn, nn, st.NewNICSource.Get() == nn, func() {
-							st.NewNICSource.Set(nn)
+
+			// Row 2 (Context-Sensitive Source Parameters — hidden cleanly for Usermode SLIRP!)
+			switch nicType {
+			case "bridge":
+				ui.Row().Style(s.Gap(10), s.Align(s.End), s.Width(s.Fill), s.Wrap(true)).Children(func() {
+					ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(180)).Children(func() {
+						kvmFieldLabel(app.T("kvm.nic_bridge_dev_lbl"))
+						ui.TextInput(st.NewNICSource).Placeholder("br0").Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
+					})
+					ui.Row().Style(s.Height(28), s.Align(s.Center)).Children(func() {
+						ui.Checkbox(st.NewNICOVS, app.T("kvm.nic_ovs_chk"))
+					})
+				})
+				if len(hostBridges) > 0 {
+					ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Wrap(true)).Children(func() {
+						for _, brName := range hostBridges {
+							bn := brName
+							ChipButton(bn, bn, st.NewNICSource.Get() == bn, func() {
+								st.NewNICSource.Set(bn)
+								st.NICSourcePreset.Set("bridge:" + bn)
+							})
+						}
+					})
+				}
+
+			case "direct":
+				ui.Row().Style(s.Gap(10), s.Width(s.Fill), s.Wrap(true)).Children(func() {
+					if presetVal == "direct_custom" || len(hostPhys) == 0 {
+						ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(160)).Children(func() {
+							kvmFieldLabel(app.T("kvm.nic_macvtap_dev_lbl"))
+							ui.TextInput(st.NewNICSource).Placeholder("eth0 / eno1").Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
+						})
+					}
+					ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(180)).Children(func() {
+						kvmFieldLabel(app.T("kvm.nic_macvtap_mode_lbl"))
+						ui.SelectNamed(st.NewNICMode, []string{"bridge", "vepa", "private", "passthrough"}, func(k string) string {
+							switch k {
+							case "vepa":
+								return "VEPA (Virtual Ethernet Port Aggregator)"
+							case "private":
+								return "Private (Isolated Guests)"
+							case "passthrough":
+								return "Passthrough (Exclusive 1:1 Host NIC)"
+							default:
+								return "Bridge (Hairpin / Peer-to-Peer)"
+							}
+						}).Style(s.Width(s.Fill), s.Height(28))
+					})
+				})
+				if len(hostPhys) > 0 {
+					ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Wrap(true)).Children(func() {
+						for _, pName := range hostPhys {
+							pn := pName
+							ChipButton(pn, pn, st.NewNICSource.Get() == pn, func() {
+								st.NewNICSource.Set(pn)
+								st.NICSourcePreset.Set("direct:" + pn)
+							})
+						}
+					})
+				}
+
+			case "user":
+				// Usermode SLIRP requires no <source> device name.
+
+			default: // "network"
+				ui.Row().Style(s.Gap(10), s.Width(s.Fill), s.Wrap(true)).Children(func() {
+					ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(150)).Children(func() {
+						kvmFieldLabel(app.T("kvm.lbl_nic_source"))
+						ui.TextInput(st.NewNICSource).Placeholder("default").Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
+					})
+					ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(150)).Children(func() {
+						kvmFieldLabel(app.T("kvm.nic_portgroup_lbl"))
+						ui.TextInput(st.NewNICPortGroup).Placeholder("vlan-trunk").Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
+					})
+				})
+			}
+
+			// Row 3: MAC Address + Generate Button + VirtIO Multi-Queue + MTU
+			ui.Row().Style(s.Gap(8), s.Align(s.End), s.Width(s.Fill), s.Wrap(true)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Grow(2), s.MinWidth(190)).Children(func() {
+					kvmFieldLabel(app.T("kvm.nic_mac_lbl"))
+					ui.Row().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
+						ui.TextInput(st.NewNICMAC).Placeholder("52:54:00:xx:xx:xx (auto)").Style(s.Font("monospace"), s.Grow(1), s.MinWidth(0), s.Height(28))
+						kvmSecondaryBtn28(app.T("kvm.nic_mac_gen"), false, func() {
+							st.NewNICMAC.Set(libvirt.GenerateRandomKVMGuestMAC())
+						})
+					})
+				})
+				if strings.EqualFold(st.NewNICModel.Get(), "virtio") {
+					ui.Column().Style(s.Gap(3), s.Width(104), s.Shrink(0)).Children(func() {
+						kvmFieldLabel(app.T("kvm.nic_queues_lbl"))
+						ui.TextInput(st.NewNICQueues).Placeholder("auto").Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
+					})
+				}
+				ui.Column().Style(s.Gap(3), s.Width(104), s.Shrink(0)).Children(func() {
+					kvmFieldLabel(app.T("kvm.nic_mtu_lbl"))
+					ui.TextInput(st.NewNICMTU).Placeholder("1500").Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
+				})
+			})
+
+			// Row 4: Link State Active Checkbox + Primary Action Button(s)
+			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
+				ui.Checkbox(st.NewNICLinkUp, app.T("kvm.nic_link_active_chk"))
+
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					collectNICSpec := func() libvirt.DomainNIC {
+						qVal, _ := strconv.Atoi(strings.TrimSpace(st.NewNICQueues.Peek()))
+						mtuVal, _ := strconv.Atoi(strings.TrimSpace(st.NewNICMTU.Peek()))
+						vp := ""
+						if st.NewNICType.Peek() == "bridge" && st.NewNICOVS.Peek() {
+							vp = "openvswitch"
+						}
+						lState := "up"
+						if !st.NewNICLinkUp.Peek() {
+							lState = "down"
+						}
+						return libvirt.DomainNIC{
+							Type:            st.NewNICType.Peek(),
+							Source:          st.NewNICSource.Peek(),
+							Mode:            st.NewNICMode.Peek(),
+							PortGroup:       st.NewNICPortGroup.Peek(),
+							VirtualPortType: vp,
+							Model:           st.NewNICModel.Peek(),
+							MAC:             st.NewNICMAC.Peek(),
+							LinkState:       lState,
+							DriverQueues:    qVal,
+							MTU:             mtuVal,
+						}
+					}
+
+					if editIdx >= 0 {
+						kvmSecondaryBtn28(app.T("kvm.btn_cancel_edit"), false, func() {
+							resetNICStudioFormToAdd(st, choices)
+						})
+						kvmPrimaryBtn28(app.T("kvm.btn_save_nic"), false, func() {
+							origMAC := st.EditingNICOrigMAC.Peek()
+							targetIdx := st.EditingNICIndex.Peek()
+							spec := collectNICSpec()
+							baseXML := d.InactiveXML
+							if baseXML == "" {
+								baseXML = d.RawXML
+							}
+							var origNIC libvirt.DomainNIC
+							if targetIdx >= 0 && targetIdx < len(d.Config.Interfaces) {
+								origNIC = d.Config.Interfaces[targetIdx]
+							}
+							app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, dom libvirt.DomainRef) (string, error) {
+								liveIfaceXML, _, lErr := libvirt.UpdateNICInDomainXML(d.RawXML, origMAC, targetIdx, spec)
+								if lErr != nil {
+									return "", lErr
+								}
+								_, fullInactXML, err := libvirt.UpdateNICInDomainXML(baseXML, origMAC, targetIdx, spec)
+								if err != nil {
+									return "", err
+								}
+								modelOrMACChanged := (origNIC.Model != "" && !strings.EqualFold(origNIC.Model, spec.Model)) ||
+									(origMAC != "" && spec.MAC != "" && !strings.EqualFold(origMAC, spec.MAC))
+								if d.Info.State.IsActive() && !modelOrMACChanged {
+									if uErr := h.Client.UpdateDomainDevice(ctx, dom, liveIfaceXML, libvirt.DomainAffectLive|libvirt.DomainAffectConfig); uErr == nil {
+										return "[OK] Updated virtual NIC", nil
+									}
+									_ = h.Client.UpdateDomainDevice(ctx, dom, liveIfaceXML, libvirt.DomainAffectLive)
+								}
+								_, err = h.Client.DefineDomainXML(ctx, fullInactXML)
+								if err == nil && d.Info.State.IsActive() && modelOrMACChanged {
+									return app.TP("kvm.nic_pending_reboot"), nil
+								}
+								return "[OK] Updated virtual NIC", err
+							})
+							resetNICStudioFormToAdd(st, choices)
+						})
+					} else {
+						kvmPrimaryBtn28(app.T("kvm.btn_add_nic"), false, func() {
+							spec := collectNICSpec()
+							baseXML := d.InactiveXML
+							if baseXML == "" {
+								baseXML = d.RawXML
+							}
+							app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, dom libvirt.DomainRef) (string, error) {
+								devXML, normNIC, bErr := libvirt.BuildNICDeviceXML(spec)
+								if bErr != nil {
+									return "", bErr
+								}
+								if d.Info.State.IsActive() {
+									if aErr := h.Client.AttachDomainDevice(ctx, dom, devXML, libvirt.DomainAffectLive|libvirt.DomainAffectConfig); aErr == nil {
+										return "[OK] Hot-plugged virtual NIC " + normNIC.MAC, nil
+									}
+									_ = h.Client.AttachDomainDevice(ctx, dom, devXML, libvirt.DomainAffectLive)
+								}
+								updated, err := libvirt.AttachNICToDomainXML(baseXML, normNIC)
+								if err != nil {
+									return "", err
+								}
+								_, err = h.Client.DefineDomainXML(ctx, updated)
+								return "[OK] Attached virtual NIC " + normNIC.MAC, err
+							})
+							st.NewNICMAC.Set("")
 						})
 					}
 				})
-			}
+			})
 		})
 
 		// 1-Click Local Port Forward to Guest IP + Active Forward Lifecycle Controls
@@ -2630,115 +3282,277 @@ func (a *AppState) startKVMGuestLocalPortForward(st *KVMStudioState, hostURI str
 
 func renderKVMDisplayInspector(app *AppState, studioTab *TabSession, st *KVMStudioState, hostTab *TabSession, d libvirt.DomainSummary) {
 	hostURI := st.TargetURI.Peek()
-	ui.Column().Style(kvmSectionCardStyle()).Children(func() {
-		ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
-			ui.Text(app.T("kvm.display_section")).Style(s.FontSize(12.5), s.FontWeight(s.Bold))
-			ui.Row().Style(s.Gap(6)).Children(func() {
-				RenderUniformVMControlBtn(app.T("kvm.btn_vnc"), d.Ref.Name, false, false, func() {
-					_, hasVNC := d.Config.PreferredVNC()
-					spGfx, hasSPICE := d.Config.PreferredSPICE()
-					if !hasVNC && hasSPICE {
-						app.OpenKVMSPICECompatModalWithContext(st, hostTab, nil, hostURI, d.Ref.Name, spGfx)
-						return
+	keymapChoices := []string{"", "en-us", "ja", "de", "fr", "en-gb", "es", "it", "pt-br", "ru"}
+
+	ui.Column().Style(s.Gap(12), s.Width(s.Fill)).Children(func() {
+		// 1. Graphical Display Channels (VNC / SPICE) + Keymap Config
+		ui.Column().Style(kvmSectionCardStyle()).Children(func() {
+			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
+				ui.Text(app.T("kvm.display_section")).Style(s.FontSize(12.5), s.FontWeight(s.Bold))
+				ui.Row().Style(s.Gap(6)).Children(func() {
+					RenderUniformVMControlBtn(app.T("kvm.btn_vnc"), d.Ref.Name, false, false, func() {
+						_, hasVNC := d.Config.PreferredVNC()
+						spGfx, hasSPICE := d.Config.PreferredSPICE()
+						if !hasVNC && hasSPICE {
+							app.OpenKVMSPICECompatModalWithContext(st, hostTab, nil, hostURI, d.Ref.Name, spGfx)
+							return
+						}
+						app.OpenKVMDirectVMView(hostURI, hostTab, d.Ref.Name, "vnc")
+					})
+					if len(d.Config.Consoles) > 1 {
+						renderKVMConsolePortMenuBtn(app, hostURI, hostTab, d.Ref.Name, d.Config.Consoles)
+					} else {
+						RenderUniformVMControlBtn(app.T("kvm.btn_console"), d.Ref.Name, false, false, func() {
+							dev := ""
+							if len(d.Config.Consoles) == 1 {
+								dev = d.Config.Consoles[0].DevName
+							}
+							app.OpenKVMDirectVMConsolePort(hostURI, hostTab, nil, d.Ref.Name, dev)
+						})
 					}
-					app.OpenKVMDirectVMView(hostURI, hostTab, d.Ref.Name, "vnc")
 				})
-				RenderUniformVMControlBtn(app.T("kvm.btn_console"), d.Ref.Name, false, false, func() {
-					app.OpenKVMDirectVMView(hostURI, hostTab, d.Ref.Name, "console")
+			})
+
+			if len(d.Config.Graphics) == 0 {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(10, 12),
+					s.Radius(5),
+					s.Background(s.Palette.Background),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Border),
+				).Children(func() {
+					ui.Text(app.T("kvm.display_headless")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 				})
+			}
+
+			for _, gItem := range d.Config.Graphics {
+				g := gItem
+				isVNC := strings.EqualFold(g.Type, "vnc")
+				badgeCol := s.Palette.Accent
+				if !isVNC {
+					badgeCol = s.Palette.Warning
+				}
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(8, 10),
+					s.Gap(8),
+					s.Align(s.Center),
+					s.Justify(s.SpaceBetween),
+					s.Radius(5),
+					s.Background(s.Palette.Background),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Border),
+				).Children(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+						ui.Text(strings.ToUpper(g.Type)).Style(
+							s.Font("monospace"),
+							s.FontSize(9.5),
+							s.FontWeight(s.Bold),
+							s.TextColor(badgeCol),
+							s.Background(badgeCol.Alpha(0.14)),
+							s.Padding(1, 6),
+							s.Radius(3),
+							s.Shrink(0),
+						)
+						sockDisp := g.Socket
+						if sockDisp == "" {
+							sockDisp = "-"
+						}
+						kmDisp := g.Keymap
+						if kmDisp == "" {
+							kmDisp = "auto(raw-scancode)"
+						}
+						ui.Text(fmt.Sprintf("listen=%s · port=%d · autoport=%v · keymap=%s · socket=%s", g.Listen, g.Port, g.AutoPort, kmDisp, sockDisp)).
+							Style(s.Font("monospace"), s.FontSize(11), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+					})
+					if isVNC {
+						RenderUniformVMControlBtn(app.T("kvm.btn_vnc"), d.Ref.Name, false, false, func() {
+							app.OpenKVMDirectVMView(hostURI, hostTab, d.Ref.Name, "vnc")
+						})
+					} else if strings.EqualFold(g.Type, "spice") {
+						RenderUniformVMControlBtn(app.T("kvm.btn_spice_viewer"), d.Ref.Name, false, false, func() {
+							app.LaunchSPICEExternalViewerViaTunnel(hostURI, d.Ref.Name, g)
+						})
+					}
+				})
+			}
+
+			ui.Row().Style(s.Gap(8), s.Align(s.End), s.Width(s.Fill), s.Wrap(true), s.Padding(2, 0, 0, 0)).Children(func() {
+				ui.Column().Style(s.Gap(3), s.Width(220)).Children(func() {
+					kvmFieldLabel(app.T("kvm.vnc_pw_lbl"))
+					PasswordInputWithEye(app, st.EditVNCPasswd, PasswordInputOptions{
+						Placeholder: app.TP("kvm.vnc_pw_ph"),
+						OuterStyle:  []s.Attr{s.Width(s.Fill)},
+					})
+				})
+				ui.Column().Style(s.Gap(3), s.Grow(1), s.MinWidth(210)).Children(func() {
+					kvmFieldLabel(app.T("kvm.vnc_keymap_lbl"))
+					curKM := st.EditVNCKeymap.Get()
+					opts := keymapChoices
+					hasKM := false
+					for _, k := range opts {
+						if k == curKM {
+							hasKM = true
+							break
+						}
+					}
+					if !hasKM && curKM != "" {
+						opts = append(append([]string{}, opts...), curKM)
+					}
+					ui.SelectNamed(st.EditVNCKeymap, opts, func(k string) string {
+						if k == "" {
+							return app.T("kvm.vnc_keymap_auto")
+						}
+						return k
+					}).Style(s.Width(s.Fill), s.Height(28))
+				})
+				_, hasExistingVNC := d.Config.PreferredVNC()
+				btnLabel := app.T("kvm.btn_enable_vnc")
+				if hasExistingVNC {
+					btnLabel = app.T("kvm.btn_save_vnc_cfg")
+				}
+				kvmPrimaryBtn28(btnLabel, false, func() {
+					pw := st.EditVNCPasswd.Peek()
+					km := st.EditVNCKeymap.Peek()
+					baseXML := d.InactiveXML
+					if baseXML == "" {
+						baseXML = d.RawXML
+					}
+					app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, _ libvirt.DomainRef) (string, error) {
+						updated, err := libvirt.ConfigureVNCGraphicsInDomainXML(baseXML, pw, km, true)
+						if err != nil {
+							return "", err
+						}
+						_, err = h.Client.DefineDomainXML(ctx, updated)
+						if err != nil {
+							return "", err
+						}
+						if d.Info.State.IsActive() {
+							return app.TP("kvm.vnc_enabled_reboot"), nil
+						}
+						return "[OK] Saved VNC display & keymap settings", nil
+					})
+				})
+				if spGfx, hasSPICE := d.Config.PreferredSPICE(); hasSPICE {
+					kvmSecondaryBtn28(app.T("kvm.btn_spice_viewer"), false, func() {
+						app.LaunchSPICEExternalViewerViaTunnel(hostURI, d.Ref.Name, spGfx)
+					})
+				}
 			})
 		})
 
-		if len(d.Config.Graphics) == 0 {
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Padding(10, 12),
-				s.Radius(5),
-				s.Background(s.Palette.Background),
-				s.BorderWidth(1),
-				s.BorderColor(s.Palette.Border),
-			).Children(func() {
-				ui.Text(app.T("kvm.display_headless")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+		// 2. Serial & VirtIO Console Devices Card (Multi-Port Selection, Add PTY Serial / Add VirtIO Console)
+		ui.Column().Style(kvmSectionCardStyle()).Children(func() {
+			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
+				ui.Text(app.T("kvm.serial_section")).Style(s.FontSize(12.5), s.FontWeight(s.Bold))
+				ui.Row().Style(s.Gap(6), s.Wrap(true)).Children(func() {
+					RenderUniformVMControlBtn(app.T("kvm.btn_add_serial_pty"), "ttyS", false, false, func() {
+						baseXML := d.InactiveXML
+						if baseXML == "" {
+							baseXML = d.RawXML
+						}
+						app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, dom libvirt.DomainRef) (string, error) {
+							devXML, updated, devName, err := libvirt.AttachSerialConsoleToDomainXML(baseXML, "isa-serial")
+							if err != nil {
+								return "", err
+							}
+							if d.Info.State.IsActive() {
+								_ = h.Client.AttachDomainDevice(ctx, dom, devXML, libvirt.DomainAffectLive)
+							}
+							_, err = h.Client.DefineDomainXML(ctx, updated)
+							return "[OK] Added serial port " + devName, err
+						})
+					})
+					RenderUniformVMControlBtn(app.T("kvm.btn_add_console_virtio"), "hvc", false, false, func() {
+						baseXML := d.InactiveXML
+						if baseXML == "" {
+							baseXML = d.RawXML
+						}
+						app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, dom libvirt.DomainRef) (string, error) {
+							devXML, updated, devName, err := libvirt.AttachSerialConsoleToDomainXML(baseXML, "virtio")
+							if err != nil {
+								return "", err
+							}
+							if d.Info.State.IsActive() {
+								_ = h.Client.AttachDomainDevice(ctx, dom, devXML, libvirt.DomainAffectLive)
+							}
+							_, err = h.Client.DefineDomainXML(ctx, updated)
+							return "[OK] Added VirtIO console " + devName, err
+						})
+					})
+				})
 			})
-		}
 
-		for _, gItem := range d.Config.Graphics {
-			g := gItem
-			isVNC := strings.EqualFold(g.Type, "vnc")
-			badgeCol := s.Palette.Accent
-			if !isVNC {
-				badgeCol = s.Palette.Warning
+			consolesToShow := d.Config.Consoles
+			if len(consolesToShow) == 0 && len(d.InactiveConfig.Consoles) > 0 {
+				consolesToShow = d.InactiveConfig.Consoles
 			}
-			ui.Row().Style(
-				s.Width(s.Fill),
-				s.Padding(8, 10),
-				s.Gap(8),
-				s.Align(s.Center),
-				s.Justify(s.SpaceBetween),
-				s.Radius(5),
-				s.Background(s.Palette.Background),
-				s.BorderWidth(1),
-				s.BorderColor(s.Palette.Border),
-			).Children(func() {
-				ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-					ui.Text(strings.ToUpper(g.Type)).Style(
-						s.Font("monospace"),
-						s.FontSize(9.5),
-						s.FontWeight(s.Bold),
-						s.TextColor(badgeCol),
-						s.Background(badgeCol.Alpha(0.14)),
-						s.Padding(1, 6),
-						s.Radius(3),
-						s.Shrink(0),
-					)
-					sockDisp := g.Socket
-					if sockDisp == "" {
-						sockDisp = "-"
-					}
-					ui.Text(fmt.Sprintf("listen=%s · port=%d · autoport=%v · socket=%s", g.Listen, g.Port, g.AutoPort, sockDisp)).
-						Style(s.Font("monospace"), s.FontSize(11), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+			if len(consolesToShow) == 0 {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(10, 12),
+					s.Radius(5),
+					s.Background(s.Palette.Background),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Border),
+				).Children(func() {
+					ui.Text(app.T("kvm.serial_empty")).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 				})
-				if isVNC {
-					RenderUniformVMControlBtn(app.T("kvm.btn_vnc"), d.Ref.Name, false, false, func() {
-						app.OpenKVMDirectVMView(hostURI, hostTab, d.Ref.Name, "vnc")
-					})
-				} else if strings.EqualFold(g.Type, "spice") {
-					RenderUniformVMControlBtn(app.T("kvm.btn_spice_viewer"), d.Ref.Name, false, false, func() {
-						app.LaunchSPICEExternalViewerViaTunnel(hostURI, d.Ref.Name, g)
-					})
-				}
-			})
-		}
+			}
 
-		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill), s.Wrap(true), s.Padding(2, 0, 0, 0)).Children(func() {
-			PasswordInputWithEye(app, st.EditVNCPasswd, PasswordInputOptions{
-				Placeholder: app.TP("kvm.vnc_pw_ph"),
-				OuterStyle:  []s.Attr{s.Width(250)},
-			})
-			kvmPrimaryBtn28(app.T("kvm.btn_enable_vnc"), false, func() {
-				pw := st.EditVNCPasswd.Peek()
-				baseXML := d.InactiveXML
-				if baseXML == "" {
-					baseXML = d.RawXML
-				}
-				app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, _ libvirt.DomainRef) (string, error) {
-					updated, err := libvirt.EnsureEmbeddedVNCInDomainXML(baseXML, pw, true)
-					if err != nil {
-						return "", err
-					}
-					_, err = h.Client.DefineDomainXML(ctx, updated)
-					if err != nil {
-						return "", err
-					}
-					if d.Info.State.IsActive() {
-						return app.TP("kvm.vnc_enabled_reboot"), nil
-					}
-					return "[OK] Enabled Embedded VNC channel", nil
-				})
-			})
-			if spGfx, hasSPICE := d.Config.PreferredSPICE(); hasSPICE {
-				kvmSecondaryBtn28(app.T("kvm.btn_spice_viewer"), false, func() {
-					app.LaunchSPICEExternalViewerViaTunnel(hostURI, d.Ref.Name, spGfx)
+			for _, cItem := range consolesToShow {
+				cDev := cItem
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Padding(8, 10),
+					s.Gap(8),
+					s.Align(s.Center),
+					s.Justify(s.SpaceBetween),
+					s.Radius(5),
+					s.Background(s.Palette.Background),
+					s.BorderWidth(1),
+					s.BorderColor(s.Palette.Border),
+				).Children(func() {
+					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+						ui.Text(strings.ToUpper(cDev.Kind)).Style(
+							s.Font("monospace"),
+							s.FontSize(9.5),
+							s.FontWeight(s.Bold),
+							s.TextColor(s.Palette.Accent),
+							s.Background(s.Palette.Accent.Alpha(0.14)),
+							s.Padding(1, 6),
+							s.Radius(3),
+							s.Shrink(0),
+						)
+						tType := cDev.TargetType
+						if tType == "" {
+							tType = "default"
+						}
+						ui.Text(fmt.Sprintf("%s  ·  type=%s · target=%s · port=%d", cDev.DisplayLabel(), cDev.SourceType, tType, cDev.Port)).
+							Style(s.Font("monospace"), s.FontSize(11), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+					})
+					ui.Row().Style(s.Gap(6), s.Shrink(0)).Children(func() {
+						RenderUniformVMControlBtn(app.T("kvm.btn_open_this_serial"), cDev.DevName, false, false, func() {
+							app.OpenKVMDirectVMConsolePort(hostURI, hostTab, nil, d.Ref.Name, cDev.DevName)
+						})
+						if len(consolesToShow) > 1 {
+							RenderUniformVMControlBtn(app.T("kvm.btn_remove_nic"), cDev.DevName, true, false, func() {
+								baseXML := d.InactiveXML
+								if baseXML == "" {
+									baseXML = d.RawXML
+								}
+								app.RunKVMDomainActionAsync(studioTab, st, hostURI, hostTab, d.Ref.Name, func(ctx context.Context, h *KVMHypervisorHandle, _ libvirt.DomainRef) (string, error) {
+									updated, err := libvirt.DetachSerialConsoleFromDomainXML(baseXML, cDev.DevName)
+									if err != nil {
+										return "", err
+									}
+									_, err = h.Client.DefineDomainXML(ctx, updated)
+									return "[OK] Removed console " + cDev.DevName, err
+								})
+							})
+						}
+					})
 				})
 			}
 		})
@@ -3029,17 +3843,74 @@ func RenderKVMModals(app *AppState) {
 					})
 				})
 
-				// Network
-				ui.Row().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
-					ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0)).Children(func() {
-						kvmFieldLabel(app.T("kvm.wiz_net_mode"))
-						ui.Select(aux.WizNetType, []string{"network", "bridge", "direct", "user"}).Style(s.Width(s.Fill), s.Height(28))
+				// virt-manager Aligned Network Source, Device Model & Optional Bridge/Macvtap Fields
+				var wizVNets []libvirt.NetworkSummary
+				var wizNets, wizBridges, wizPhys []string
+				if aux.CreateStudio != nil {
+					wizVNets = aux.CreateStudio.NetworkDetails.Get()
+					wizNets = aux.CreateStudio.Networks.Get()
+					wizBridges = aux.CreateStudio.HostBridges.Get()
+					wizPhys = aux.CreateStudio.HostPhysicalNICs.Get()
+				}
+				wizChoices := buildVirtManagerNICSourceChoices(app, wizVNets, wizNets, wizBridges, wizPhys)
+				wizKeys := make([]string, 0, len(wizChoices))
+				wizMap := make(map[string]kvmNICSourceChoice, len(wizChoices))
+				for _, wc := range wizChoices {
+					wizKeys = append(wizKeys, wc.Key)
+					wizMap[wc.Key] = wc
+				}
+				if _, ok := wizMap[aux.WizNetPreset.Get()]; !ok {
+					aux.WizNetPreset.Set(resolveNICPresetKeyForTypeAndSource(wizChoices, aux.WizNetType.Get(), aux.WizNetSource.Get()))
+				}
+
+				ui.Row().Style(s.Gap(10), s.Width(s.Fill), s.Wrap(true)).Children(func() {
+					ui.Column().Style(s.Gap(4), s.Grow(2), s.MinWidth(220)).Children(func() {
+						kvmFieldLabel(app.T("kvm.nic_source_lbl"))
+						ui.SelectNamed(aux.WizNetPreset, wizKeys, func(k string) string {
+							if c, ok := wizMap[k]; ok {
+								return c.Label
+							}
+							return k
+						}).OnChange(func() {
+							if c, ok := wizMap[aux.WizNetPreset.Peek()]; ok {
+								aux.WizNetType.Set(c.NICType)
+								if c.Source != "" {
+									aux.WizNetSource.Set(c.Source)
+								} else if c.NICType == "user" {
+									aux.WizNetSource.Set("")
+								} else if c.NICType == "bridge" {
+									aux.WizNetSource.Set("br0")
+								} else if c.NICType == "direct" {
+									aux.WizNetSource.Set("eth0")
+								}
+							}
+						}).Style(s.Width(s.Fill), s.Height(28))
 					})
-					ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0)).Children(func() {
-						kvmFieldLabel(app.T("kvm.lbl_nic_source"))
-						ui.TextInput(aux.WizNetSource).Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
+					ui.Column().Style(s.Gap(4), s.Grow(1), s.MinWidth(140)).Children(func() {
+						kvmFieldLabel(app.T("kvm.lbl_nic_model"))
+						ui.Select(aux.WizNICModel, []string{"virtio", "e1000e", "e1000", "igb", "rtl8139", "vmxnet3"}).Style(s.Width(s.Fill), s.Height(28))
 					})
 				})
+				wNetType := aux.WizNetType.Get()
+				if wNetType == "bridge" && aux.WizNetPreset.Get() == "bridge_custom" {
+					ui.Column().Style(s.Gap(3), s.Width(s.Fill)).Children(func() {
+						kvmFieldLabel(app.T("kvm.nic_bridge_dev_lbl"))
+						ui.TextInput(aux.WizNetSource).Placeholder("br0").Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
+					})
+				} else if wNetType == "direct" {
+					ui.Row().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
+						if aux.WizNetPreset.Get() == "direct_custom" {
+							ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0)).Children(func() {
+								kvmFieldLabel(app.T("kvm.nic_macvtap_dev_lbl"))
+								ui.TextInput(aux.WizNetSource).Placeholder("eth0").Style(s.Font("monospace"), s.Width(s.Fill), s.Height(28))
+							})
+						}
+						ui.Column().Style(s.Gap(3), s.Grow(1), s.Basis(0)).Children(func() {
+							kvmFieldLabel(app.T("kvm.nic_macvtap_mode_lbl"))
+							ui.Select(aux.WizNetMode, []string{"bridge", "vepa", "private", "passthrough"}).Style(s.Width(s.Fill), s.Height(28))
+						})
+					})
+				}
 
 				ui.Checkbox(aux.WizStartNow, app.T("kvm.wiz_start_now"))
 
@@ -3449,6 +4320,9 @@ func (a *AppState) submitKVMQuickCreateWizard(aux *KVMAuxUIState) {
 			ISOPath:     isoPath,
 			NetworkType: netType,
 			NetworkSrc:  netSrc,
+			NetworkMode: aux.WizNetMode.Peek(),
+			NICModel:    aux.WizNICModel.Peek(),
+			MACAddress:  aux.WizNICMAC.Peek(),
 		})
 		if xErr != nil {
 			a.PostUI(func() {
@@ -3690,16 +4564,34 @@ func RenderNewConnLibvirtSection(app *AppState, d *NewConnDialogState) {
 				s.BorderWidth(1),
 				s.BorderColor(s.Palette.Border),
 			).Children(func() {
-				ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Gap(8)).Children(func() {
+				ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Gap(8), s.Wrap(true)).Children(func() {
 					ui.Text(app.T("kvm.target_vm_lbl")).Style(s.FontSize(11.5), s.FontWeight(s.Semibold))
-					btnTxt := app.T("kvm.fetch_vms_btn")
-					if probing {
-						btnTxt = app.T("kvm.fetching_vms")
-					}
-					ChipButton(btnTxt, "Libvirt RPC ListDomainSummaries", !probing, func() {
-						if !probing {
-							app.probeVMsForNewConnDialog(d, aux)
+					ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+						ChipButton(app.T("kvm.btn_open_host_studio"), app.TP("kvm.target_whole_host"), false, func() {
+							if drv, ok := d.Reg.DriverByName("libvirt"); ok {
+								schema := drv.Schema()
+								snap := d.SnapshotConfig("libvirt", schema)
+								if krID := strings.TrimSpace(app.KeyringState().ConnBoundKeyringID.Peek()); krID != "" {
+									snap["keyring_id"] = krID
+								}
+								scheme := app.SyncLibvirtNewConnIntoSnapshot(d, snap)
+								delete(snap, "vm")
+								snap["view"] = "studio"
+								d.ApplyUnifiedRouteToConfig(scheme, snap, false)
+								hostURI := protocol.FormatURI(scheme, snap, false, &schema)
+								app.NewConnOpen.Set(false)
+								app.OpenKVMWorkbenchTab(hostURI, nil, "")
+							}
+						})
+						btnTxt := app.T("kvm.fetch_vms_btn")
+						if probing {
+							btnTxt = app.T("kvm.fetching_vms")
 						}
+						ChipButton(btnTxt, "Libvirt RPC ListDomainSummaries", !probing, func() {
+							if !probing {
+								app.probeVMsForNewConnDialog(d, aux)
+							}
+						})
 					})
 				})
 
@@ -3807,9 +4699,6 @@ func (a *AppState) probeVMsForNewConnDialog(d *NewConnDialogState, aux *KVMAuxUI
 				return
 			}
 			aux.ConnDiscovered.Set(doms)
-			if aux.ConnVMTarget.Peek() == "" && len(doms) > 0 {
-				aux.ConnVMTarget.Set(doms[0].Ref.Name)
-			}
 		})
 	}()
 }

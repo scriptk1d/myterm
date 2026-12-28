@@ -121,7 +121,9 @@ type DomainSummary struct {
 	Autostart        bool
 	HasManagedSave   bool
 	GuestIPs         []string
+	NICIPs           map[string][]string
 	Config           DomainConfig
+	InactiveConfig   DomainConfig
 	RawXML           string
 	InactiveXML      string
 	SocketPath       string
@@ -1344,6 +1346,42 @@ func (c *Client) UpdateDomainDevice(ctx context.Context, dom DomainRef, deviceXM
 	return err
 }
 
+// AttachDomainDevice hot-attaches a device XML fragment (such as a virtual NIC or disk) to a running or persistent domain.
+func (c *Client) AttachDomainDevice(ctx context.Context, dom DomainRef, deviceXML string, flags uint32) error {
+	enc := NewEncoder(len(deviceXML) + 64)
+	enc.WriteDomainRef(dom)
+	enc.WriteString(deviceXML)
+	enc.WriteUint32(flags)
+	if _, _, err := c.Call(ctx, ProcDomainAttachDeviceFlags, enc.Bytes()); err == nil {
+		return nil
+	} else if flags != 0 {
+		return err
+	}
+	enc2 := NewEncoder(len(deviceXML) + 64)
+	enc2.WriteDomainRef(dom)
+	enc2.WriteString(deviceXML)
+	_, _, err := c.Call(ctx, ProcDomainAttachDevice, enc2.Bytes())
+	return err
+}
+
+// DetachDomainDevice hot-detaches a device XML fragment (such as a virtual NIC or disk) from a running or persistent domain.
+func (c *Client) DetachDomainDevice(ctx context.Context, dom DomainRef, deviceXML string, flags uint32) error {
+	enc := NewEncoder(len(deviceXML) + 64)
+	enc.WriteDomainRef(dom)
+	enc.WriteString(deviceXML)
+	enc.WriteUint32(flags)
+	if _, _, err := c.Call(ctx, ProcDomainDetachDeviceFlags, enc.Bytes()); err == nil {
+		return nil
+	} else if flags != 0 {
+		return err
+	}
+	enc2 := NewEncoder(len(deviceXML) + 64)
+	enc2.WriteDomainRef(dom)
+	enc2.WriteString(deviceXML)
+	_, _, err := c.Call(ctx, ProcDomainDetachDevice, enc2.Bytes())
+	return err
+}
+
 // SetDomainVCPUs updates live or config vCPU count via REMOTE_PROC_DOMAIN_SET_VCPUS_FLAGS (199).
 func (c *Client) SetDomainVCPUs(ctx context.Context, dom DomainRef, nvcpus uint32, flags uint32) error {
 	enc := NewEncoder(64)
@@ -1409,6 +1447,65 @@ func (c *Client) QueryInterfaceAddresses(ctx context.Context, dom DomainRef, sou
 		}
 	}
 	return ips, nil
+}
+
+// QueryInterfaceAddressMap maps lowercase MAC addresses to discovered guest IPv4/IPv6 addresses across Lease/Agent/ARP sources.
+func (c *Client) QueryInterfaceAddressMap(ctx context.Context, dom DomainRef) map[string][]string {
+	out := make(map[string][]string)
+	for _, src := range []uint32{IfaceAddrSrcLease, IfaceAddrSrcAgent, IfaceAddrSrcARP} {
+		enc := NewEncoder(64)
+		enc.WriteDomainRef(dom)
+		enc.WriteUint32(src)
+		enc.WriteUint32(0)
+		dec, _, err := c.Call(ctx, ProcDomainInterfaceAddresses, enc.Bytes())
+		if err != nil {
+			continue
+		}
+		nIfaces, err := dec.ReadUint32()
+		if err != nil || nIfaces > 1024 {
+			continue
+		}
+		for i := uint32(0); i < nIfaces; i++ {
+			if _, err := dec.ReadString(); err != nil {
+				break
+			}
+			hwOpt, err := dec.ReadOptString()
+			if err != nil {
+				break
+			}
+			macKey := ""
+			if hwOpt != nil {
+				macKey = strings.ToLower(strings.TrimSpace(*hwOpt))
+			}
+			nAddrs, err := dec.ReadUint32()
+			if err != nil || nAddrs > 1024 {
+				break
+			}
+			for j := uint32(0); j < nAddrs; j++ {
+				_, _ = dec.ReadInt32()
+				addr, aErr := dec.ReadString()
+				if aErr != nil {
+					break
+				}
+				_, _ = dec.ReadUint32()
+				addr = strings.TrimSpace(addr)
+				if addr == "" || addr == "127.0.0.1" || addr == "::1" || strings.HasPrefix(addr, "fe80:") || macKey == "" {
+					continue
+				}
+				dup := false
+				for _, ex := range out[macKey] {
+					if ex == addr {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					out[macKey] = append(out[macKey], addr)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // ResolveDomainIPs discovers guest IP addresses using a 3-tier cascade:
@@ -1496,6 +1593,11 @@ func (c *Client) ListDomainSummaries(ctx context.Context) ([]DomainSummary, erro
 		if sum.Info.State.IsActive() {
 			if inact, ixErr := c.GetDomainXMLDesc(ctx, ref, DomainXMLInactive); ixErr == nil {
 				sum.InactiveXML = inact
+				if parsedInact, pErr := ParseDomainXML(inact); pErr == nil {
+					sum.InactiveConfig = parsedInact
+				}
+			} else {
+				sum.InactiveConfig = sum.Config
 			}
 			var macs []string
 			for _, nic := range sum.Config.Interfaces {
@@ -1504,8 +1606,10 @@ func (c *Client) ListDomainSummaries(ctx context.Context) ([]DomainSummary, erro
 				}
 			}
 			sum.GuestIPs = c.ResolveDomainIPs(ctx, ref, macs)
+			sum.NICIPs = c.QueryInterfaceAddressMap(ctx, ref)
 		} else {
 			sum.InactiveXML = sum.RawXML
+			sum.InactiveConfig = sum.Config
 		}
 		out = append(out, sum)
 	}
@@ -1762,6 +1866,61 @@ func (c *Client) ListNetworks(ctx context.Context) ([]NetworkRef, error) {
 		out = append(out, nr)
 	}
 	_, _ = dec.ReadUint32()
+	return out, nil
+}
+
+// GetNetworkXMLDesc fetches the XML configuration for a virtual network via REMOTE_PROC_NETWORK_GET_XML_DESC (43).
+func (c *Client) GetNetworkXMLDesc(ctx context.Context, netRef NetworkRef, flags uint32) (string, error) {
+	enc := NewEncoder(64)
+	enc.WriteNetworkRef(netRef)
+	enc.WriteUint32(flags)
+	dec, _, err := c.Call(ctx, ProcNetworkGetXMLDesc, enc.Bytes())
+	if err != nil {
+		return "", err
+	}
+	return dec.ReadString()
+}
+
+// IsNetworkActive reports whether netRef is currently active on the hypervisor via REMOTE_PROC_NETWORK_IS_ACTIVE (152).
+func (c *Client) IsNetworkActive(ctx context.Context, netRef NetworkRef) (bool, error) {
+	enc := NewEncoder(64)
+	enc.WriteNetworkRef(netRef)
+	dec, _, err := c.Call(ctx, ProcNetworkIsActive, enc.Bytes())
+	if err != nil {
+		return false, err
+	}
+	v, err := dec.ReadInt32()
+	return v != 0, err
+}
+
+// ListNetworkSummaries enumerates all virtual networks together with their forward mode (NAT/Route/Bridge/Isolated), bridge device, and subnet.
+func (c *Client) ListNetworkSummaries(ctx context.Context) ([]NetworkSummary, error) {
+	refs, err := c.ListNetworks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]NetworkSummary, 0, len(refs))
+	for _, nr := range refs {
+		sum := NetworkSummary{
+			Ref:         nr,
+			Active:      true,
+			ForwardMode: "nat",
+		}
+		if act, aErr := c.IsNetworkActive(ctx, nr); aErr == nil {
+			sum.Active = act
+		}
+		if xmlStr, xErr := c.GetNetworkXMLDesc(ctx, nr, 0); xErr == nil && xmlStr != "" {
+			parsed := ParseNetworkXML(xmlStr)
+			sum.Bridge = parsed.Bridge
+			if parsed.ForwardMode != "" {
+				sum.ForwardMode = parsed.ForwardMode
+			}
+			sum.ForwardDev = parsed.ForwardDev
+			sum.IPv4Address = parsed.IPv4Address
+			sum.IPv4Prefix = parsed.IPv4Prefix
+		}
+		out = append(out, sum)
+	}
 	return out, nil
 }
 

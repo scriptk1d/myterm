@@ -1947,7 +1947,24 @@ func renderContainersAndVMsPanelBody(app *AppState) {
 							renderCatCell(cats[i])
 						}
 					})
-					if sub != "containers" && rtBadge != "" {
+					if sub == "vms" {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6), s.Padding(2, 0, 0, 0)).Children(func() {
+							if rtBadge != "" {
+								ui.Text(strings.ToUpper(rtBadge)).Style(
+									s.Font("monospace"),
+									s.FontSize(9.5),
+									s.FontWeight(s.Bold),
+									s.TextColor(s.Palette.Accent),
+									s.SingleLine(true),
+								)
+							} else {
+								ui.Spacer()
+							}
+							GhostPillButton(app.T("kvm.open_studio_btn"), app.TP("kvm.menu_studio"), true, func() {
+								app.OpenKVMWorkbenchTab("", tab, "")
+							})
+						})
+					} else if sub != "containers" && rtBadge != "" {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Padding(1, 0, 0, 0)).Children(func() {
 							ui.Text(strings.ToUpper(rtBadge)).Style(
 								s.Font("monospace"),
@@ -2315,6 +2332,7 @@ func renderContainersAndVMsPanelBody(app *AppState) {
 								ops.ShowSystemTasks.Update(func(v bool) bool { return !v })
 							})
 						}
+
 					})
 				})
 			})
@@ -2404,8 +2422,15 @@ func renderContainersAndVMsPanelBody(app *AppState) {
 								emptyKey = "ops.no_vms"
 							}
 							ui.Text(app.T(emptyKey)).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-							GhostPillButton(app.T("ui.refresh"), app.TP("ui.refresh"), true, func() {
-								app.RefreshServerWorkloads(tab)
+							ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true), s.Justify(s.Center)).Children(func() {
+								GhostPillButton(app.T("ui.refresh"), app.TP("ui.refresh"), true, func() {
+									app.RefreshServerWorkloads(tab)
+								})
+								if wantKind == WorkloadVM {
+									GhostPillButton(app.T("kvm.open_studio_btn"), app.TP("kvm.menu_studio"), true, func() {
+										app.OpenKVMWorkbenchTab("", tab, "")
+									})
+								}
 							})
 						})
 					})

@@ -57,6 +57,9 @@ func renderExplorerPanelBody(app *AppState) {
 		m.Item(app.TP("s3mgr.menu")).OnClick(func() {
 			app.OpenS3ManagerModal()
 		})
+		m.Item(app.TP("kvm.menu_studio")).OnClick(func() {
+			app.OpenKVMWorkbenchTab("", app.ResolveOpsTargetTabPeek(), "")
+		})
 		m.Separator()
 		toolbarLbl := app.TP("ui.expand_filters")
 		if explorerToolbarExpanded.Peek() {
@@ -1176,8 +1179,8 @@ func renderCategorizedBookmarkRow(app *AppState, slotKey string, bm Bookmark, vi
 						}
 					}
 					if sch := ExtractURIScheme(bm.URI); sch == "libvirt" || sch == "libvirt+ssh" {
+						m.Separator()
 						if parsedLV, pErr := ParseLibvirtConnectionURI(bm.URI); pErr == nil && parsedLV.VMName != "" {
-							m.Separator()
 							m.Item(app.TP("kvm.btn_vnc")).OnClick(func() {
 								app.OpenKVMDirectVMView(bm.URI, nil, parsedLV.VMName, "vnc")
 							})
@@ -1191,6 +1194,9 @@ func renderCategorizedBookmarkRow(app *AppState, slotKey string, bm Bookmark, vi
 								app.OpenKVMWorkbenchTab(bm.URI, nil, parsedLV.VMName)
 							})
 						}
+						m.Item(app.TP("kvm.btn_open_host_studio")).OnClick(func() {
+							app.OpenKVMWorkbenchTab(bm.URI, nil, "")
+						})
 					}
 					if ExtractURIScheme(bm.URI) == "ssh" {
 						m.Separator()
@@ -1766,6 +1772,54 @@ func renderTunnelsPanelBody(app *AppState) {
 							})
 						SecondaryButtonSM(app.T("topo.open_main_btn"), func() {
 							app.OpenNetworkTopology(TopoScopeAll)
+						})
+					})
+				})
+
+				// 9A-2. Unified KVM Virtualization Studio Launcher (single non-collapsible entry -> matches Network Topology row)
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.MinWidth(0),
+					s.Radius(4),
+					s.Background(s.Transparent),
+					s.BorderWidth(1),
+					s.BorderColor(s.Transparent),
+				).Children(func() {
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.MinWidth(0),
+						s.Height(26),
+						s.Padding(0, 6, 0, 5),
+						s.Gap(5),
+						s.Align(s.Center),
+						s.Justify(s.SpaceBetween),
+						s.Hover(s.Background(s.Palette.SurfaceHover)),
+						s.Radius(3),
+					).Children(func() {
+						ui.ButtonBase().
+							Label(func() string { return app.T("kvm.toolkit_title") }).
+							OnClick(func() { app.OpenKVMWorkbenchTab("", app.ResolveOpsTargetTabPeek(), "") }).
+							Style(
+								s.Grow(1),
+								s.Basis(0),
+								s.MinWidth(0),
+								s.Height(24),
+								s.Gap(5),
+								s.Align(s.Center),
+								s.Justify(s.Start),
+								s.Radius(3),
+								s.Padding(0, 1),
+								s.Background(s.Transparent),
+								s.Cursor(s.CursorPointer),
+							).
+							Children(func() {
+								ui.Box().Style(s.Width(9.5), s.Height(9.5), s.Shrink(0))
+								ui.Icon(IconServer).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.Accent), s.Shrink(0))
+								ui.Text(func() string { return app.T("kvm.toolkit_title") }).
+									Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+							})
+						SecondaryButtonSM(app.T("topo.open_main_btn"), func() {
+							app.OpenKVMWorkbenchTab("", app.ResolveOpsTargetTabPeek(), "")
 						})
 					})
 				})

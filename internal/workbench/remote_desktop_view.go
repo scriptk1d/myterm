@@ -751,6 +751,264 @@ func mapModifierKeyCodeToKeysym(code ui.KeyCode) uint32 {
 	}
 }
 
+// mapMyGoKeyCodeToXTScancode translates a layout-independent USB HID keyboard usage code (ui.KeyCode)
+// into a PC AT Set 1 XT make scancode (0x01..0x7F for 1-byte scancodes, or 0xE000|code for 0xE0-prefixed extended keys).
+// Both QEMU Extended Key Event (-258) in VNC and fast-path KBDFLAGS_EXTENDED scancodes in RDP consume this representation.
+func mapMyGoKeyCodeToXTScancode(code ui.KeyCode) uint16 {
+	switch code {
+	case ui.CodeEscape:
+		return 0x01
+	case ui.CodeDigit1:
+		return 0x02
+	case ui.CodeDigit2:
+		return 0x03
+	case ui.CodeDigit3:
+		return 0x04
+	case ui.CodeDigit4:
+		return 0x05
+	case ui.CodeDigit5:
+		return 0x06
+	case ui.CodeDigit6:
+		return 0x07
+	case ui.CodeDigit7:
+		return 0x08
+	case ui.CodeDigit8:
+		return 0x09
+	case ui.CodeDigit9:
+		return 0x0A
+	case ui.CodeDigit0:
+		return 0x0B
+	case ui.CodeMinus:
+		return 0x0C
+	case ui.CodeEqual:
+		return 0x0D
+	case ui.CodeBackspace:
+		return 0x0E
+	case ui.CodeTab:
+		return 0x0F
+	case ui.CodeKeyQ:
+		return 0x10
+	case ui.CodeKeyW:
+		return 0x11
+	case ui.CodeKeyE:
+		return 0x12
+	case ui.CodeKeyR:
+		return 0x13
+	case ui.CodeKeyT:
+		return 0x14
+	case ui.CodeKeyY:
+		return 0x15
+	case ui.CodeKeyU:
+		return 0x16
+	case ui.CodeKeyI:
+		return 0x17
+	case ui.CodeKeyO:
+		return 0x18
+	case ui.CodeKeyP:
+		return 0x19
+	case ui.CodeBracketLeft:
+		return 0x1A
+	case ui.CodeBracketRight:
+		return 0x1B
+	case ui.CodeEnter:
+		return 0x1C
+	case ui.CodeControlLeft:
+		return 0x1D
+	case ui.CodeKeyA:
+		return 0x1E
+	case ui.CodeKeyS:
+		return 0x1F
+	case ui.CodeKeyD:
+		return 0x20
+	case ui.CodeKeyF:
+		return 0x21
+	case ui.CodeKeyG:
+		return 0x22
+	case ui.CodeKeyH:
+		return 0x23
+	case ui.CodeKeyJ:
+		return 0x24
+	case ui.CodeKeyK:
+		return 0x25
+	case ui.CodeKeyL:
+		return 0x26
+	case ui.CodeSemicolon:
+		return 0x27
+	case ui.CodeQuote:
+		return 0x28
+	case ui.CodeBackquote:
+		return 0x29
+	case ui.CodeShiftLeft:
+		return 0x2A
+	case ui.CodeBackslash:
+		return 0x2B
+	case ui.CodeKeyZ:
+		return 0x2C
+	case ui.CodeKeyX:
+		return 0x2D
+	case ui.CodeKeyC:
+		return 0x2E
+	case ui.CodeKeyV:
+		return 0x2F
+	case ui.CodeKeyB:
+		return 0x30
+	case ui.CodeKeyN:
+		return 0x31
+	case ui.CodeKeyM:
+		return 0x32
+	case ui.CodeComma:
+		return 0x33
+	case ui.CodePeriod:
+		return 0x34
+	case ui.CodeSlash:
+		return 0x35
+	case ui.CodeShiftRight:
+		return 0x36
+	case ui.CodeNumpadMultiply:
+		return 0x37
+	case ui.CodeAltLeft:
+		return 0x38
+	case ui.CodeSpace:
+		return 0x39
+	case ui.CodeCapsLock:
+		return 0x3A
+	case ui.CodeF1:
+		return 0x3B
+	case ui.CodeF2:
+		return 0x3C
+	case ui.CodeF3:
+		return 0x3D
+	case ui.CodeF4:
+		return 0x3E
+	case ui.CodeF5:
+		return 0x3F
+	case ui.CodeF6:
+		return 0x40
+	case ui.CodeF7:
+		return 0x41
+	case ui.CodeF8:
+		return 0x42
+	case ui.CodeF9:
+		return 0x43
+	case ui.CodeF10:
+		return 0x44
+	case ui.CodeNumLock:
+		return 0x45
+	case ui.CodeScrollLock:
+		return 0x46
+	case ui.CodeNumpad7:
+		return 0x47
+	case ui.CodeNumpad8:
+		return 0x48
+	case ui.CodeNumpad9:
+		return 0x49
+	case ui.CodeNumpadSubtract:
+		return 0x4A
+	case ui.CodeNumpad4:
+		return 0x4B
+	case ui.CodeNumpad5:
+		return 0x4C
+	case ui.CodeNumpad6:
+		return 0x4D
+	case ui.CodeNumpadAdd:
+		return 0x4E
+	case ui.CodeNumpad1:
+		return 0x4F
+	case ui.CodeNumpad2:
+		return 0x50
+	case ui.CodeNumpad3:
+		return 0x51
+	case ui.CodeNumpad0:
+		return 0x52
+	case ui.CodeNumpadDecimal:
+		return 0x53
+	case ui.CodeIntlBackslash:
+		return 0x56
+	case ui.CodeF11:
+		return 0x57
+	case ui.CodeF12:
+		return 0x58
+	case ui.CodeNumpadEqual:
+		return 0x59
+	case ui.CodeF13:
+		return 0x64
+	case ui.CodeF14:
+		return 0x65
+	case ui.CodeF15:
+		return 0x66
+	case ui.CodeF16:
+		return 0x67
+	case ui.CodeF17:
+		return 0x68
+	case ui.CodeF18:
+		return 0x69
+	case ui.CodeF19:
+		return 0x6A
+	case ui.CodeF20:
+		return 0x6B
+	case ui.CodeF21:
+		return 0x6C
+	case ui.CodeF22:
+		return 0x6D
+	case ui.CodeF23:
+		return 0x6E
+	case ui.CodeF24:
+		return 0x76
+	case ui.CodeKanaMode, ui.CodeLang2:
+		return 0x70
+	case ui.CodeIntlRo:
+		return 0x73
+	case ui.CodeConvert:
+		return 0x79
+	case ui.CodeNonConvert:
+		return 0x7B
+	case ui.CodeIntlYen:
+		return 0x7D
+	case ui.CodeNumpadComma:
+		return 0x7E
+	case ui.CodeNumpadEnter:
+		return 0xE01C
+	case ui.CodeControlRight:
+		return 0xE01D
+	case ui.CodeNumpadDivide:
+		return 0xE035
+	case ui.CodePrintScreen:
+		return 0xE037
+	case ui.CodeAltRight:
+		return 0xE038
+	case ui.CodePause:
+		return 0xE046
+	case ui.CodeHome:
+		return 0xE047
+	case ui.CodeArrowUp:
+		return 0xE048
+	case ui.CodePageUp:
+		return 0xE049
+	case ui.CodeArrowLeft:
+		return 0xE04B
+	case ui.CodeArrowRight:
+		return 0xE04D
+	case ui.CodeEnd:
+		return 0xE04F
+	case ui.CodeArrowDown:
+		return 0xE050
+	case ui.CodePageDown:
+		return 0xE051
+	case ui.CodeInsert:
+		return 0xE052
+	case ui.CodeDelete:
+		return 0xE053
+	case ui.CodeSuperLeft:
+		return 0xE05B
+	case ui.CodeSuperRight:
+		return 0xE05C
+	case ui.CodeContextMenu:
+		return 0xE05D
+	default:
+		return 0
+	}
+}
+
 func mapMyGoKeyToKeysym(ke ui.KeyEvent) uint32 {
 	if modSym := mapModifierKeyCodeToKeysym(ke.Code); modSym != 0 {
 		return modSym
@@ -881,6 +1139,81 @@ func mapMyGoKeyToKeysym(ke ui.KeyEvent) uint32 {
 			return shiftedDigits[idx]
 		}
 		return uint32('0') + uint32(idx)
+	}
+	if ke.Key == ui.KeyContextMenu {
+		return 0xff67
+	}
+	// Fallback by physical USB HID KeyCode for lock keys, keypad, PrintScreen/Pause, and ISO/JIS international keys.
+	switch ke.Code {
+	case ui.CodeCapsLock:
+		return 0xffe5
+	case ui.CodeNumLock:
+		return 0xff7f
+	case ui.CodeScrollLock:
+		return 0xff14
+	case ui.CodePrintScreen:
+		return 0xff61
+	case ui.CodePause:
+		return 0xff13
+	case ui.CodeContextMenu:
+		return 0xff67
+	case ui.CodeNumpad0:
+		return 0xffb0
+	case ui.CodeNumpad1:
+		return 0xffb1
+	case ui.CodeNumpad2:
+		return 0xffb2
+	case ui.CodeNumpad3:
+		return 0xffb3
+	case ui.CodeNumpad4:
+		return 0xffb4
+	case ui.CodeNumpad5:
+		return 0xffb5
+	case ui.CodeNumpad6:
+		return 0xffb6
+	case ui.CodeNumpad7:
+		return 0xffb7
+	case ui.CodeNumpad8:
+		return 0xffb8
+	case ui.CodeNumpad9:
+		return 0xffb9
+	case ui.CodeNumpadDecimal:
+		return 0xffae
+	case ui.CodeNumpadDivide:
+		return 0xffaf
+	case ui.CodeNumpadMultiply:
+		return 0xffaa
+	case ui.CodeNumpadSubtract:
+		return 0xffad
+	case ui.CodeNumpadAdd:
+		return 0xffab
+	case ui.CodeNumpadEnter:
+		return 0xff8d
+	case ui.CodeNumpadEqual:
+		return 0xffbd
+	case ui.CodeNumpadComma:
+		return 0xffac
+	case ui.CodeIntlBackslash:
+		if shifted {
+			return '>'
+		}
+		return '<'
+	case ui.CodeIntlRo:
+		if shifted {
+			return '_'
+		}
+		return 0x5C
+	case ui.CodeIntlYen:
+		if shifted {
+			return '|'
+		}
+		return 0x5C
+	case ui.CodeKanaMode:
+		return 0xff2d
+	case ui.CodeConvert:
+		return 0xff23
+	case ui.CodeNonConvert:
+		return 0xff22
 	}
 	return 0
 }
@@ -1296,41 +1629,67 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 							})
 						})
 
-						// 2a. KVM Virtual Machine Quick Actions (Serial Console, Guest SSH Jump, Live ISO, Power & Config)
+						// 2a. KVM Virtual Machine Quick Actions (Serial Console / Multi-Port Menu, Guest SSH Jump, Live ISO, Power & Config)
 						if scheme == "libvirt" || scheme == "libvirt+ssh" {
 							if parsedLV, pErr := ParseLibvirtConnectionURI(tab.RawURI); pErr == nil && parsedLV.VMName != "" {
 								vmName := parsedLV.VMName
-								deskPill("KVM Serial Console", app.T("kvm.btn_console"), app.TP("kvm.btn_console"), IconTerminal, false, func() {
-									app.OpenKVMDirectVMView(tab.RawURI, nil, vmName, "console")
-								})
+								consoles := app.LookupKVMTabConsoles(tab, vmName)
+								if len(consoles) > 1 {
+									deskMenuPill("KVM Serial Console", app.T("kvm.btn_console"), app.TP("kvm.btn_console"), IconTerminal, false, func(m *ui.Menu) {
+										for _, cDev := range consoles {
+											cd := cDev
+											m.Item(cd.DisplayLabel()).OnClick(func() {
+												ht, bs := app.ExtractKVMTabHostContext(tab)
+												app.OpenKVMDirectVMConsolePort(tab.RawURI, ht, bs, vmName, cd.DevName)
+											})
+										}
+									})
+								} else {
+									deskPill("KVM Serial Console", app.T("kvm.btn_console"), app.TP("kvm.btn_console"), IconTerminal, false, func() {
+										ht, bs := app.ExtractKVMTabHostContext(tab)
+										devName := ""
+										if len(consoles) == 1 {
+											devName = consoles[0].DevName
+										}
+										app.OpenKVMDirectVMConsolePort(tab.RawURI, ht, bs, vmName, devName)
+									})
+								}
 								deskPill("KVM Guest SSH", app.T("kvm.btn_guest_ssh"), app.TP("kvm.btn_guest_ssh"), IconGlobe, false, func() {
-									app.OpenKVMDirectVMView(tab.RawURI, nil, vmName, "ssh")
+									ht, bs := app.ExtractKVMTabHostContext(tab)
+									app.OpenKVMDirectVMViewWithSSH(tab.RawURI, ht, bs, vmName, "ssh", "")
 								})
 								deskPill("KVM Config", app.T("kvm.btn_config_snap"), app.TP("kvm.btn_config_snap"), IconSettings, false, func() {
-									stTab := app.OpenKVMWorkbenchTab(tab.RawURI, nil, vmName)
+									ht, _ := app.ExtractKVMTabHostContext(tab)
+									stTab := app.OpenKVMWorkbenchTab(tab.RawURI, ht, vmName)
 									if stTab != nil {
 										getKVMStudioForTab(stTab).InspectorTab.Set("storage")
 									}
 								})
 								deskMenuPill("KVM Power", app.T("kvm.btn_power_menu"), app.TP("kvm.btn_power_menu"), IconServer, false, func(m *ui.Menu) {
 									m.Item(app.TP("kvm.act_shutdown")).OnClick(func() {
-										app.ExecuteKVMLifecycleAction(nil, nil, tab.RawURI, nil, vmName, "shutdown")
+										ht, _ := app.ExtractKVMTabHostContext(tab)
+										app.ExecuteKVMLifecycleAction(nil, nil, tab.RawURI, ht, vmName, "shutdown")
 									})
 									m.Item(app.TP("kvm.act_reboot")).OnClick(func() {
-										app.ExecuteKVMLifecycleAction(nil, nil, tab.RawURI, nil, vmName, "reboot")
+										ht, _ := app.ExtractKVMTabHostContext(tab)
+										app.ExecuteKVMLifecycleAction(nil, nil, tab.RawURI, ht, vmName, "reboot")
 									})
 									m.Item(app.TP("kvm.act_reset")).OnClick(func() {
-										app.ExecuteKVMLifecycleAction(nil, nil, tab.RawURI, nil, vmName, "reset")
+										ht, _ := app.ExtractKVMTabHostContext(tab)
+										app.ExecuteKVMLifecycleAction(nil, nil, tab.RawURI, ht, vmName, "reset")
 									})
 									m.Item(app.TP("kvm.act_pause")).OnClick(func() {
-										app.ExecuteKVMLifecycleAction(nil, nil, tab.RawURI, nil, vmName, "pause")
+										ht, _ := app.ExtractKVMTabHostContext(tab)
+										app.ExecuteKVMLifecycleAction(nil, nil, tab.RawURI, ht, vmName, "pause")
 									})
 									m.Item(app.TP("kvm.act_resume")).OnClick(func() {
-										app.ExecuteKVMLifecycleAction(nil, nil, tab.RawURI, nil, vmName, "resume")
+										ht, _ := app.ExtractKVMTabHostContext(tab)
+										app.ExecuteKVMLifecycleAction(nil, nil, tab.RawURI, ht, vmName, "resume")
 									})
 									m.Separator()
 									m.Item(app.TP("kvm.act_destroy")).OnClick(func() {
-										app.ExecuteKVMLifecycleAction(nil, nil, tab.RawURI, nil, vmName, "destroy")
+										ht, _ := app.ExtractKVMTabHostContext(tab)
+										app.ExecuteKVMLifecycleAction(nil, nil, tab.RawURI, ht, vmName, "destroy")
 									})
 								})
 							}
@@ -1955,25 +2314,35 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 			var viewportRect ui.Rect
 			var activeButtons uint8
 			var deferredRightClickPending bool
-			heldKeys := make(map[uint32]bool)
+			type heldRemoteKey struct {
+				keysym   uint32
+				scancode uint16
+			}
+			heldByCode := make(map[ui.KeyCode]heldRemoteKey)
+			heldKeys := make(map[uint32]uint16)
 			var synthCtrl, synthAlt, synthShift bool
 
 			releaseAllHeldKeys := func() {
 				ds, ok := tab.Session().(remotedesk.DesktopSession)
 				if ok && ds != nil {
-					for sym := range heldKeys {
-						_ = ds.SendKey(sym, 0, false)
+					for _, hk := range heldByCode {
+						delete(heldKeys, hk.keysym)
+						_ = ds.SendKey(hk.keysym, hk.scancode, false)
+					}
+					for sym, sc := range heldKeys {
+						_ = ds.SendKey(sym, sc, false)
 					}
 					if synthShift {
-						_ = ds.SendKey(remotedesk.KeysymShiftL, 0, false)
+						_ = ds.SendKey(remotedesk.KeysymShiftL, 0x2A, false)
 					}
 					if synthAlt {
-						_ = ds.SendKey(remotedesk.KeysymAltL, 0, false)
+						_ = ds.SendKey(remotedesk.KeysymAltL, 0x38, false)
 					}
 					if synthCtrl {
-						_ = ds.SendKey(remotedesk.KeysymControlL, 0, false)
+						_ = ds.SendKey(remotedesk.KeysymControlL, 0x1D, false)
 					}
 				}
+				clear(heldByCode)
 				clear(heldKeys)
 				synthCtrl, synthAlt, synthShift = false, false, false
 			}
@@ -2268,27 +2637,44 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 					if !ok || ds == nil {
 						return false
 					}
+					sc := mapMyGoKeyCodeToXTScancode(ke.Code)
 					ks := mapMyGoKeyToKeysym(ke)
-					if ks == 0 {
+					if ks == 0 && sc == 0 {
 						return false
+					}
+					hasModHeld := func(leftSym, rightSym uint32, leftCode, rightCode ui.KeyCode) bool {
+						_, hl := heldKeys[leftSym]
+						_, hr := heldKeys[rightSym]
+						_, cl := heldByCode[leftCode]
+						_, cr := heldByCode[rightCode]
+						return hl || hr || cl || cr
 					}
 					isMod := mapModifierKeyCodeToKeysym(ke.Code) != 0
 					if !isMod {
-						if ke.Mods&ui.Ctrl != 0 && !heldKeys[remotedesk.KeysymControlL] && !heldKeys[0xffe4] && !synthCtrl {
+						if ke.Mods&ui.Ctrl != 0 && !hasModHeld(remotedesk.KeysymControlL, 0xffe4, ui.CodeControlLeft, ui.CodeControlRight) && !synthCtrl {
 							synthCtrl = true
-							_ = ds.SendKey(remotedesk.KeysymControlL, 0, true)
+							_ = ds.SendKey(remotedesk.KeysymControlL, 0x1D, true)
 						}
-						if ke.Mods&ui.Alt != 0 && !heldKeys[remotedesk.KeysymAltL] && !heldKeys[0xffea] && !synthAlt {
+						if ke.Mods&ui.Alt != 0 && !hasModHeld(remotedesk.KeysymAltL, 0xffea, ui.CodeAltLeft, ui.CodeAltRight) && !synthAlt {
 							synthAlt = true
-							_ = ds.SendKey(remotedesk.KeysymAltL, 0, true)
+							_ = ds.SendKey(remotedesk.KeysymAltL, 0x38, true)
 						}
-						if ke.Mods&ui.Shift != 0 && !heldKeys[remotedesk.KeysymShiftL] && !heldKeys[0xffe2] && !synthShift {
+						if ke.Mods&ui.Shift != 0 && !hasModHeld(remotedesk.KeysymShiftL, 0xffe2, ui.CodeShiftLeft, ui.CodeShiftRight) && !synthShift {
 							synthShift = true
-							_ = ds.SendKey(remotedesk.KeysymShiftL, 0, true)
+							_ = ds.SendKey(remotedesk.KeysymShiftL, 0x2A, true)
 						}
 					}
-					heldKeys[ks] = true
-					_ = ds.SendKey(ks, 0, true)
+					if ke.Code != ui.CodeUnknown {
+						if prev, alreadyDown := heldByCode[ke.Code]; alreadyDown {
+							_ = ds.SendKey(prev.keysym, prev.scancode, true)
+							return true
+						}
+						heldByCode[ke.Code] = heldRemoteKey{keysym: ks, scancode: sc}
+					}
+					if ks != 0 {
+						heldKeys[ks] = sc
+					}
+					_ = ds.SendKey(ks, sc, true)
 					return true
 				}).
 				OnKeyUp(func(ke ui.KeyEvent) bool {
@@ -2299,24 +2685,39 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 					if !ok || ds == nil {
 						return false
 					}
-					ks := mapMyGoKeyToKeysym(ke)
-					if ks == 0 {
-						return false
+					var relSym uint32
+					var relSc uint16
+					if ke.Code != ui.CodeUnknown {
+						if prev, found := heldByCode[ke.Code]; found {
+							delete(heldByCode, ke.Code)
+							if prev.keysym != 0 {
+								delete(heldKeys, prev.keysym)
+							}
+							relSym = prev.keysym
+							relSc = prev.scancode
+						}
 					}
-					delete(heldKeys, ks)
-					_ = ds.SendKey(ks, 0, false)
+					if relSym == 0 && relSc == 0 {
+						relSc = mapMyGoKeyCodeToXTScancode(ke.Code)
+						relSym = mapMyGoKeyToKeysym(ke)
+						if relSym == 0 && relSc == 0 {
+							return false
+						}
+						delete(heldKeys, relSym)
+					}
+					_ = ds.SendKey(relSym, relSc, false)
 					if mapModifierKeyCodeToKeysym(ke.Code) == 0 {
 						if synthShift {
 							synthShift = false
-							_ = ds.SendKey(remotedesk.KeysymShiftL, 0, false)
+							_ = ds.SendKey(remotedesk.KeysymShiftL, 0x2A, false)
 						}
 						if synthAlt {
 							synthAlt = false
-							_ = ds.SendKey(remotedesk.KeysymAltL, 0, false)
+							_ = ds.SendKey(remotedesk.KeysymAltL, 0x38, false)
 						}
 						if synthCtrl {
 							synthCtrl = false
-							_ = ds.SendKey(remotedesk.KeysymControlL, 0, false)
+							_ = ds.SendKey(remotedesk.KeysymControlL, 0x1D, false)
 						}
 					}
 					return true

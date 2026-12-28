@@ -53,10 +53,12 @@ type MockDaemon struct {
 	domains map[string]*MockDomainRecord
 	pools   map[string]*MockPoolRecord
 	nets    []NetworkRef
+	netXMLs map[string]string
 	conns   map[net.Conn]struct{}
 	closed  bool
 
-	ConsolePrompt string
+	ConsolePrompt  string
+	ConsolePrompts map[string]string
 }
 
 // NewMockDaemon starts a wire-level XDR libvirtd mock server listening on sockPath (or TCP if sockPath == "tcp").
@@ -99,6 +101,10 @@ func NewMockDaemon(sockPath string) (*MockDaemon, error) {
 		Volumes:    make(map[string]StorageVolSummary),
 	}
 	m.nets = []NetworkRef{{Name: "default", UUID: netUUID}}
+	m.netXMLs = map[string]string{
+		"default": "<network><name>default</name><uuid>" + FormatUUID(netUUID) + "</uuid><forward mode='nat'/><bridge name='virbr0' stp='on'/><ip address='192.168.122.1' netmask='255.255.255.0'/></network>",
+	}
+	m.ConsolePrompts = make(map[string]string)
 	go m.acceptLoop()
 	return m, nil
 }
@@ -122,6 +128,41 @@ func (m *MockDaemon) Close() error {
 		_ = c.Close()
 	}
 	return nil
+}
+
+// SeedNetwork registers or updates a virtual network inside MockDaemon.
+func (m *MockDaemon) SeedNetwork(name, forwardMode, bridge, ipv4Addr string) {
+	u, _ := ParseUUID(generateRandomUUIDv4())
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	found := false
+	for i := range m.nets {
+		if m.nets[i].Name == name {
+			u = m.nets[i].UUID
+			found = true
+			break
+		}
+	}
+	if !found {
+		m.nets = append(m.nets, NetworkRef{Name: name, UUID: u})
+	}
+	fwdTag := ""
+	if forwardMode != "" && forwardMode != "isolated" {
+		fwdTag = fmt.Sprintf("<forward mode='%s'/>", xmlEscAttr(forwardMode))
+	}
+	brTag := ""
+	if bridge != "" {
+		brTag = fmt.Sprintf("<bridge name='%s'/>", xmlEscAttr(bridge))
+	}
+	ipTag := ""
+	if ipv4Addr != "" {
+		ipTag = fmt.Sprintf("<ip address='%s' prefix='24'/>", xmlEscAttr(ipv4Addr))
+	}
+	if m.netXMLs == nil {
+		m.netXMLs = make(map[string]string)
+	}
+	m.netXMLs[name] = fmt.Sprintf("<network><name>%s</name><uuid>%s</uuid>%s%s%s</network>",
+		xmlEscAttr(name), FormatUUID(u), fwdTag, brTag, ipTag)
 }
 
 // SeedDomain registers or updates a domain inside MockDaemon.
@@ -551,13 +592,76 @@ func (m *MockDaemon) serveConn(c net.Conn) {
 					rec.XML = updated
 				}
 			} else if pErr == nil && devNode.Name.Local == "interface" {
-				if macNode := devNode.firstChild("mac"); macNode != nil {
-					up := true
-					if lnk := devNode.firstChild("link"); lnk != nil && lnk.attr("state") == "down" {
-						up = false
+				if root, rErr := parseXMLTree(rec.XML); rErr == nil {
+					if devs := root.firstChild("devices"); devs != nil {
+						wantMAC := ""
+						if macNode := devNode.firstChild("mac"); macNode != nil {
+							wantMAC = macNode.attr("address")
+						}
+						for idx, ch := range devs.Children {
+							if ch.IsElem && ch.Name.Local == "interface" {
+								if mNode := ch.firstChild("mac"); mNode != nil && strings.EqualFold(mNode.attr("address"), wantMAC) {
+									devs.Children[idx] = devNode
+									rec.XML = serializeXMLNode(root)
+									break
+								}
+							}
+						}
 					}
-					if _, updated, uErr := SetNICLinkStateXML(rec.XML, macNode.attr("address"), up); uErr == nil {
-						rec.XML = updated
+				}
+			}
+			m.mu.Unlock()
+			sendReplyOK(hdr, nil)
+
+		case ProcDomainAttachDevice, ProcDomainAttachDeviceFlags:
+			dom, _ := dec.ReadDomainRef()
+			devXML, _ := dec.ReadString()
+			m.mu.Lock()
+			rec := m.domains[dom.Name]
+			if rec == nil {
+				m.mu.Unlock()
+				sendReplyErr(hdr, "domain not found")
+				continue
+			}
+			if devNode, pErr := parseXMLTree(devXML); pErr == nil {
+				if root, rErr := parseXMLTree(rec.XML); rErr == nil {
+					devs := root.ensureChild("devices")
+					devs.Children = append(devs.Children, devNode)
+					rec.XML = serializeXMLNode(root)
+				}
+			}
+			m.mu.Unlock()
+			sendReplyOK(hdr, nil)
+
+		case ProcDomainDetachDevice, ProcDomainDetachDeviceFlags:
+			dom, _ := dec.ReadDomainRef()
+			devXML, _ := dec.ReadString()
+			m.mu.Lock()
+			rec := m.domains[dom.Name]
+			if rec == nil {
+				m.mu.Unlock()
+				sendReplyErr(hdr, "domain not found")
+				continue
+			}
+			if devNode, pErr := parseXMLTree(devXML); pErr == nil {
+				switch devNode.Name.Local {
+				case "interface":
+					if macNode := devNode.firstChild("mac"); macNode != nil {
+						if updated, uErr := DetachNICFromDomainXML(rec.XML, macNode.attr("address")); uErr == nil {
+							rec.XML = updated
+						}
+					}
+				case "disk":
+					if tgtNode := devNode.firstChild("target"); tgtNode != nil {
+						if updated, uErr := DetachDiskFromDomainXML(rec.XML, tgtNode.attr("dev")); uErr == nil {
+							rec.XML = updated
+						}
+					}
+				case "serial", "console":
+					if al := devNode.firstChild("alias"); al != nil && al.attr("name") != "" {
+						if updated, uErr := DetachSerialConsoleFromDomainXML(rec.XML, al.attr("name")); uErr == nil {
+							rec.XML = updated
+						}
 					}
 				}
 			}
@@ -616,9 +720,21 @@ func (m *MockDaemon) serveConn(c net.Conn) {
 
 		case ProcDomainOpenConsole:
 			dom, _ := dec.ReadDomainRef()
+			devOpt, _ := dec.ReadOptString()
+			devSelected := ""
+			if devOpt != nil {
+				devSelected = strings.TrimSpace(*devOpt)
+			}
 			m.mu.Lock()
 			rec := m.domains[dom.Name]
 			prompt := m.ConsolePrompt
+			if devSelected != "" {
+				if custom, ok := m.ConsolePrompts[devSelected]; ok && custom != "" {
+					prompt = custom
+				} else if devSelected != "serial0" {
+					prompt = fmt.Sprintf("[%s] %s", devSelected, prompt)
+				}
+			}
 			m.mu.Unlock()
 			if rec == nil || !rec.State.IsActive() {
 				sendReplyErr(hdr, "domain is not running")
@@ -836,6 +952,25 @@ func (m *MockDaemon) serveConn(c net.Conn) {
 				enc.WriteNetworkRef(n)
 			}
 			enc.WriteUint32(uint32(len(nets)))
+			sendReplyOK(hdr, enc.Bytes())
+
+		case ProcNetworkIsActive:
+			_, _ = dec.ReadNetworkRef()
+			enc := NewEncoder(8)
+			enc.WriteInt32(1)
+			sendReplyOK(hdr, enc.Bytes())
+
+		case ProcNetworkGetXMLDesc:
+			nr, _ := dec.ReadNetworkRef()
+			_, _ = dec.ReadUint32()
+			m.mu.Lock()
+			xmlStr := m.netXMLs[nr.Name]
+			m.mu.Unlock()
+			if xmlStr == "" {
+				xmlStr = fmt.Sprintf("<network><name>%s</name><forward mode='nat'/></network>", xmlEscAttr(nr.Name))
+			}
+			enc := NewEncoder(len(xmlStr) + 16)
+			enc.WriteString(xmlStr)
 			sendReplyOK(hdr, enc.Bytes())
 
 		default:

@@ -774,16 +774,25 @@ func renderTabStrip(app *AppState) {
 					return
 				}
 				if sch := ExtractURIScheme(tab.RawURI); sch == "libvirt" || sch == "libvirt+ssh" {
-					// VNC desktop tabs already mount the full KVM HUD toolbar right below the tab strip;
-					// only show quick-jump pills on Serial Console / Guest SSH tabs where there is no VNC HUD.
-					if _, isDesk := tab.Session().(remotedesk.DesktopSession); !isDesk && tab.Mode.Get() != string(ViewModeDesktop) {
-						if parsedLV, pErr := ParseLibvirtConnectionURI(tab.RawURI); pErr == nil && parsedLV.VMName != "" {
+					// VNC desktop and Serial Console tabs mount their dedicated KVM HUD bar right below the tab strip;
+					// show context-preserving quick-jump pills in the tab strip only on Guest SSH tabs.
+					_ = tab.SessionRev.Get()
+					sess := tab.Session()
+					_, isDesk := sess.(remotedesk.DesktopSession)
+					isConsole := sess != nil && sess.Protocol() == "libvirt-console"
+					if parsedLV, pErr := ParseLibvirtConnectionURI(tab.RawURI); pErr == nil && parsedLV.VMName != "" {
+						if parsedLV.View == "console" {
+							isConsole = true
+						}
+						if !isDesk && !isConsole && tab.Mode.Get() != string(ViewModeDesktop) {
 							ui.Row().Style(s.Gap(4), s.Align(s.Center), s.Shrink(0)).Children(func() {
 								GhostPillButton(app.T("kvm.btn_vnc"), parsedLV.VMName, false, func() {
-									app.OpenKVMDirectVMView(tab.RawURI, nil, parsedLV.VMName, "vnc")
+									ht, bs := app.ExtractKVMTabHostContext(tab)
+									app.OpenKVMDirectVMViewWithSSH(tab.RawURI, ht, bs, parsedLV.VMName, "vnc", "")
 								})
 								GhostPillButton(app.T("kvm.btn_config_snap"), parsedLV.VMName, false, func() {
-									app.OpenKVMWorkbenchTab(tab.RawURI, nil, parsedLV.VMName)
+									ht, _ := app.ExtractKVMTabHostContext(tab)
+									app.OpenKVMWorkbenchTab(tab.RawURI, ht, parsedLV.VMName)
 								})
 							})
 						}
@@ -999,6 +1008,26 @@ func renderEmptyWelcome(app *AppState) {
 					)
 				})
 
+				// Compact Studio Quick-Launch Bar (1-click standalone entry to KVM Virtualization Studio, Network Topology & Keyring)
+				ui.Row().Style(
+					s.Width(678),
+					s.MaxWidth(s.Percent(96)),
+					s.Gap(8),
+					s.Wrap(true),
+					s.Justify(s.Center),
+					s.Align(s.Center),
+				).Children(func() {
+					ChipButton(app.T("kvm.welcome_pill"), app.TP("kvm.menu_studio"), false, func() {
+						app.OpenKVMWorkbenchTab("", app.ResolveOpsTargetTabPeek(), "")
+					})
+					ChipButton(app.T("topo.title"), app.TP("topo.title"), false, func() {
+						app.OpenNetworkTopology(TopoScopeAll)
+					})
+					ChipButton(app.T("menu.keyring_studio"), app.TP("menu.keyring_studio"), false, func() {
+						app.OpenKeyringStudio("vaults")
+					})
+				})
+
 				// Quick-Launch Saved Sessions Grid (up to 6 saved bookmarks)
 				if len(bms) > 0 {
 					limit := min(6, len(bms))
@@ -1095,8 +1124,89 @@ func renderActiveTabWorkspace(app *AppState, tab *TabSession) {
 		s.Grow(1),
 		s.Background(s.Palette.Background),
 	).Children(func() {
+		// KVM VM Serial Console Multi-Port Switcher & Quick View HUD Bar
+		ui.Dynamic(func() {
+			_ = app.Locale.Get()
+			_ = tab.SessionRev.Get()
+			sch := ExtractURIScheme(tab.RawURI)
+			if sch != "libvirt" && sch != "libvirt+ssh" {
+				return
+			}
+			if _, isDesk := tab.Session().(remotedesk.DesktopSession); isDesk || tab.Mode.Get() == string(ViewModeDesktop) {
+				return
+			}
+			parsedLV, pErr := ParseLibvirtConnectionURI(tab.RawURI)
+			if pErr != nil || parsedLV.VMName == "" {
+				return
+			}
+			isConsoleTab := parsedLV.View == "console"
+			if sess := tab.Session(); sess != nil && sess.Protocol() == "libvirt-console" {
+				isConsoleTab = true
+			}
+			if !isConsoleTab {
+				return
+			}
+			vmName := parsedLV.VMName
+			activeDev := app.LookupKVMTabActiveConsoleDev(tab)
+			consoles := app.LookupKVMTabConsoles(tab, vmName)
+
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.MinHeight(28),
+				s.Padding(2, 10),
+				s.Gap(6),
+				s.Align(s.Center),
+				s.Wrap(true),
+				s.Background(s.Palette.Surface),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(s.Palette.Border),
+			).Children(func() {
+				ui.Icon(IconTerminal).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.Accent), s.Shrink(0))
+				ui.Text(app.T("kvm.serial_port_lbl") + ":").Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
+
+				if len(consoles) > 0 {
+					for _, cItem := range consoles {
+						cDev := cItem
+						isCur := strings.EqualFold(cDev.DevName, activeDev)
+						GhostPillButton(cDev.DisplayLabel(), cDev.DevName, isCur, func() {
+							if !strings.EqualFold(app.LookupKVMTabActiveConsoleDev(tab), cDev.DevName) || tab.Disconnected.Peek() {
+								app.SwitchKVMSerialConsoleDevice(tab, cDev.DevName)
+							}
+						})
+					}
+				} else {
+					for _, fallbackDev := range []string{"serial0", "serial1", "console0"} {
+						fd := fallbackDev
+						isCur := strings.EqualFold(fd, activeDev)
+						GhostPillButton(fd, fd, isCur, func() {
+							app.SwitchKVMSerialConsoleDevice(tab, fd)
+						})
+					}
+				}
+
+				ui.Spacer()
+				GhostPillButton(app.T("kvm.btn_vnc"), vmName, false, func() {
+					ht, bs := app.ExtractKVMTabHostContext(tab)
+					app.OpenKVMDirectVMViewWithSSH(tab.RawURI, ht, bs, vmName, "vnc", "")
+				})
+				GhostPillButton(app.T("kvm.btn_guest_ssh"), vmName, false, func() {
+					ht, bs := app.ExtractKVMTabHostContext(tab)
+					app.OpenKVMDirectVMViewWithSSH(tab.RawURI, ht, bs, vmName, "ssh", "")
+				})
+				GhostPillButton(app.T("kvm.btn_config_snap"), vmName, false, func() {
+					ht, _ := app.ExtractKVMTabHostContext(tab)
+					stTab := app.OpenKVMWorkbenchTab(tab.RawURI, ht, vmName)
+					if stTab != nil {
+						getKVMStudioForTab(stTab).InspectorTab.Set("display")
+					}
+				})
+			})
+		})
+
 		// Hardware UART Control Lines & File Transfer notification bar (strictly gated by AllowSerialPin)
 		ui.Dynamic(func() {
+			_ = app.Locale.Get()
+			_ = tab.SessionRev.Get()
 			caps := tab.Capabilities()
 			ps := tab.Session()
 			isSerial := caps.AllowSerialPin && ps != nil
@@ -1125,6 +1235,82 @@ func renderActiveTabWorkspace(app *AppState, tab *TabSession) {
 			).Children(func() {
 				if isSerial {
 					if stSess, ok := ps.(protocol.StreamSession); ok {
+						// In-place Hardware UART Port & Baud Rate Switcher Menus
+						if _, pCfg, pErr := protocol.ParseURI(tab.RawURI); pErr == nil {
+							curPort := strings.TrimSpace(pCfg.String("path"))
+							curBaud := pCfg.Int("baud")
+							if curBaud <= 0 {
+								curBaud = 115200
+							}
+							if curPort != "" {
+								ui.ButtonBase().
+									Label("Switch UART Port").
+									PopoverMenuButton(func(m *ui.Menu) {
+										ports := protocol.ListSerialPorts()
+										seenP := make(map[string]bool, len(ports)+1)
+										for _, pt := range ports {
+											pName := strings.TrimSpace(pt)
+											if pName == "" || seenP[pName] {
+												continue
+											}
+											seenP[pName] = true
+											m.Item(pName).Checked(pName == curPort).OnClick(func() {
+												if pName != curPort || tab.Disconnected.Peek() {
+													app.SwitchSerialHardwareTabInPlace(tab, pName, 0)
+												}
+											})
+										}
+										if !seenP[curPort] {
+											m.Item(curPort).Checked(true)
+										}
+									}).
+									Style(
+										s.Height(20),
+										s.Padding(0, 7),
+										s.Radius(4),
+										s.Align(s.Center),
+										s.Background(s.Palette.Background),
+										s.BorderWidth(1),
+										s.BorderColor(s.Palette.Border),
+										s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.Accent)),
+										s.Cursor(s.CursorPointer),
+										s.Shrink(0),
+									).
+									Children(func() {
+										ui.Text(fmt.Sprintf(app.T("serial.switch_port_fmt")+" ▾", curPort)).
+											Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.Text), s.SingleLine(true))
+									})
+							}
+							ui.ButtonBase().
+								Label("Switch UART Baud").
+								PopoverMenuButton(func(m *ui.Menu) {
+									for _, bRate := range []int{9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1500000} {
+										br := bRate
+										m.Item(fmt.Sprintf("%d bps", br)).Checked(br == curBaud).OnClick(func() {
+											if br != curBaud {
+												app.SwitchSerialHardwareTabInPlace(tab, "", br)
+											}
+										})
+									}
+								}).
+								Style(
+									s.Height(20),
+									s.Padding(0, 7),
+									s.Radius(4),
+									s.Align(s.Center),
+									s.Background(s.Palette.Background),
+									s.BorderWidth(1),
+									s.BorderColor(s.Palette.Border),
+									s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.Accent)),
+									s.Cursor(s.CursorPointer),
+									s.Shrink(0),
+								).
+								Children(func() {
+									ui.Text(fmt.Sprintf(app.T("serial.switch_baud_fmt")+" ▾", curBaud)).
+										Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.Accent), s.SingleLine(true))
+								})
+							ui.Box().Style(s.Width(1), s.Height(14), s.Background(s.Palette.Border))
+						}
 						ui.Dynamic(func() {
 							on := tab.PinDTR.Get()
 							lbl := "DTR:0"

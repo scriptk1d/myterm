@@ -17,7 +17,9 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"os"
 	"os/exec"
+	"sort"
 	"runtime"
 	"strconv"
 	"strings"
@@ -131,6 +133,13 @@ func (d *LibvirtProtocolDriver) Schema() protocol.ConfigSchema {
 				Type:        protocol.FieldString,
 			},
 			{
+				Key:         "dev",
+				Label:       "Console Port Alias (e.g. serial0, serial1, console0)",
+				Group:       "Virtual Machine",
+				Placeholder: "serial0",
+				Type:        protocol.FieldString,
+			},
+			{
 				Key:         "socket",
 				Label:       "Custom Libvirt Unix Socket Path",
 				Group:       "Advanced",
@@ -166,6 +175,7 @@ type ParsedLibvirtURI struct {
 	TCPAddr       string
 	VMName        string
 	View          string // "auto", "vnc", "console", "ssh", "studio"
+	ConsoleDev    string // optional console alias ("serial0", "serial1", "console0")
 	AutoStartVM   bool
 	GuestUser     string
 	GuestPassword string
@@ -249,6 +259,7 @@ func ParseLibvirtConnectionURI(rawURI string) (ParsedLibvirtURI, error) {
 		TCPAddr:       tcpAddr,
 		VMName:        strings.TrimSpace(q.Get("vm")),
 		View:          view,
+		ConsoleDev:    strings.TrimSpace(q.Get("dev")),
 		AutoStartVM:   autoStart,
 		GuestUser:     strings.TrimSpace(q.Get("guest_user")),
 		GuestPassword: q.Get("guest_password"),
@@ -311,6 +322,9 @@ func BuildCanonicalLibvirtURI(p ParsedLibvirtURI) string {
 			view = "auto"
 		}
 		q.Set("view", view)
+		if strings.TrimSpace(p.ConsoleDev) != "" {
+			q.Set("dev", strings.TrimSpace(p.ConsoleDev))
+		}
 		if !p.AutoStartVM {
 			q.Set("autostart", "0")
 		}
@@ -687,7 +701,11 @@ func (a *AppState) ConnectKVMHypervisor(
 // openLibvirtVMSessionBlocking implements LibvirtProtocolDriver.Open for direct VM connections (VNC / Serial Console / Guest SSH).
 func (a *AppState) openLibvirtVMSessionBlocking(ctx context.Context, req protocol.OpenRequest) (protocol.Session, error) {
 	boundSSH := protocol.BoundSSHSessionFromContext(ctx)
-	handle, err := a.ConnectKVMHypervisor(ctx, req.URI, nil, boundSSH, req.Config, false, "")
+	hostTab, resolvedSSH, useSudo, sudoPW := a.resolveHypervisorContextByURI(req.URI)
+	if boundSSH == nil {
+		boundSSH = resolvedSSH
+	}
+	handle, err := a.ConnectKVMHypervisor(ctx, req.URI, hostTab, boundSSH, req.Config, useSudo, sudoPW)
 	if err != nil {
 		return nil, err
 	}
@@ -793,6 +811,7 @@ func (a *AppState) openLibvirtVMSessionBlocking(ctx context.Context, req protoco
 			handle:     handle,
 			vmName:     domRef.Name,
 			rawURI:     req.URI,
+			consoles:   append([]libvirt.DomainConsoleDevice(nil), domCfg.Consoles...),
 		}, nil
 	}
 
@@ -866,11 +885,26 @@ func (a *AppState) openLibvirtVMSessionBlocking(ctx context.Context, req protoco
 	}
 
 	tryConsole := func() (protocol.Session, error) {
-		cStream, cErr := handle.Client.OpenDomainConsole(ctx, domRef, "", true)
+		consoleDev := strings.TrimSpace(handle.Parsed.ConsoleDev)
+		if consoleDev == "" {
+			consoleDev = strings.TrimSpace(req.Config.String("dev"))
+		}
+		cStream, cErr := handle.Client.OpenDomainConsole(ctx, domRef, consoleDev, true)
 		if cErr != nil {
 			return nil, cErr
 		}
-		return newKVMSerialConsoleSession(req.URI, domRef.Name, handle, cStream), nil
+		activeDev := consoleDev
+		if activeDev == "" {
+			if len(domCfg.Consoles) > 0 && domCfg.Consoles[0].DevName != "" {
+				activeDev = domCfg.Consoles[0].DevName
+			} else {
+				activeDev = "serial0"
+			}
+		}
+		sess := newKVMSerialConsoleSession(req.URI, domRef.Name, handle, cStream)
+		sess.activeDev = activeDev
+		sess.consoles = append([]libvirt.DomainConsoleDevice(nil), domCfg.Consoles...)
+		return sess, nil
 	}
 
 	notifySPICECompatIfOnlySPICE := func() {
@@ -931,18 +965,33 @@ func (a *AppState) openLibvirtVMSessionBlocking(ctx context.Context, req protoco
 	}
 }
 
+type kvmConsoleInventoryProvider interface {
+	AvailableConsoles() []libvirt.DomainConsoleDevice
+	ActiveConsoleDev() string
+}
+
 // kvmVNCWrappedSession wraps *remotedesk.VNCSession so closing the VM desktop tab also cleans up the KVMHypervisorHandle cleanly.
 type kvmVNCWrappedSession struct {
 	*remotedesk.VNCSession
 	handle    *KVMHypervisorHandle
 	vmName    string
 	rawURI    string
+	consoles  []libvirt.DomainConsoleDevice
 	closeOnce sync.Once
 }
 
 func (w *kvmVNCWrappedSession) Protocol() string     { return "libvirt-vnc" }
 func (w *kvmVNCWrappedSession) URI() string          { return w.rawURI }
 func (w *kvmVNCWrappedSession) DesktopTitle() string { return "KVM · " + w.vmName }
+
+func (w *kvmVNCWrappedSession) AvailableConsoles() []libvirt.DomainConsoleDevice {
+	if w == nil {
+		return nil
+	}
+	return append([]libvirt.DomainConsoleDevice(nil), w.consoles...)
+}
+
+func (w *kvmVNCWrappedSession) ActiveConsoleDev() string { return "" }
 
 // KVMHandle exposes the underlying hypervisor handle and VM domain name for Host Info telemetry.
 func (w *kvmVNCWrappedSession) KVMHandle() (*KVMHypervisorHandle, string) {
@@ -970,6 +1019,8 @@ type KVMSerialConsoleSession struct {
 	id        string
 	rawURI    string
 	vmName    string
+	activeDev string
+	consoles  []libvirt.DomainConsoleDevice
 	handle    *KVMHypervisorHandle
 	stream    *libvirt.ConsoleStream
 	startedAt time.Time
@@ -1006,6 +1057,20 @@ func newKVMSerialConsoleSession(rawURI, vmName string, handle *KVMHypervisorHand
 func (s *KVMSerialConsoleSession) ID() string       { return s.id }
 func (s *KVMSerialConsoleSession) Protocol() string { return "libvirt-console" }
 func (s *KVMSerialConsoleSession) URI() string      { return s.rawURI }
+
+func (s *KVMSerialConsoleSession) AvailableConsoles() []libvirt.DomainConsoleDevice {
+	if s == nil {
+		return nil
+	}
+	return append([]libvirt.DomainConsoleDevice(nil), s.consoles...)
+}
+
+func (s *KVMSerialConsoleSession) ActiveConsoleDev() string {
+	if s == nil {
+		return ""
+	}
+	return s.activeDev
+}
 
 // KVMHandle exposes the underlying hypervisor handle and VM domain name for Host Info telemetry.
 func (s *KVMSerialConsoleSession) KVMHandle() (*KVMHypervisorHandle, string) {
@@ -1470,3 +1535,268 @@ func (a *AppState) IsKVMVMAutoStartSuppressed(hostHint, vmName string) bool {
 	return true
 }
 
+
+// ============================================================================
+// KVM Console Port Context Preservation, In-Place Serial Switching & Host Net Inventory
+// ============================================================================
+
+// ExtractKVMTabHostContext recovers the bound SSH hypervisor tab and live *protocol.SSHSession for an open KVM tab
+// so switching between VNC, Serial Console, Guest SSH, and KVM Studio never drops active SSH/sudo context.
+func (a *AppState) ExtractKVMTabHostContext(tab *TabSession) (*TabSession, *protocol.SSHSession) {
+	if a == nil || tab == nil {
+		return nil, nil
+	}
+	hostTab, boundSSH, _, _ := a.resolveHypervisorContextByURI(tab.RawURI)
+	if boundSSH == nil && tab.BoundRemoteSSH != nil {
+		boundSSH = tab.BoundRemoteSSH
+	}
+	if boundSSH == nil {
+		if sess := tab.Session(); sess != nil {
+			type handleGetter interface {
+				KVMHandle() (*KVMHypervisorHandle, string)
+			}
+			if hg, ok := sess.(handleGetter); ok {
+				if h, _ := hg.KVMHandle(); h != nil && !h.OwnsSSH && h.SSHSess != nil {
+					boundSSH = h.SSHSess
+				}
+			}
+		}
+	}
+	return hostTab, boundSSH
+}
+
+// LookupKVMTabConsoles returns all discovered <serial> and <console> devices for vmName on tab (or cached KVM Studio state).
+func (a *AppState) LookupKVMTabConsoles(tab *TabSession, vmName string) []libvirt.DomainConsoleDevice {
+	if tab != nil {
+		if sess := tab.Session(); sess != nil {
+			if prov, ok := sess.(kvmConsoleInventoryProvider); ok {
+				if list := prov.AvailableConsoles(); len(list) > 0 {
+					return list
+				}
+			}
+		}
+	}
+	if a != nil && vmName != "" {
+		wantKey := ""
+		if tab != nil {
+			wantKey = canonicalLibvirtHostDedupKey(tab.RawURI)
+		}
+		for _, tb := range a.Tabs.Peek() {
+			if tb != nil && tb.Kind == TabKindKVM {
+				st := getKVMStudioForTab(tb)
+				if wantKey != "" && canonicalLibvirtHostDedupKey(st.TargetURI.Peek()) != wantKey {
+					continue
+				}
+				for _, dm := range st.Domains.Peek() {
+					if dm.Ref.Name == vmName && len(dm.Config.Consoles) > 0 {
+						return append([]libvirt.DomainConsoleDevice(nil), dm.Config.Consoles...)
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// LookupKVMTabActiveConsoleDev returns the currently connected console device alias (e.g. "serial0") for tab.
+func (a *AppState) LookupKVMTabActiveConsoleDev(tab *TabSession) string {
+	if tab == nil {
+		return "serial0"
+	}
+	if sess := tab.Session(); sess != nil {
+		if prov, ok := sess.(kvmConsoleInventoryProvider); ok {
+			if dev := strings.TrimSpace(prov.ActiveConsoleDev()); dev != "" {
+				return dev
+			}
+		}
+	}
+	if parsed, err := ParseLibvirtConnectionURI(tab.RawURI); err == nil && parsed.ConsoleDev != "" {
+		return parsed.ConsoleDev
+	}
+	return "serial0"
+}
+
+// SwitchKVMSerialConsoleDevice switches an open KVM Serial Console tab in-place to target console alias devName (e.g. "serial1", "console0").
+func (a *AppState) SwitchKVMSerialConsoleDevice(tab *TabSession, devName string) {
+	if a == nil || tab == nil {
+		return
+	}
+	parsed, err := ParseLibvirtConnectionURI(tab.RawURI)
+	if err != nil || parsed.VMName == "" {
+		return
+	}
+	_, boundSSH := a.ExtractKVMTabHostContext(tab)
+	if boundSSH != nil && tab.BoundRemoteSSH == nil {
+		tab.BoundRemoteSSH = boundSSH
+	}
+	devName = strings.TrimSpace(devName)
+	parsed.View = "console"
+	parsed.ConsoleDev = devName
+	tab.RawURI = BuildCanonicalLibvirtURI(parsed)
+	if tab.Subtitle != nil {
+		tab.Subtitle.Set(tab.RawURI)
+	}
+	if tab.CustomTitleLocked == nil || !tab.CustomTitleLocked.Peek() {
+		newTitle := "TTY · " + parsed.VMName
+		if devName != "" {
+			newTitle += " (" + devName + ")"
+		}
+		tab.Title.Set(newTitle)
+	}
+	if tab.Term != nil && devName != "" {
+		tab.Term.Feed([]byte(fmt.Sprintf("\r\n\x1b[90m─── Switching VM console stream -> %s ───\x1b[0m\r\n", devName)))
+	}
+	a.ReconnectTab(tab)
+}
+
+// SwitchSerialHardwareTabInPlace switches an active local or SSH-tunneled hardware UART tab (serial://) to a different port or baud rate in-place.
+func (a *AppState) SwitchSerialHardwareTabInPlace(tab *TabSession, newPortPath string, newBaud int) {
+	if a == nil || tab == nil {
+		return
+	}
+	sch := ExtractURIScheme(tab.RawURI)
+	if sch != "serial" && sch != "serial-ssh" {
+		return
+	}
+	drv, ok := a.Registry.DriverByName("serial")
+	if !ok {
+		return
+	}
+	schema := drv.Schema()
+	_, cfg, err := protocol.ParseURI(tab.RawURI)
+	if err != nil {
+		return
+	}
+	if strings.TrimSpace(newPortPath) != "" {
+		cfg["path"] = strings.TrimSpace(newPortPath)
+	}
+	if newBaud > 0 {
+		cfg["baud"] = newBaud
+	}
+	nextURI := protocol.FormatURI(sch, cfg, true, &schema)
+	tab.RawURI = nextURI
+	if tab.Subtitle != nil {
+		tab.Subtitle.Set(CompactEndpoint(nextURI))
+	}
+	if (tab.CustomTitleLocked == nil || !tab.CustomTitleLocked.Peek()) && strings.TrimSpace(newPortPath) != "" {
+		tab.Title.Set(strings.TrimSpace(newPortPath))
+	}
+	a.ReconnectTab(tab)
+}
+
+// KVMHostNetInventory aggregates virtual networks, host Linux bridges, and physical NICs discovered on a hypervisor.
+type KVMHostNetInventory struct {
+	VirtualNetworks  []libvirt.NetworkSummary
+	HostBridges      []string
+	HostPhysicalNICs []string
+}
+
+func isEphemeralHypervisorNetDev(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if low == "" || low == "lo" || strings.HasPrefix(low, "lo") && len(low) <= 3 {
+		return true
+	}
+	for _, pfx := range []string{"vnet", "veth", "tap", "macvtap", "macvlan", "docker", "cni", "flannel", "cali", "virbr"} {
+		if strings.HasPrefix(low, pfx) && strings.HasSuffix(low, "-nic") {
+			return true
+		}
+		if pfx != "virbr" && pfx != "docker" && strings.HasPrefix(low, pfx) {
+			return true
+		}
+	}
+	return false
+}
+
+// DiscoverHypervisorNetInventory inspects libvirt virtual networks plus real host bridge and physical NIC devices.
+func DiscoverHypervisorNetInventory(ctx context.Context, handle *KVMHypervisorHandle) KVMHostNetInventory {
+	var inv KVMHostNetInventory
+	if handle == nil {
+		return inv
+	}
+	if handle.Client != nil {
+		if nets, err := handle.Client.ListNetworkSummaries(ctx); err == nil {
+			inv.VirtualNetworks = nets
+		}
+	}
+	seenBr := make(map[string]bool)
+	seenPhys := make(map[string]bool)
+	addBr := func(nm string) {
+		nm = strings.TrimSpace(nm)
+		if nm == "" || seenBr[nm] || strings.HasSuffix(nm, "-nic") {
+			return
+		}
+		seenBr[nm] = true
+		inv.HostBridges = append(inv.HostBridges, nm)
+	}
+	addPhys := func(nm string) {
+		nm = strings.TrimSpace(nm)
+		if nm == "" || seenPhys[nm] || seenBr[nm] || isEphemeralHypervisorNetDev(nm) || strings.HasPrefix(nm, "virbr") {
+			return
+		}
+		seenPhys[nm] = true
+		inv.HostPhysicalNICs = append(inv.HostPhysicalNICs, nm)
+	}
+
+	// Probe /sys/class/net over SSH when connected to a remote Linux KVM host, or locally on Linux.
+	const sysfsNetProbeCmd = `for d in /sys/class/net/*; do [ -e "$d" ] || continue; n="${d##*/}"; if [ -d "$d/bridge" ]; then echo "B:$n"; else echo "I:$n"; fi; done`
+	probedSysfs := false
+	if handle.SSHSess != nil {
+		pCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		out, err := handle.SSHSess.ExecCommand(pCtx, sysfsNetProbeCmd)
+		cancel()
+		if err == nil && strings.TrimSpace(out) != "" {
+			probedSysfs = true
+			var physCandidates []string
+			for _, ln := range strings.Split(out, "\n") {
+				ln = strings.TrimSpace(ln)
+				if strings.HasPrefix(ln, "B:") {
+					addBr(strings.TrimPrefix(ln, "B:"))
+				} else if strings.HasPrefix(ln, "I:") {
+					physCandidates = append(physCandidates, strings.TrimPrefix(ln, "I:"))
+				}
+			}
+			for _, pc := range physCandidates {
+				addPhys(pc)
+			}
+		}
+	} else if runtime.GOOS == "linux" {
+		if ents, err := os.ReadDir("/sys/class/net"); err == nil && len(ents) > 0 {
+			probedSysfs = true
+			var physCandidates []string
+			for _, ent := range ents {
+				nm := ent.Name()
+				if st, sErr := os.Stat("/sys/class/net/" + nm + "/bridge"); sErr == nil && st.IsDir() {
+					addBr(nm)
+				} else {
+					physCandidates = append(physCandidates, nm)
+				}
+			}
+			for _, pc := range physCandidates {
+				addPhys(pc)
+			}
+		}
+	}
+	if !probedSysfs && !handle.Parsed.IsSSH {
+		if ifaces, err := net.Interfaces(); err == nil {
+			for _, ifc := range ifaces {
+				if ifc.Flags&net.FlagLoopback != 0 {
+					continue
+				}
+				if strings.HasPrefix(ifc.Name, "br") || strings.HasPrefix(ifc.Name, "bridge") {
+					addBr(ifc.Name)
+				} else {
+					addPhys(ifc.Name)
+				}
+			}
+		}
+	}
+	// Also record bridges explicitly referenced by virtual networks so bridge mode can see them if needed.
+	for _, vn := range inv.VirtualNetworks {
+		if vn.Bridge != "" && vn.ForwardMode == "bridge" {
+			addBr(vn.Bridge)
+		}
+	}
+	sort.Strings(inv.HostBridges)
+	sort.Strings(inv.HostPhysicalNICs)
+	return inv
+}

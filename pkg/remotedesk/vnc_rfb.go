@@ -35,9 +35,10 @@ const (
 	rfbEncHextile     int32 = 5
 	rfbEncZlib        int32 = 6
 	rfbEncZRLE        int32 = 16
-	rfbEncDesktopSize int32 = -223
-	rfbEncLastRect    int32 = -224
-	rfbEncCursor      int32 = -239
+	rfbEncDesktopSize          int32 = -223
+	rfbEncLastRect             int32 = -224
+	rfbEncCursor               int32 = -239
+	rfbEncQEMUExtendedKeyEvent int32 = -258
 
 	rfbSecInvalid  uint8 = 0
 	rfbSecNone     uint8 = 1
@@ -100,8 +101,32 @@ type VNCSession struct {
 	zrleReader *vncZlibStream
 	zlibReader *vncZlibStream
 	onClipText func(string)
+	qemuExtKey atomic.Bool
 	closeCh    chan struct{}
 	closeOnce  sync.Once
+}
+
+// QEMUExtendedKeyActive reports whether the VNC server negotiated QEMU Extended Key Event (-258) raw scancode input.
+func (s *VNCSession) QEMUExtendedKeyActive() bool {
+	if s == nil {
+		return false
+	}
+	return s.qemuExtKey.Load()
+}
+
+// XTScancodeToRFBKeycode converts an AT Set 1 scancode (0x01..0x7F, or 0xE000|code for extended 0xE0-prefixed keys)
+// into the single-word RFB XT keycode defined by QEMU Extended Key Event (-258, section 7.4.12.1 of rfbproto).
+func XTScancodeToRFBKeycode(sc uint16) uint32 {
+	if sc == 0 {
+		return 0
+	}
+	if (sc & 0xFF00) == 0xE000 {
+		return uint32((sc & 0x7F) | 0x80)
+	}
+	if sc <= 0xFF {
+		return uint32(sc)
+	}
+	return 0
 }
 
 var _ DesktopSession = (*VNCSession)(nil)
@@ -282,6 +307,7 @@ func DialVNC(ctx context.Context, cfg VNCConfig) (*VNCSession, error) {
 		rfbEncDesktopSize,
 		rfbEncCursor,
 		rfbEncLastRect,
+		rfbEncQEMUExtendedKeyEvent,
 	}
 	encMsg := make([]byte, 4+4*len(encs))
 	encMsg[0] = 2
@@ -804,6 +830,12 @@ func (s *VNCSession) validateFramebufferRect(rw, rh int) error {
 
 func (s *VNCSession) decodeRectangle(rx, ry, rw, rh int, enc int32) error {
 	switch enc {
+	case rfbEncQEMUExtendedKeyEvent:
+		if s.qemuExtKey.CompareAndSwap(false, true) {
+			s.plog.Logf("VNC: server enabled QEMU Extended Key Event (-258) raw scancode mode")
+		}
+		return nil
+
 	case rfbEncDesktopSize:
 		if rw > 0 && rw <= 16384 && rh > 0 && rh <= 16384 && uint64(rw)*uint64(rh) <= 8192*8192 {
 			s.fbMu.Lock()
@@ -1430,8 +1462,23 @@ func (s *VNCSession) SendPointer(x, y int, buttonMask uint8) error {
 	return s.writeWire(msg[:])
 }
 
-func (s *VNCSession) SendKey(keysym uint32, _ uint16, down bool) error {
-	if s.viewOnly || keysym == 0 {
+func (s *VNCSession) SendKey(keysym uint32, scancode uint16, down bool) error {
+	if s.viewOnly {
+		return nil
+	}
+	rfbKeycode := XTScancodeToRFBKeycode(scancode)
+	if s.qemuExtKey.Load() && rfbKeycode != 0 {
+		var msg [12]byte
+		msg[0] = 255 // QEMU Client Message
+		msg[1] = 0   // Submessage 0: QEMU Extended Key Event
+		if down {
+			binary.BigEndian.PutUint16(msg[2:4], 1)
+		}
+		binary.BigEndian.PutUint32(msg[4:8], keysym)
+		binary.BigEndian.PutUint32(msg[8:12], rfbKeycode)
+		return s.writeWire(msg[:])
+	}
+	if keysym == 0 {
 		return nil
 	}
 	var msg [8]byte
@@ -1459,28 +1506,32 @@ func (s *VNCSession) SendSpecialCombo(combo string) error {
 	if s.viewOnly {
 		return nil
 	}
-	var seq []uint32
+	type comboKey struct {
+		sym uint32
+		sc  uint16
+	}
+	var seq []comboKey
 	switch strings.ReplaceAll(strings.ToLower(strings.TrimSpace(combo)), "+", "-") {
 	case "ctrl-alt-del", "ctrl-alt-delete":
-		seq = []uint32{KeysymControlL, KeysymAltL, KeysymDelete}
+		seq = []comboKey{{KeysymControlL, 0x1D}, {KeysymAltL, 0x38}, {KeysymDelete, 0xE053}}
 	case "ctrl-shift-esc", "ctrl-shift-escape":
-		seq = []uint32{KeysymControlL, KeysymShiftL, KeysymEscape}
+		seq = []comboKey{{KeysymControlL, 0x1D}, {KeysymShiftL, 0x2A}, {KeysymEscape, 0x01}}
 	case "alt-tab":
-		seq = []uint32{KeysymAltL, KeysymTab}
+		seq = []comboKey{{KeysymAltL, 0x38}, {KeysymTab, 0x0F}}
 	case "alt-f4":
-		seq = []uint32{KeysymAltL, KeysymF4}
+		seq = []comboKey{{KeysymAltL, 0x38}, {KeysymF4, 0x3E}}
 	case "win", "super", "meta":
-		seq = []uint32{KeysymSuperL}
+		seq = []comboKey{{KeysymSuperL, 0xE05B}}
 	default:
 		return nil
 	}
 	for _, k := range seq {
-		if err := s.SendKey(k, 0, true); err != nil {
+		if err := s.SendKey(k.sym, k.sc, true); err != nil {
 			return err
 		}
 	}
 	for i := len(seq) - 1; i >= 0; i-- {
-		_ = s.SendKey(seq[i], 0, false)
+		_ = s.SendKey(seq[i].sym, seq[i].sc, false)
 	}
 	return nil
 }

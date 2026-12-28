@@ -4,6 +4,13 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.3.6-beta.6 -- Standalone KVM Studio Entry Points, virt-manager NIC Parity, QEMU Extended Key Scancodes & Multi-Port Serial Console Switching
+
+- **Standalone KVM Virtualization Studio Entry Points (`internal/workbench/workspace_view.go`, `panels_view.go`, `ops_manager.go`, `kvm_studio_view.go`)**: Added direct single-click Main-View entry points from the Welcome screen quick-studio pill, Right-Dock Toolkit launcher row, Right-Dock Operations VMs header & empty state, Left-Dock Explorer menu & SSH bookmark context menu, and New Connection `libvirt` card (`Open Host KVM Studio` + non-clobbering VM probe).
+- **`virt-manager` Aligned NIC Editor & Live Hot-Plug (`pkg/libvirt/`, `internal/workbench/kvm_studio_view.go`)**: Added unified Network Source discovery (Libvirt virtual networks with NAT/Route/Isolated modes, host Linux `/sys/class/net` bridges with Open vSwitch `virtualport`, Macvtap physical NICs with `bridge`/`vepa`/`private`/`passthrough` modes, and Usermode SLIRP), adapter models `virtio`/`e1000e`/`e1000`/`igb`/`rtl8139`/`vmxnet3`, MAC generator, VirtIO queues, MTU, portgroup, in-place NIC editing preserving PCI `<address>`, and live hot-plug/hot-unplug (`ProcDomainAttachDeviceFlags` / `ProcDomainDetachDeviceFlags`) on running VMs.
+- **VNC Keyboard Layout Fidelity via QEMU Extended Key Event `-258` (`pkg/remotedesk/vnc_rfb.go`, `internal/workbench/remote_desktop_view.go`)**: Negotiated RFB Pseudo-Encoding `-258` (`client message 255/0`) transmitting layout-independent AT Set 1 XT hardware scancodes from `ui.KeyCode` (full US/ISO/JIS `IntlBackslash`/`IntlRo`/`IntlYen`/`KanaMode`/`Convert`/`NonConvert`, Numpad, and Lock keys), symmetric `KeyUp` tracking when `Shift` changes mid-keystroke, and VNC `keymap` configuration in KVM Display Inspector.
+- **Multi-Port Serial & VirtIO Console Live Switching (`pkg/libvirt/xml_model.go`, `internal/workbench/kvm_driver_and_sessions.go`, `workspace_view.go`, `remote_desktop_view.go`)**: Enumerated all `<serial>` and `<console>` devices (`serial0`/`ttyS0`, `serial1`/`ttyS1`, `console*`/`hvc*`), supported `?dev=` targeting in `ProcDomainOpenConsole`, added a 28px in-place Serial Console switcher bar and VNC HUD multi-console dropdown preserving `boundSSH`/`sudo` context, and added in-place port/baud switching on hardware `serial://` tabs.
+
 ## v2.3.6-beta.5 -- macOS & BSD Live Network Topology Parity, Apple PKTAP Dissection, RFC 2544 TUN GeoIP Scope & Flatpak Module Cache Cleanup Fix
 
 - **macOS (`Darwin`) & BSD Network Topology Full Support (`pkg/nettopo/probe_parse.go`, `local_probe.go`, `internal/workbench/remote_topo_view.go`)**:

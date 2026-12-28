@@ -65,9 +65,11 @@ const (
 	ProcConnectGetVersion           int32 = 4
 	ProcNodeGetInfo                 int32 = 6
 	ProcConnectGetCapabilities      int32 = 7
+	ProcDomainAttachDevice          int32 = 8
 	ProcDomainCreate                int32 = 9
 	ProcDomainDefineXML             int32 = 11
 	ProcDomainDestroy               int32 = 12
+	ProcDomainDetachDevice          int32 = 13
 	ProcDomainGetXMLDesc            int32 = 14
 	ProcDomainGetAutostart          int32 = 15
 	ProcDomainGetInfo               int32 = 16
@@ -93,8 +95,11 @@ const (
 	ProcStorageVolDelete            int32 = 94
 	ProcStorageVolGetInfo           int32 = 98
 	ProcStorageVolGetXMLDesc        int32 = 99
+	ProcNetworkIsActive             int32 = 152
 	ProcConnectGetLibVersion        int32 = 157
 	ProcDomainMemoryStats           int32 = 159
+	ProcDomainAttachDeviceFlags     int32 = 160
+	ProcDomainDetachDeviceFlags     int32 = 161
 	ProcDomainUpdateDeviceFlags     int32 = 174
 	ProcDomainManagedSave           int32 = 182
 	ProcDomainHasManagedSaveImage   int32 = 183
@@ -115,6 +120,7 @@ const (
 	ProcConnectListAllStoragePools  int32 = 281
 	ProcStoragePoolListAllVolumes   int32 = 282
 	ProcConnectListAllNetworks      int32 = 283
+	ProcConnectListAllInterfaces    int32 = 284
 	ProcDomainDefineXMLFlags        int32 = 350
 	ProcDomainInterfaceAddresses    int32 = 353
 )

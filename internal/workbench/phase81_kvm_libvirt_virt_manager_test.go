@@ -159,6 +159,8 @@ func startHypervisorTestSSHServer(t *testing.T, libvirtSockPath string, guestSSH
 									}
 									if strings.Contains(cmdReq.Command, "uname") {
 										_, _ = c.Write([]byte("Linux kvm-hypervisor-01 6.8.0-kvm x86_64\n"))
+									} else if strings.Contains(cmdReq.Command, "/sys/class/net") {
+										_, _ = c.Write([]byte("B:br0\nB:virbr0\nI:eth0\nI:eno1\nI:lo\nI:vnet0\n"))
 									}
 									_, _ = c.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 									_ = c.Close()

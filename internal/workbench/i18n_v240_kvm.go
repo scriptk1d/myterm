@@ -191,6 +191,54 @@ func init() {
 		"kvm.kpi_no_ip":          {"暂未探测到客户机 IP", "暫未探測到客戶機 IP", "No guest IP detected", "ゲスト IP 未検出"},
 		"kvm.kpi_max_fmt":        {"上限 %d MiB", "上限 %d MiB", "Max %d MiB", "上限 %d MiB"},
 		"menu.dock_all_floating": {"一键归回所有悬浮与独立窗口", "一鍵歸回所有懸浮與獨立視窗", "Dock All Floating & OS Windows Back", "すべての浮遊・独立ウィンドウを戻す"},
+
+		// Standalone KVM Studio Entry Points
+		"kvm.toolkit_title":        {"KVM 虚拟化管理面板", "KVM 虛擬化管理面板", "KVM Virtualization Studio", "KVM 仮想化管理スタジオ"},
+		"kvm.btn_open_host_studio": {"打开整机管理面板", "開啟整機管理面板", "Open Host KVM Studio", "ホスト管理パネルを開く"},
+		"kvm.welcome_pill":         {"KVM 虚拟化管理", "KVM 虛擬化管理", "KVM Virtualization", "KVM 仮想化管理"},
+
+		// virt-manager Aligned NIC Configuration & Live Hot-Plug
+		"kvm.nic_source_lbl":         {"网络源 (Network Source)", "網路源 (Network Source)", "Network Source", "ネットワークソース"},
+		"kvm.nic_card_vnet_fmt":      {"虚拟网络 '%s'", "虛擬網路 '%s'", "Virtual network '%s'", "仮想ネットワーク '%s'"},
+		"kvm.nic_src_vnet_fmt":       {"虚拟网络 '%s' : %s", "虛擬網路 '%s' : %s", "Virtual network '%s' : %s", "仮想ネットワーク '%s' : %s"},
+		"kvm.nic_src_bridge_fmt":     {"桥接设备 '%s'", "橋接設備 '%s'", "Bridge device '%s'", "ブリッジデバイス '%s'"},
+		"kvm.nic_src_bridge_custom":  {"桥接设备… (指定共享网桥名)", "橋接設備… (指定共享網橋名)", "Bridge device… (Specify shared device name)", "ブリッジデバイス… (名前を指定)"},
+		"kvm.nic_src_macvtap_fmt":    {"Macvtap 设备 '%s'", "Macvtap 設備 '%s'", "Macvtap device '%s'", "Macvtap デバイス '%s'"},
+		"kvm.nic_src_macvtap_custom": {"Macvtap 设备… (指定宿主物理网卡)", "Macvtap 設備… (指定宿主物理網卡)", "Macvtap device… (Specify host NIC)", "Macvtap デバイス… (物理 NIC を指定)"},
+		"kvm.nic_src_usermode":       {"用户态网络 (SLIRP / Usermode NAT)", "使用者態網路 (SLIRP / Usermode NAT)", "Usermode networking (SLIRP)", "ユーザーモードネットワーク (SLIRP)"},
+		"kvm.nic_bridge_dev_lbl":     {"共享网桥设备名", "共享網橋設備名", "Device name (Bridge)", "ブリッジデバイス名"},
+		"kvm.nic_macvtap_dev_lbl":    {"宿主物理网卡名", "宿主物理網卡名", "Host interface", "ホスト物理 NIC 名"},
+		"kvm.nic_macvtap_mode_lbl":   {"源模式 (Source mode)", "源模式 (Source mode)", "Source mode", "ソースモード"},
+		"kvm.nic_portgroup_lbl":      {"端口组 (Portgroup, 可选)", "連接埠組 (Portgroup, 可選)", "Portgroup (Optional)", "ポートグループ (任意)"},
+		"kvm.nic_ovs_chk":            {"Open vSwitch 虚拟交换机端口", "Open vSwitch 虛擬交換器連接埠", "Open vSwitch virtualport", "Open vSwitch 仮想ポート"},
+		"kvm.nic_mac_lbl":            {"MAC 地址", "MAC 位址", "MAC Address", "MAC アドレス"},
+		"kvm.nic_mac_gen":            {"随机生成", "隨機產生", "Generate", "自動生成"},
+		"kvm.nic_link_active_chk":    {"网线已连接 (Link State Active)", "網路線已連接 (Link State Active)", "Link state: active (connected)", "リンク状態: 有効 (接続中)"},
+		"kvm.nic_queues_lbl":         {"VirtIO 队列数", "VirtIO 佇列數", "VirtIO Queues", "VirtIO キュー数"},
+		"kvm.nic_mtu_lbl":            {"MTU (可选)", "MTU (可選)", "MTU (Optional)", "MTU (任意)"},
+		"kvm.btn_edit_nic":           {"编辑", "編輯", "Edit", "編集"},
+		"kvm.btn_save_nic":           {"保存网卡修改", "儲存網卡修改", "Apply NIC Changes", "NIC 設定を保存"},
+		"kvm.btn_cancel_edit":        {"取消编辑", "取消編輯", "Cancel", "キャンセル"},
+		"kvm.nic_form_add_title":     {"添加虚拟网卡 (对齐 virt-manager · 支持运行态热插拔)", "新增虛擬網卡 (對齊 virt-manager · 支援執行態熱插拔)", "Add Virtual Network Interface (Live Hot-Plug Supported)", "仮想 NIC を追加 (稼働中ホットプラグ対応)"},
+		"kvm.nic_form_edit_fmt":      {"编辑虚拟网卡 · %s", "編輯虛擬網卡 · %s", "Edit Network Interface · %s", "仮想 NIC を編集 · %s"},
+		"kvm.nic_pending_reboot":     {"[OK] 已保存网卡配置 (驱动型号/MAC 变更将在下次关机启动后生效)", "[OK] 已儲存網卡設定 (驅動型號/MAC 變更將在下次關機啟動後生效)", "[OK] Saved NIC configuration (model/MAC changes take effect on next boot)", "[OK] NIC 設定を保存しました (モデル/MAC 変更は次回起動時に有効)"},
+
+		// VNC Keymap & Scancode Mode
+		"kvm.vnc_pw_lbl":         {"VNC 访问密码", "VNC 存取密碼", "VNC Password", "VNC パスワード"},
+		"kvm.vnc_keymap_lbl":     {"VNC 键盘配列", "VNC 鍵盤配列", "VNC Keymap", "VNC キーマップ"},
+		"kvm.vnc_keymap_auto":    {"自动硬件扫描码 (QEMU ExtKey · 推荐)", "自動硬體掃描碼 (QEMU ExtKey · 推薦)", "Auto Raw Scancode (QEMU ExtKey · Recommended)", "自動ハードウェアスキャンコード (推奨)"},
+		"kvm.btn_save_vnc_cfg":   {"保存 VNC 与配列设置", "儲存 VNC 與配列設定", "Save VNC & Keymap", "VNC・キーマップを保存"},
+
+		// Multi-Port Serial & VirtIO Console Switcher
+		"kvm.serial_section":          {"串口与 VirtIO 控制台设备 · 支持多通道切换", "序列埠與 VirtIO 主控台設備 · 支援多通道切換", "Serial & VirtIO Console Devices · Multi-Port Switcher", "シリアル & VirtIO コンソール · マルチポート切替"},
+		"kvm.serial_port_lbl":         {"串口通道", "序列埠通道", "Console Port", "コンソールポート"},
+		"kvm.serial_switch_fmt":       {"串口: %s", "序列埠: %s", "Console: %s", "シリアル: %s"},
+		"kvm.btn_open_this_serial":    {"连接此串口", "連線此序列埠", "Open Console", "このポートに接続"},
+		"kvm.btn_add_serial_pty":      {"+ 添加串口 (ttyS)", "+ 新增序列埠 (ttyS)", "+ Add PTY Serial (ttyS)", "+ シリアル追加 (ttyS)"},
+		"kvm.btn_add_console_virtio":  {"+ 添加 VirtIO 控制台 (hvc)", "+ 新增 VirtIO 主控台 (hvc)", "+ Add VirtIO Console (hvc)", "+ VirtIO コンソール追加 (hvc)"},
+		"kvm.serial_empty":            {"当前虚拟机未定义串口或控制台设备，点击右上方可一键添加。", "目前虛擬機未定義序列埠或主控台設備，點擊右上方可一鍵新增。", "No serial or console devices configured on this VM. Add one above.", "シリアル/コンソールデバイスがありません。上から追加できます。"},
+		"serial.switch_port_fmt":      {"端口: %s", "連接埠: %s", "Port: %s", "ポート: %s"},
+		"serial.switch_baud_fmt":      {"%d bps", "%d bps", "%d bps", "%d bps"},
 	}
 
 	for key, tuple := range rows {

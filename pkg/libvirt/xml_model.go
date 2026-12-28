@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -35,13 +36,67 @@ type DomainDisk struct {
 
 // DomainNIC describes a parsed <interface> element inside a KVM domain XML.
 type DomainNIC struct {
-	Type      string // "network", "bridge", "direct", "user"
-	Source    string // network name, bridge name, or host dev
-	Mode      string // e.g. "bridge" for direct/macvtap
-	Model     string // "virtio", "e1000e", "e1000", "rtl8139"
-	MAC       string // "52:54:00:xx:xx:xx"
-	TargetDev string // live tap interface e.g. "vnet0"
-	LinkState string // "up" or "down" (empty means up)
+	Type            string // "network", "bridge", "direct", "user"
+	Source          string // network name, bridge name, or host dev
+	Mode            string // "bridge", "vepa", "private", "passthrough" for direct/macvtap
+	PortGroup       string // optional <source portgroup="..."/> for trunked/OVS libvirt networks
+	VirtualPortType string // optional <virtualport type="openvswitch"/>
+	Model           string // "virtio", "e1000e", "e1000", "igb", "rtl8139", "vmxnet3"
+	MAC             string // "52:54:00:xx:xx:xx"
+	TargetDev       string // live tap interface e.g. "vnet0"
+	LinkState       string // "up" or "down" (empty means up)
+	DriverQueues    int    // optional <driver name="vhost" queues="N"/>
+	MTU             int    // optional <mtu size="9000"/>
+	BootOrder       int    // optional <boot order="N"/>
+	Alias           string // optional <alias name="net0"/>
+}
+
+// DomainConsoleDevice describes a parsed <serial> or <console> character device in a KVM domain XML.
+type DomainConsoleDevice struct {
+	DevName    string // libvirt virDomainOpenConsole dev_name alias (e.g. "serial0", "serial1", "console0")
+	Kind       string // "serial" or "console"
+	SourceType string // "pty", "unix", "tcp", "file", "null"
+	TTYPath    string // live host PTY path (e.g. "/dev/pts/3")
+	TargetType string // "isa-serial", "pci-serial", "system-serial", "virtio", "serial"
+	Port       int    // 0-based port number
+}
+
+// GuestDeviceHint returns the conventional guest tty device node (e.g. "ttyS0", "ttyS1", "hvc0").
+func (c DomainConsoleDevice) GuestDeviceHint() string {
+	if strings.EqualFold(c.TargetType, "virtio") {
+		return fmt.Sprintf("hvc%d", max(0, c.Port))
+	}
+	if strings.EqualFold(c.TargetType, "system-serial") {
+		return fmt.Sprintf("ttyAMA%d", max(0, c.Port))
+	}
+	return fmt.Sprintf("ttyS%d", max(0, c.Port))
+}
+
+// DisplayLabel formats a compact human-readable console label such as "serial0 · ttyS0" or "console0 · hvc0 (virtio)".
+func (c DomainConsoleDevice) DisplayLabel() string {
+	dev := c.DevName
+	if dev == "" {
+		dev = fmt.Sprintf("%s%d", c.Kind, max(0, c.Port))
+	}
+	hint := c.GuestDeviceHint()
+	if strings.EqualFold(c.TargetType, "virtio") {
+		return fmt.Sprintf("%s · %s (virtio)", dev, hint)
+	}
+	if c.TTYPath != "" {
+		return fmt.Sprintf("%s · %s (%s)", dev, hint, c.TTYPath)
+	}
+	return fmt.Sprintf("%s · %s", dev, hint)
+}
+
+// NetworkSummary describes a parsed libvirt virtual <network> definition.
+type NetworkSummary struct {
+	Ref         NetworkRef
+	Active      bool
+	Bridge      string // e.g. "virbr0"
+	ForwardMode string // "nat", "route", "bridge", "open", "hostdev", or "isolated"
+	ForwardDev  string // optional physical forward interface
+	IPv4Address string // e.g. "192.168.122.1"
+	IPv4Prefix  int    // e.g. 24
 }
 
 // DomainGraphics describes a parsed <graphics> element (VNC or SPICE) inside a KVM domain XML.
@@ -52,6 +107,7 @@ type DomainGraphics struct {
 	Listen   string // e.g. "127.0.0.1" or "0.0.0.0"
 	Socket   string // optional Unix domain socket path
 	Passwd   string
+	Keymap   string // optional QEMU VNC keymap (e.g. "en-us", "ja", "de"; empty = auto/raw scancodes)
 }
 
 // DomainConfig holds structured hardware metadata extracted from Domain XML without losing unknown tags.
@@ -75,6 +131,7 @@ type DomainConfig struct {
 	Disks             []DomainDisk
 	Interfaces        []DomainNIC
 	Graphics          []DomainGraphics
+	Consoles          []DomainConsoleDevice
 	HasSerialConsole  bool
 	HasQemuGuestAgent bool
 	HasUSBTablet      bool
@@ -130,9 +187,11 @@ type QuickCreateVMSpec struct {
 	ISOPath     string // Optional installer .iso image path for virtual CD-ROM
 	NetworkType string // "network" (default NAT), "bridge", "direct", "user"
 	NetworkSrc  string // "default", "br0", "eth0"
-	NICModel    string // "virtio", "e1000e"
+	NetworkMode string // "bridge", "vepa", "private", "passthrough" (for direct/macvtap)
+	NICModel    string // "virtio", "e1000e", "e1000", "igb", "rtl8139", "vmxnet3"
 	MACAddress  string // Auto-generated 52:54:00:xx:xx:xx if empty
 	VNCPassword string // Optional VNC password
+	VNCKeymap   string // Optional VNC keymap
 }
 
 // SnapshotInfo describes a parsed <domainsnapshot> XML record.
@@ -473,19 +532,27 @@ func ParseDomainXML(rawXML string) (DomainConfig, error) {
 				Type: nic.attr("type"),
 			}
 			if src := nic.firstChild("source"); src != nil {
+				in.PortGroup = src.attr("portgroup")
 				switch in.Type {
 				case "bridge":
 					in.Source = src.attr("bridge")
 				case "direct":
 					in.Source = src.attr("dev")
 					in.Mode = src.attr("mode")
+				case "user":
+					in.Source = ""
 				default:
 					if nw := src.attr("network"); nw != "" {
 						in.Source = nw
 					} else if br := src.attr("bridge"); br != "" {
 						in.Source = br
+					} else if dv := src.attr("dev"); dv != "" {
+						in.Source = dv
 					}
 				}
+			}
+			if vp := nic.firstChild("virtualport"); vp != nil {
+				in.VirtualPortType = vp.attr("type")
 			}
 			if mdl := nic.firstChild("model"); mdl != nil {
 				in.Model = mdl.attr("type")
@@ -499,6 +566,24 @@ func ParseDomainXML(rawXML string) (DomainConfig, error) {
 			if lnk := nic.firstChild("link"); lnk != nil {
 				in.LinkState = lnk.attr("state")
 			}
+			if drv := nic.firstChild("driver"); drv != nil {
+				if q, qErr := strconv.Atoi(drv.attr("queues")); qErr == nil && q > 0 {
+					in.DriverQueues = q
+				}
+			}
+			if mtu := nic.firstChild("mtu"); mtu != nil {
+				if mVal, mErr := strconv.Atoi(mtu.attr("size")); mErr == nil && mVal > 0 {
+					in.MTU = mVal
+				}
+			}
+			if bt := nic.firstChild("boot"); bt != nil {
+				if bOrd, bErr := strconv.Atoi(bt.attr("order")); bErr == nil && bOrd > 0 {
+					in.BootOrder = bOrd
+				}
+			}
+			if al := nic.firstChild("alias"); al != nil {
+				in.Alias = al.attr("name")
+			}
 			cfg.Interfaces = append(cfg.Interfaces, in)
 		}
 
@@ -509,6 +594,7 @@ func ParseDomainXML(rawXML string) (DomainConfig, error) {
 				Listen:   g.attr("listen"),
 				Socket:   g.attr("socket"),
 				Passwd:   g.attr("passwd"),
+				Keymap:   g.attr("keymap"),
 				Port:     -1,
 			}
 			if pStr := g.attr("port"); pStr != "" {
@@ -529,8 +615,85 @@ func ParseDomainXML(rawXML string) (DomainConfig, error) {
 			cfg.Graphics = append(cfg.Graphics, gr)
 		}
 
-		if len(devs.childrenNamed("console")) > 0 || len(devs.childrenNamed("serial")) > 0 {
+		serialNodes := devs.childrenNamed("serial")
+		consoleNodes := devs.childrenNamed("console")
+		if len(consoleNodes) > 0 || len(serialNodes) > 0 {
 			cfg.HasSerialConsole = true
+		}
+		hasSerialPortZero := false
+		for idx, sn := range serialNodes {
+			port := idx
+			tType := ""
+			if tgt := sn.firstChild("target"); tgt != nil {
+				tType = tgt.attr("type")
+				if pStr := tgt.attr("port"); pStr != "" {
+					if pVal, pErr := strconv.Atoi(pStr); pErr == nil && pVal >= 0 {
+						port = pVal
+					}
+				}
+			}
+			devName := fmt.Sprintf("serial%d", port)
+			if al := sn.firstChild("alias"); al != nil && al.attr("name") != "" {
+				devName = al.attr("name")
+			}
+			ttyPath := ""
+			if src := sn.firstChild("source"); src != nil {
+				ttyPath = src.attr("path")
+			}
+			srcType := sn.attr("type")
+			if srcType == "" {
+				srcType = "pty"
+			}
+			if port == 0 {
+				hasSerialPortZero = true
+			}
+			cfg.Consoles = append(cfg.Consoles, DomainConsoleDevice{
+				DevName:    devName,
+				Kind:       "serial",
+				SourceType: srcType,
+				TTYPath:    ttyPath,
+				TargetType: tType,
+				Port:       port,
+			})
+		}
+		for idx, cn := range consoleNodes {
+			port := idx
+			tType := ""
+			if tgt := cn.firstChild("target"); tgt != nil {
+				tType = tgt.attr("type")
+				if pStr := tgt.attr("port"); pStr != "" {
+					if pVal, pErr := strconv.Atoi(pStr); pErr == nil && pVal >= 0 {
+						port = pVal
+					}
+				}
+			}
+			ttyPath := ""
+			if src := cn.firstChild("source"); src != nil {
+				ttyPath = src.attr("path")
+			}
+			// In QEMU/libvirt, <console><target type='serial' port='0'/> mirrors serial0 rather than creating a distinct port.
+			if hasSerialPortZero && port == 0 && (tType == "" || strings.EqualFold(tType, "serial")) {
+				if ttyPath != "" && len(cfg.Consoles) > 0 && cfg.Consoles[0].TTYPath == "" {
+					cfg.Consoles[0].TTYPath = ttyPath
+				}
+				continue
+			}
+			devName := fmt.Sprintf("console%d", port)
+			if al := cn.firstChild("alias"); al != nil && al.attr("name") != "" {
+				devName = al.attr("name")
+			}
+			srcType := cn.attr("type")
+			if srcType == "" {
+				srcType = "pty"
+			}
+			cfg.Consoles = append(cfg.Consoles, DomainConsoleDevice{
+				DevName:    devName,
+				Kind:       "console",
+				SourceType: srcType,
+				TTYPath:    ttyPath,
+				TargetType: tType,
+				Port:       port,
+			})
 		}
 		for _, ch := range devs.childrenNamed("channel") {
 			if tgt := ch.firstChild("target"); tgt != nil && strings.Contains(tgt.attr("name"), "org.qemu.guest_agent") {
@@ -833,78 +996,213 @@ func GenerateRandomKVMGuestMAC() string {
 	return fmt.Sprintf("52:54:00:%02x:%02x:%02x", b[0], b[1], b[2])
 }
 
+func normalizeAndValidateNIC(nic DomainNIC) (DomainNIC, error) {
+	nic.Type = strings.ToLower(strings.TrimSpace(nic.Type))
+	if nic.Type == "" {
+		nic.Type = "network"
+	}
+	nic.Model = strings.TrimSpace(nic.Model)
+	if nic.Model == "" {
+		nic.Model = "virtio"
+	}
+	nic.MAC = strings.ToLower(strings.TrimSpace(nic.MAC))
+	if nic.MAC == "" {
+		nic.MAC = GenerateRandomKVMGuestMAC()
+	} else {
+		hw, err := net.ParseMAC(nic.MAC)
+		if err != nil || len(hw) != 6 {
+			return nic, fmt.Errorf("invalid MAC address %q (expected xx:xx:xx:xx:xx:xx)", nic.MAC)
+		}
+		nic.MAC = hw.String()
+	}
+	nic.Source = strings.TrimSpace(nic.Source)
+	nic.PortGroup = strings.TrimSpace(nic.PortGroup)
+	nic.VirtualPortType = strings.TrimSpace(nic.VirtualPortType)
+	nic.Mode = strings.ToLower(strings.TrimSpace(nic.Mode))
+	switch nic.Type {
+	case "network":
+		if nic.Source == "" {
+			nic.Source = "default"
+		}
+	case "bridge":
+		if nic.Source == "" {
+			return nic, errors.New("bridge device name is required for bridge mode (e.g. br0)")
+		}
+	case "direct":
+		if nic.Source == "" {
+			return nic, errors.New("host physical interface is required for Macvtap direct mode (e.g. eth0)")
+		}
+		switch nic.Mode {
+		case "bridge", "vepa", "private", "passthrough":
+		default:
+			nic.Mode = "bridge"
+		}
+	case "user":
+		nic.Source = ""
+		nic.PortGroup = ""
+		nic.Mode = ""
+	}
+	nic.LinkState = strings.ToLower(strings.TrimSpace(nic.LinkState))
+	if nic.LinkState != "" && nic.LinkState != "up" && nic.LinkState != "down" {
+		nic.LinkState = "up"
+	}
+	return nic, nil
+}
+
+func applyNICFieldsOntoXMLNode(iNode *xmlTreeNode, nic DomainNIC) {
+	iNode.setAttr("type", nic.Type)
+	iNode.ensureChild("mac").setAttr("address", nic.MAC)
+	iNode.ensureChild("model").setAttr("type", nic.Model)
+
+	removeChild := func(tag string) {
+		filtered := iNode.Children[:0]
+		for _, ch := range iNode.Children {
+			if ch.IsElem && ch.Name.Local == tag {
+				continue
+			}
+			filtered = append(filtered, ch)
+		}
+		iNode.Children = filtered
+	}
+
+	switch nic.Type {
+	case "user":
+		removeChild("source")
+	case "bridge":
+		src := iNode.ensureChild("source")
+		src.Attrs = []xml.Attr{{Name: xml.Name{Local: "bridge"}, Value: nic.Source}}
+	case "direct":
+		src := iNode.ensureChild("source")
+		src.Attrs = []xml.Attr{
+			{Name: xml.Name{Local: "dev"}, Value: nic.Source},
+			{Name: xml.Name{Local: "mode"}, Value: nic.Mode},
+		}
+	default: // "network"
+		src := iNode.ensureChild("source")
+		attrs := []xml.Attr{{Name: xml.Name{Local: "network"}, Value: nic.Source}}
+		if nic.PortGroup != "" {
+			attrs = append(attrs, xml.Attr{Name: xml.Name{Local: "portgroup"}, Value: nic.PortGroup})
+		}
+		src.Attrs = attrs
+	}
+
+	if nic.VirtualPortType != "" {
+		iNode.ensureChild("virtualport").setAttr("type", nic.VirtualPortType)
+	} else {
+		removeChild("virtualport")
+	}
+
+	if nic.DriverQueues > 1 && strings.EqualFold(nic.Model, "virtio") {
+		drv := iNode.ensureChild("driver")
+		if drv.attr("name") == "" {
+			drv.setAttr("name", "vhost")
+		}
+		drv.setAttr("queues", strconv.Itoa(nic.DriverQueues))
+	} else if nic.DriverQueues <= 1 {
+		if drv := iNode.firstChild("driver"); drv != nil {
+			drv.removeAttr("queues")
+			if len(drv.Attrs) == 0 || (len(drv.Attrs) == 1 && drv.attr("name") == "vhost") {
+				removeChild("driver")
+			}
+		}
+	}
+
+	if nic.MTU > 0 {
+		iNode.ensureChild("mtu").setAttr("size", strconv.Itoa(nic.MTU))
+	} else {
+		removeChild("mtu")
+	}
+
+	if nic.LinkState == "down" || nic.LinkState == "up" {
+		iNode.ensureChild("link").setAttr("state", nic.LinkState)
+	}
+}
+
+// BuildNICDeviceXML generates a standalone <interface> XML payload suitable for live virDomainAttachDeviceFlags.
+func BuildNICDeviceXML(nic DomainNIC) (string, DomainNIC, error) {
+	norm, err := normalizeAndValidateNIC(nic)
+	if err != nil {
+		return "", norm, err
+	}
+	iNode := &xmlTreeNode{
+		IsElem: true,
+		Name:   xml.Name{Local: "interface"},
+	}
+	applyNICFieldsOntoXMLNode(iNode, norm)
+	return serializeXMLNode(iNode), norm, nil
+}
+
+// FindNICDeviceXML locates the existing <interface> XML fragment by MAC address (or 0-based index fallback) for hot-unplug.
+func FindNICDeviceXML(rawXML, macAddr string, fallbackIndex int) (string, error) {
+	root, err := parseXMLTree(rawXML)
+	if err != nil {
+		return "", err
+	}
+	devs := root.firstChild("devices")
+	if devs == nil {
+		return "", errors.New("domain has no <devices> section")
+	}
+	nics := devs.childrenNamed("interface")
+	for _, ch := range nics {
+		if m := ch.firstChild("mac"); m != nil && macAddr != "" && strings.EqualFold(m.attr("address"), macAddr) {
+			return serializeXMLNode(ch), nil
+		}
+	}
+	if fallbackIndex >= 0 && fallbackIndex < len(nics) {
+		return serializeXMLNode(nics[fallbackIndex]), nil
+	}
+	return "", fmt.Errorf("interface %q not found", macAddr)
+}
+
+// UpdateNICInDomainXML modifies an existing <interface> in-place while preserving PCI <address>, <alias>, and <target>,
+// returning both the standalone <interface> XML (for live virDomainUpdateDeviceFlags) and the updated Domain XML.
+func UpdateNICInDomainXML(rawXML, origMAC string, fallbackIndex int, updated DomainNIC) (ifaceXML string, updatedDomainXML string, err error) {
+	norm, err := normalizeAndValidateNIC(updated)
+	if err != nil {
+		return "", "", err
+	}
+	root, err := parseXMLTree(rawXML)
+	if err != nil {
+		return "", "", err
+	}
+	devs := root.firstChild("devices")
+	if devs == nil {
+		return "", "", errors.New("domain has no <devices> section")
+	}
+	nics := devs.childrenNamed("interface")
+	var target *xmlTreeNode
+	for _, ch := range nics {
+		if m := ch.firstChild("mac"); m != nil && origMAC != "" && strings.EqualFold(m.attr("address"), origMAC) {
+			target = ch
+			break
+		}
+	}
+	if target == nil && fallbackIndex >= 0 && fallbackIndex < len(nics) {
+		target = nics[fallbackIndex]
+	}
+	if target == nil {
+		return "", "", fmt.Errorf("interface %q not found", origMAC)
+	}
+	applyNICFieldsOntoXMLNode(target, norm)
+	return serializeXMLNode(target), serializeXMLNode(root), nil
+}
+
 // AttachNICToDomainXML appends a new <interface> element to <devices> in rawXML.
 func AttachNICToDomainXML(rawXML string, nic DomainNIC) (string, error) {
+	norm, err := normalizeAndValidateNIC(nic)
+	if err != nil {
+		return "", err
+	}
 	root, err := parseXMLTree(rawXML)
 	if err != nil {
 		return "", err
 	}
 	devs := root.ensureChild("devices")
-	nicType := strings.TrimSpace(nic.Type)
-	if nicType == "" {
-		nicType = "network"
-	}
-	model := strings.TrimSpace(nic.Model)
-	if model == "" {
-		model = "virtio"
-	}
-	mac := strings.TrimSpace(nic.MAC)
-	if mac == "" {
-		mac = GenerateRandomKVMGuestMAC()
-	}
-	src := strings.TrimSpace(nic.Source)
-	if src == "" && nicType == "network" {
-		src = "default"
-	}
-
-	var srcAttrs []xml.Attr
-	switch nicType {
-	case "bridge":
-		srcAttrs = []xml.Attr{{Name: xml.Name{Local: "bridge"}, Value: src}}
-	case "direct":
-		mode := nic.Mode
-		if mode == "" {
-			mode = "bridge"
-		}
-		srcAttrs = []xml.Attr{
-			{Name: xml.Name{Local: "dev"}, Value: src},
-			{Name: xml.Name{Local: "mode"}, Value: mode},
-		}
-	case "network":
-		srcAttrs = []xml.Attr{{Name: xml.Name{Local: "network"}, Value: src}}
-	}
-
 	iNode := &xmlTreeNode{
 		IsElem: true,
 		Name:   xml.Name{Local: "interface"},
-		Attrs:  []xml.Attr{{Name: xml.Name{Local: "type"}, Value: nicType}},
-		Children: []*xmlTreeNode{
-			{
-				IsElem: true,
-				Name:   xml.Name{Local: "mac"},
-				Attrs:  []xml.Attr{{Name: xml.Name{Local: "address"}, Value: mac}},
-			},
-			{
-				IsElem: true,
-				Name:   xml.Name{Local: "model"},
-				Attrs:  []xml.Attr{{Name: xml.Name{Local: "type"}, Value: model}},
-			},
-		},
 	}
-	if len(srcAttrs) > 0 {
-		iNode.Children = append([]*xmlTreeNode{{
-			IsElem: true,
-			Name:   xml.Name{Local: "source"},
-			Attrs:  srcAttrs,
-		}}, iNode.Children...)
-	}
-	if nic.LinkState == "down" || nic.LinkState == "up" {
-		iNode.Children = append(iNode.Children, &xmlTreeNode{
-			IsElem: true,
-			Name:   xml.Name{Local: "link"},
-			Attrs:  []xml.Attr{{Name: xml.Name{Local: "state"}, Value: nic.LinkState}},
-		})
-	}
+	applyNICFieldsOntoXMLNode(iNode, norm)
 	devs.Children = append(devs.Children, iNode)
 	return serializeXMLNode(root), nil
 }
@@ -1028,6 +1326,235 @@ func EnsureEmbeddedVNCInDomainXML(rawXML string, password string, keepSPICE bool
 		})
 	}
 	return serializeXMLNode(root), nil
+}
+
+// ConfigureVNCGraphicsInDomainXML updates VNC graphics password and optional QEMU keymap (clearing attributes when empty).
+func ConfigureVNCGraphicsInDomainXML(rawXML, password, keymap string, keepSPICE bool) (string, error) {
+	updated, err := EnsureEmbeddedVNCInDomainXML(rawXML, password, keepSPICE)
+	if err != nil {
+		return "", err
+	}
+	root, err := parseXMLTree(updated)
+	if err != nil {
+		return "", err
+	}
+	devs := root.ensureChild("devices")
+	for _, g := range devs.childrenNamed("graphics") {
+		if strings.EqualFold(g.attr("type"), "vnc") {
+			if password == "" {
+				g.removeAttr("passwd")
+			} else {
+				g.setAttr("passwd", password)
+			}
+			km := strings.TrimSpace(keymap)
+			if km == "" || km == "auto" {
+				g.removeAttr("keymap")
+			} else {
+				g.setAttr("keymap", km)
+			}
+		}
+	}
+	return serializeXMLNode(root), nil
+}
+
+// AttachSerialConsoleToDomainXML adds a new PTY <serial> or VirtIO <console> device to rawXML,
+// returning the standalone device XML, the updated Domain XML, and the assigned devName (e.g. "serial1" or "console1").
+func AttachSerialConsoleToDomainXML(rawXML string, consoleKind string) (devXML string, updatedDomainXML string, devName string, err error) {
+	root, err := parseXMLTree(rawXML)
+	if err != nil {
+		return "", "", "", err
+	}
+	devs := root.ensureChild("devices")
+	kind := strings.ToLower(strings.TrimSpace(consoleKind))
+	if kind == "virtio" {
+		maxPort := -1
+		for idx, cn := range devs.childrenNamed("console") {
+			p := idx
+			if tgt := cn.firstChild("target"); tgt != nil {
+				if pVal, pErr := strconv.Atoi(tgt.attr("port")); pErr == nil && pVal >= 0 {
+					p = pVal
+				}
+			}
+			if p > maxPort {
+				maxPort = p
+			}
+		}
+		nextPort := maxPort + 1
+		devName = fmt.Sprintf("console%d", nextPort)
+		cNode := &xmlTreeNode{
+			IsElem: true,
+			Name:   xml.Name{Local: "console"},
+			Attrs:  []xml.Attr{{Name: xml.Name{Local: "type"}, Value: "pty"}},
+			Children: []*xmlTreeNode{
+				{
+					IsElem: true,
+					Name:   xml.Name{Local: "target"},
+					Attrs: []xml.Attr{
+						{Name: xml.Name{Local: "type"}, Value: "virtio"},
+						{Name: xml.Name{Local: "port"}, Value: strconv.Itoa(nextPort)},
+					},
+				},
+				{
+					IsElem: true,
+					Name:   xml.Name{Local: "alias"},
+					Attrs:  []xml.Attr{{Name: xml.Name{Local: "name"}, Value: devName}},
+				},
+			},
+		}
+		devs.Children = append(devs.Children, cNode)
+		return serializeXMLNode(cNode), serializeXMLNode(root), devName, nil
+	}
+
+	maxPort := -1
+	serials := devs.childrenNamed("serial")
+	for idx, sn := range serials {
+		p := idx
+		if tgt := sn.firstChild("target"); tgt != nil {
+			if pVal, pErr := strconv.Atoi(tgt.attr("port")); pErr == nil && pVal >= 0 {
+				p = pVal
+			}
+		}
+		if p > maxPort {
+			maxPort = p
+		}
+	}
+	nextPort := maxPort + 1
+	devName = fmt.Sprintf("serial%d", nextPort)
+	tgtAttrs := []xml.Attr{{Name: xml.Name{Local: "port"}, Value: strconv.Itoa(nextPort)}}
+	if kind == "isa-serial" || kind == "pci-serial" || kind == "system-serial" {
+		tgtAttrs = append([]xml.Attr{{Name: xml.Name{Local: "type"}, Value: kind}}, tgtAttrs...)
+	}
+	sNode := &xmlTreeNode{
+		IsElem: true,
+		Name:   xml.Name{Local: "serial"},
+		Attrs:  []xml.Attr{{Name: xml.Name{Local: "type"}, Value: "pty"}},
+		Children: []*xmlTreeNode{
+			{
+				IsElem: true,
+				Name:   xml.Name{Local: "target"},
+				Attrs:  tgtAttrs,
+			},
+			{
+				IsElem: true,
+				Name:   xml.Name{Local: "alias"},
+				Attrs:  []xml.Attr{{Name: xml.Name{Local: "name"}, Value: devName}},
+			},
+		},
+	}
+	devs.Children = append(devs.Children, sNode)
+	if nextPort == 0 && len(devs.childrenNamed("console")) == 0 {
+		devs.Children = append(devs.Children, &xmlTreeNode{
+			IsElem: true,
+			Name:   xml.Name{Local: "console"},
+			Attrs:  []xml.Attr{{Name: xml.Name{Local: "type"}, Value: "pty"}},
+			Children: []*xmlTreeNode{{
+				IsElem: true,
+				Name:   xml.Name{Local: "target"},
+				Attrs: []xml.Attr{
+					{Name: xml.Name{Local: "type"}, Value: "serial"},
+					{Name: xml.Name{Local: "port"}, Value: "0"},
+				},
+			}},
+		})
+	}
+	return serializeXMLNode(sNode), serializeXMLNode(root), devName, nil
+}
+
+// DetachSerialConsoleFromDomainXML removes the <serial> or <console> matching devName (e.g. "serial1" or "console1").
+func DetachSerialConsoleFromDomainXML(rawXML string, devName string) (string, error) {
+	root, err := parseXMLTree(rawXML)
+	if err != nil {
+		return "", err
+	}
+	devs := root.firstChild("devices")
+	if devs == nil {
+		return rawXML, nil
+	}
+	want := strings.TrimSpace(devName)
+	if want == "" {
+		return rawXML, nil
+	}
+	serialIdx := 0
+	consoleIdx := 0
+	out := make([]*xmlTreeNode, 0, len(devs.Children))
+	for _, ch := range devs.Children {
+		if ch.IsElem && (ch.Name.Local == "serial" || ch.Name.Local == "console") {
+			port := 0
+			tType := ""
+			if ch.Name.Local == "serial" {
+				port = serialIdx
+				serialIdx++
+			} else {
+				port = consoleIdx
+				consoleIdx++
+			}
+			if tgt := ch.firstChild("target"); tgt != nil {
+				tType = tgt.attr("type")
+				if pVal, pErr := strconv.Atoi(tgt.attr("port")); pErr == nil && pVal >= 0 {
+					port = pVal
+				}
+			}
+			curName := fmt.Sprintf("%s%d", ch.Name.Local, port)
+			if al := ch.firstChild("alias"); al != nil && al.attr("name") != "" {
+				curName = al.attr("name")
+			}
+			if strings.EqualFold(curName, want) {
+				continue
+			}
+			// Also drop mirrored <console type='serial' port='0'/> when serial0 itself is removed.
+			if strings.EqualFold(want, "serial0") && ch.Name.Local == "console" && port == 0 && (tType == "" || strings.EqualFold(tType, "serial")) {
+				continue
+			}
+		}
+		out = append(out, ch)
+	}
+	devs.Children = out
+	return serializeXMLNode(root), nil
+}
+
+// ParseNetworkXML parses a libvirt <network> XML descriptor into a NetworkSummary.
+func ParseNetworkXML(rawXML string) NetworkSummary {
+	root, err := parseXMLTree(rawXML)
+	if err != nil {
+		return NetworkSummary{ForwardMode: "isolated"}
+	}
+	var ns NetworkSummary
+	if n := root.firstChild("name"); n != nil {
+		ns.Ref.Name = strings.TrimSpace(n.textContent())
+	}
+	if u := root.firstChild("uuid"); u != nil {
+		if parsedU, uErr := ParseUUID(u.textContent()); uErr == nil {
+			ns.Ref.UUID = parsedU
+		}
+	}
+	if br := root.firstChild("bridge"); br != nil {
+		ns.Bridge = br.attr("name")
+	}
+	if fwd := root.firstChild("forward"); fwd != nil {
+		ns.ForwardMode = strings.ToLower(strings.TrimSpace(fwd.attr("mode")))
+		if ns.ForwardMode == "" {
+			ns.ForwardMode = "nat"
+		}
+		ns.ForwardDev = fwd.attr("dev")
+	} else {
+		ns.ForwardMode = "isolated"
+	}
+	for _, ipNode := range root.childrenNamed("ip") {
+		fam := strings.ToLower(ipNode.attr("family"))
+		if fam == "" || fam == "ipv4" {
+			ns.IPv4Address = ipNode.attr("address")
+			if pfx, pErr := strconv.Atoi(ipNode.attr("prefix")); pErr == nil && pfx > 0 {
+				ns.IPv4Prefix = pfx
+			} else if mask := ipNode.attr("netmask"); mask != "" {
+				if ipMask := net.IPMask(net.ParseIP(mask).To4()); len(ipMask) == 4 {
+					ones, _ := ipMask.Size()
+					ns.IPv4Prefix = ones
+				}
+			}
+			break
+		}
+	}
+	return ns
 }
 
 func generateRandomUUIDv4() string {
@@ -1173,7 +1700,13 @@ func BuildQuickCreateDomainXML(spec QuickCreateVMSpec) (string, error) {
 	case "bridge":
 		netSourceLine = fmt.Sprintf(`      <source bridge="%s"/>`+"\n", xmlEscAttr(netSrc))
 	case "direct":
-		netSourceLine = fmt.Sprintf(`      <source dev="%s" mode="bridge"/>`+"\n", xmlEscAttr(netSrc))
+		dMode := strings.ToLower(strings.TrimSpace(spec.NetworkMode))
+		switch dMode {
+		case "bridge", "vepa", "private", "passthrough":
+		default:
+			dMode = "bridge"
+		}
+		netSourceLine = fmt.Sprintf(`      <source dev="%s" mode="%s"/>`+"\n", xmlEscAttr(netSrc), xmlEscAttr(dMode))
 	case "user":
 		netSourceLine = ""
 	default:
@@ -1184,6 +1717,9 @@ func BuildQuickCreateDomainXML(spec QuickCreateVMSpec) (string, error) {
 	vncPassAttr := ""
 	if spec.VNCPassword != "" {
 		vncPassAttr = fmt.Sprintf(` passwd="%s"`, xmlEscAttr(spec.VNCPassword))
+	}
+	if km := strings.TrimSpace(spec.VNCKeymap); km != "" && km != "auto" {
+		vncPassAttr += fmt.Sprintf(` keymap="%s"`, xmlEscAttr(km))
 	}
 
 	out := fmt.Sprintf(`<domain type="%s">
