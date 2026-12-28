@@ -4,6 +4,13 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.3.6-beta.1 -- Floating Split Guard, KVM Right-Sidebar Sync, SPICE Bound-SSH & Reboot Error Surfacing, Unclipped Tab-Strip Controls & Live KVM Locale Sync (Discussion #42)
+
+- **Floating & Detached-OS Tab Split Double-Mount Prevention (`internal/workbench/menubar.go`, `workspace_view.go`, `split_tree.go`)**: Guarded docked workspace split items (`Split Up / Down / Left / Right` and `Close Split`) in both `PopulateSessionMenu` and tab-strip context menus whenever the target tab is floating or detached into a native OS window, and hardened `AppState.SplitWorkspaceDirection` to reattach/dock `src` back into Main View before mounting `src.ID` into `SplitRoot`.
+- **KVM Studio Right-Sidebar Host Info Sync & Per-VM vCPU% Delta Isolation (`internal/workbench/kvm_studio_view.go`, `host_monitor.go`)**: Triggered immediate `RefreshActiveHostTelemetry` updates on KVM Studio VM selection, hypervisor `TargetURI` switch, and initial auto-selection (with `pendingReprobe` queueing and stale-target verification), and isolated `HostDeltaState` VM CPU delta tracking by `prevVMKey` (`hostEndpoint|vmName`).
+- **SPICE Dual-Mode Dialog Bound SSH / Sudo Forwarding & Explicit Reboot Error Handling (`internal/workbench/kvm_studio_view.go`, `kvm_driver_and_sessions.go`)**: Preserved bound SSH session and sudo elevation state across `Enable Embedded VNC`, `Reboot & Open VNC`, and `Launch External SPICE Viewer` (plus canonical `user@host:port` active-SSH-tab matching in `ConnectKVMHypervisor`), and checked every reboot RPC step so failures keep the dialog open and surface errors inline and in `StatusBanner`.
+- **Unclipped Tab-Strip `+` and `v` Controls & Live `TabKindKVM` Locale Sync (`internal/workbench/workspace_view.go`, `state.go`, `kvm_studio_view.go`)**: Moved the `+` (`New Shell`) and `v` (`New Session Menu`) buttons outside the `s.Overflow(s.Clip)` tab-list container with `s.Shrink(0)` so they stay reachable under dense multi-tab overflow, and added `case TabKindKVM:` in `AppState.SetLanguage` to re-localize open KVM Studio titles, subtitles, and hypervisor telemetry pills immediately.
+
 ## v2.3.5 -- Official Stable Release: Unified Topology & Packet Studio, Floating & Native OS Windows, KVM Studio Overhaul & Menu Navigation Polish
 
 - **Top Menu Bar, Tab Strip & Global Navigation Overhaul (`internal/workbench/menubar.go`, `layout.go`, `workspace_view.go`, `dock.go`)**:
