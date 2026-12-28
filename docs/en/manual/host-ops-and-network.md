@@ -38,5 +38,5 @@ Launch from the SSH session toolbar, **Tools -> Network -> Remote Host Topology*
 Registered as a native dockable/floatable workbench window (`PanelPacket`):
 
 - **Filter Handoff**: Receives `Interface`, `Host`, `Port`, `Protocol`, `CustomBPF`, `ExcludeSSHPort`, and `UseSudo` directly from Remote Host Topology nodes.
-- **Wireshark-Grade Dissection**: L2–L7 protocol tree (`Ethernet`, `IPv4/IPv6`, `TCP/UDP/ICMP`, `DNS`, `HTTP`, `TLS SNI/Cert`, `SSH`), Wireshark-style display filter bar, **Follow Stream**, **Protocol Hierarchy & IO**, **Endpoints & Conversations**, Hex dump, live pause/clear, drag-and-drop `.pcap` offline analysis, and `.pcap`/`.csv` export.
+- **Deep L2–L7 Dissection**: L2–L7 protocol tree (`Ethernet`, `IPv4/IPv6`, `TCP/UDP/ICMP`, `DNS`, `HTTP`, `TLS SNI/Cert`, `SSH`), multi-layer display filter bar, **Follow Stream**, **Protocol Hierarchy & IO**, **Endpoints & Conversations**, Hex dump, live pause/clear, drag-and-drop `.pcap` offline analysis, and `.pcap`/`.csv` export.
 - **Network Diagnostics**: Built-in `tcping`, TLS certificate inspector, and SSH crypto auditor.

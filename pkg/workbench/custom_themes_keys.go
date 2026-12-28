@@ -493,8 +493,14 @@ func (a *AppState) ExecuteShortcutActionByID(actionID string) bool {
 	case "command_palette":
 		a.CommandPalette.Open.Set(true)
 	case "new_connection":
+		if !a.HasAnyConnectionDrivers() {
+			return false
+		}
 		a.OpenNewConnectionDialog()
 	case "new_local_shell":
+		if !a.HasFeature(FeatTerm) {
+			return false
+		}
 		a.OpenLocalShellTab(a.TP("shell.local_default"), "#10b981")
 	case "close_tab":
 		if id := a.ActiveTabID.Peek(); id != "" {

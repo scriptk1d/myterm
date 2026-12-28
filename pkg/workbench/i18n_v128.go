@@ -22,7 +22,7 @@ func init() {
 		"menu.remote_tcpdump":      "Packet Capture & Protocol Analyzer (PCAP)…",
 		"netdiag.tab_title":        "PCAP Analyzer",
 		"netdiag.toolbar_btn":      "PCAP",
-		"netdiag.ws_badge":         "Wireshark-Grade L2–L7 Dissector · Stream Follower · IO Stats · PCAP",
+		"netdiag.ws_badge":         "Deep L2–L7 Protocol Dissector · Stream Follower · IO Stats · PCAP",
 		"netdiag.local_target":     "Local Workstation",
 		"netdiag.lbl_snaplen":      "SnapLen",
 		"netdiag.snap_full":        "65535 (Full PCAP)",
@@ -37,7 +37,7 @@ func init() {
 		"netdiag.split_full_btn":   "Full Main View",
 		"netdiag.open_pcap_btn":    "Open .pcap…",
 		"netdiag.save_pcap_btn":    "Save .pcap…",
-		"netdiag.dfilter_ph":       "Wireshark display filter: tcp.port == 443 && http, tls.sni, dns.qry.name, tcp.stream == 0, expert…",
+		"netdiag.dfilter_ph":       "Packet display filter: tcp.port == 443 && http, tls.sni, dns.qry.name, tcp.stream == 0, expert…",
 		"netdiag.dfilter_clear":    "Reset",
 		"netdiag.view_packets":     "Packets & Dissector",
 		"netdiag.view_stream":      "Follow Stream",
@@ -77,10 +77,10 @@ func init() {
 	})
 
 	mergeV128("zh-CN", map[string]string{
-		"menu.remote_tcpdump":      "抓包与协议分析工作台 (Wireshark / PCAP)…",
+		"menu.remote_tcpdump":      "抓包与协议分析工作台 (L2–L7 / PCAP)…",
 		"netdiag.tab_title":        "抓包与协议分析",
 		"netdiag.toolbar_btn":      "抓包分析",
-		"netdiag.ws_badge":         "Wireshark 级 L2–L7 协议树解析 · TCP/UDP 流追踪 · 流量统计 · PCAP 导入导出",
+		"netdiag.ws_badge":         "深度 L2–L7 协议树解析 · TCP/UDP 流追踪 · 流量统计 · PCAP 导入导出",
 		"netdiag.local_target":     "本机网卡抓包 (Local)",
 		"netdiag.lbl_snaplen":      "抓包长度",
 		"netdiag.snap_full":        "65535 (完整报文)",
@@ -95,7 +95,7 @@ func init() {
 		"netdiag.split_full_btn":   "占满主视图",
 		"netdiag.open_pcap_btn":    "打开 .pcap…",
 		"netdiag.save_pcap_btn":    "保存 .pcap…",
-		"netdiag.dfilter_ph":       "Wireshark 显示过滤器: tcp.port == 443 && http, tls.sni, dns.qry.name, tcp.stream == 0, expert…",
+		"netdiag.dfilter_ph":       "报文显示过滤器: tcp.port == 443 && http, tls.sni, dns.qry.name, tcp.stream == 0, expert…",
 		"netdiag.dfilter_clear":    "重置过滤",
 		"netdiag.view_packets":     "报文列表与协议树",
 		"netdiag.view_stream":      "追踪 TCP/UDP 流",
@@ -135,10 +135,10 @@ func init() {
 	})
 
 	mergeV128("zh-TW", map[string]string{
-		"menu.remote_tcpdump":      "封包擷取與協定分析工作台 (Wireshark / PCAP)…",
+		"menu.remote_tcpdump":      "封包擷取與協定分析工作台 (L2–L7 / PCAP)…",
 		"netdiag.tab_title":        "封包與協定分析",
 		"netdiag.toolbar_btn":      "封包分析",
-		"netdiag.ws_badge":         "Wireshark 級 L2–L7 協定樹解析 · TCP/UDP 串流追蹤 · 流量統計 · PCAP 匯入匯出",
+		"netdiag.ws_badge":         "深度 L2–L7 協定樹解析 · TCP/UDP 串流追蹤 · 流量統計 · PCAP 匯入匯出",
 		"netdiag.local_target":     "本機網卡封包擷取 (Local tcpdump)",
 		"netdiag.lbl_snaplen":      "擷取長度",
 		"netdiag.snap_full":        "65535 (完整封包)",
@@ -153,7 +153,7 @@ func init() {
 		"netdiag.split_full_btn":   "佔滿主檢視",
 		"netdiag.open_pcap_btn":    "開啟 .pcap…",
 		"netdiag.save_pcap_btn":    "儲存 .pcap…",
-		"netdiag.dfilter_ph":       "Wireshark 顯示過濾器: tcp.port == 443 && http, tls.sni, dns.qry.name, tcp.stream == 0, expert…",
+		"netdiag.dfilter_ph":       "封包顯示過濾器: tcp.port == 443 && http, tls.sni, dns.qry.name, tcp.stream == 0, expert…",
 		"netdiag.dfilter_clear":    "重設過濾",
 		"netdiag.view_packets":     "封包清單與協定樹",
 		"netdiag.view_stream":      "追蹤 TCP/UDP 串流",
@@ -193,10 +193,10 @@ func init() {
 	})
 
 	mergeV128("ja", map[string]string{
-		"menu.remote_tcpdump":      "パケットキャプチャ＆プロトコル解析 (Wireshark / PCAP)…",
+		"menu.remote_tcpdump":      "パケットキャプチャ＆プロトコル解析 (L2–L7 / PCAP)…",
 		"netdiag.tab_title":        "パケット・プロトコル解析",
 		"netdiag.toolbar_btn":      "PCAP解析",
-		"netdiag.ws_badge":         "Wireshark 準拠 L2–L7 解析ツリー・ストリーム追跡・IO統計・PCAP 入出力",
+		"netdiag.ws_badge":         "高精度 L2–L7 解析ツリー・ストリーム追跡・IO統計・PCAP 入出力",
 		"netdiag.local_target":     "ローカル端末 (Local tcpdump)",
 		"netdiag.lbl_snaplen":      "キャプチャ長",
 		"netdiag.snap_full":        "65535 (フルパケット)",
@@ -211,7 +211,7 @@ func init() {
 		"netdiag.split_full_btn":   "メイン画面最大化",
 		"netdiag.open_pcap_btn":    ".pcap を開く…",
 		"netdiag.save_pcap_btn":    ".pcap を保存…",
-		"netdiag.dfilter_ph":       "Wireshark 表示フィルタ: tcp.port == 443 && http, tls.sni, dns.qry.name, tcp.stream == 0, expert…",
+		"netdiag.dfilter_ph":       "パケット表示フィルタ: tcp.port == 443 && http, tls.sni, dns.qry.name, tcp.stream == 0, expert…",
 		"netdiag.dfilter_clear":    "リセット",
 		"netdiag.view_packets":     "パケット一覧＆解析ツリー",
 		"netdiag.view_stream":      "TCP/UDP ストリーム追跡",

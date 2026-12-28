@@ -413,7 +413,7 @@ func RenderWorkspaceLockScreen(app *AppState) {
 				Children(func() {
 					ui.Icon(IconLock).Style(s.Width(12.5), s.Height(12.5), s.TextColor(s.Palette.Accent))
 					ui.Box().Style(s.Width(6))
-					ui.Text(func() string { return "myterm — " + app.T("lock.header_badge") }).
+					ui.Text(func() string { return app.BrandTitle() + " — " + app.T("lock.header_badge") }).
 						Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted))
 					ui.Spacer()
 					RenderWindowControlButtons(app, 28)

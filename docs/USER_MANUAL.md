@@ -366,10 +366,10 @@ Clicking **Inspect** or **Logs** on any Container, Kubernetes Pod, System Servic
 
 ## 13. Live Network Packet Capture & Multi-Layer Protocol Dissector (`PCAP Analyzer`)
 
-Click **PCAP** on the bottom status bar (or the search icon in **Host Info**) to open the Wireshark-style **PCAP Analyzer** side by side with your active terminal:
+Click **PCAP** on the bottom status bar (or the search icon in **Host Info**) to open the multi-layer **PCAP Analyzer** side by side with your active terminal:
 
 1. **Cross-Platform Live Capture**: Automatically drives `tcpdump` (with optional `sudo` password prompt) on Linux/macOS targets, and automatically locates Wireshark/Npcap `dumpcap.exe` or `tshark.exe` (`-F pcap -w -`) on Windows hosts and Windows SSH targets (while automatically excluding your active SSH port so capture traffic never loops).
-2. **Display Filters & Sortable Packet Table**: Filter live or imported `.pcap` captures using Wireshark-style expressions (`tcp.port == 443 && http`, `dns`, `arp`, `icmp`, `tls`, `ssh`) and click any packet column header to sort.
+2. **Display Filters & Sortable Packet Table**: Filter live or imported `.pcap` captures using multi-layer expressions (`tcp.port == 443 && http`, `dns`, `arp`, `icmp`, `tls`, `ssh`) and click any packet column header to sort.
 3. **4-Layer Protocol Tree & Synchronized Hex/ASCII Byte Highlighting**: Expand L2 (`Ethernet` / `VLAN` / `Linux SLL`), L3 (`IPv4` / `IPv6` / `ARP`), L4 (`TCP` / `UDP` / `ICMP`), and L7 (`HTTP` / `TLS SNI+ALPN` / `DNS` / `SSH`) fields in the bottom-left tree to highlight the corresponding bytes in the bottom-right Hex/ASCII dump, follow TCP/UDP streams, or click **Export (.pcap)** / **Open .pcap** for offline forensics.
 
 ![Side-by-Side Visual Property/Log Tree & Live PCAP Protocol Dissector](images/manual/08_log_tree_and_packet_analyzer.png)

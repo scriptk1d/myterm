@@ -40,23 +40,45 @@ func RenderRootView(app *AppState) {
 	// Global keyboard shortcuts
 	ui.Shortcut(ui.Cmd, ui.KeyK, func() { app.CommandPalette.Open.Set(true) })
 	ui.Shortcut(ui.Cmd, ui.KeyComma, func() { app.OpenSettingsDialog("general") })
-	ui.Shortcut(ui.Cmd, ui.KeyN, func() { app.OpenNewConnectionDialog() })
+	ui.Shortcut(ui.Cmd, ui.KeyN, func() {
+		if app.HasAnyConnectionDrivers() {
+			app.OpenNewConnectionDialog()
+		}
+	})
 	ui.Shortcut(ui.Ctrl|ui.Alt, ui.KeyEnter, func() { app.ToggleRemoteFullscreen() })
 	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyEnter, func() { app.ToggleRemoteFullscreen() })
-	ui.Shortcut(ui.Ctrl|ui.Alt, ui.KeyB, func() { app.ToggleRightSidebar() })
-	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyB, func() { app.ToggleRightSidebar() })
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyR, func() {
-		app.RelayDraft.StudioTab.Set("chain")
-		app.RelayDialogOpen.Set(true)
+	ui.Shortcut(ui.Ctrl|ui.Alt, ui.KeyB, func() {
+		if app.ZoneHasPanelsPeek(ZoneRightTop) || app.ZoneHasPanelsPeek(ZoneRightBottom) {
+			app.ToggleRightSidebar()
+		}
 	})
-	ui.Shortcut(ui.Cmd, ui.KeyT, func() { app.OpenLocalShellTab(app.TP("shell.local_default"), "#10b981") })
+	ui.Shortcut(ui.Cmd|ui.Alt, ui.KeyB, func() {
+		if app.ZoneHasPanelsPeek(ZoneRightTop) || app.ZoneHasPanelsPeek(ZoneRightBottom) {
+			app.ToggleRightSidebar()
+		}
+	})
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyR, func() {
+		if app.HasFeature(FeatTunnels) {
+			app.RelayDraft.StudioTab.Set("chain")
+			app.RelayDialogOpen.Set(true)
+		}
+	})
+	ui.Shortcut(ui.Cmd, ui.KeyT, func() {
+		if app.HasFeature(FeatTerm) {
+			app.OpenLocalShellTab(app.TP("shell.local_default"), "#10b981")
+		}
+	})
 	ui.Shortcut(ui.Cmd, ui.KeyB, func() {
-		app.FocusMode.Set(false)
-		app.LeftDockOpen.Update(func(v bool) bool { return !v })
+		if app.ZoneHasPanelsPeek(ZoneLeftTop) || app.ZoneHasPanelsPeek(ZoneLeftBottom) {
+			app.FocusMode.Set(false)
+			app.LeftDockOpen.Update(func(v bool) bool { return !v })
+		}
 	})
 	ui.Shortcut(ui.Cmd, ui.KeyJ, func() {
 		if !app.ZoneHasPanels(ZoneBottom) {
-			app.MovePanelToZone(PanelQuickBar, ZoneBottom)
+			if app.IsPanelModuleEnabled(PanelQuickBar) {
+				app.MovePanelToZone(PanelQuickBar, ZoneBottom)
+			}
 			return
 		}
 		app.FocusMode.Set(false)
@@ -74,7 +96,19 @@ func RenderRootView(app *AppState) {
 			}
 		}
 	})
-	ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyK, func() { app.ToggleKeywordHighlight() })
+	ui.Shortcut(ui.Ctrl|ui.Shift, ui.KeyK, func() {
+		if app.HasFeature(FeatTerm) || app.HasFeature(FeatRemote) || app.HasFeature(FeatSerialPkt) {
+			app.ToggleKeywordHighlight()
+		}
+	})
+	if prof := app.ModularProfilePtr(); prof != nil {
+		for _, ccItem := range prof.CustomCommands {
+			cc := ccItem
+			if cc.ShortcutKey != 0 && cc.Run != nil {
+				ui.Shortcut(cc.ShortcutMod, cc.ShortcutKey, cc.Run)
+			}
+		}
+	}
 	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyM, func() {
 		if tab := app.ActiveTab(); tab != nil && tab.Kind == TabKindSession && tab.CapabilitiesPeek().AllowLocalBar {
 			tab.LocalComposerOn.Update(func(v bool) bool { return !v })
@@ -279,6 +313,8 @@ func RenderRootView(app *AppState) {
 					}
 					if app.HasFeature(FeatEditor) {
 						RenderSessionNotesDialog(app)
+					}
+					if app.HasFeature(FeatEditor) || app.HasFeature(FeatFiler) {
 						RenderSideBySideDiffDialog(app)
 					}
 					if app.HasFeature(FeatAutomation) {
@@ -407,29 +443,31 @@ func renderStatusBar(app *AppState) {
 		s.BorderWidth(1, 0, 0, 0),
 		s.BorderColor(s.Palette.Border),
 	).Children(func() {
-		ui.Dynamic(func() {
-			lbl := app.T("status.panels")
-			ui.ButtonBase().
-				Label("Panels").
-				Tooltip(lbl).
-				PopoverMenuButton(func(m *ui.Menu) {
-					PopulatePanelsMenu(m, app)
-				}).
-				Style(
-					s.Height(20),
-					s.Padding(0, 5),
-					s.Gap(4),
-					s.Align(s.Center),
-					s.Radius(3),
-					s.TextColor(s.Palette.TextMuted),
-					s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
-					s.Cursor(s.CursorPointer),
-				).
-				Children(func() {
-					ui.Icon(IconDockMove).Style(s.Width(11), s.Height(11))
-					ui.Text(lbl).Style(s.FontSize(10.5))
-				})
-		})
+		if app.HasAnyEnabledPanels() {
+			ui.Dynamic(func() {
+				lbl := app.T("status.panels")
+				ui.ButtonBase().
+					Label("Panels").
+					Tooltip(lbl).
+					PopoverMenuButton(func(m *ui.Menu) {
+						PopulatePanelsMenu(m, app)
+					}).
+					Style(
+						s.Height(20),
+						s.Padding(0, 5),
+						s.Gap(4),
+						s.Align(s.Center),
+						s.Radius(3),
+						s.TextColor(s.Palette.TextMuted),
+						s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+						s.Cursor(s.CursorPointer),
+					).
+					Children(func() {
+						ui.Icon(IconDockMove).Style(s.Width(11), s.Height(11))
+						ui.Text(lbl).Style(s.FontSize(10.5))
+					})
+			})
+		}
 
 		ui.Dynamic(func() {
 			_ = app.Locale.Get()

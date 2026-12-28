@@ -365,7 +365,7 @@ func (a *AppState) EnsureSystemTray(activeCount int) error {
 	if a == nil {
 		return nil
 	}
-	tip := fmt.Sprintf("myterm - %s", fmt.Sprintf(a.TP("tray.active_status_fmt"), activeCount))
+	tip := fmt.Sprintf("%s - %s", a.BrandTitle(), fmt.Sprintf(a.TP("tray.active_status_fmt"), activeCount))
 
 	a.trayMu.Lock()
 	existing := a.trayHandle
@@ -547,6 +547,33 @@ func (a *AppState) ShutdownAllRemoteServicesAndSessions() {
 		if a.OnQuitConfirmedHook == nil {
 			a.cancelLifecycle()
 		}
+		// 1. Immediately close non-blocking in-process socket listeners so ports release deterministically before process exit.
+		if mdHost != nil {
+			mdHost.Stop()
+		}
+		if mdRelay != nil {
+			mdRelay.Stop()
+		}
+		if httpSrv != nil {
+			httpSrv.Stop()
+		}
+		if tftpSrv != nil {
+			tftpSrv.Stop()
+		}
+		if webStreamer != nil {
+			webStreamer.Stop()
+		}
+		if vncSrv != nil {
+			vncSrv.Stop()
+		}
+		if tunnelMgr != nil {
+			tunnelMgr.StopAll()
+		}
+		if relayMgr != nil {
+			relayMgr.StopAll()
+		}
+
+		// 2. Tear down external daemons, capture handles, and agent sockets with bounded wait.
 		stopServices := func() {
 			a.StopLocalAgentSocketServer()
 			a.StopRsyncDaemonServer()
@@ -554,32 +581,8 @@ func (a *AppState) ShutdownAllRemoteServicesAndSessions() {
 			if wsCap != nil {
 				wsCap.Close()
 			}
-			if relayMgr != nil {
-				relayMgr.StopAll()
-			}
-			if tftpSrv != nil {
-				tftpSrv.Stop()
-			}
-			if webStreamer != nil {
-				webStreamer.Stop()
-			}
-			if httpSrv != nil {
-				httpSrv.Stop()
-			}
-			if mdHost != nil {
-				mdHost.Stop()
-			}
-			if mdRelay != nil {
-				mdRelay.Stop()
-			}
-			if tunnelMgr != nil {
-				tunnelMgr.StopAll()
-			}
 			if cfMgr != nil {
 				cfMgr.StopAll()
-			}
-			if vncSrv != nil {
-				vncSrv.Stop()
 			}
 		}
 		cleanRegs := a.OnQuitConfirmedHook == nil

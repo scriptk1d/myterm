@@ -1,131 +1,122 @@
-# myterm System Architecture & Engineering Design Guide
+# myterm System Architecture & Composable Modular Engineering Design Guide
 
-`myterm` (`v2.2.0`) is a 100% pure-Go, zero-CGO (`CGO_ENABLED=0`), single-binary multi-protocol terminal, zero-trust end-to-end encrypted (`E2EE`) remote desktop suite (`MyDesk`), multi-vendor S3 object storage browser, live `libpcap` protocol dissector, multi-runtime container/VM operations workbench, and modular multi-hop tunnel studio built on Go 1.27 and the MyGo retained-mode GPU UI engine.
+`myterm` (`v2.3.6`) is a **100% pure-Go, zero-CGO (`CGO_ENABLED=0`), zero-coupled composable native GPU workbench monorepo** built on **Go 1.27** and the **MyGo** retained-mode GPU UI engine (`github.com/egoist/mygo`).
 
-This document explains the architectural principles, subsystem layering, concurrency and reactive UI contracts, cross-platform `Host x Target` decoupling model, zero-trust security architecture, and module organization across all **48 packages** in the repository.
+Every capability—from the GPU virtual terminal (`pkg/vtterm`), SSHv2/SFTP/VNC/RDP (`pkg/protocol`, `pkg/remotedesk`), and zero-trust `MyDesk` E2EE remote desktop (`pkg/mydesk`) to multi-vendor S3 (`pkg/s3vendor`), KVM/Libvirt XDR RPC (`pkg/libvirt`), userspace/TUN WireGuard (`pkg/wireguard`), live network topology & GeoIP (`pkg/nettopo`, `pkg/geoip`), L2–L7 `libpcap` packet dissection (`pkg/netdiag`), 82-operation CryptoLab pipelines (`pkg/cryptolab`), and native KeePass KDBX 3.1/4.x vaults (`pkg/keepass`, `pkg/keyring`)—is modularized so that:
+
+1. **Mounting all 16 `modules/*` packages** produces the complete flagship **`myterm`** operations workstation ([`main.go`](../main.go)) with 100% feature, CLI daemon, and `~/.config/myterm/vault.json` backward compatibility.
+2. **Mounting any 1..N subset of `modules/*` packages** via `wb.Run(wb.AppSpec{ ... })` produces a focused standalone native GPU desktop application (`cmd/quickterm`, `cmd/remotedesk`, `cmd/mydesk-app`, `cmd/filer-app`, `cmd/ciphervault`, `cmd/nettopo-app`, `cmd/kvm-studio`, `cmd/serial-analyzer`, or custom AI-assembled tools; see [`AGENTS.md`](../AGENTS.md)) with unused menus, context-menu actions, global hotkeys, protocol drivers, and dock zones (`0px` auto-collapse) completely unmounted.
+
+*(Generic atomic UI components live strictly in the separate `scriptk1d/nothing` UI component repository.)*
+
+---
 
 ## 1. Core Architectural Principles
 
-### 1.1 True Zero-CGO Single-Binary Portability (`CGO_ENABLED=0`)
+### 1.1 Three-Layer Zero-Coupling Composable Monorepo (`pkg/wb` + `pkg/*` + `modules/*`)
 
-Every target binary (`linux/amd64`, `linux/arm64`, `windows/amd64`, `windows/arm64`, `darwin/amd64`, `darwin/arm64`) compiles cleanly with `CGO_ENABLED=0` and ships as one self-contained executable requiring zero external C toolchains, zero custom `.so`/`.dll`/`.dylib` sidecars, and zero Electron/WebView runtimes:
+The repository eliminates legacy `internal/` monoliths completely and enforces strict one-way dependency rules verified on every CI run by `TestModularArchitectureZeroCouplingASTContract` (`pkg/wb/kernel_test.go`):
 
-- **Pure-Go Protocol Stacks**: Virtual terminal emulation (`pkg/vtterm`), SSHv2/SFTP/Agent/KnownHosts/TOTP (`pkg/protocol`, `pkg/sshagent`, `pkg/knownhosts`, `pkg/totp`), VNC/RDP (`pkg/remotedesk`), `MyDesk` E2EE remote desktop + reliable `MUDP` UDP SACK transport (`pkg/mydesk`), ZMODEM/XModem/YModem/TFTP (`pkg/transfer`), L2-L7 `libpcap` packet dissection (`pkg/netdiag`), and multi-vendor S3 (`pkg/s3vendor`) are implemented natively in Go.
-- **Zero-CGO Native OS FFI**: When direct OS kernel or graphics APIs are needed for 60 FPS desktop capture or privilege elevation, `myterm` uses pure-Go dynamic symbol binding without CGO:
-  - **Windows**: `syscall.NewLazyDLL` (`gdi32.dll`, `user32.dll`, `advapi32.dll`, `shell32.dll`, `iphlpapi.dll`, `kernel32.dll`) for Per-Monitor V2 HiDPI `BitBlt` screen capture, `SendInput`, `CF_HDROP` file clipboards, `TokenIntegrityLevel` UIPI detection, `ShellExecuteExW("runas")` UAC elevation, and native host/process telemetry with `CREATE_NO_WINDOW` (`0x08000000`) enforced on every background helper.
-  - **macOS**: `github.com/ebitengine/purego` (`purego.Dlopen` + `purego.RegisterLibFunc`) binding `CoreGraphics.framework` and `CoreFoundation.framework` (`CGGetActiveDisplayList`, `CGDisplayCreateImage`, `CGDataProviderCopyData`) for in-process 30-60 FPS Retina display capture.
-  - **Linux**: Direct `/proc`, `/sys/class/net`, `syscall.Statfs`, pure-Go X11 wire protocol (`XGetImage` + `XFixes` cursor + `XTEST` input), and `purego` `PipeWire`/`GStreamer` Wayland DMA-BUF capture.
+- **Layer 1 — Orchestration Kernel & Production 5-Zone GPU Shell (`pkg/wb` + `pkg/workbench`)**:
+  - `pkg/wb` exposes the declarative assembly API (`wb.Run`, `wb.AppSpec`, `wb.Module`, `PanelSpec`, `TabSpec`, `LauncherSpec`, `CommandSpec`, `StatusItemSpec`, `SettingsSectionSpec`, `CLIHookSpec`, `LifecycleSpec`) and the generic typed capability registry (`wb.Provide[T]`, `wb.Use[T]`, `wb.UseAll[T]`).
+  - `pkg/workbench` (`modular_profile.go` + 5-zone dockable/floating/detached-OS-window GPU engine) dynamically tailors `AppState`, `protocol.Registry`, top menu bars, context menus, tab-strip controls, global hotkeys, Command Palette (`Ctrl+K`), Settings tabs, About dialog module badges, LockScreen, and System Tray tooltips to the active `ModularProfile`.
+  - **Zero upward coupling**: neither `pkg/wb` nor any `pkg/*` package ever imports `myterm/modules/*`.
+- **Layer 2 — Headless Pure-Go Domain Engines (`pkg/*`, 56 packages)**:
+  - Self-contained protocol, storage, cryptography, virtualization, packet dissection, OS fallback, and QA contract libraries usable headlessly or through feature modules.
+- **Layer 3 — 16 Zero-Coupled Pluggable Feature Modules (`modules/*`) & Declarative Entrypoints (`main.go`, `cmd/*`)**:
+  - Every `modules/<name>` package implements `wb.Module` and **never imports any sibling `modules/<other>` package**.
+  - Cross-module synergy (such as `modules/keepass` autofilling `modules/remote` SSH/RDP credentials, `modules/quickcmd` streaming parameterized snippets into `modules/term` or `modules/remote`, or `modules/filer` sending local files into `modules/cryptolab`) happens exclusively through five typed capability interfaces (`TerminalSinkCap`, `CredentialProviderCap`, `VFSProviderCap`, `CryptoServiceCap`, `URIOpenerCap`).
+  - Application entrypoints (`main.go` and `cmd/*/main.go`) import **only** `myterm/pkg/wb` and their chosen `myterm/modules/*` packages—never `myterm/pkg/workbench` directly.
 
-### 1.2 Strict `Host x Target` Operating System Decoupling
+### 1.2 True Zero-CGO Single-Binary Portability (`CGO_ENABLED=0`)
 
-A core architectural mistake in legacy terminals is conflating `runtime.GOOS` (the local **Host** running the UI) with the remote **Target** operating system on the other end of an SSH, SFTP, Serial, RDP, or MyDesk session. `myterm` decouples them completely:
+Every target binary (`linux/amd64`, `linux/arm64`, `linux/riscv64`, `linux/loong64`, `windows/amd64`, `windows/arm64`, `darwin/amd64`, `darwin/arm64`) compiles cleanly with `CGO_ENABLED=0` and ships as one self-contained executable requiring zero C toolchains, zero `.so`/`.dll`/`.dylib` sidecars, and zero Electron/WebView runtimes:
 
-- **Host Adaptation (`pkg/sysfallback`, `pkg/oskeychain`, `pkg/webshare`)**: Governs local shell discovery, `CREATE_NO_WINDOW` subprocess execution, local clipboard formats (`CF_HDROP` vs `text/uri-list` vs `NSPasteboard`), OS keychain storage (`DPAPI` vs `Keychain` vs `secret-tool`), and local `/proc` or Win32 telemetry fast paths.
-- **Four-Layer Zero-RTT Per-Tab Target OS Detection & PowerShell-Safe Remote Execution (`pkg/protocol/ssh_target_os.go`, `pkg/sysfallback/sysfallback.go`, `pkg/workbench/target_os.go`)**: Every `TabSession` resolves its own `TargetOS` (`"linux"`, `"windows"`, `"darwin"`) in `0 ms` from the RFC 4253 SSH handshake banner (`OpenSSH_for_Windows`, `Bitvise`, `WinSSHD`, `Ubuntu`/`Debian`, `Apple`), reinforced by SFTP `/C:/` drive-root detection, live terminal RX stream banner matching (`Microsoft Windows [Version ...]`, `Windows PowerShell`, `C:\Users\`), and a 1-RTT polyglot probe. Crucially, remote Windows commands never emit top-level POSIX `||` operators (which trigger a fatal `ParserError` when Windows OpenSSH `DefaultShell` is configured to Windows PowerShell 5.1); instead, `sysfallback.ExecRemoteWindowsWithFallback` dispatches single quote-free `-EncodedCommand` payloads directly to `powershell.exe`, cascading in Go to `pwsh.exe` and `cmd.exe /d /c "..."`.
-- **Multi-Tier Graceful Fallbacks**: No probe assumes a single distro binary. Linux probes fall back across `ss -> netstat -> lsof -> pure /proc/net/{tcp,udp} + /proc/[pid]/fd`; privilege escalation cascades across `uid==0 -> sudo -> doas -> su`; service control cascades across `systemd -> OpenRC -> SysVinit -> launchd -> Win32 Get-Service`; and Windows output normalizes mixed UTF-8, UTF-16LE/BE, and legacy OEM/ANSI codepages (`GB18030`/`CP936`, `Big5`, `Shift-JIS`, `Windows-1252`) line by line.
+- **Pure-Go Protocol & Crypto Stacks**: Virtual terminal emulation (`pkg/vtterm`), SSHv2/SFTP/Agent/KnownHosts/TOTP (`pkg/protocol`, `pkg/sshagent`, `pkg/knownhosts`, `pkg/totp`), VNC/RDP (`pkg/remotedesk`), `MyDesk` E2EE remote desktop + reliable `MUDP` UDP SACK transport (`pkg/mydesk`), Libvirt XDR RPC (`pkg/libvirt`), userspace/TUN WireGuard (`pkg/wireguard`), pure-Go Rsync v27 (`pkg/rsync`, `pkg/rsyncctl`), ZMODEM/XModem/YModem/TFTP (`pkg/transfer`), L2–L7 `libpcap` dissection & live topology (`pkg/netdiag`, `pkg/nettopo`, `pkg/geoip`), 82-op CryptoLab & KeePass KDBX 3.1/4.x (`pkg/cryptolab`, `pkg/keepass`, `pkg/keyring`), and 10-vendor S3 (`pkg/s3vendor`).
+- **Zero-CGO Native OS FFI**:
+  - **Windows**: `syscall.NewLazyDLL` (`gdi32.dll`, `user32.dll`, `advapi32.dll`, `shell32.dll`, `iphlpapi.dll`, `dwmapi.dll`, `kernel32.dll`) for Per-Monitor V2 HiDPI `BitBlt` capture, `SendInput`, `CF_HDROP` file clipboards, `TokenIntegrityLevel` UIPI detection, `ShellExecuteExW("runas")` UAC elevation, and `CREATE_NO_WINDOW` (`0x08000000`) enforced on every background helper.
+  - **macOS**: `github.com/ebitengine/purego` binding `CoreGraphics.framework` and `CoreFoundation.framework` for in-process 30–60 FPS Retina display capture.
+  - **Linux**: Direct `/proc`, `/sys/class/net`, `syscall.Statfs`, pure-Go X11 wire protocol (`XGetImage` + `XFixes` + `XTEST`), and `purego` `PipeWire`/`GStreamer` Wayland DMA-BUF capture.
 
-### 1.3 Reactive GPU UI Ownership, O(1) Virtualization & Focus Isolation
+### 1.3 Strict `Host x Target` Operating System Decoupling
 
-The graphical workbench (`pkg/workbench`) runs on a retained-mode GPU scene graph (`github.com/egoist/mygo/ui`) governed by four strict invariants:
+`myterm` strictly separates `runtime.GOOS` (the local **Host** running the GUI) from the remote **Target** operating system on the other end of an SSH, SFTP, Serial, RDP, or MyDesk session:
 
-1. **Permanent Input & Viewport Mounting**: Interactive `ui.TextInput`, `ErgonomicSearchInput`, `ui.Table`, and `ui.List` widgets are never placed directly inside a `ui.Dynamic` scope that subscribes to their own editing/selection signal or to high-frequency background signals (such as 3-second `HostInfo` telemetry, 30 Hz `.cast` playback ticks, or streaming batch/scan results). Only leaf badges, counters, and action buttons wrap in fine-grained `ui.Dynamic` or `ui.Show` blocks.
-2. **O(1) Viewport Virtualization & Scroll Locking (`KeepOffset`)**: Large datasets (600+ processes, 1,000+ `systemd` units or Windows Services, 5,000+ packet rows, 2,500+ JSON tree nodes) render exclusively through `ui.Table` or `ui.List` inside `Height(0) + Grow(1) + MinHeight(0)` flex containers with `.KeepOffset(true)` and `.KeepScrollbars(true)` so background refreshes and row selections produce `0 px` viewport jump.
-3. **Thread-Safe UI Mutation (`PostUI`)**: Background network/SSH/capture goroutines never touch widget trees directly; they perform bounded I/O off-thread and commit state snapshots onto reactive `*ui.Signal[T]` primitives via `app.PostUI(...)`.
-4. **Bounded Memory Budgets**: All in-memory file loads, daemon responses, and clipboard staging enforce explicit `io.LimitReader` / quota guards (e.g., `32 MiB` built-in editor cap, `64 MiB` daemon JSON cap, constant-RAM `io.CopyN` `.tar.gz` streaming, and `4 GiB` symlink-filtered file-clipboard batches).
+- **Host Adaptation (`pkg/sysfallback`, `pkg/oskeychain`, `pkg/webshare`, `pkg/flatpak`)**: Governs local shell discovery, Flatpak host portal spawning (`flatpak-spawn --host`), `CREATE_NO_WINDOW` subprocess execution, local clipboards (`CF_HDROP` / `text/uri-list` / `NSPasteboard`), OS keychains (`DPAPI` / `Keychain` / `secret-tool`), and local `/proc` or Win32 telemetry fast paths.
+- **Four-Layer Zero-RTT Per-Tab Target OS Detection & PowerShell-Safe Remote Execution (`pkg/protocol/ssh_target_os.go`, `pkg/sysfallback/sysfallback.go`, `pkg/workbench/target_os.go`)**: Resolves per-tab `TargetOS` (`"linux"`, `"windows"`, `"darwin"`) from RFC 4253 SSH banners, SFTP `/C:/` drive roots, live terminal RX stream banners, and 1-RTT polyglot probes—dispatching quote-free `-EncodedCommand` payloads on Windows OpenSSH targets and cascading across `ss -> netstat -> lsof -> /proc/net` and `uid==0 -> sudo -> doas -> su` on POSIX targets.
 
-### 1.4 Defense-in-Depth & Zero-Trust Security Posture
+### 1.4 Reactive GPU UI Ownership, O(1) Virtualization & Focus Isolation
 
-- **Untrusted-by-Default Remote Control (`MyDesk`)**: New `MyDesk` hosts default to `RequireApproval=true`, `AllowInput=false`, `AllowFiles=false`, `AllowShell=false`, and an isolated `0700` `<TempDir>/myterm-mydesk-share` sandbox directory, presenting a top-pinned 4-tier capability approval banner before opening media or control streams.
-- **End-to-End Authenticated Encryption (`MRDP v1`)**: Ephemeral `X25519` ECDH + `HKDF-SHA256` + mutual `HMAC-SHA256` password proof + `ChaCha20-Poly1305` AEAD per message ensures even a public NAT relay hub (`--mydesk-relay`) sees only opaque ciphertext.
-- **Path-Traversal, Symlink & Escape Confinement (`pkg/sysfallback/pathsec.go`)**: Every file transfer sink (`xferqueue`, `mydesk`, `httpfileshare`, `transfer` ZMODEM/TFTP, `vfsops` tar extraction) validates filenames against traversal tokens, control bytes, Windows DOS device names (`CON`, `NUL`, `COM1`..`LPT9`), and `EvalSymlinks` root escapes (`CWE-22`); terminal paste/clipboard paths strip ANSI/OSC control injections and quote leading-dash paths safely.
-- **At-Rest & In-RAM Secret Protection (`pkg/vault`, `pkg/memguard`, `pkg/sshagent`)**: Master vault configurations use authenticated `AES-256-GCM` envelopes; screen lock triggers `memguard` X25519 ephemeral public-key RAM sealing, `mlock`/`VirtualLock` page pinning, heap zeroization, and instant `sshagent.PurgeAll()`.
+The graphical workbench (`pkg/workbench`) enforces four strict retained-mode GPU invariants:
 
-## 2. Layered System Topology
+1. **Permanent Input & Viewport Mounting**: Interactive `ui.TextInput`, `ErgonomicSearchInput`, `ui.Table`, and `ui.List` widgets never mount inside volatile `ui.Dynamic` scopes subscribed to their own edit signal or high-frequency background telemetry.
+2. **100% Virtualized `.KeepOffset(true)` Scroll Locking**: Every `ui.Table` and `ui.List` across `pkg/workbench` chains `.KeepOffset(true)` (enforced statically by `TestPhase49ExhaustiveAllFeaturesLiveGUIClickThroughInChineseAndEnglish`) so background refreshes and row selections produce `0.0 px` viewport jump.
+3. **Thread-Safe UI Mutation (`PostUI`) & Deterministic Shutdown**: Background network/SSH/capture goroutines commit state snapshots strictly via `app.PostUI(...)`, while `ShutdownAllRemoteServicesAndSessions` deterministically closes in-process listeners (`MyDeskHost`, `MyDeskRelay`, `HTTPFileServer`, `TFTPServer`, `WebStreamer`, `VNCServer`, `PortTunnelMgr`, `RelayMgr`) prior to process exit.
+4. **Defense-in-Depth Security**: Untrusted-by-default `MyDesk` capability approval, `MRDP v1` `X25519 + HKDF-SHA256 + ChaCha20-Poly1305` E2EE, `CWE-22` symlink-safe path confinement (`pkg/sysfallback/pathsec.go`), `AES-256-GCM` vaults (`pkg/vault`), and `X25519` RAM sealing on screen lock (`pkg/memguard`).
+
+---
+
+## 2. Three-Layer System Topology
 
 ```mermaid
 flowchart TB
-    subgraph L1["Layer 1: Entrypoint & Native Windowing"]
-        MAIN["main (CLI Flags, --mydesk-relay, --mydesk-uac-agent)"]
-        ICON["pkg/appicon + pkg/updater + pkg/autostart (RGBA Emblem, PE .syso, In-App Updater, Launch-at-Login)"]
+    subgraph L0["Declarative Application Assemblies (Zero Direct pkg/workbench Imports)"]
+        MAIN["main.go (Full 16-Module myterm Suite)"]
+        PRESETS["cmd/* Standalone Tools (quickterm, remotedesk, mydesk-app, filer-app, ciphervault, nettopo-app, kvm-studio, serial-analyzer)"]
     end
 
-    subgraph L2["Layer 2: 5-Zone GPU Workbench (pkg/workbench)"]
-        WB["AppState & Dockable 5-Zone Layout Engine"]
-        VIEWS["Terminal / Filer / S3 / MyDesk / Ops / NetDiag / Hex / Settings Views"]
-        I18N["4-Locale Reactive i18n & Ergonomic Controls (ISO 9241-115)"]
+    subgraph L1["Layer 1: Pluggable Feature Modules (modules/* — Zero Horizontal Sibling Imports)"]
+        M1["term · quickcmd · remote · mydesk · filer · nettopo · s3cloud · kvm"]
+        M2["wireguard · cryptolab · serialpkt · tunnels · opsmon · automation · keepass · editor"]
     end
 
-    subgraph L3["Layer 3: Core Engines (Terminal, Remote Desktop, Storage, Tunnels, Ops)"]
-        VT["pkg/vtterm + internal/vt + pty (Pure-Go VT520, Kitty, ConPTY)"]
-        DESK["pkg/mydesk + pkg/remotedesk (MRDP v1 E2EE, MUDP P2P, VNC, RDP)"]
-        VFS["pkg/protocol + pkg/s3vendor + pkg/xferqueue + pkg/vfsops + pkg/transfer"]
-        NET["pkg/relay + pkg/cftunnel + pkg/webshare + pkg/httpfileshare"]
-        OPS["pkg/procman + pkg/opsprobe + pkg/containerctl + pkg/netdiag + pkg/pathdiag"]
-        AUTO["pkg/playbook + pkg/batchrun + pkg/cmdblock + pkg/expectrule + pkg/asciicast"]
+    subgraph L2["Layer 2: Composable Orchestration Kernel & 5-Zone GPU Shell"]
+        WBK["pkg/wb (Kernel, AppSpec, CLI/Lifecycle Scheduler & Typed Capability Bus Provide/Use)"]
+        WBP["pkg/workbench (ModularProfile Feature Gate, 5-Zone Dock, SplitTree, Floating/OS Windows, 4-Locale i18n)"]
     end
 
-    subgraph L4["Layer 4: Security, Cryptography & Cross-Platform OS Foundation"]
-        SEC["pkg/vault + pkg/memguard + pkg/oskeychain + pkg/dataprotect + pkg/datasync"]
-        SSHSEC["pkg/sshagent + pkg/sshkeys + pkg/sshconfig + pkg/knownhosts + pkg/totp"]
-        SYS["pkg/sysfallback (Path Confinement, Encoding Normalizer, CREATE_NO_WINDOW, Sudo/Doas)"]
-        UTIL["pkg/framer + pkg/serialvfs + pkg/remoteagent + pkg/kvtree + pkg/textdiff + pkg/migration"]
+    subgraph L3["Layer 3: Pure-Go Domain Engines & Cross-Platform OS Foundation (pkg/*)"]
+        VT["pkg/vtterm · pkg/cmdblock · pkg/termhighlight · pkg/asciicast · pkg/expectrule"]
+        CONN["pkg/protocol · pkg/mydesk · pkg/remotedesk · pkg/wireguard · pkg/relay · pkg/cftunnel"]
+        STOR["pkg/s3vendor · pkg/xferqueue · pkg/vfsops · pkg/rsync · pkg/rsyncctl · pkg/transfer · pkg/webshare · pkg/httpfileshare"]
+        OPS["pkg/nettopo · pkg/geoip · pkg/netdiag · pkg/pathdiag · pkg/procman · pkg/opsprobe · pkg/containerctl · pkg/libvirt"]
+        SEC["pkg/cryptolab · pkg/keepass · pkg/keyring · pkg/vault · pkg/memguard · pkg/oskeychain · pkg/dataprotect · pkg/datasync"]
+        BASE["pkg/sysfallback · pkg/flatpak · pkg/appicon · pkg/updater · pkg/autostart · pkg/depcontract · pkg/qatrace"]
     end
 
-    MAIN --> ICON
-    MAIN --> WB
-    WB --> VIEWS
-    VIEWS --> I18N
-    VIEWS --> VT
-    VIEWS --> DESK
-    VIEWS --> VFS
-    VIEWS --> NET
-    VIEWS --> OPS
-    VIEWS --> AUTO
-    VT --> SYS
-    DESK --> SYS
-    VFS --> SSHSEC
-    VFS --> SEC
-    NET --> SYS
-    OPS --> SYS
-    AUTO --> VFS
-    UTIL --> SYS
+    MAIN --> WBK
+    PRESETS --> WBK
+    MAIN --> L1
+    PRESETS --> L1
+    L1 --> WBK
+    WBK --> WBP
+    L1 --> L3
+    WBP --> L3
 ```
 
-## 3. Complete 48-Module Architecture Reference Index
+---
 
-Every package in `myterm` is documented in detail across eight domain-focused engineering guides under `docs/modules/`:
+## 3. Complete 56-Package (`pkg/*`) & 16-Module (`modules/*`) Reference Index
 
-| Guide | Covered Packages | Architectural Scope |
+Every package in `pkg/*` and every pluggable feature module in `modules/*` is documented across eight domain-focused engineering guides under `docs/modules/`:
+
+| Guide | Covered `pkg/*` & `modules/*` Packages | Architectural Scope |
 | :--- | :--- | :--- |
-| [01: App Entry & Workbench UI](modules/01_app_entry_and_workbench_ui.md) | `main`, `pkg/appicon`, `pkg/updater`, `pkg/autostart`, `pkg/workbench` | Startup modes (`GUI`, `--mydesk-relay`, `--mydesk-uac-agent`), 5-zone dockable GPU workbench, signal focus isolation, O(1) virtualized tables, 4-locale i18n, cross-platform Launch-at-Login, system tray close guard, and `ui.Tester` live GUI suite |
-| [02: Virtual Terminal & Shell UX](modules/02_vtterm_engine_and_terminal_ux.md) | `pkg/vtterm`, `pkg/vtterm/internal/vt`, `pkg/vtterm/pty`, `pkg/cmdblock`, `pkg/termhighlight`, `pkg/asciicast`, `pkg/expectrule` | Pure-Go ECMA-48/VT520 state machine, soft-wrap reflow, Kitty graphics/keyboard, POSIX PTY & Windows ConPTY, `OSC 133` blocks, ANSI-safe log highlighter, `.cast` recorder/player, and `Expect -> Send` FSM |
-| [03: Protocols, SSH & Serial Bus](modules/03_protocols_ssh_and_serial_bus.md) | `pkg/protocol`, `pkg/sshconfig`, `pkg/sshkeys`, `pkg/sshagent`, `pkg/knownhosts`, `pkg/totp`, `pkg/framer`, `pkg/serialvfs`, `pkg/remoteagent`, `pkg/remoteagent/agent_src`, `scripts` | Unified `Session`/`VFSSession` contracts, ref-counted `ControlMaster` SSH multiplexing, `SSH_AUTH_SOCK` & `ForwardAgent` guard, `known_hosts` TOFU/Strict/CA, TOTP, Slicing-by-8 framers, `MYTP-1` UART VFS, and 17-target fileless `MYAG v1` agent |
-| [04: MyDesk E2EE & Remote Desktops](modules/04_mydesk_and_graphical_remote_desktop.md) | `pkg/mydesk`, `pkg/remotedesk` | `MRDP v1` E2EE handshake, `MUDP` SACK UDP & P2P NAT hole punching, `:21118` zero-trust relay, `MYDESK-LAN-1` broadcast discovery, zero-alloc `64x64` `zstd`+`JPEG` codec, E2EE VFS/PTY/file-clipboard, Windows UIPI `--mydesk-uac-agent`, VNC, and RDP (`[MS-RDPECLIP]`) |
-| [05: Cloud S3, VFS & File Transfer](modules/05_storage_vfs_s3_and_file_transfer.md) | `pkg/s3vendor`, `pkg/xferqueue`, `pkg/vfsops`, `pkg/rsyncctl`, `pkg/transfer` | 10-vendor S3 endpoint normalizer & presigner, `.mytermpart` resumable queue & SHA-256 external editor watcher, tree delta sync & O(1)-RAM `.tar.gz` streaming, Rsync controller, ZMODEM/XModem/YModem, TFTP, and rotating DLP logger |
-| [06: Tunnels, Relays & Web Sharing](modules/06_tunnels_relays_and_web_sharing.md) | `pkg/relay`, `pkg/cftunnel`, `pkg/webshare`, `pkg/httpfileshare` | Multi-hop proxy chains & failover forwarders, Cloudflare Quick/Token tunnels & pure-Go `DialAccessWebSocket`, Win32 GDI / macOS `purego` `CoreGraphics` / X11 / PipeWire capture, MJPEG WebShare, and CSP/HMAC/429-hardened HTTP File Share |
-| [07: Host Ops, Containers & NetDiag](modules/07_host_ops_containers_and_network_diagnostics.md) | `pkg/sysfallback`, `pkg/procman`, `pkg/opsprobe`, `pkg/containerctl`, `pkg/libvirt`, `pkg/netdiag`, `pkg/pathdiag` | Multi-tier privilege & encoding normalizer, `CREATE_NO_WINDOW` & `CWE-22` path confinement, `/proc` & Win32 process/socket collectors, multi-OS service/task/WSL/K8s probes, multi-runtime container/VM engine, L2-L7 `libpcap` dissector, and active TCP/TLS/SSH auditor |
-| [08: Security Vault, Automation & Diff](modules/08_security_vault_automation_and_utilities.md) | `pkg/vault`, `pkg/memguard`, `pkg/oskeychain`, `pkg/dataprotect`, `pkg/datasync`, `pkg/snippetsec`, `pkg/playbook`, `pkg/batchrun`, `pkg/migration`, `pkg/kvtree`, `pkg/textdiff` | AES-256-GCM vault, X25519 sealed RAM enclave, OS keychain (`DPAPI`/`Keychain`/`secret-tool`), DLP & paste firewall, E2EE `:9760` & S3 workspace sync, snippet sanitizer, Playbook FSM, parallel SSH batch runner, 6-format migration, JSON/KV tree AST, and Myers O(ND) diff |
+| [01: App Entry, Kernel & Workbench UI](modules/01_app_entry_and_workbench_ui.md) | `main`, `cmd/*`, `pkg/wb`, `pkg/workbench`, `pkg/appicon`, `pkg/updater`, `pkg/autostart`, `pkg/flatpak`, `pkg/depcontract`, `pkg/qatrace`, `modules/*` | Composable `wb.Run` kernel, `ModularProfile` dynamic feature/dock/menu/hotkey gating, 16 `modules/*` adapters, 5-zone dockable/floating/OS-window GPU UI, Flatpak host-portal bridge, zero-coupling AST & dependency contracts, and `qatrace` structured telemetry |
+| [02: Virtual Terminal & Shell UX](modules/02_vtterm_engine_and_terminal_ux.md) | `pkg/vtterm`, `pkg/cmdblock`, `pkg/termhighlight`, `pkg/asciicast`, `pkg/expectrule`, `modules/term` | Pure-Go ECMA-48/VT520 state machine, soft-wrap reflow, smooth glide/breathing cursor, Kitty graphics/keyboard, POSIX PTY & Windows ConPTY, `OSC 133` blocks, ANSI-safe highlighter, `.cast` player, and `Expect -> Send` FSM |
+| [03: Protocols, SSH & Serial Bus](modules/03_protocols_ssh_and_serial_bus.md) | `pkg/protocol`, `pkg/sshconfig`, `pkg/sshkeys`, `pkg/sshagent`, `pkg/knownhosts`, `pkg/totp`, `pkg/framer`, `pkg/serialvfs`, `pkg/remoteagent`, `modules/remote`, `modules/serialpkt` | Unified `Session`/`VFSSession` contracts, ref-counted `ControlMaster` SSH pool, `SSH_AUTH_SOCK` & `ForwardAgent` guard, `known_hosts` TOFU/Strict/CA, RFC 6238 TOTP, CRC/SLIP framers, `MYTP-1` UART VFS, and 17-target fileless `MYAG v1` agent |
+| [04: MyDesk E2EE & Remote Desktops](modules/04_mydesk_and_graphical_remote_desktop.md) | `pkg/mydesk`, `pkg/remotedesk`, `modules/mydesk` | `MRDP v1` E2EE handshake, `MUDP` SACK UDP & 4-stage P2P NAT hole punching, `:21118` zero-trust relay, `MYDESK-LAN-1` discovery, `64x64` `zstd`+`JPEG` codec, E2EE VFS/PTY/file-clipboard, Windows UIPI/LocalSystem service, VNC, and RDP (`[MS-RDPECLIP]`) |
+| [05: Cloud S3, VFS & File Transfer](modules/05_storage_vfs_s3_and_file_transfer.md) | `pkg/s3vendor`, `pkg/xferqueue`, `pkg/vfsops`, `pkg/rsync`, `pkg/rsyncctl`, `pkg/transfer`, `modules/filer`, `modules/s3cloud` | 10-vendor S3 endpoint normalizer & presigner, `.mytermpart` resumable queue, tree delta sync & O(1)-RAM `.tar.gz` streaming, pure-Go Rsync v27 wire engine & controller, ZMODEM/XModem/YModem, TFTP, and rotating DLP logger |
+| [06: WireGuard, Tunnels & Web Sharing](modules/06_tunnels_relays_and_web_sharing.md) | `pkg/wireguard`, `pkg/relay`, `pkg/cftunnel`, `pkg/webshare`, `pkg/httpfileshare`, `modules/wireguard`, `modules/tunnels` | Userspace `netstack` & system TUN WireGuard mesh studio, multi-hop proxy chains & failover forwarders, Cloudflare Quick/Token tunnels & pure-Go `DialAccessWebSocket`, zero-CGO screen capture MJPEG WebShare, and PIN/HMAC-hardened HTTP File Share |
+| [07: Host Ops, Topology, KVM & NetDiag](modules/07_host_ops_containers_and_network_diagnostics.md) | `pkg/sysfallback`, `pkg/procman`, `pkg/opsprobe`, `pkg/containerctl`, `pkg/libvirt`, `pkg/nettopo`, `pkg/geoip`, `pkg/netdiag`, `pkg/pathdiag`, `modules/opsmon`, `modules/nettopo`, `modules/kvm` | Multi-tier privilege & encoding normalizer, `/proc` & Win32 process/socket collectors, multi-OS service/WSL/K8s probes, multi-runtime container engine, pure-Go Libvirt XDR RPC KVM studio, live host/network topology & offline MMDB GeoIP, L2–L7 `.pcap` dissector, and TCP/TLS/SSH auditor |
+| [08: Vault, CryptoLab, KeePass & Automation](modules/08_security_vault_automation_and_utilities.md) | `pkg/vault`, `pkg/memguard`, `pkg/oskeychain`, `pkg/dataprotect`, `pkg/datasync`, `pkg/snippetsec`, `pkg/cryptolab`, `pkg/keepass`, `pkg/keyring`, `pkg/playbook`, `pkg/batchrun`, `pkg/migration`, `pkg/kvtree`, `pkg/textdiff`, `modules/cryptolab`, `modules/keepass`, `modules/quickcmd`, `modules/automation`, `modules/editor` | AES-256-GCM vault, X25519 sealed RAM enclave, OS keychain, DLP & paste firewall, E2EE `:9760` & S3 sync, 82-op CryptoLab pipeline engine, native KeePass KDBX 3.1/4.x & live TOTP keyring, Playbook FSM, Cluster Batch Runner, 6-format migration, JSON/KV tree AST, and Myers O(ND) diff |
 
-## 4. Related Documentation
+---
 
+## 4. Related Specifications & Playbooks
+
+- **AI Agent & Custom Tool Assembly Playbook**: [`AGENTS.md`](../AGENTS.md)
+- **Composable Modular Workbench Guide**: [English (`docs/en/guides/modular-workbench.md`)](en/guides/modular-workbench.md) · [简体中文 (`docs/zh-CN/guides/modular-workbench.md`)](zh-CN/guides/modular-workbench.md)
 - **Operational User Guide**: [myterm User Manual (`docs/USER_MANUAL.md`)](USER_MANUAL.md)
 - **Doxygen API Reference Mainpage**: [API Reference Overview (`docs/MAINPAGE.md`)](MAINPAGE.md)
-
-### Round-4 Reactive Scroll & Focus Invariants (`v1.43.0`)
-
-1. **100% Virtualized `.KeepOffset(true)` Mandate**: Every `ui.Table` and `ui.List` across `pkg/workbench` (`21/21` instances, enforced statically by `TestPhase49ExhaustiveAllFeaturesLiveGUIClickThroughInChineseAndEnglish`) chains `.KeepOffset(true).KeepScrollbars(true)` so background polling and row clicks never reset scroll position.
-2. **Master-Detail `ui.ScrollView()` Permanent Mount Rule**: In non-virtualized master-detail views (`cmd_blocks_view.go`, `batch_runner_view.go`, `tmux_manager_view.go`, `playbook_view.go`, `s3_manager_view.go`, `migration_diff_view.go`), `ui.ScrollView()` is mounted *outside* `ui.Dynamic` (wrapping `ui.Dynamic` inside `.Children(...)`) so selecting an item updates highlight state in place with `0.0 px` scroll jump.
-3. **Reactive Closure Placeholders (`AppState.TF`)**: Permanently mounted `ui.TextInput` widgets bind `.Placeholder(app.TF("key"))` (`func() string`) so live locale switching updates placeholder text reactively without unmounting the focused input node.
-
-### Round-5 MyDesk HiDPI, Resolution, VFS & Concurrency Invariants (`v2.2.0`)
-
-1. **Process & Per-Thread Per-Monitor-V2 HiDPI Consistency**: On Windows 10/11 (100%..250% scaling), `dpi_windows.go` activates `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2` at `init()` before any `HWND` or `--mydesk-uac-agent` child starts, while `win_gdi_windows.go` and `input_windows.go` apply `SetThreadDpiAwarenessContext(-4)` per call, resolve live `EnumDisplaySettingsW(ENUM_CURRENT_SETTINGS)` physical monitor bounds, and enforce `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` on both pointer motion and button down/up packets.
-2. **True Unscaled `1:1` Viewport & Sub-Pixel Pointer Projection**: `ComputeDesktopDrawAndSourceRect` renders `1:1` mode via `ui.Painter.ImageRegion` with clamped `(PanX, PanY)` edge auto-panning (never squashing aspect ratios via `FillBox`), and `MapDesktopCanvasPointer` projects pointer events against the exact active GPU bitmap dimensions.
-3. **Exclusive Single-Viewer Default & Live Multi-Viewer Concurrency Gate**: `HostConfig.AllowMultipleViewers` defaults to `false`, rejecting concurrent second viewers after password HMAC verification with `ErrHostBusySingleSession` (`0x04`) without queuing duplicate approval banners until `SetAllowMultipleViewers(true)` is toggled.
-4. **Dual-Mode Authorized Host Home/Drives vs. Chroot VFS**: When `AllowFiles` is granted and `SharedRootDir` is empty, `pkg/mydesk/vfs.go` exposes the host user's Home directory, `Desktop`, `Downloads`, and Windows logical drives (`/C:`, `/D:`, ...), while non-empty `SharedRootDir` enforces strict symlink-safe chroot confinement.
-
-
-
-## P2P Traversal & Zero-Knowledge Relay Wire Specification (`v2.2.0`)
-
-See `docs/P2P_TRAVERSAL_AND_RELAY_PROTOCOL.md` for the complete byte-level specification of `MRLY v1` challenge-response signaling (`roles 0x01..0x08`), `MUDP` STUN discovery, L2 subnet-affinity candidate ranking, simultaneous HMAC-authenticated UDP hole punching, zero-allocation 64-packet SACK `UDPStreamConn` streaming, and zero-knowledge `MRDP v1` TCP relay fallback.
+- **P2P Traversal & Zero-Knowledge Relay Wire Specification**: [`docs/P2P_TRAVERSAL_AND_RELAY_PROTOCOL.md`](P2P_TRAVERSAL_AND_RELAY_PROTOCOL.md)

@@ -141,7 +141,7 @@ func TestPhase92_DiscussionsSecurityInvariantsAndRealGUIClickThrough(t *testing.
 		t.Fatal("expected New Multi-Protocol Connection dialog to open")
 	}
 
-	// Switch New Connection category tab via real GUI click ("图形桌面") and open "隧道与跳板" tab via real GUI click ("切换跳板")!
+	// Switch New Connection category tab via real GUI click ("Desktop") and open "Tunnel & Jump" tab via real GUI click ("Switch Jump")!
 	if err := tt.Click("图形桌面"); err != nil {
 		t.Fatalf("real GUI click on Desktop category tab failed: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestPhase92_DiscussionsSecurityInvariantsAndRealGUIClickThrough(t *testing.
 	if got := app.DraftState.BuildUnifiedProxyURL(); got != "" {
 		t.Fatalf("expected re-clicking active WireGuard pill to deselect tunnel cleanly, got %q", got)
 	}
-	// Switch mode tab from "直连" back to "WireGuard 隧道" (auto-selects peer-2), then clear via "x 取消隧道"!
+	// Switch mode tab from "Direct" back to "WireGuard Tunnel" (auto-selects peer-2), then clear via "x Clear Tunnel"!
 	if err := tt.Click("WireGuard 隧道"); err != nil {
 		t.Fatalf("real GUI click on 'WireGuard 隧道' mode button failed: %v", err)
 	}

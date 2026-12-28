@@ -2,7 +2,7 @@
 
 > **Language**: English | [简体中文](../../zh-CN/guides/remote-topology-capture.md) · [Back to Docs Home](../README.md)
 
-Introduced in `v2.3.5`, **Remote Host Topology** lets you inspect every network interface, routing gateway, listening port, and active remote peer of a live SSH host on an interactive ReactFlow-style canvas—and launch scoped `tcpdump` captures straight into MyTerm's Wireshark-grade **Packet Analyzer**.
+Introduced in `v2.3.5`, **Remote Host Topology** lets you inspect every network interface, routing gateway, listening port, and active remote peer of a live SSH host on an interactive ReactFlow-style canvas—and launch scoped `tcpdump` captures straight into MyTerm's deep L2–L7 **Packet Analyzer**.
 
 ## 1. Open Live Topology from Any Active SSH Session
 
@@ -46,7 +46,7 @@ Click any NIC, Gateway, Listener, or Peer node (or right-click it) and choose **
 
 ## 4. Analyze Live Frames in Packet Analyzer
 
-Captured frames stream live into the dockable/floatable **Packet Analyzer** (`PanelPacket`) with pre-filled `Interface`, `Host`, `Port`, `Protocol`, `CustomBPF`, and `ExcludeSSHPort` parameters. Inspect L2–L7 protocol trees, follow TCP/UDP streams, apply Wireshark-style display filters, and export `.pcap` files for offline review.
+Captured frames stream live into the dockable/floatable **Packet Analyzer** (`PanelPacket`) with pre-filled `Interface`, `Host`, `Port`, `Protocol`, `CustomBPF`, and `ExcludeSSHPort` parameters. Inspect L2–L7 protocol trees, follow TCP/UDP streams, apply multi-layer display filters, and export `.pcap` files for offline review.
 
 ![Floating Packet Analyzer with Filter Handoff](../../images/manual/26_remote_topo_packet_float_en.png)
 

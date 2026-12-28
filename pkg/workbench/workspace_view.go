@@ -382,6 +382,9 @@ func renderTabStrip(app *AppState) {
 			})
 
 			ui.Dynamic(func() {
+				if !(app.ZoneHasPanels(ZoneLeftTop) || app.ZoneHasPanels(ZoneLeftBottom)) {
+					return
+				}
 				open := app.LeftDockOpen.Get() && !app.FocusMode.Get()
 				GhostIconButton(IconSidebarLeft, app.T("menu.left_dock")+" (Ctrl+Shift+B)", open, func() {
 					if app.FocusMode.Peek() {
@@ -526,23 +529,27 @@ func renderTabStrip(app *AppState) {
 								m.Separator()
 							}
 
-							m.Item(app.TP("menu.new_shell")).Shortcut(ui.Cmd|ui.Shift, ui.KeyT).OnClick(func() {
-								app.OpenLocalShellTab(app.TP("shell.local_default"), "#10b981")
-							})
-							m.Item(app.TP("menu.new_conn")).Shortcut(ui.Cmd|ui.Shift, ui.KeyN).OnClick(func() {
-								app.OpenNewConnectionDialog()
-							})
+							if app.HasFeature(FeatTerm) {
+								m.Item(app.TP("menu.new_shell")).Shortcut(ui.Cmd|ui.Shift, ui.KeyT).OnClick(func() {
+									app.OpenLocalShellTab(app.TP("shell.local_default"), "#10b981")
+								})
+							}
+							if app.HasAnyConnectionDrivers() {
+								m.Item(app.TP("menu.new_conn")).Shortcut(ui.Cmd|ui.Shift, ui.KeyN).OnClick(func() {
+									app.OpenNewConnectionDialog()
+								})
+							}
 							if tab.Kind == TabKindSession {
 								caps := tab.CapabilitiesPeek()
 								m.Separator()
-								if caps.AllowHostInfo {
+								if caps.AllowHostInfo && app.HasFeature(FeatOpsMon) {
 									m.Item(app.TP("menu.host_info")).OnClick(func() {
 										app.SetActiveTab(tab.ID)
 										app.RevealPanel(PanelHost)
 										app.RefreshActiveHostTelemetry(tab)
 									})
 								}
-								if caps.AllowBridge && tab.Session() != nil {
+								if caps.AllowBridge && app.HasFeature(FeatTunnels) && tab.Session() != nil {
 									m.Item(app.TP("menu.tunnel_chain")).OnClick(func() {
 										app.RelayDraft.StudioTab.Set("tabs")
 										app.RelayDraft.LeftTabID.Set(tab.ID)
@@ -692,44 +699,66 @@ func renderTabStrip(app *AppState) {
 			})
 				})
 
-			ui.Box().Style(s.Shrink(0)).Children(func() {
-				ui.Dynamic(func() { GhostIconButton(IconPlus, app.T("menu.new_shell")+" (Ctrl+Shift+T)", false, func() {
-					app.OpenLocalShellTab(app.TP("shell.local_default"), "#10b981")
-				}) })
-			})
+			if app.HasFeature(FeatTerm) {
+				ui.Box().Style(s.Shrink(0)).Children(func() {
+					ui.Dynamic(func() {
+						GhostIconButton(IconPlus, app.T("menu.new_shell")+" (Ctrl+Shift+T)", false, func() {
+							app.OpenLocalShellTab(app.TP("shell.local_default"), "#10b981")
+						})
+					})
+				})
+			} else if app.HasAnyConnectionDrivers() {
+				ui.Box().Style(s.Shrink(0)).Children(func() {
+					ui.Dynamic(func() {
+						GhostIconButton(IconPlus, app.T("menu.new_conn")+" (Ctrl+Shift+N)", false, func() {
+							app.OpenNewConnectionDialog()
+						})
+					})
+				})
+			}
 
-			ui.ButtonBase().
-				Label("New Session Menu").
-				Tooltip(app.TP("menu.new_conn") + " / " + app.TP("menu.clone_target")).
-				PopoverMenuButton(func(m *ui.Menu) {
-					if cur := app.ActiveTab(); cur != nil && cur.Kind == TabKindSession {
-						m.Item(app.TP("menu.clone_target")).Shortcut(ui.Cmd|ui.Shift, ui.KeyD).OnClick(func() {
-							app.CloneTabToCurrentTarget(cur)
-						})
-						m.Item(app.TP("menu.split_right_target")).Shortcut(ui.Cmd|ui.Shift, ui.KeyE).OnClick(func() {
-							app.SplitWorkspaceWithCurrentTarget("horizontal")
-						})
-						m.Item(app.TP("menu.split_down_target")).Shortcut(ui.Cmd|ui.Shift, ui.KeyO).OnClick(func() {
-							app.SplitWorkspaceWithCurrentTarget("vertical")
-						})
-						m.Item(app.TP("menu.new_win_target")).Shortcut(ui.Alt|ui.Shift, ui.KeyN).OnClick(func() {
-							_ = app.OpenCurrentTargetInNewWindow(cur)
-						})
-						m.Separator()
-					}
-					m.Item(app.TP("menu.new_conn")).Shortcut(ui.Cmd|ui.Shift, ui.KeyN).OnClick(func() {
-						app.OpenNewConnectionDialog()
-					})
-					m.Item(app.TP("s3mgr.menu")).OnClick(func() {
-						app.OpenS3ManagerModal()
-					})
-					m.Item(app.TP("menu.new_shell")).Shortcut(ui.Cmd|ui.Shift, ui.KeyT).OnClick(func() {
-						app.OpenLocalShellTab(app.TP("shell.local_default"), "#10b981")
-					})
-					m.Item(app.TP("menu.tunnel_chain")).Shortcut(ui.Cmd|ui.Shift, ui.KeyR).OnClick(func() {
-						app.RelayDraft.StudioTab.Set("chain")
-						app.RelayDialogOpen.Set(true)
-					})
+			hasNewMenu := app.HasFeature(FeatTerm) || app.HasAnyConnectionDrivers() || app.HasFeature(FeatS3Cloud) || app.HasFeature(FeatTunnels)
+			if hasNewMenu {
+				ui.ButtonBase().
+					Label("New Session Menu").
+					Tooltip(app.TP("menu.new_conn") + " / " + app.TP("menu.clone_target")).
+					PopoverMenuButton(func(m *ui.Menu) {
+						if cur := app.ActiveTab(); cur != nil && cur.Kind == TabKindSession {
+							m.Item(app.TP("menu.clone_target")).Shortcut(ui.Cmd|ui.Shift, ui.KeyD).OnClick(func() {
+								app.CloneTabToCurrentTarget(cur)
+							})
+							m.Item(app.TP("menu.split_right_target")).Shortcut(ui.Cmd|ui.Shift, ui.KeyE).OnClick(func() {
+								app.SplitWorkspaceWithCurrentTarget("horizontal")
+							})
+							m.Item(app.TP("menu.split_down_target")).Shortcut(ui.Cmd|ui.Shift, ui.KeyO).OnClick(func() {
+								app.SplitWorkspaceWithCurrentTarget("vertical")
+							})
+							m.Item(app.TP("menu.new_win_target")).Shortcut(ui.Alt|ui.Shift, ui.KeyN).OnClick(func() {
+								_ = app.OpenCurrentTargetInNewWindow(cur)
+							})
+							m.Separator()
+						}
+						if app.HasAnyConnectionDrivers() {
+							m.Item(app.TP("menu.new_conn")).Shortcut(ui.Cmd|ui.Shift, ui.KeyN).OnClick(func() {
+								app.OpenNewConnectionDialog()
+							})
+						}
+						if app.HasFeature(FeatS3Cloud) {
+							m.Item(app.TP("s3mgr.menu")).OnClick(func() {
+								app.OpenS3ManagerModal()
+							})
+						}
+						if app.HasFeature(FeatTerm) {
+							m.Item(app.TP("menu.new_shell")).Shortcut(ui.Cmd|ui.Shift, ui.KeyT).OnClick(func() {
+								app.OpenLocalShellTab(app.TP("shell.local_default"), "#10b981")
+							})
+						}
+						if app.HasFeature(FeatTunnels) {
+							m.Item(app.TP("menu.tunnel_chain")).Shortcut(ui.Cmd|ui.Shift, ui.KeyR).OnClick(func() {
+								app.RelayDraft.StudioTab.Set("chain")
+								app.RelayDialogOpen.Set(true)
+							})
+						}
 					var visibleBMs []Bookmark
 					for _, item := range app.Bookmarks.Peek() {
 						if app.IsBookmarkVisiblePeek(item) {
@@ -746,20 +775,21 @@ func renderTabStrip(app *AppState) {
 						}
 					}
 				}).
-				Style(
-					s.Width(20),
-					s.Height(24),
-					s.Shrink(0),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-					s.Radius(4),
-					s.TextColor(s.Palette.TextMuted),
-					s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
-					s.Cursor(s.CursorPointer),
-				).
-				Children(func() {
-					ui.Icon(IconChevronDown).Style(s.Width(12), s.Height(12))
-				})
+					Style(
+						s.Width(20),
+						s.Height(24),
+						s.Shrink(0),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						s.Radius(4),
+						s.TextColor(s.Palette.TextMuted),
+						s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+						s.Cursor(s.CursorPointer),
+					).
+					Children(func() {
+						ui.Icon(IconChevronDown).Style(s.Width(12), s.Height(12))
+					})
+			}
 			})
 
 			// Strictly capability-gated View Mode Switcher
@@ -822,6 +852,9 @@ func renderTabStrip(app *AppState) {
 
 			// Symmetrical Right Sidebar Show/Hide Toggle Button (mirrors IconSidebarLeft on the left of Tab Strip!)
 			ui.Dynamic(func() {
+				if !(app.ZoneHasPanels(ZoneRightTop) || app.ZoneHasPanels(ZoneRightBottom)) {
+					return
+				}
 				open := app.RightDockOpen.Get() && !app.FocusMode.Get()
 				GhostIconButton(IconSidebarRight, app.T("menu.right_dock")+" (Ctrl+Alt+B)", open, func() {
 					app.ToggleRightSidebar()

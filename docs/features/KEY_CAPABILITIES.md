@@ -64,7 +64,7 @@ This folder preserves the comprehensive technical breakdown of all **myterm** su
 
 ## 6. Host Ops, Containers, Packet Dissector & Automation (`pkg/netdiag`, `pkg/opsprobe`, `pkg/containerctl`, `pkg/playbook`, `pkg/batchrun`)
 
-- **Wireshark-Grade Main-View Packet Dissector (`pkg/netdiag`)**: Live binary `.pcap` streaming over SSH (`tcpdump`) or local `dumpcap`/`tshark`, L2–L7 protocol trees (`Ethernet`, `VLAN`, `ARP`, `IPv4/6`, `TCP`, `UDP`, `ICMP`, `DNS`, `HTTP`, `TLSv1.3` SNI/ALPN, `SSH`), Hex+ASCII highlighting, display filters, TCP/UDP stream reassembly, and traffic statistics.
+- **Deep L2–L7 Main-View Packet Dissector (`pkg/netdiag`)**: Live binary `.pcap` streaming over SSH (`tcpdump`) or local `dumpcap`/`tshark`, L2–L7 protocol trees (`Ethernet`, `VLAN`, `ARP`, `IPv4/6`, `TCP`, `UDP`, `ICMP`, `DNS`, `HTTP`, `TLSv1.3` SNI/ALPN, `SSH`), Hex+ASCII highlighting, display filters, TCP/UDP stream reassembly, and traffic statistics.
 - **Active Path & Crypto Auditor (`pkg/pathdiag`)**: `tcping` RTT/P95/jitter/loss, concurrent port/banner matrix, TLS X.509 chain expiry, and SSHv2 `KEXINIT` grading (`A+`..`C`).
 - **Per-Tab Target OS Ops Workbench (`pkg/opsprobe`, `pkg/containerctl`)**: Automatic OS detection (`linux` / `windows` / `darwin`) driving Docker/Podman/containerd/CRI/Incus/LXC/`virsh`, `systemd` / OpenRC / SysVinit / `launchd` / Windows Services, Task Scheduler, WSL, Hyper-V, Kubernetes Pods, remote `tmux` topology attach, and 5-field `crontab` management.
 - **Playbook Studio, Cluster Batch Runner & 130+ Snippets**: Multi-step runbooks (`exec`, `upload`, `download`, `wait_tcp`, `sleep`), `OSC 133` Command Blocks, `1..32`-worker parallel Cluster Batch Runner with Myers diff, and 130 bilingual (`ZH/EN`) PowerShell/Linux/PEASS-ng snippets.

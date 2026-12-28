@@ -67,7 +67,7 @@ func TestPhase77FileTransferConflictOverwriteAndDualRenameEndToEnd(t *testing.T)
 	}
 
 	// =========================================================================
-	// 1. Upload Collision -> Rename Incoming New File ("重命名新文件") + Validation + 4-Locale Check
+	// 1. Upload Collision -> Rename Incoming New File + Validation + 4-Locale Check
 	// =========================================================================
 	localV2 := filepath.Join(srcDir, "deploy.tar.gz")
 	if err := os.WriteFile(localV2, []byte("NEW_LOCAL_V2_PAYLOAD"), 0o644); err != nil {
@@ -129,7 +129,7 @@ func TestPhase77FileTransferConflictOverwriteAndDualRenameEndToEnd(t *testing.T)
 	}
 
 	// =========================================================================
-	// 2. Upload Collision -> Rename Existing Target File ("重命名目标旧文件")
+	// 2. Upload Collision -> Rename Existing Target File
 	// =========================================================================
 	if err := os.WriteFile(localV2, []byte("NEW_LOCAL_V3_FRESH_BUILD"), 0o644); err != nil {
 		t.Fatalf("write local v3: %v", err)
@@ -142,7 +142,7 @@ func TestPhase77FileTransferConflictOverwriteAndDualRenameEndToEnd(t *testing.T)
 
 	waitForConflictModalOpen(t, app, tt)
 
-	// Click "重命名目标旧文件" pill -> verify suggestion switches to "deploy_old.tar.gz"
+	// Click "Rename Existing Target File" pill -> verify suggestion switches to "deploy_old.tar.gz"
 	if err := tt.Click(app.T("conflict.mode_rename_old")); err != nil {
 		t.Fatalf("click mode_rename_old pill: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestPhase77FileTransferConflictOverwriteAndDualRenameEndToEnd(t *testing.T)
 	}
 
 	// =========================================================================
-	// 3. Upload Collision -> Direct Overwrite ("直接覆盖") over smaller existing file (no corrupt resume!)
+	// 3. Upload Collision -> Direct Overwrite over smaller existing file (no corrupt resume!)
 	// =========================================================================
 	// Seed smaller existing target file (9 bytes) and upload larger incoming file (34 bytes)
 	if err := os.WriteFile(remoteOrig, []byte("SMALL_OLD"), 0o644); err != nil {

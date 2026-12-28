@@ -262,6 +262,9 @@ func (a *AppState) SplitWorkspaceDirection(src *TabSession, dir SplitDirection) 
 		src = a.ActiveTab()
 	}
 	if src == nil {
+		if !a.HasFeature(FeatTerm) {
+			return nil
+		}
 		return a.OpenLocalShellTabInDir(a.TP("shell.local_default"), "#10b981", "")
 	}
 
@@ -557,88 +560,104 @@ func (a *AppState) PopulateTerminalContextMenu(m *ui.Menu, tab *TabSession) {
 		})
 	}
 
-	m.Separator()
-	// Cross-Feature Linkages: Insert Folder Snippets, Save Selection as Snippet, and Open Remote Serial on SSH Host!
-	m.Submenu(a.TP("snippet.insert_menu"), func(sub *ui.Menu) {
-		a.PopulateTerminalSnippetsSubmenu(sub)
-	})
 	candidateText := sel
 	if strings.TrimSpace(candidateText) == "" {
 		candidateText = strings.TrimSpace(tab.TermPromptPrefix.Peek())
 	}
-	m.Item(a.TP("snippet.save_from_term")).OnClick(func() {
-		a.OpenSnippetEditorModal(nil, "", candidateText)
-	})
-	m.Submenu(a.TP("clab.term_ctx_menu"), func(sub *ui.Menu) {
-		sub.Item(a.TP("clab.term_ctx_open_popup")).Shortcut(ui.Ctrl|ui.Alt, ui.KeyC).OnClick(func() {
-			a.OpenQuickSelectionCryptoDialog(tab, candidateText, nil)
-		})
-		sub.Separator()
-		sub.Item(a.TP("clab.op.from_base64")).OnClick(func() {
-			a.OpenQuickSelectionCryptoDialog(tab, candidateText, []cryptolab.RecipeStep{{OpID: "from_base64"}})
-		})
-		sub.Item(a.TP("clab.op.to_base64")).OnClick(func() {
-			a.OpenQuickSelectionCryptoDialog(tab, candidateText, []cryptolab.RecipeStep{{OpID: "to_base64"}})
-		})
-		sub.Item(a.TP("clab.op.from_hex")).OnClick(func() {
-			a.OpenQuickSelectionCryptoDialog(tab, candidateText, []cryptolab.RecipeStep{{OpID: "from_hex"}})
-		})
-		sub.Item(a.TP("clab.op.url_decode")).OnClick(func() {
-			a.OpenQuickSelectionCryptoDialog(tab, candidateText, []cryptolab.RecipeStep{{OpID: "url_decode"}})
-		})
-		sub.Item(a.TP("clab.op.jwt_decode")).OnClick(func() {
-			a.OpenQuickSelectionCryptoDialog(tab, candidateText, []cryptolab.RecipeStep{{OpID: "jwt_decode"}})
-		})
-		sub.Item(a.TP("clab.op.pem_cert_inspect")).OnClick(func() {
-			a.OpenQuickSelectionCryptoDialog(tab, candidateText, []cryptolab.RecipeStep{{OpID: "pem_cert_inspect"}})
-		})
-		sub.Item("SHA-256").OnClick(func() {
-			a.OpenQuickSelectionCryptoDialog(tab, candidateText, []cryptolab.RecipeStep{{OpID: "hash_digest", Params: map[string]string{"algorithm": "SHA-256"}}})
-		})
-		sub.Separator()
-		sub.Item(a.TP("clab.term_ctx_open_main")).OnClick(func() {
-			_ = a.OpenCryptoLabTab(candidateText)
-		})
-	})
+	if a.HasFeature(FeatQuickCmd) || a.HasFeature(FeatCryptoLab) {
+		m.Separator()
+		if a.HasFeature(FeatQuickCmd) {
+			m.Submenu(a.TP("snippet.insert_menu"), func(sub *ui.Menu) {
+				a.PopulateTerminalSnippetsSubmenu(sub)
+			})
+			m.Item(a.TP("snippet.save_from_term")).OnClick(func() {
+				a.OpenSnippetEditorModal(nil, "", candidateText)
+			})
+		}
+		if a.HasFeature(FeatCryptoLab) {
+			m.Submenu(a.TP("clab.term_ctx_menu"), func(sub *ui.Menu) {
+				sub.Item(a.TP("clab.term_ctx_open_popup")).Shortcut(ui.Ctrl|ui.Alt, ui.KeyC).OnClick(func() {
+					a.OpenQuickSelectionCryptoDialog(tab, candidateText, nil)
+				})
+				sub.Separator()
+				sub.Item(a.TP("clab.op.from_base64")).OnClick(func() {
+					a.OpenQuickSelectionCryptoDialog(tab, candidateText, []cryptolab.RecipeStep{{OpID: "from_base64"}})
+				})
+				sub.Item(a.TP("clab.op.to_base64")).OnClick(func() {
+					a.OpenQuickSelectionCryptoDialog(tab, candidateText, []cryptolab.RecipeStep{{OpID: "to_base64"}})
+				})
+				sub.Item(a.TP("clab.op.from_hex")).OnClick(func() {
+					a.OpenQuickSelectionCryptoDialog(tab, candidateText, []cryptolab.RecipeStep{{OpID: "from_hex"}})
+				})
+				sub.Item(a.TP("clab.op.url_decode")).OnClick(func() {
+					a.OpenQuickSelectionCryptoDialog(tab, candidateText, []cryptolab.RecipeStep{{OpID: "url_decode"}})
+				})
+				sub.Item(a.TP("clab.op.jwt_decode")).OnClick(func() {
+					a.OpenQuickSelectionCryptoDialog(tab, candidateText, []cryptolab.RecipeStep{{OpID: "jwt_decode"}})
+				})
+				sub.Item(a.TP("clab.op.pem_cert_inspect")).OnClick(func() {
+					a.OpenQuickSelectionCryptoDialog(tab, candidateText, []cryptolab.RecipeStep{{OpID: "pem_cert_inspect"}})
+				})
+				sub.Item("SHA-256").OnClick(func() {
+					a.OpenQuickSelectionCryptoDialog(tab, candidateText, []cryptolab.RecipeStep{{OpID: "hash_digest", Params: map[string]string{"algorithm": "SHA-256"}}})
+				})
+				sub.Separator()
+				sub.Item(a.TP("clab.term_ctx_open_main")).OnClick(func() {
+					_ = a.OpenCryptoLabTab(candidateText)
+				})
+			})
+		}
+	}
 	if tab.StreamFilter != nil {
 		m.Separator()
-		m.Item(a.TP("menu.zmodem_send")).OnClick(func() {
-			a.StartTabZModemUploadDialog(tab)
-		})
-		m.Item(a.TP("menu.zmodem_recv")).OnClick(func() {
-			_ = a.StartTabZModemReceiveManual(tab, "")
-		})
+		if a.HasFeature(FeatRemote) || a.HasFeature(FeatSerialPkt) {
+			m.Item(a.TP("menu.zmodem_send")).OnClick(func() {
+				a.StartTabZModemUploadDialog(tab)
+			})
+			m.Item(a.TP("menu.zmodem_recv")).OnClick(func() {
+				_ = a.StartTabZModemReceiveManual(tab, "")
+			})
+		}
 		m.Item(a.TP("menu.keyword_highlight")).
 			Checked(a.Settings == nil || a.Settings.KeywordHighlight.Peek()).
 			OnClick(func() {
 				a.ToggleKeywordHighlight()
 			})
-		if ExtractURIScheme(tab.RawURI) == "ssh" {
+		if ExtractURIScheme(tab.RawURI) == "ssh" && (a.HasFeature(FeatNetTopo) || a.HasFeature(FeatSerialPkt)) {
 			m.Item(a.TP("menu.remote_tcpdump")).OnClick(func() {
 				a.OpenRemoteTcpdumpDialog(tab)
 			})
 		}
 	}
-	if a.ExperimentalEnabledPeek() && ExtractURIScheme(tab.RawURI) == "ssh" {
+	if a.HasFeature(FeatSerialPkt) && a.ExperimentalEnabledPeek() && ExtractURIScheme(tab.RawURI) == "ssh" {
 		m.Item(a.TP("menu.open_remote_serial")).OnClick(func() {
 			a.OpenRemoteSerialForSSHTab(tab)
 		})
 	}
 
-	m.Separator()
-	m.Item(a.TP("menu.proc_manager")).OnClick(func() {
-		a.OpenProcessManagerDialog(tab)
-	})
-	m.Item(a.TP("menu.session_notes")).OnClick(func() {
-		a.OpenSessionNotesForTab(tab)
-	})
-	m.Separator()
-	m.Item(a.TP("menu.clone_target")).Shortcut(ui.Cmd|ui.Shift, ui.KeyD).OnClick(func() {
-		a.CloneTabToCurrentTarget(tab)
-	})
-	m.Item(a.TP("menu.reconnect")).Shortcut(ui.Alt, ui.KeyR).OnClick(func() {
-		a.ReconnectTab(tab)
-	})
+	if a.HasFeature(FeatOpsMon) || a.HasFeature(FeatEditor) {
+		m.Separator()
+		if a.HasFeature(FeatOpsMon) {
+			m.Item(a.TP("menu.proc_manager")).OnClick(func() {
+				a.OpenProcessManagerDialog(tab)
+			})
+		}
+		if a.HasFeature(FeatEditor) {
+			m.Item(a.TP("menu.session_notes")).OnClick(func() {
+				a.OpenSessionNotesForTab(tab)
+			})
+		}
+	}
+	canClone := (tab.IsLocalTerm && a.HasFeature(FeatTerm)) || (!tab.IsLocalTerm && a.HasAnyConnectionDrivers())
+	if canClone {
+		m.Separator()
+		m.Item(a.TP("menu.clone_target")).Shortcut(ui.Cmd|ui.Shift, ui.KeyD).OnClick(func() {
+			a.CloneTabToCurrentTarget(tab)
+		})
+		m.Item(a.TP("menu.reconnect")).Shortcut(ui.Alt, ui.KeyR).OnClick(func() {
+			a.ReconnectTab(tab)
+		})
+	}
 }
 
 // SplitRightWithTab mounts an already-created tab `rightTabID` directly to the right of `leftTabID` in the center split tree.

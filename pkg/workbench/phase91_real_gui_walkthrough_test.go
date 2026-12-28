@@ -153,7 +153,7 @@ func TestPhase91_RealGUIClickWalkthrough_TunnelDeselectAndUserspaceIngress(t *te
 	}
 	defer app.MyDeskHost.Stop()
 
-	// Open Toolkit panel and click "打开组网工作台" via real GUI click!
+	// Open Toolkit panel and click "Open WireGuard Studio" via real GUI click!
 	app.RightDockOpen.Set(true)
 	app.RevealPanel(PanelTunnels)
 	app.SetToolkitSectionExpanded("wireguard", true)
@@ -163,7 +163,7 @@ func TestPhase91_RealGUIClickWalkthrough_TunnelDeselectAndUserspaceIngress(t *te
 	tt.Advance(80 * time.Millisecond)
 	savePhase70Shot(t, tt, shotDir, "04_wg_studio_all_local_zh.png")
 
-	// Click "仅本软件服务 (安全隔离)" pill and verify MyDesk active port is auto-displayed!
+	// Click "App Services Only (Isolated)" pill and verify MyDesk active port is auto-displayed!
 	tt.Click(app.T("wg.ingress_builtin"))
 	tt.Advance(80 * time.Millisecond)
 	savePhase70Shot(t, tt, shotDir, "05_wg_studio_builtin_auto_zh.png")
@@ -171,12 +171,12 @@ func TestPhase91_RealGUIClickWalkthrough_TunnelDeselectAndUserspaceIngress(t *te
 		t.Fatal("expected WireGuard Studio Built-in mode to auto-display running MyDesk service port")
 	}
 
-	// Click "自定义端口与映射" pill and verify custom port/mapping input expands!
+	// Click "Custom Ports & Mappings" pill and verify custom port/mapping input expands!
 	tt.Click(app.T("wg.ingress_custom"))
 	tt.Advance(80 * time.Millisecond)
 	savePhase70Shot(t, tt, shotDir, "06_wg_studio_custom_remap_zh.png")
 
-	// Switch to "内建客户端与跳板" tab via real GUI click, open inline "编辑参数", then click "通过隧道新建连接"!
+	// Switch to "Built-in Client & Jump" tab via real GUI click, open inline "Edit Params", then click "New Connection via Tunnel"!
 	tt.Click(app.T("wg.tab_client"))
 	tt.Advance(80 * time.Millisecond)
 	tt.Click(app.T("wg.cli_edit_params"))
@@ -187,8 +187,8 @@ func TestPhase91_RealGUIClickWalkthrough_TunnelDeselectAndUserspaceIngress(t *te
 	tt.Advance(80 * time.Millisecond)
 	savePhase70Shot(t, tt, shotDir, "08_new_conn_via_tunnel_zh.png")
 
-	// Switch protocol category tabs via real GUI clicks: 图形桌面 -> 文件传输 -> 远程终端
-	// and verify wg://wgc-477303 stays bound across all tabs, then click "x 取消隧道" right on the pinned banner!
+	// Switch protocol category tabs via real GUI clicks: Desktop -> File Transfer -> Remote Terminal
+	// and verify wg://wgc-477303 stays bound across all tabs, then click "x Clear Tunnel" right on the pinned banner!
 	for _, catKey := range []string{"conn.cat_desktop", "conn.cat_vfs", "conn.cat_shell"} {
 		tt.Click(app.T(catKey))
 		tt.Advance(60 * time.Millisecond)

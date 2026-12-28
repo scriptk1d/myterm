@@ -66,7 +66,7 @@ func TestPhase75ThreeRetryCapAndCrossPlatformAutostart(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	// Bring a replacement server back up on the same address and click manual [重新连接] -> must reset counter & connect!
+	// Bring a replacement server back up on the same address and click manual [Reconnect] -> must reset counter & connect!
 	ln2, err := net.Listen("tcp", targetAddr)
 	if err == nil {
 		defer ln2.Close()

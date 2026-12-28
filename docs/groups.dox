@@ -152,8 +152,8 @@
  * @brief Pure-Go POSIX `ps` and `ss`/`netstat`/`lsof` process & listening port parser, allowlisted signal command builder,
  *        and wildcard-to-loopback SSH `-L` port-forward target mapper.
  *
- * @defgroup netdiag Main-View Wireshark-Grade Packet Capture, L2-L7 Dissector, Stream Follower & PCAP Engine (pkg/netdiag)
- * @brief Pure-Go zero-CGO binary `.pcap` reader/writer (`tcpdump -nn -U -w -` with automatic text-mode fallback), L2-L7 protocol dissector (`Ethernet II`, `802.1Q VLAN`, `Linux SLL/SLL2`, `ARP`, `IPv4`, `IPv6`, `TCP`, `UDP`, `ICMP`, `DNS`, `HTTP/1.x`, `TLS` SNI+ALPN, `SSH`), Wireshark boolean display filter compiler, bidirectional `Follow TCP/UDP Stream` reassembler, Protocol Hierarchy & IO statistics, and `.pcap`/`.csv` exporters.
+ * @defgroup netdiag Main-View Deep L2-L7 Packet Capture, L2-L7 Dissector, Stream Follower & PCAP Engine (pkg/netdiag)
+ * @brief Pure-Go zero-CGO binary `.pcap` reader/writer (`tcpdump -nn -U -w -` with automatic text-mode fallback), L2-L7 protocol dissector (`Ethernet II`, `802.1Q VLAN`, `Linux SLL/SLL2`, `ARP`, `IPv4`, `IPv6`, `TCP`, `UDP`, `ICMP`, `DNS`, `HTTP/1.x`, `TLS` SNI+ALPN, `SSH`), Structured boolean display filter compiler, bidirectional `Follow TCP/UDP Stream` reassembler, Protocol Hierarchy & IO statistics, and `.pcap`/`.csv` exporters.
  *
  * @defgroup dataprotect DLP Redaction & Paste Safety Firewall (pkg/dataprotect)
  * @brief Zero-allocation fast-path secret redaction, screen-share URI credential masking, and multi-line/destructive terminal paste interception.
@@ -179,3 +179,23 @@
  */
 
 /** @defgroup libvirt Pure-Go Libvirt XDR Binary RPC & KVM Virtualization Engine (`pkg/libvirt`) */
+
+/**
+ * @defgroup wb Composable Workbench Orchestration Kernel & Pluggable Feature Modules (pkg/wb, modules/*)
+ * @brief Declarative `wb.Run(wb.AppSpec)` runtime orchestrating 16 zero-coupled feature modules (`modules/*`), 5-zone dockable/floating slots, and typed capabilities (`wb.Provide[T]` / `wb.Use[T]`).
+ */
+
+/**
+ * @defgroup wireguard Pure-Go Userspace & System TUN WireGuard Mesh Engine (pkg/wireguard)
+ * @brief Zero-CGO WireGuard mesh server, userspace netstack bastion dialer (`wg://`), system TUN controller, and Wintun helper.
+ */
+
+/**
+ * @defgroup nettopo Live Host & Network Topology Prober and Offline MMDB GeoIP Engine (pkg/nettopo, pkg/geoip)
+ * @brief Local and remote SSH NIC, route-gateway, listening socket, and peer topology collector with zero-CGO MaxMind MMDB geolocation.
+ */
+
+/**
+ * @defgroup qa_contracts Flatpak Portal Bridge, Dependency AST Contracts & Structured QA Tracing (pkg/flatpak, pkg/depcontract, pkg/qatrace)
+ * @brief Flatpak sandbox host command bridge, static import/architecture contract assertions, and structured QA event tracing.
+ */

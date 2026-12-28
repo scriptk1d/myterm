@@ -162,7 +162,7 @@ func TestPhase74EnvironmentAwareUpdaterDownloadInstallRestartAndScrollableChange
 		t.Fatal("expected concise visual changelog highlight 'Smart Environment Updater' and RPM environment badge")
 	}
 
-	// Click [下载并更新] -> downloads inside app (not external URL!), verifies SHA-256, and opens Restart modal!
+	// Click [Download & Update] -> downloads inside app (not external URL!), verifies SHA-256, and opens Restart modal!
 	if err := tt.Click(app.T("upd.btn_download")); err != nil {
 		t.Fatalf("click %q failed: %v", app.T("upd.btn_download"), err)
 	}
@@ -178,7 +178,7 @@ func TestPhase74EnvironmentAwareUpdaterDownloadInstallRestartAndScrollableChange
 		t.Fatalf("expected RestartModalOpen with SHA-256 verified .rpm download, got open=%v dl=%+v", upd.RestartModalOpen.Peek(), upd.Downloaded.Peek())
 	}
 
-	// Enter sudo password and click [立即安装并重启] inside the modal
+	// Enter sudo password and click [Install & Restart Now] inside the modal
 	upd.SudoPassword.Set("rpm-sudo-74")
 	tt.Advance(25 * time.Millisecond)
 	if err := tt.Click(app.T("upd.btn_restart_now")); err != nil {

@@ -183,7 +183,13 @@ func RenderUnifiedStudioHeader(app *AppState, icon *ui.SVG, titleKey, subtitleKe
 			if icon != nil {
 				ui.Icon(icon).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.Accent), s.Shrink(0))
 			}
-			ui.Text(func() string { return app.T(titleKey) }).
+			ui.Text(func() string {
+				txt := app.T(titleKey)
+				if titleKey == "about.dialog_title" && app != nil && app.IsModularSubset() {
+					return strings.ReplaceAll(txt, "myterm", app.BrandTitle())
+				}
+				return txt
+			}).
 				Style(s.FontSize(14.5), s.FontWeight(s.Bold), s.SingleLine(true))
 			if subtitleKey != "" {
 				InfoHelpPopover(app, func() string { return app.T(subtitleKey) })
@@ -350,15 +356,24 @@ func RenderSSHSecurityCenterHeaderWithClose(app *AppState, activeTab string, onC
 // RenderSSHSecurityCenterHeaderWithExtra renders the shared 4-tab SSH Security & Keyring header with optional right actions.
 func RenderSSHSecurityCenterHeaderWithExtra(app *AppState, activeTab string, extraRight func(), onClose func()) {
 	ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
-		RenderUnifiedStudioHeader(app, IconShield, "sshcenter.title", "sshcenter.subtitle", extraRight, onClose)
-		RenderUnifiedStudioTabBar(app, activeTab, []UnifiedStudioTabItem{
-			{ID: SSHCenterTabKeys, Key: "sshcenter.tab_keys"},
-			{ID: SSHCenterTabKnownHosts, Key: "sshcenter.tab_known_hosts"},
-			{ID: SSHCenterTabConfig, Key: "sshcenter.tab_ssh_config"},
-			{ID: SSHCenterTabKeyring, Key: "sshcenter.tab_keyring"},
-		}, func(next string) {
-			app.SwitchSSHSecurityCenterTab(next)
-		})
+		titleKey, subKey := "sshcenter.title", "sshcenter.subtitle"
+		if app != nil && !app.HasFeature(FeatRemote) {
+			titleKey, subKey = "kr.title", "kr.subtitle"
+		}
+		RenderUnifiedStudioHeader(app, IconShield, titleKey, subKey, extraRight, onClose)
+		if app == nil || app.HasFeature(FeatRemote) {
+			tabs := []UnifiedStudioTabItem{
+				{ID: SSHCenterTabKeys, Key: "sshcenter.tab_keys"},
+				{ID: SSHCenterTabKnownHosts, Key: "sshcenter.tab_known_hosts"},
+				{ID: SSHCenterTabConfig, Key: "sshcenter.tab_ssh_config"},
+			}
+			if app == nil || app.HasFeature(FeatKeePass) {
+				tabs = append(tabs, UnifiedStudioTabItem{ID: SSHCenterTabKeyring, Key: "sshcenter.tab_keyring"})
+			}
+			RenderUnifiedStudioTabBar(app, activeTab, tabs, func(next string) {
+				app.SwitchSSHSecurityCenterTab(next)
+			})
+		}
 	})
 }
 

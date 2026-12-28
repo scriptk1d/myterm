@@ -261,7 +261,72 @@ func TestPhase48Complete48ModuleArchitectureDocsAndLinkIntegrity(t *testing.T) {
 		}
 	}
 
-	// Verify every Go package directory under pkg/* and pkg/workbench is documented in the architecture suite
+	// Verify README.zh-CN.md, AGENTS.md, and 1:1 bilingual docs/en <-> docs/zh-CN parity & relative links
+	extraRootDocs := []string{"README.zh-CN.md", "AGENTS.md", "docs/DOCS_ARCHITECTURE.md", "docs/DOCS_ARCHITECTURE.zh-CN.md"}
+	for _, rel := range extraRootDocs {
+		full := filepath.Join(repoRoot, rel)
+		raw, rErr := os.ReadFile(full)
+		if rErr != nil || len(raw) < 1200 {
+			t.Fatalf("documentation file %s missing or too short (len=%d, err=%v)", rel, len(raw), rErr)
+		}
+		txt := string(raw)
+		combinedDocs.WriteString(txt)
+		combinedDocs.WriteByte('\n')
+		baseDir := filepath.Dir(full)
+		for _, m := range linkRe.FindAllStringSubmatch(txt, -1) {
+			target := strings.TrimSpace(m[1])
+			if target == "" || strings.Contains(target, "://") || strings.HasPrefix(target, "mailto:") {
+				continue
+			}
+			resolved := filepath.Join(baseDir, filepath.FromSlash(target))
+			if _, stErr := os.Stat(resolved); stErr != nil {
+				t.Fatalf("broken relative link %q in %s (resolved=%s): %v", target, rel, resolved, stErr)
+			}
+		}
+	}
+
+	collectDocsRel := func(rootDir string) map[string]bool {
+		out := make(map[string]bool)
+		_ = filepath.WalkDir(rootDir, func(path string, d os.DirEntry, wErr error) error {
+			if wErr != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".md") {
+				return wErr
+			}
+			rel, _ := filepath.Rel(rootDir, path)
+			out[filepath.ToSlash(rel)] = true
+			raw, rErr := os.ReadFile(path)
+			if rErr != nil || len(raw) < 300 {
+				t.Fatalf("bilingual doc %s missing or too short (len=%d, err=%v)", path, len(raw), rErr)
+			}
+			baseDir := filepath.Dir(path)
+			for _, m := range linkRe.FindAllStringSubmatch(string(raw), -1) {
+				target := strings.TrimSpace(m[1])
+				if target == "" || strings.Contains(target, "://") || strings.HasPrefix(target, "mailto:") {
+					continue
+				}
+				resolved := filepath.Join(baseDir, filepath.FromSlash(target))
+				if _, stErr := os.Stat(resolved); stErr != nil {
+					t.Fatalf("broken relative link %q in %s (resolved=%s): %v", target, path, resolved, stErr)
+				}
+			}
+			return nil
+		})
+		return out
+	}
+
+	enFiles := collectDocsRel(filepath.Join(repoRoot, "docs", "en"))
+	zhFiles := collectDocsRel(filepath.Join(repoRoot, "docs", "zh-CN"))
+	for rel := range enFiles {
+		if !zhFiles[rel] {
+			t.Fatalf("docs/en/%s has no matching docs/zh-CN/%s counterpart", rel, rel)
+		}
+	}
+	for rel := range zhFiles {
+		if !enFiles[rel] {
+			t.Fatalf("docs/zh-CN/%s has no matching docs/en/%s counterpart", rel, rel)
+		}
+	}
+
+	// Verify every Go package directory under pkg/* and modules/* is documented in the architecture suite
 	allText := combinedDocs.String()
 	pkgEntries, err := os.ReadDir(filepath.Join(repoRoot, "pkg"))
 	if err != nil {
@@ -273,10 +338,20 @@ func TestPhase48Complete48ModuleArchitectureDocsAndLinkIntegrity(t *testing.T) {
 		}
 		pkgName := "pkg/" + ent.Name()
 		if !strings.Contains(allText, pkgName) {
-			t.Logf("note: package %q not yet referenced in docs/ARCHITECTURE.md + docs/modules/*.md", pkgName)
+			t.Fatalf("package %q is missing from docs/ARCHITECTURE.md + docs/modules/*.md", pkgName)
 		}
 	}
-	if !strings.Contains(allText, "pkg/workbench") {
-		t.Fatal("pkg/workbench is missing from architecture documentation")
+	modEntries, err := os.ReadDir(filepath.Join(repoRoot, "modules"))
+	if err != nil {
+		t.Fatalf("ReadDir(modules): %v", err)
+	}
+	for _, ent := range modEntries {
+		if !ent.IsDir() {
+			continue
+		}
+		modName := "modules/" + ent.Name()
+		if !strings.Contains(allText, modName) {
+			t.Fatalf("pluggable feature module %q is missing from architecture documentation", modName)
+		}
 	}
 }

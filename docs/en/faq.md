@@ -5,7 +5,7 @@
 ## General & Positioning
 
 ### How is MyTerm different from traditional SSH clients or Electron terminals?
-MyTerm is compiled as a **single zero-CGO (`CGO_ENABLED=0`) native Go binary** with a GPU-accelerated UI (`MyGo`) and an in-house `vtterm` terminal engine. It requires no Electron/Chromium runtime and no external `.so`/`.dll`/`.dylib` dependencies, while integrating SSH/SFTP, S3, MyDesk E2EE remote desktop, KVM/Libvirt, WireGuard mesh, live host topology, and a Wireshark-grade packet dissector in one workspace.
+MyTerm is compiled as a **single zero-CGO (`CGO_ENABLED=0`) native Go binary** with a GPU-accelerated UI (`MyGo`) and an in-house `vtterm` terminal engine. It requires no Electron/Chromium runtime and no external `.so`/`.dll`/`.dylib` dependencies, while integrating SSH/SFTP, S3, MyDesk E2EE remote desktop, KVM/Libvirt, WireGuard mesh, live host topology, and a deep L2–L7 packet dissector in one workspace.
 
 ### Does MyTerm work in completely offline or air-gapped networks?
 Yes. Core terminal, SFTP, Serial, local/LAN MyDesk, KVM/Libvirt, CryptoLab, KeePass, Packet Analyzer, and Remote Host Topology features work with zero internet access. Online features (such as checking GitHub Releases for updates, subscribing to remote Quick Command repositories, or Cloudflare Tunnel) are strictly opt-in.

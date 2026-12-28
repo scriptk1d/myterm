@@ -83,13 +83,13 @@ func TestPhase76WindowsServiceUnifiedSwitchCompactSnippetMenuAndNoToolkitLANScan
 	app.TunnelsPanelFilter.Set("all")
 	tt.Advance(50 * time.Millisecond)
 
-	// Req 3: `局域网与指定网段设备探测` MUST be completely absent from Toolkit!
+	// Req 3: Legacy LAN/subnet device scanner card MUST be completely absent from Toolkit!
 	if _, hasLAN := tt.Find(app.T("toolkit.lan_title")); hasLAN {
 		t.Fatalf("Req 3 regression: %q is still rendered inside Toolkit!", app.T("toolkit.lan_title"))
 	}
 
 	// Req 1A: Even though in-process `MyDeskUI.Running` is false after reopening myterm,
-	// top MyDesk Remote Control switch MUST show ON (`mydesk.stop` aria label) & bottom bar shows `● 远程控制中`!
+	// top MyDesk Remote Control switch MUST show ON (`mydesk.stop` aria label) & bottom bar shows live remote-control badge!
 	if app.MyDeskUI.Running.Peek() {
 		t.Fatal("expected in-process MyDeskUI.Running == false on fresh reopen")
 	}
@@ -149,7 +149,7 @@ func TestPhase76WindowsServiceUnifiedSwitchCompactSnippetMenuAndNoToolkitLANScan
 		t.Fatal("expected close prompt to display Keep Service Running & Quit and Stop Service & Quit choices")
 	}
 
-	// Choice 1: Click "保持服务运行并退出" -> exits myterm while leaving Windows service RUNNING!
+	// Choice 1: Click "Keep Service Running and Quit" -> exits myterm while leaving Windows service RUNNING!
 	if err := tt.Click("Keep Service Running and Quit"); err != nil {
 		t.Fatalf("click Keep Service Running and Quit failed: %v", err)
 	}
@@ -158,7 +158,7 @@ func TestPhase76WindowsServiceUnifiedSwitchCompactSnippetMenuAndNoToolkitLANScan
 		t.Fatalf("expected myterm to quit while keeping Windows service running (quit=%v svcRunning=%v)", quit1.Load(), svcMock.QueryStatus().Running)
 	}
 
-	// Choice 2: Second instance -> close & click "关闭服务并退出" -> stops Windows service AND exits myterm!
+	// Choice 2: Second instance -> close & click "Stop Service and Quit" -> stops Windows service AND exits myterm!
 	app2, tt2 := newIsolatedTestApp(t)
 	defer tt2.Close()
 	app2.SetLanguage("zh-CN")
@@ -180,7 +180,7 @@ func TestPhase76WindowsServiceUnifiedSwitchCompactSnippetMenuAndNoToolkitLANScan
 	}
 
 	// =========================================================================
-	// 2. Req 2: Terminal Right-Click Menu "插入命令片段" Compact Non-Overflowing Labels
+	// 2. Req 2: Terminal Right-Click Menu "Insert Command Snippet" Compact Non-Overflowing Labels
 	// =========================================================================
 	app.Settings.SnippetBilingual.Set(true)
 	app.SnippetTargetMode.Set("windows") // Exposes folder 11 with 200+ char PowerShell pipelines

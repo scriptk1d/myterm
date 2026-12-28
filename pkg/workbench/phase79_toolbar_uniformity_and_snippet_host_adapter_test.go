@@ -67,7 +67,7 @@ func TestPhase79RemoteToolbarUniformAlignmentAndHostAwareSnippetConversion(t *te
 		tt.Advance(20 * time.Millisecond)
 	}
 
-	// Verify Zone 1 status tag "[可操控]" is rendered intact (never truncated to "[可操...")
+	// Verify Zone 1 interactive-control status tag is rendered intact without ellipsis truncation
 	if !tt.HasText("[" + app.T("desk.status_controllable") + "]") {
 		t.Fatalf("expected intact status badge '[%s]' in Zone 1", app.T("desk.status_controllable"))
 	}
@@ -231,7 +231,7 @@ func TestPhase79RemoteToolbarUniformAlignmentAndHostAwareSnippetConversion(t *te
 		t.Fatalf("expected custom user pipeline converted to PowerShell, got %q", winCustom.Payload)
 	}
 
-	// 3E. Clicking "编辑" (OpenQuickCommandEditBeforeSendModal) while connected to Windows pre-populates the converted PowerShell payload!
+	// 3E. Clicking "Edit" (OpenQuickCommandEditBeforeSendModal) while connected to Windows pre-populates the converted PowerShell payload!
 	app.ActiveTabID.Set(winTab.ID)
 	app.OpenQuickCommandEditBeforeSendModal(k8sTop)
 	if gotModal := app.SnippetDialog.EditSendPayload.Peek(); !strings.Contains(gotModal, "Select-Object -First 21") || strings.Contains(gotModal, "&&") {

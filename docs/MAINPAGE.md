@@ -10,12 +10,17 @@
 
 ## Architecture & Module Design Guides
 
-- **[System Architecture & 48-Module Design Guide (`docs/ARCHITECTURE.md`)](ARCHITECTURE.md)**
+- **[AI Agent & Custom Tool Assembly Playbook (`AGENTS.md`)](../AGENTS.md)**
+- **[System Architecture & 56-Package / 16-Module Composable Design Guide (`docs/ARCHITECTURE.md`)](ARCHITECTURE.md)**
 - **[Illustrated Operational User Manual (`docs/USER_MANUAL.md`)](USER_MANUAL.md)**
 
 ## Core Module Directory
 
-- **@ref app_entry** — Native GPU window initialization, 0px square-corner platform hooks, and command-line entrypoint (`main.go`, including `--version`, `--connect`, `--mode`, `--workdir`, `--zoom`, and `--experimental`).
+- **@ref app_entry** — Declarative `wb.Run(wb.AppSpec{ ... })` entrypoints for the full 16-module `myterm` workstation (`main.go`) and focused standalone tools (`cmd/quickterm`, `cmd/remotedesk`, `cmd/mydesk-app`, `cmd/filer-app`, `cmd/ciphervault`, `cmd/nettopo-app`, `cmd/kvm-studio`, `cmd/serial-analyzer`).
+- **@ref wb** — Zero-coupled Composable Workbench Orchestration Kernel (`pkg/wb`), 16 pluggable `wb.Module` adapters (`modules/*`), and 5 typed cross-module capability contracts (`TerminalSinkCap`, `CredentialProviderCap`, `VFSProviderCap`, `CryptoServiceCap`, `URIOpenerCap`).
+- **@ref wireguard** — Pure-Go userspace `netstack` and system TUN WireGuard Mesh Server/Client engine, `wg://` bastion proxy dialer, and Windows `Wintun` installer (`pkg/wireguard`, `modules/wireguard`).
+- **@ref nettopo** — Proportional-zoom Local & SSH Remote Host NIC, Route-Gateway, and Listener Topology engine (`pkg/nettopo`, `modules/nettopo`) paired with zero-CGO MaxMind MMDB offline region resolver (`pkg/geoip`).
+- **@ref qa_contracts** — Flatpak host-portal bridge (`pkg/flatpak`), zero-CGO AST dependency contract verifier (`pkg/depcontract`), and structured QA trace recorder (`pkg/qatrace`).
 - **@ref vtterm** — 100% pure-Go VT100/VT220/VT520/`xterm-256color`/TrueColor virtual terminal state machine (`pkg/vtterm/internal/vt`), cross-platform pure-Go PTY & Windows ConPTY runner (`pkg/vtterm/internal/pty`), Kitty graphics & keyboard protocol engine, 500+ built-in color themes, and retained-mode MyGo GPU terminal renderer (`pkg/vtterm`) requiring zero external native shared libraries.
 - **@ref workbench** — Five-zone dockable and floating sub-window IDE workbench with a streamlined, search-box-free custom title/menu bar, full-screen 2-pane center **S3 Object Storage Workbench** (`s3_workspace_view.go`) & Saved S3 Accounts Manager (`s3_manager_view.go`), terminal drag-and-drop & clipboard PNG screenshot auto-upload to remote `OSC 7` CWD, local `0600` `SSH_AUTH_SOCK` exporter, `ControlMaster` SSH connection multiplexing & Built-in Vault SSH Agent UI, `OSC 133` Semantic Command Blocks Inspector, parallel multi-host Cluster Batch Runner, stateful Runbook Playbook Studio, active Network/TLS/SSH Crypto Security Auditor, Multi-Format Session Migration Wizard, Side-by-Side Myers Text Diff Viewer, `systemd` / Kubernetes `kubectl` / `tmux` / `crontab` Ops tabs, 108 bilingual quick commands across 12 categories with dedicated full-width search bar, and 4-language live UI localization (`pkg/workbench`).
 - **@ref s3vendor** — Pure-Go Multi-Vendor S3 Object Storage preset resolver, pasted URL & bucket-domain endpoint normalizer (`NormalizeEndpointInput`), AWS per-bucket region prober (`ProbeBucketRegion`), client loader, vendor-safe Bucket discovery/creation/empty-and-delete engine, and Presigned HTTPS `GET`/`PUT` URL generator powered by `github.com/aws/aws-sdk-go-v2/service/s3` across 10 S3-compatible cloud vendors (`pkg/s3vendor`).

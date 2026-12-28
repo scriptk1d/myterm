@@ -8,7 +8,8 @@
 
 以下技术文档随代码在上游仓库同步维护：
 
-- **[系统整体架构（`docs/ARCHITECTURE.md`）](../ARCHITECTURE.md)** — Go 包依赖拓扑、并发模型、UI Signal 线程安全边界与零 CGO 构建体系。
+- **[AI 极速构建与模块编排手册（`AGENTS.md`）](../../AGENTS.md)** — 三层可组合单仓库契约、16 个 `modules/*` 清单、5 大强类型能力接口与 25 行自定义工具示例。
+- **[系统整体架构（`docs/ARCHITECTURE.md`）](../ARCHITECTURE.md)** — 完整 56 个 `pkg/*` 底层包与 16 个 `modules/*` 拓扑、并发模型、UI Signal 线程安全边界与零 CGO 构建体系。
 - **[P2P 穿透与中继协议规范（`docs/P2P_TRAVERSAL_AND_RELAY_PROTOCOL.md`）](../P2P_TRAVERSAL_AND_RELAY_PROTOCOL.md)** — `MRLY v1`（`:21118`）、`MRDP`/`MUDP`（`:21119`）、`HMAC-SHA256` 认证、4 阶段 UDP 打洞与 `UDPStreamConn` SACK 传输规范。
 - **[核心能力详述（`docs/features/KEY_CAPABILITIES.md`）](../features/KEY_CAPABILITIES.md)** — 按子系统整理的核心技术特性。
 - **[版本更新亮点（`docs/features/RELEASE_HIGHLIGHTS.md`）](../features/RELEASE_HIGHLIGHTS.md)** — 历代版本详细变更记录。
@@ -18,7 +19,7 @@
 
 | 编号 | 模块文档 | 覆盖范围 |
 | :--- | :--- | :--- |
-| 01 | [应用入口与工作台 UI](../modules/01_app_entry_and_workbench_ui.md) | `cmd/myterm`、MyGo GPU 工作台、五区停靠、悬浮窗、主题与国际化 |
+| 01 | [应用入口、编排内核与工作台 UI](../modules/01_app_entry_and_workbench_ui.md) | `main.go`、`cmd/*` 组合预设、`pkg/wb` 编排内核、`pkg/workbench` 五区 GPU 外壳、`modules/*`、主题与国际化 |
 | 02 | [VT 终端引擎与交互体验](../modules/02_vtterm_engine_and_terminal_ux.md) | 纯 Go `pkg/vtterm`、ECMA-48 / VT520、Kitty Graphics、`OSC 7/8/52/133`、`.cast` 回放 |
 | 03 | [多协议、SSH 与串口总线](../modules/03_protocols_ssh_and_serial_bus.md) | `pkg/protocol`、SSH `ControlMaster`、Vault SSH Agent、Telnet、原始 TCP/UDP、本地/远端 UART |
 | 04 | [MyDesk 与图形远程桌面](../modules/04_mydesk_and_graphical_remote_desktop.md) | `pkg/mydesk`、DXGI/CoreGraphics/Wayland/X11 采集、E2EE 串流、RDP、VNC |

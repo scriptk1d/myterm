@@ -176,7 +176,7 @@ func TestTopologyFullRootViewUnifiedEntryAndNoCrash(t *testing.T) {
 	app.RevealPanel(PanelOutline)
 	tt.Advance(60 * time.Millisecond)
 
-	// Verify Toolkit does NOT scatter repeated "网络拓扑图" buttons across individual service items.
+	// Verify Toolkit does NOT scatter repeated "Network Topology" buttons across individual service items.
 	if _, foundClutter := tt.Find(app.T("topo.entry_btn")); foundClutter {
 		t.Fatalf("expected zero per-item %q buttons cluttering individual Toolkit service rows", app.T("topo.entry_btn"))
 	}

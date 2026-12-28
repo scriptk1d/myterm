@@ -1355,16 +1355,27 @@ func RenderFilerPane(app *AppState) {
 								app.ClearFilerSelection()
 								app.RefreshFiler(dirItem.Path)
 							})
-							m.Item(app.TP("filer.cd_terminal")).OnClick(func() { app.JumpActiveTerminalToFilerDir(dirItem.Path) })
+							if app.HasFeature(FeatTerm) || app.HasFeature(FeatRemote) {
+								m.Item(app.TP("filer.cd_terminal")).OnClick(func() { app.JumpActiveTerminalToFilerDir(dirItem.Path) })
+							}
 							m.Item(app.TP("filer.queue_download_dir")).OnClick(func() { triggerFilerDownload(app) })
 							m.Item(app.TP("filer.pack_zip")).OnClick(func() { triggerFilerPackZip(app) })
 							m.Item(app.TP("filer.pin_cur_dir")).OnClick(func() { app.ToggleFilerBookmark(dirItem.Path) })
-							if !app.IsRemoteFiler() {
+							if !app.IsRemoteFiler() && app.HasFeature(FeatTunnels) {
 								m.Item(app.TP("filer.http_share_dir")).OnClick(func() { app.ShareLocalDirViaHTTP(dirItem.Path) })
 							}
 						} else {
 							fileItem := *primaryItem
 							m.Item(app.TP("filer.edit_code")).OnClick(func() { app.OpenFileInBuiltInEditor(fileItem) })
+							if !app.IsRemoteFiler() && app.HasFeature(FeatCryptoLab) && fileItem.Size <= 8*1024*1024 {
+								m.Item(app.TP("clab.term_ctx_open_main")).OnClick(func() {
+									if raw, rErr := os.ReadFile(fileItem.Path); rErr == nil {
+										_ = app.OpenCryptoLabTab(string(raw))
+									} else {
+										app.StatusBanner.Set("CryptoLab read error: " + rErr.Error())
+									}
+								})
+							}
 							if app.IsRemoteFiler() {
 								m.Item(app.TP("filer.edit_external")).OnClick(func() {
 									go func() { _, _ = app.OpenRemoteFileInExternalEditor(fileItem) }()

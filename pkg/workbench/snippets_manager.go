@@ -2255,7 +2255,7 @@ func renderRichSnippetCardWithSeam(
 				m.Item(app.TP("snippet.paste_only")).OnClick(func() {
 					app.DispatchQuickCommandWithOptions(qc, true)
 				})
-				if !qc.IsHex && strings.TrimSpace(qc.Payload) != "" {
+				if app.HasFeature(FeatAutomation) && !qc.IsHex && strings.TrimSpace(qc.Payload) != "" {
 					m.Item(app.TP("auto.menu_run_batch")).OnClick(func() {
 						app.SendCommandToBatchTab(qc.Payload)
 					})

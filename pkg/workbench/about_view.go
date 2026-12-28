@@ -666,8 +666,8 @@ func RenderAboutInfoContent(app *AppState) {
 					RenderAppBrandLogo(34)
 					ui.Column().Style(s.Gap(1)).Children(func() {
 						ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
-							ui.Text(AppName).Style(s.FontSize(17), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-							ui.Text("v" + AppVersion).Style(
+							ui.Text(app.BrandTitle()).Style(s.FontSize(17), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+							ui.Text("v" + app.AppVersionLabel()).Style(
 								s.Font("monospace"),
 								s.FontSize(11),
 								s.FontWeight(s.Semibold),
@@ -703,6 +703,32 @@ func RenderAboutInfoContent(app *AppState) {
 			})
 			ui.Text(func() string { return app.T("about.tagline") }).
 				Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.Width(s.Fill))
+			if app.IsModularSubset() {
+				var activeMods []string
+				for _, fid := range AllFeatureIDs() {
+					if app.HasFeature(fid) {
+						activeMods = append(activeMods, string(fid))
+					}
+				}
+				ui.Row().Style(s.Gap(5), s.Wrap(true), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+					ui.Text("Modular Workbench · Mounted:").
+						Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.TextMuted))
+					for _, modID := range activeMods {
+						m := modID
+						ui.Text(m).Style(
+							s.Font("monospace"),
+							s.FontSize(10),
+							s.FontWeight(s.Semibold),
+							s.TextColor(s.Palette.Accent),
+							s.Padding(1, 6),
+							s.Radius(3),
+							s.Background(s.Palette.Surface),
+							s.BorderWidth(1),
+							s.BorderColor(s.Palette.Border),
+						)
+					}
+				})
+			}
 
 			// Live Online Update Status & Scrollable Visual Changelog Card
 			ui.Dynamic(func() {

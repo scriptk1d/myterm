@@ -1188,7 +1188,7 @@ func renderCategorizedBookmarkRow(app *AppState, slotKey string, bm Bookmark, vi
 							})
 						}
 					}
-					if sch := ExtractURIScheme(bm.URI); sch == "libvirt" || sch == "libvirt+ssh" {
+					if sch := ExtractURIScheme(bm.URI); app.HasFeature(FeatKVM) && (sch == "libvirt" || sch == "libvirt+ssh") {
 						m.Separator()
 						if parsedLV, pErr := ParseLibvirtConnectionURI(bm.URI); pErr == nil && parsedLV.VMName != "" {
 							m.Item(app.TP("kvm.btn_vnc")).OnClick(func() {
@@ -1208,43 +1208,49 @@ func renderCategorizedBookmarkRow(app *AppState, slotKey string, bm Bookmark, vi
 							app.OpenKVMWorkbenchTab(bm.URI, nil, "")
 						})
 					}
-					if ExtractURIScheme(bm.URI) == "ssh" {
+					if ExtractURIScheme(bm.URI) == "ssh" && (app.HasFeature(FeatKVM) || app.HasFeature(FeatOpsMon) || app.HasFeature(FeatRemote)) {
 						m.Separator()
-						m.Item(app.TP("kvm.menu_studio")).OnClick(func() {
-							if _, cfg, pErr := protocol.ParseURI(bm.URI); pErr == nil {
-								lURI := BuildCanonicalLibvirtURI(ParsedLibvirtURI{
-									Scheme:        "libvirt+ssh",
-									IsSSH:         true,
-									SSHHost:       cfg.String("host"),
-									SSHPort:       max(1, cfg.Int("port")),
-									SSHUser:       cfg.String("user"),
-									SSHBookmarkID: bm.ID,
-									KeyringID:     cfg.String("keyring_id"),
-									DriverMode:    "system",
-								})
-								app.OpenKVMWorkbenchTab(lURI, nil, "")
-							}
-						})
-						m.Item(app.TP("tmux.menu")).OnClick(func() {
-							app.OpenTmuxManagerForBookmark(bm)
-						})
-						m.Item(app.TP("rsync.menu")).OnClick(func() {
-							app.OpenRsyncModalForBookmark(bm)
-						})
+						if app.HasFeature(FeatKVM) {
+							m.Item(app.TP("kvm.menu_studio")).OnClick(func() {
+								if _, cfg, pErr := protocol.ParseURI(bm.URI); pErr == nil {
+									lURI := BuildCanonicalLibvirtURI(ParsedLibvirtURI{
+										Scheme:        "libvirt+ssh",
+										IsSSH:         true,
+										SSHHost:       cfg.String("host"),
+										SSHPort:       max(1, cfg.Int("port")),
+										SSHUser:       cfg.String("user"),
+										SSHBookmarkID: bm.ID,
+										KeyringID:     cfg.String("keyring_id"),
+										DriverMode:    "system",
+									})
+									app.OpenKVMWorkbenchTab(lURI, nil, "")
+								}
+							})
+						}
+						if app.HasFeature(FeatOpsMon) {
+							m.Item(app.TP("tmux.menu")).OnClick(func() {
+								app.OpenTmuxManagerForBookmark(bm)
+							})
+						}
+						if app.HasFeature(FeatRemote) {
+							m.Item(app.TP("rsync.menu")).OnClick(func() {
+								app.OpenRsyncModalForBookmark(bm)
+							})
+						}
 					}
-					if app.ExperimentalEnabledPeek() && ExtractURIScheme(bm.URI) == "ssh" {
+					if app.HasFeature(FeatSerialPkt) && app.ExperimentalEnabledPeek() && ExtractURIScheme(bm.URI) == "ssh" {
 						m.Separator()
 						m.Item(app.TP("menu.open_remote_serial")).OnClick(func() {
 							app.OpenRemoteSerialForBookmark(bm)
 						})
 					}
-					if sch := ExtractURIScheme(bm.URI); sch == "rdp" || sch == "rdps" {
+					if sch := ExtractURIScheme(bm.URI); app.HasFeature(FeatTerm) && (sch == "rdp" || sch == "rdps") {
 						m.Separator()
 						m.Item(app.TP("explorer.connect_rdp_ps_split")).OnClick(func() {
 							app.OpenBookmarkWithPowerShellVTSplit(bm)
 						})
 					}
-					if caps.AllowBridge {
+					if caps.AllowBridge && app.HasFeature(FeatTunnels) {
 						m.Separator()
 						m.Item(app.TP("menu.tunnel_chain")).OnClick(func() {
 							app.RelayDraft.StudioTab.Set("uri")
@@ -1255,9 +1261,11 @@ func renderCategorizedBookmarkRow(app *AppState, slotKey string, bm Bookmark, vi
 				}
 
 				m.Separator()
-				m.Item(app.TP("menu.session_notes")).OnClick(func() {
-					app.OpenSessionNotesForBookmark(bm)
-				})
+				if app.HasFeature(FeatEditor) {
+					m.Item(app.TP("menu.session_notes")).OnClick(func() {
+						app.OpenSessionNotesForBookmark(bm)
+					})
+				}
 				if bm.URI != "shell://local" {
 					m.Item(app.TP("explorer.edit_full_conn")).OnClick(func() {
 						app.OpenEditConnectionDialog(bm)

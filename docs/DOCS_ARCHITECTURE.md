@@ -76,7 +76,7 @@ MyTerm spans six major capability domains: **multi-protocol terminals, graphical
 ### Scenario B: Investigating Unexpected Outbound Traffic on a Linux Server & Capturing Packets
 1. **Guides (Remote Topology & Interactive Capture)**: Demonstrates opening the live host topology from an active SSH session and tracing traffic across NICs, route gateways, and remote peers.
 2. **Security & Permissions**: Explains least-privilege `setcap` vs. one-shot `sudo -S` elevation, SSH self-loopback protection, and unsupported-host degradation.
-3. **Manual (Packet Analyzer)**: Documents Wireshark-style display filters, stream following, protocol hierarchy stats, and `.pcap` export.
+3. **Manual (Packet Analyzer)**: Documents multi-layer display filters, stream following, protocol hierarchy stats, and `.pcap` export.
 4. **Troubleshooting**: Covers edge cases such as filesystems that reject `setcap` or restricted accounts without `sudo`.
 
 ### Scenario C: Managing a Remote Desktop Host Across NAT Boundaries (MyDesk)

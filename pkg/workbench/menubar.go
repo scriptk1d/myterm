@@ -1068,75 +1068,93 @@ func PopulateHelpMenu(m *ui.Menu, app *AppState) {
 }
 
 func BuildMacOSApplicationMenu(app *AppState) *mygo.Menu {
-	return mygo.NewMenu([]*mygo.MenuItem{
+	sessItems := []*mygo.MenuItem{
 		{
-			Label: app.TP("menu.session"),
-			Submenu: []*mygo.MenuItem{
-				{
-					Label: app.TP("menu.about"),
-					Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenAboutDialog() }) },
-				},
-				{
-					Label:       app.TP("menu.new_conn"),
-					Accelerator: "CmdOrCtrl+N",
-					Click:       func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenNewConnectionDialog() }) },
-				},
-				{
-					Label:       app.TP("menu.new_shell"),
-					Accelerator: "CmdOrCtrl+T",
-					Click:       func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenLocalShellTab(app.TP("shell.local_default"), "#10b981") }) },
-				},
-				{
-					Label: app.TP("s3mgr.menu"),
-					Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenS3ManagerModal() }) },
-				},
-				{
-					Label: app.TP("kvm.menu_studio"),
-					Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenKVMWorkbenchTab("", app.ResolveOpsTargetTabPeek(), "") }) },
-				},
-				{
-					Label: app.TP("topo.tab_title"),
-					Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenRemoteHostTopology(app.ResolveOpsTargetTabPeek()) }) },
-				},
-				{
-					Label:       app.TP("menu.tunnel_chain"),
-					Accelerator: "CmdOrCtrl+Shift+R",
-					Click:       func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.RelayDialogOpen.Set(true) }) },
-				},
-			},
+			Label: app.TP("menu.about"),
+			Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenAboutDialog() }) },
+		},
+	}
+	if app.HasAnyConnectionDrivers() {
+		sessItems = append(sessItems, &mygo.MenuItem{
+			Label:       app.TP("menu.new_conn"),
+			Accelerator: "CmdOrCtrl+N",
+			Click:       func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenNewConnectionDialog() }) },
+		})
+	}
+	if app.HasFeature(FeatTerm) {
+		sessItems = append(sessItems, &mygo.MenuItem{
+			Label:       app.TP("menu.new_shell"),
+			Accelerator: "CmdOrCtrl+T",
+			Click:       func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenLocalShellTab(app.TP("shell.local_default"), "#10b981") }) },
+		})
+	}
+	if app.HasFeature(FeatS3Cloud) {
+		sessItems = append(sessItems, &mygo.MenuItem{
+			Label: app.TP("s3mgr.menu"),
+			Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenS3ManagerModal() }) },
+		})
+	}
+	if app.HasFeature(FeatKVM) {
+		sessItems = append(sessItems, &mygo.MenuItem{
+			Label: app.TP("kvm.menu_studio"),
+			Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenKVMWorkbenchTab("", app.ResolveOpsTargetTabPeek(), "") }) },
+		})
+	}
+	if app.HasFeature(FeatNetTopo) {
+		sessItems = append(sessItems, &mygo.MenuItem{
+			Label: app.TP("topo.tab_title"),
+			Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenRemoteHostTopology(app.ResolveOpsTargetTabPeek()) }) },
+		})
+	}
+	if app.HasFeature(FeatTunnels) {
+		sessItems = append(sessItems, &mygo.MenuItem{
+			Label:       app.TP("menu.tunnel_chain"),
+			Accelerator: "CmdOrCtrl+Shift+R",
+			Click:       func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.RelayDialogOpen.Set(true) }) },
+		})
+	}
+
+	viewItems := []*mygo.MenuItem{
+		{
+			Label:       app.TP("menu.cmd_palette"),
+			Accelerator: "CmdOrCtrl+K",
+			Click:       func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.CommandPalette.Open.Set(true) }) },
 		},
 		{
-			Label: app.TP("menu.view"),
-			Submenu: []*mygo.MenuItem{
-				{
-					Label:       app.TP("menu.cmd_palette"),
-					Accelerator: "CmdOrCtrl+K",
-					Click:       func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.CommandPalette.Open.Set(true) }) },
-				},
-				{
-					Label:       app.TP("zoom.in"),
-					Accelerator: "CmdOrCtrl+=",
-					Click:       func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.StepUIZoom(1) }) },
-				},
-				{
-					Label:       app.TP("zoom.out"),
-					Accelerator: "CmdOrCtrl+-",
-					Click:       func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.StepUIZoom(-1) }) },
-				},
-				{
-					Label:       app.TP("zoom.reset"),
-					Accelerator: "CmdOrCtrl+0",
-					Click:       func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.ResetUIZoom() }) },
-				},
-				{
-					Label: app.TP("menu.dock_all_floating"),
-					Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.DockAllFloatingAndDetachedBack() }) },
-				},
-				{
-					Label: app.TP("menu.reset_layout"),
-					Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.ResetPanelLayout() }) },
-				},
-			},
+			Label:       app.TP("zoom.in"),
+			Accelerator: "CmdOrCtrl+=",
+			Click:       func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.StepUIZoom(1) }) },
+		},
+		{
+			Label:       app.TP("zoom.out"),
+			Accelerator: "CmdOrCtrl+-",
+			Click:       func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.StepUIZoom(-1) }) },
+		},
+		{
+			Label:       app.TP("zoom.reset"),
+			Accelerator: "CmdOrCtrl+0",
+			Click:       func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.ResetUIZoom() }) },
+		},
+		{
+			Label: app.TP("menu.dock_all_floating"),
+			Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.DockAllFloatingAndDetachedBack() }) },
+		},
+	}
+	if app.HasAnyEnabledPanels() {
+		viewItems = append(viewItems, &mygo.MenuItem{
+			Label: app.TP("menu.reset_layout"),
+			Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.ResetPanelLayout() }) },
+		})
+	}
+
+	return mygo.NewMenu([]*mygo.MenuItem{
+		{
+			Label:   app.TP("menu.session"),
+			Submenu: sessItems,
+		},
+		{
+			Label:   app.TP("menu.view"),
+			Submenu: viewItems,
 		},
 	})
 }

@@ -258,7 +258,7 @@ func TestPhase19NativeBidirectionalFileClipboardHostScreenShareAndPowerShellVTSp
 		t.Fatalf("expected remote PowerShell Exec output, got %q", gotCmdOut)
 	}
 
-	// Open "远程终端" dropdown pill and click "分屏VT" right in the RDP top control bar to split [Left: RDP Desktop | Right: PowerShell VT]!
+	// Open the Remote Terminal dropdown pill and click Split VT right in the RDP top control bar to split [Left: RDP Desktop | Right: PowerShell VT]!
 	if err := tt.Click("远程终端"); err != nil {
 		t.Fatalf("Click('远程终端') failed: %v", err)
 	}

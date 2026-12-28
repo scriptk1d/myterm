@@ -5,7 +5,7 @@
 ## 产品定位与通用问题
 
 ### MyTerm 和传统 SSH 客户端或 Electron 终端有什么区别？
-MyTerm 编译为**单个零 CGO（`CGO_ENABLED=0`）原生 Go 可执行文件**，采用 GPU 加速界面（`MyGo`）与自研 `vtterm` 终端引擎，不依赖 Electron/Chromium，也无任何外部 `.so`/`.dll`/`.dylib` 依赖；同时在一个工作台内整合了 SSH/SFTP、S3、MyDesk 零信任远控、KVM/Libvirt、WireGuard 组网、远端实时拓扑与 Wireshark 级抓包分析器。
+MyTerm 编译为**单个零 CGO（`CGO_ENABLED=0`）原生 Go 可执行文件**，采用 GPU 加速界面（`MyGo`）与自研 `vtterm` 终端引擎，不依赖 Electron/Chromium，也无任何外部 `.so`/`.dll`/`.dylib` 依赖；同时在一个工作台内整合了 SSH/SFTP、S3、MyDesk 零信任远控、KVM/Libvirt、WireGuard 组网、远端实时拓扑与 深度 L2–L7 抓包分析器。
 
 ### 在完全离线或纯内网环境下可以使用吗？
 可以。核心终端、SFTP、串口、本地/局域网 MyDesk、KVM/Libvirt、CryptoLab、KeePass、抓包分析器与远端网络拓扑均可在无外网环境下完整运行。联网功能（如检查 GitHub Releases 更新、订阅远程快捷指令库、Cloudflare Tunnel）均为显式按需启用。

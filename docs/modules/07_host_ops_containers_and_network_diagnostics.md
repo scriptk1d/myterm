@@ -2,11 +2,14 @@
 
 **Covered Packages**:
 - `pkg/sysfallback`
-- `pkg/procman`
-- `pkg/opsprobe`
-- `pkg/containerctl`
-- `pkg/netdiag`
-- `pkg/pathdiag`
+- `pkg/procman` (`modules/opsmon`)
+- `pkg/opsprobe` (`modules/opsmon`)
+- `pkg/containerctl` (`modules/opsmon`)
+- `pkg/libvirt` (`modules/kvm`)
+- `pkg/nettopo` (`modules/nettopo`)
+- `pkg/geoip` (`modules/nettopo`)
+- `pkg/netdiag` (`modules/nettopo`, `modules/serialpkt`)
+- `pkg/pathdiag` (`modules/nettopo`)
 
 ---
 
@@ -59,10 +62,10 @@
 
 ## 5. Live `libpcap` L2-L7 Packet Dissector (`pkg/netdiag`) & Active Security Auditor (`pkg/pathdiag`)
 
-### 5.1 Wireshark-Grade Binary `.pcap` Streamer & Dissector (`pkg/netdiag`)
+### 5.1 Deep L2–L7 Binary `.pcap` Streamer & Dissector (`pkg/netdiag`)
 
 - **Cross-OS Capture Command Builder (`tcpdump.go`)**: Drives `tcpdump -nn -U -w - -s <snaplen>` on Linux/macOS (automatically injecting `not port <active_ssh_port>` to prevent recursive SSH traffic amplification) and automatically discovers Wireshark/Npcap `dumpcap.exe` or `tshark.exe` (`-F pcap -w -`) on Windows hosts and Windows SSH targets.
-- **Pure-Go L2-L7 Dissector & Stream Reassembler**: Parses classic `.pcap` (microsecond/nanosecond, little/big endian) and `.pcapng` frames across **L2** (`Ethernet II`, `802.1Q VLAN`, `Linux SLL/SLL2`), **L3** (`IPv4`, `IPv6`, `ARP`), **L4** (`TCP` flags/options/seq-ack retransmission & ZeroWindow expert alerts, `UDP`, `ICMP`/`ICMPv6`), and **L7** (`DNS` QNAME/answers, `HTTP/1.x` headers, `TLS` ClientHello `SNI` + `ALPN` + version, `SSH` banner), powering Wireshark-style display filter expressions, byte-range tree-to-hexdump highlighting, TCP/UDP stream following, and Conversation/Hierarchy statistics.
+- **Pure-Go L2-L7 Dissector & Stream Reassembler**: Parses classic `.pcap` (microsecond/nanosecond, little/big endian) and `.pcapng` frames across **L2** (`Ethernet II`, `802.1Q VLAN`, `Linux SLL/SLL2`), **L3** (`IPv4`, `IPv6`, `ARP`), **L4** (`TCP` flags/options/seq-ack retransmission & ZeroWindow expert alerts, `UDP`, `ICMP`/`ICMPv6`), and **L7** (`DNS` QNAME/answers, `HTTP/1.x` headers, `TLS` ClientHello `SNI` + `ALPN` + version, `SSH` banner), powering multi-layer display filter expressions, byte-range tree-to-hexdump highlighting, TCP/UDP stream following, and Conversation/Hierarchy statistics.
 
 ### 5.2 Active Network Path & Cryptographic Security Auditor (`pkg/pathdiag`)
 
@@ -81,3 +84,11 @@
 
 - **Zero-CGO Wire Protocol (`pkg/libvirt/xdr.go`, `pkg/libvirt/client.go`)**: Implements RFC 4506 XDR framing over `virNetMessageHeader` (`REMOTE_PROGRAM = 0x20008086`, `REMOTE_PROTOCOL_VERSION = 1`), multiplexed call/reply routing, bidirectional `VIR_NET_STREAM` (`REMOTE_PROC_DOMAIN_OPEN_CONSOLE = 201`) serial console tunneling, local Unix domain socket discovery (`/var/run/libvirt/libvirt-sock`, `/run/libvirt/virtqemud-sock`, user session sockets), SSH `direct-streamlocal@openssh.com` socket forwarding, and `sudo -S` stdio Unix-socket relay fallback.
 - **Lossless Domain XML & Hot-Plug Engine (`pkg/libvirt/xml_model.go`)**: Preserves PCI topologies, CPU pinning, and custom QEMU arguments while mutating vCPU/RAM, boot devices, live CD-ROM ISO mounts (`DOMAIN_UPDATE_DEVICE_FLAGS`), virtual NIC link state, embedded loopback VNC attachments, storage pool `qcow2` volumes, snapshots, and Quick-Create KVM domain definitions.
+
+
+---
+
+## 6. Live Host & Remote SSH Network Topology (`pkg/nettopo`) and Offline MMDB GeoIP (`pkg/geoip`)
+
+- **Local & Remote SSH Topology Collector (`pkg/nettopo`)**: Probes physical/virtual/bridge/WireGuard interfaces, CIDR subnets, default/policy routing gateways, listening TCP/UDP sockets, and active outbound/inbound peer sessions across Linux, macOS, and Windows hosts in a single bounded probe pass, rendering an interactive proportional-zoom topology graph with 1-click BPF-scoped handoff to `pkg/netdiag` (`PanelPacket`) and pure-Go Libvirt XDR RPC (`pkg/libvirt`) hypervisor bridge awareness.
+- **Zero-CGO MaxMind MMDB Offline Geolocation (`pkg/geoip`)**: Memory-safe pure-Go `.mmdb` binary trie reader resolving public IPv4/IPv6 peer endpoints to country/region/ASN badges locally with zero external GeoIP API calls or telemetry leaks.

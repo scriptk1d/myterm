@@ -810,13 +810,23 @@ func RenderDisconnectedOverlay(app *AppState, tab *TabSession) {
 // (same protocol URI, framing, and view mode; or a new Local Shell in src's current working directory).
 func (a *AppState) CloneTabToCurrentTarget(src *TabSession) *TabSession {
 	if src == nil {
+		if !a.HasFeature(FeatTerm) {
+			return nil
+		}
 		return a.OpenLocalShellTabInDir(a.TP("shell.local_default"), "#10b981", "")
 	}
 	if src.Kind != TabKindSession || src.IsLocalTerm {
+		if !a.HasFeature(FeatTerm) {
+			return nil
+		}
 		return a.OpenLocalShellTabInDir(a.TP("shell.local_default"), src.BadgeHex, src.CurrentWorkDir())
 	}
 	scheme := ExtractURIScheme(src.RawURI)
 	if strings.HasSuffix(scheme, "-listen") {
+		if !a.HasFeature(FeatTerm) {
+			a.StatusBanner.Set("Listener socket (" + scheme + ") binds an exclusive port.")
+			return src
+		}
 		// Server listener ports cannot bind twice on the same port; open a fresh Local Shell or notify cleanly
 		a.StatusBanner.Set("Listener socket (" + scheme + ") binds an exclusive port; opened companion shell tab.")
 		return a.OpenLocalShellTabInDir(a.TP("shell.local_default"), "#10b981", "")
@@ -1045,12 +1055,18 @@ func (a *AppState) HandleWorkbenchHotkey(tab *TabSession, mods ui.Modifiers, key
 		return true
 	}
 	if (mods == (ui.Ctrl|ui.Alt) || mods == (ui.Cmd|ui.Alt)) && key == ui.KeyB {
-		a.PostUI(func() { a.ToggleRightSidebar() })
-		return true
+		if a.ZoneHasPanelsPeek(ZoneRightTop) || a.ZoneHasPanelsPeek(ZoneRightBottom) {
+			a.PostUI(func() { a.ToggleRightSidebar() })
+			return true
+		}
+		return false
 	}
 	if (mods == (ui.Ctrl|ui.Alt) || mods == (ui.Cmd|ui.Alt)) && key == ui.KeyC {
-		a.PostUI(func() { a.OpenQuickSelectionCryptoFromTab(tab) })
-		return true
+		if a.HasFeature(FeatCryptoLab) {
+			a.PostUI(func() { a.OpenQuickSelectionCryptoFromTab(tab) })
+			return true
+		}
+		return false
 	}
 
 	// 1. Disconnected Session: bare Enter immediately reconnects in-place!
@@ -1176,9 +1192,15 @@ func (a *AppState) HandleWorkbenchHotkey(tab *TabSession, mods ui.Modifiers, key
 	if mods == (ui.Cmd | ui.Shift) {
 		switch key {
 		case ui.KeyT:
+			if !a.HasFeature(FeatTerm) {
+				return false
+			}
 			a.PostUI(func() { a.OpenLocalShellTab(a.TP("shell.local_default"), "#10b981") })
 			return true
 		case ui.KeyN:
+			if !a.HasAnyConnectionDrivers() {
+				return false
+			}
 			a.PostUI(func() { a.OpenNewConnectionDialog() })
 			return true
 		case ui.KeyD:
@@ -1215,24 +1237,38 @@ func (a *AppState) HandleWorkbenchHotkey(tab *TabSession, mods ui.Modifiers, key
 			a.PostUI(func() { a.CommandPalette.Open.Set(true) })
 			return true
 		case ui.KeyH:
+			if !(a.HasFeature(FeatTerm) || a.HasFeature(FeatRemote) || a.HasFeature(FeatSerialPkt)) {
+				return false
+			}
 			a.PostUI(func() { a.ToggleLiveTypingSuggestions() })
 			return true
 		case ui.KeyI:
+			if !a.IsPanelModuleEnabled(PanelHost) {
+				return false
+			}
 			a.PostUI(func() {
 				a.RevealPanel(PanelHost)
 				a.RefreshActiveHostTelemetry(a.ActiveTab())
 			})
 			return true
 		case ui.KeyB:
+			if !(a.ZoneHasPanelsPeek(ZoneLeftTop) || a.ZoneHasPanelsPeek(ZoneLeftBottom)) {
+				return false
+			}
 			a.PostUI(func() {
 				a.FocusMode.Set(false)
 				a.LeftDockOpen.Update(func(v bool) bool { return !v })
 			})
 			return true
 		case ui.KeyJ:
+			if !a.ZoneHasPanelsPeek(ZoneBottom) && !a.IsPanelModuleEnabled(PanelQuickBar) {
+				return false
+			}
 			a.PostUI(func() {
 				if !a.ZoneHasPanels(ZoneBottom) {
-					a.MovePanelToZone(PanelQuickBar, ZoneBottom)
+					if a.IsPanelModuleEnabled(PanelQuickBar) {
+						a.MovePanelToZone(PanelQuickBar, ZoneBottom)
+					}
 					return
 				}
 				a.FocusMode.Set(false)
@@ -1247,6 +1283,9 @@ func (a *AppState) HandleWorkbenchHotkey(tab *TabSession, mods ui.Modifiers, key
 			})
 			return true
 		case ui.KeyR:
+			if !a.HasFeature(FeatTunnels) {
+				return false
+			}
 			a.PostUI(func() {
 				a.RelayDraft.StudioTab.Set("uri")
 				a.RelayDialogOpen.Set(true)
@@ -1262,9 +1301,15 @@ func (a *AppState) HandleWorkbenchHotkey(tab *TabSession, mods ui.Modifiers, key
 	if runtime.GOOS == "darwin" && mods == ui.Cmd {
 		switch key {
 		case ui.KeyT:
+			if !a.HasFeature(FeatTerm) {
+				return false
+			}
 			a.PostUI(func() { a.OpenLocalShellTab(a.TP("shell.local_default"), "#10b981") })
 			return true
 		case ui.KeyN:
+			if !a.HasAnyConnectionDrivers() {
+				return false
+			}
 			a.PostUI(func() { a.OpenNewConnectionDialog() })
 			return true
 		case ui.KeyD:

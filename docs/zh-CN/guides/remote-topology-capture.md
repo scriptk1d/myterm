@@ -2,7 +2,7 @@
 
 > **语言**：简体中文 | [English](../../en/guides/remote-topology-capture.md) · [返回文档首页](../README.md)
 
-`v2.3.5` 新增的 **远端网络拓扑（Remote Host Topology）** 可在已连接的 SSH 会话上实时自动识别远端主机的所有网卡、路由网关、监听端口与活跃外连/入站 IP，在 ReactFlow 风格无限画布上自由探索，并一键对接内置 Wireshark 级 **抓包分析器**。
+`v2.3.5` 新增的 **远端网络拓扑（Remote Host Topology）** 可在已连接的 SSH 会话上实时自动识别远端主机的所有网卡、路由网关、监听端口与活跃外连/入站 IP，在 ReactFlow 风格无限画布上自由探索，并一键对接内置 深度 L2–L7  **抓包分析器**。
 
 ## 1. 从任意活跃 SSH 会话打开实时拓扑
 
@@ -46,7 +46,7 @@ MyTerm 通过单次**只读** SSH 探测（`ip -j -s addr`、`ip -j route show t
 
 ## 4. 在抓包分析器中实时解析
 
-捕获的报文实时流式进入可停靠/可悬浮的 **抓包分析器（`PanelPacket`）**，自动带入 `Interface`、`Host`、`Port`、`Protocol`、`CustomBPF` 与 `ExcludeSSHPort` 参数，支持 L2–L7 协议树解析、TCP/UDP 流追踪、Wireshark 风格显示过滤与 `.pcap` 离线导出。
+捕获的报文实时流式进入可停靠/可悬浮的 **抓包分析器（`PanelPacket`）**，自动带入 `Interface`、`Host`、`Port`、`Protocol`、`CustomBPF` 与 `ExcludeSSHPort` 参数，支持 L2–L7 协议树解析、TCP/UDP 流追踪、结构化表达式显示过滤与 `.pcap` 离线导出。
 
 ![悬浮抓包分析器与参数无缝对接](../../images/manual/25_remote_topo_floating_packet_zorder.png)
 

@@ -1,11 +1,16 @@
 # Module Guide 01: Application Entrypoint, Branding & Five-Zone GPU Workbench
 
 **Covered Packages**:
-- Root `main` (`main.go`, `square_corners_windows.go`, `square_corners_other.go`)
+- Root `main` (`main.go`) & Standalone Preset Entrypoints (`cmd/quickterm`, `cmd/remotedesk`, `cmd/mydesk-app`, `cmd/filer-app`, `cmd/ciphervault`, `cmd/nettopo-app`, `cmd/kvm-studio`, `cmd/serial-analyzer`)
+- `pkg/wb` (Composable Workbench Orchestration Kernel & Typed Capability Bus)
+- `pkg/workbench` (`modular_profile.go` + Production 5-Zone GPU Shell)
+- `modules/*` (`term`, `quickcmd`, `remote`, `mydesk`, `filer`, `nettopo`, `s3cloud`, `kvm`, `wireguard`, `cryptolab`, `serialpkt`, `tunnels`, `opsmon`, `automation`, `keepass`, `editor`)
 - `pkg/appicon`
 - `pkg/updater`
 - `pkg/autostart`
-- `pkg/workbench`
+- `pkg/flatpak`
+- `pkg/depcontract`
+- `pkg/qatrace`
 
 ---
 
@@ -18,7 +23,8 @@
 1. **Metadata Mode (`--version` / `-v`)**: Prints semantic version, target OS/architecture, Go toolchain, author links (`scriptk1d`), and `MIT & MITNC-1.0` license notice, then exits cleanly with code `0`.
 2. **Headless Public NAT Relay & Port Penetration Hub (`--mydesk-relay <host:port> [--mydesk-relay-token <secret>]`)**: Starts `mydesk.RelayServer` in pure headless daemon mode without opening a GUI window or X11/Wayland/Win32 display connection, suitable for `systemd` or container deployment on Linux/Windows/macOS VPS nodes.
 3. **High-Integrity Windows UIPI Input Helper (`--mydesk-uac-agent <loopback_addr> --token <hex>`)**: Invoked automatically via `ShellExecuteExW("runas")` when a remote `MyDesk` viewer clicks **Elevate Remote Input (UAC)** on a Windows host running Task Manager or Administrator tools. Connects back to the medium-integrity `MyDesk` host over loopback TCP authenticated with mutual HMAC-SHA256 + `ChaCha20-Poly1305` and executes `SendInput` inside the elevated desktop integrity level.
-4. **Graphical GPU Workbench Mode (Default)**: Initializes `mygo/app`, applies Windows DWM square/border styling (`square_corners_windows.go` via lazy `dwmapi.dll` `DwmSetWindowAttribute` with zero CGO), binds runtime window/dock icons, intercepts `OnCloseRequested` through `AppState.RequestApplicationClose()`, and mounts `workbench.RootView(appState)`.
+4. **Composable Declarative Assembly (`pkg/wb` + `pkg/workbench/modular_profile.go`)**: Both root `main.go` (mounting all 16 `modules/*` packages) and standalone tools under `cmd/*` (mounting any 1..N subset) boot via `wb.Run(wb.AppSpec{ ... })`. `pkg/wb.Kernel` collects module-contributed `FeatureID` flags, slot overrides, CLI daemon hooks (`CLIHookSpec`), lifecycle hooks, custom dock panels/launchers/commands/status pills, and typed capabilities (`wb.Provide[T]` / `wb.Use[T]`), building a `workbench.ModularProfile` that dynamically prunes unmounted protocol drivers, menus, context-menu actions, tab-strip controls, hotkeys, and empty dock zones (`0px` auto-collapse).
+5. **Flatpak Sandbox Bridge & Architecture QA Contracts (`pkg/flatpak`, `pkg/depcontract`, `pkg/qatrace`)**: `pkg/flatpak` detects Flatpak container runtimes (`/.flatpak-info`) and transparently bridges host shell/portal execution via `flatpak-spawn --host`; `pkg/depcontract` enforces zero-CGO dependency and import boundary invariants across packages; and `pkg/qatrace` records structured diagnostic spans during automated live GUI verification runs.
 
 ---
 
@@ -75,7 +81,7 @@ flowchart LR
 | `filer_view.go`, `filer_actions.go`, `filer_advanced_view.go`, `xfer_queue_view.go`, `terminal_drop_upload.go` | Responsive sidebar Filer with `< 252px` overflow menu (`...`), automatic active-tab VFS binding, OS-gated context menus (hiding POSIX `chmod` on Windows/S3/MyDesk), dash-safe terminal `cd` sync, drag-and-drop / clipboard screenshot auto-upload to tracked `OSC 7` CWD, and bounded `32 MiB` OOM-safe built-in code editor (`editor_workbench.go`). |
 | `mydesk_view.go`, `remote_desktop_view.go`, `os_clipboard_sync.go`, `win_uac_elevate.go` | Zero-Trust MyDesk host governance card (top-pinned 4-tier incoming approval banner, Listen NIC selector, 1-click `Scan LAN`), two-zone collapsible viewer HUD (Zone 1 read-only telemetry + live `ClipTransferProgress`, Zone 2 categorized actions), bidirectional OS file clipboard watcher, and Windows UIPI / Service UAC elevation modals. |
 | `procman_view.go`, `ops_manager.go`, `ops_multi_os.go`, `ops_services_k8s.go`, `inspector_tab_view.go` | Steady-height zero-jump Process & Listening Port Manager (`KeepOffset(true)` + `76px` Full Command Inspector), OS-adaptive Container/VM/`systemd`/`launchd`/Windows Services/Scheduled Tasks/WSL/Kubernetes manager, and center-canvas collapsible JSON/KV Property & Log Tree Workbench. |
-| `netdiag_view.go`, `pathdiag_view.go`, `hex_packet_ops.go` | Side-by-side Wireshark-style L2-L7 `PCAP Analyzer` (display filters, stream follower, synchronized Hex+ASCII byte highlighting), active TCPing/Port/X.509/SSH KEX auditor, and microsecond hardware Serial/UDP/TCP Hex Frame Analyzer with single-packet replay. |
+| `netdiag_view.go`, `pathdiag_view.go`, `hex_packet_ops.go` | Side-by-side multi-layer L2-L7 `PCAP Analyzer` (display filters, stream follower, synchronized Hex+ASCII byte highlighting), active TCPing/Port/X.509/SSH KEX auditor, and microsecond hardware Serial/UDP/TCP Hex Frame Analyzer with single-packet replay. |
 | `close_tray_guard.go`, `lockscreen.go`, `settings_view.go`, `datasync_memguard.go`, `i18n*.go` | Active-connection close interceptor with native OS System Tray background residency (`mygo.Tray`), Lock Screen sealed-RAM overlay (isolated from background relay telemetry ticks), Global Preferences Center (native language endonyms, 500+ themes, Argon2id/PBKDF2 vault rotation), and complete 4-locale (`en-US`, `zh-CN`, `zh-TW`, `ja`) reactive dictionary. |
 
 ### 3.3 Reactive Focus & Scroll Retention Architecture

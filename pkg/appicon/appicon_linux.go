@@ -147,7 +147,7 @@ func SeedXDGIconAndDesktopEntry(dataHome, execPath string) (iconsRoot string, er
 			"Version=1.0",
 			"Name=myterm",
 			"GenericName=Multi-Protocol Terminal & Remote Control Workbench",
-			"Comment=Pure-Go Multi-Protocol Terminal, MyDesk E2EE Remote Control, Wireshark PCAP, Cloudflare Tunnel & S3 Workbench",
+			"Comment=Pure-Go Composable GPU Workbench: Multi-Protocol Terminal, MyDesk E2EE Remote Control, L2-L7 PCAP Analyzer & S3 Studio",
 			"Exec=" + quotedExec,
 			"Icon=" + linuxAppSlug,
 			"Terminal=false",

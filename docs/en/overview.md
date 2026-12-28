@@ -34,4 +34,8 @@ MyTerm's interface adapts smoothly from widescreen engineering stations down to 
 - **Developers & Embedded Engineers** who work across remote Linux servers, Docker/K8s workloads, S3 buckets, and local or remote UART serial buses.
 - **IT & Support Teams** who need zero-trust E2EE remote desktop (`MyDesk`) with LAN discovery, NAT traversal, and Windows UAC/RDP self-healing.
 
+## Composable Modular Workbench: Assemble Custom Tools in ~25 Lines
+
+Every subsystem in MyTerm is packaged as a zero-coupled `wb.Module` under `modules/*` (`term`, `quickcmd`, `remote`, `mydesk`, `filer`, `nettopo`, `s3cloud`, `kvm`, `wireguard`, `cryptolab`, `serialpkt`, `tunnels`, `opsmon`, `automation`, `keepass`, `editor`). Teams and AI coding assistants can build purpose-built standalone native GPU tools (`cmd/quickterm`, `cmd/remotedesk`, `cmd/mydesk-app`, `cmd/filer-app`, `cmd/ciphervault`, `cmd/nettopo-app`, `cmd/kvm-studio`, `cmd/serial-analyzer`) where unmounted features leave zero unused menus or dock bars. See the [Modular Workbench Guide](./guides/modular-workbench.md) and [`AGENTS.md`](../../AGENTS.md).
+
 Next step: follow [Getting Started](./getting-started.md) to install MyTerm and open your first session.

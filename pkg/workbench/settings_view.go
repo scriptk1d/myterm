@@ -1061,16 +1061,21 @@ func RenderSettingsDialog(app *AppState) {
 				ws.DialogOpen.Set(false)
 			})
 
-			// 7-Tab Unified Segmented Navigation Bar
-			RenderSignalSegmentedTabBar(app, ws.ActiveTab, []UnifiedStudioTabItem{
+			hasTermTab := app.HasFeature(FeatTerm) || app.HasFeature(FeatRemote) || app.HasFeature(FeatSerialPkt)
+			tabs := []UnifiedStudioTabItem{
 				{ID: "general", Key: "settings.tab_general"},
-				{ID: "terminal", Key: "settings.tab_terminal"},
-				{ID: "security", Key: "settings.tab_security"},
-				{ID: "sync", Key: "settings.tab_sync"},
-				{ID: "data", Key: "settings.tab_data"},
-				{ID: "shortcuts", Key: "settings.tab_shortcuts"},
-				{ID: "about", Key: "settings.tab_about"},
-			})
+			}
+			if hasTermTab {
+				tabs = append(tabs, UnifiedStudioTabItem{ID: "terminal", Key: "settings.tab_terminal"})
+			}
+			tabs = append(tabs,
+				UnifiedStudioTabItem{ID: "security", Key: "settings.tab_security"},
+				UnifiedStudioTabItem{ID: "sync", Key: "settings.tab_sync"},
+				UnifiedStudioTabItem{ID: "data", Key: "settings.tab_data"},
+				UnifiedStudioTabItem{ID: "shortcuts", Key: "settings.tab_shortcuts"},
+				UnifiedStudioTabItem{ID: "about", Key: "settings.tab_about"},
+			)
+			RenderSignalSegmentedTabBar(app, ws.ActiveTab, tabs)
 
 			// Scrollable Active Tab Content
 			ui.ScrollView().Style(s.Height(620), s.MaxHeight(s.Percent(72)), s.Width(s.Fill)).Children(func() {
@@ -1081,7 +1086,11 @@ func RenderSettingsDialog(app *AppState) {
 						case "general":
 							renderSettingsGeneralTab(app, ws)
 						case "terminal":
-							renderSettingsTerminalTab(app, ws)
+							if hasTermTab {
+								renderSettingsTerminalTab(app, ws)
+							} else {
+								renderSettingsGeneralTab(app, ws)
+							}
 						case "sync":
 							RenderSettingsDataSyncTab(app)
 						case "data":
@@ -1228,13 +1237,19 @@ func renderSettingsGeneralTab(app *AppState, ws *WorkbenchSettings) {
 		renderSettingToggleRow(app.CompactHeaderMode, app.T("settings.compact_hdr"), func() {
 			_ = app.SaveVault()
 		})
-		renderSettingToggleRow(ws.ShowStatusBarServices, app.T("settings.statusbar_services"), func() {
-			_ = app.SaveVault()
-		})
+		if app.IsPanelModuleEnabled(PanelTunnels) {
+			renderSettingToggleRow(ws.ShowStatusBarServices, app.T("settings.statusbar_services"), func() {
+				_ = app.SaveVault()
+			})
+		}
 	})
 
 	renderSettingsSectionCard(app.T("settings.sec_workspace"), func() {
-		renderSettingToggleRow(ws.LaunchAtLogin, app.T("settings.launch_at_login"), func() {
+		launchLbl := app.T("settings.launch_at_login")
+		if app.IsModularSubset() {
+			launchLbl = strings.ReplaceAll(launchLbl, "myterm", app.BrandTitle())
+		}
+		renderSettingToggleRow(ws.LaunchAtLogin, launchLbl, func() {
 			next := ws.LaunchAtLogin.Peek()
 			if err := app.SetLaunchAtLogin(next); err != nil {
 				ws.LaunchAtLogin.Set(!next)
@@ -1249,48 +1264,64 @@ func renderSettingsGeneralTab(app *AppState, ws *WorkbenchSettings) {
 				ws.Feedback.Set(app.TP("settings.autostart_disabled_msg"))
 			}
 		})
-		renderSettingToggleRow(ws.StartupLocalShell, app.T("settings.startup_shell"), func() {
-			_ = app.SaveVault()
-		})
+		if app.HasFeature(FeatTerm) {
+			renderSettingToggleRow(ws.StartupLocalShell, app.T("settings.startup_shell"), func() {
+				_ = app.SaveVault()
+			})
+		}
 		ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(10), s.Width(s.Fill), s.Wrap(true)).Children(func() {
 			ui.Text(func() string { return app.T("upd.channel_setting_label") }).
 				Style(s.FontSize(12), s.TextColor(s.Palette.Text))
 			renderUpdateChannelSegmentedToggle(app, false)
 		})
-		renderSettingToggleRow(app.FilerShowHidden, app.T("settings.show_hidden"), func() {
-			_ = app.SaveVault()
-		})
-
-		ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
-			ui.Column().Style(s.Gap(4), s.Width(240), s.Shrink(0)).Children(func() {
-				ui.Text(app.T("settings.host_refresh_sec")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-				ui.Select(ws.HostRefreshStr, []string{"2", "3", "5", "10", "15"}).OnChange(func() {
-					_ = app.SaveVault()
-				}).Style(s.Width(s.Fill))
+		if app.HasFeature(FeatFiler) {
+			renderSettingToggleRow(app.FilerShowHidden, app.T("settings.show_hidden"), func() {
+				_ = app.SaveVault()
 			})
-			ui.Column().Style(s.Gap(4), s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Text(app.T("settings.default_log_dir")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-				RenderFileDropAndBrowseField(app, ws.DefaultLogDir, PickerOpenDir, "", nil, nil, func(_ string) {
+		}
+
+		hasHostRefresh := app.HasFeature(FeatOpsMon)
+		hasLogDir := app.HasFeature(FeatTerm) || app.HasFeature(FeatRemote) || app.HasFeature(FeatSerialPkt)
+		if hasHostRefresh || hasLogDir {
+			ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
+				if hasHostRefresh {
+					ui.Column().Style(s.Gap(4), s.Width(240), s.Shrink(0)).Children(func() {
+						ui.Text(app.T("settings.host_refresh_sec")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						ui.Select(ws.HostRefreshStr, []string{"2", "3", "5", "10", "15"}).OnChange(func() {
+							_ = app.SaveVault()
+						}).Style(s.Width(s.Fill))
+					})
+				}
+				if hasLogDir {
+					ui.Column().Style(s.Gap(4), s.Grow(1), s.MinWidth(0)).Children(func() {
+						ui.Text(app.T("settings.default_log_dir")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						RenderFileDropAndBrowseField(app, ws.DefaultLogDir, PickerOpenDir, "", nil, nil, func(_ string) {
+							_ = app.SaveVault()
+						})
+					})
+				}
+			})
+		}
+	})
+
+	if app.HasFeature(FeatSerialPkt) || app.HasFeature(FeatTunnels) || app.HasFeature(FeatRemote) {
+		renderSettingsSectionCard(app.T("settings.sec_experimental"), func() {
+			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+					ui.Text(app.T("settings.exp_toggle")).Style(s.FontSize(12))
+					InfoHelpPopover(app, func() string { return app.T("settings.exp_desc") })
+				})
+				ui.Switch(ws.ExperimentalFeatures, "").Label(app.T("settings.exp_toggle")).OnChange(func() {
+					app.ApplyExperimentalGateSideEffects(ws.ExperimentalFeatures.Peek())
 					_ = app.SaveVault()
 				})
 			})
 		})
-	})
+	}
 
-	renderSettingsSectionCard(app.T("settings.sec_experimental"), func() {
-		ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Width(s.Fill)).Children(func() {
-			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-				ui.Text(app.T("settings.exp_toggle")).Style(s.FontSize(12))
-				InfoHelpPopover(app, func() string { return app.T("settings.exp_desc") })
-			})
-			ui.Switch(ws.ExperimentalFeatures, "").Label(app.T("settings.exp_toggle")).OnChange(func() {
-				app.ApplyExperimentalGateSideEffects(ws.ExperimentalFeatures.Peek())
-				_ = app.SaveVault()
-			})
-		})
-	})
-
-	renderGeoIPSettingsSection(app, ws)
+	if app.HasFeature(FeatNetTopo) || app.HasFeature(FeatRemote) || app.HasFeature(FeatOpsMon) {
+		renderGeoIPSettingsSection(app, ws)
+	}
 }
 
 func renderSettingsTerminalTab(app *AppState, ws *WorkbenchSettings) {
@@ -1624,15 +1655,17 @@ func renderSettingsSecurityTab(app *AppState, ws *WorkbenchSettings) {
 
 	// Card 3: Paste Safety Firewall, OSC 52 Clipboard Firewall, Idle Auto-Lock & Clipboard Hygiene
 	renderSettingsSectionCard(app.T("settings.sec_firewall"), func() {
-		renderSettingToggleRow(ws.ConfirmMultilinePaste, app.T("settings.confirm_multiline"), func() {
-			_ = app.SaveVault()
-		})
-		renderSettingToggleRow(ws.GuardDangerousPaste, app.T("settings.guard_dangerous"), func() {
-			_ = app.SaveVault()
-		})
-		renderSettingToggleRow(ws.AllowOSC52Write, app.T("settings.allow_osc52"), func() {
-			_ = app.SaveVault()
-		})
+		if app.HasFeature(FeatTerm) || app.HasFeature(FeatRemote) || app.HasFeature(FeatSerialPkt) {
+			renderSettingToggleRow(ws.ConfirmMultilinePaste, app.T("settings.confirm_multiline"), func() {
+				_ = app.SaveVault()
+			})
+			renderSettingToggleRow(ws.GuardDangerousPaste, app.T("settings.guard_dangerous"), func() {
+				_ = app.SaveVault()
+			})
+			renderSettingToggleRow(ws.AllowOSC52Write, app.T("settings.allow_osc52"), func() {
+				_ = app.SaveVault()
+			})
+		}
 
 		ui.Row().Style(s.Gap(10), s.Align(s.End), s.Width(s.Fill)).Children(func() {
 			flexField(app.T("settings.autolock_min"), func() {
@@ -1652,30 +1685,32 @@ func renderSettingsSecurityTab(app *AppState, ws *WorkbenchSettings) {
 			})
 		})
 
-		ui.Row().Style(s.Gap(10), s.Align(s.End), s.Width(s.Fill)).Children(func() {
-			flexField(app.T("settings.hostkey_policy"), func() {
-				ui.Dynamic(func() {
-					_ = app.Locale.Get()
-					ui.SelectNamed(ws.HostKeyPolicy, []string{"tofu", "strict", "accept-any"}, func(v string) string {
-						switch v {
-						case "strict":
-							return app.T("settings.hk_strict")
-						case "accept-any":
-							return app.T("settings.hk_accept_any")
-						default:
-							return app.T("settings.hk_tofu")
-						}
-					}).OnChange(func() {
-						app.SyncKnownHostsPathWithVault()
-						_ = app.SaveVault()
-					}).Style(s.Width(s.Fill))
+		if app.HasFeature(FeatRemote) {
+			ui.Row().Style(s.Gap(10), s.Align(s.End), s.Width(s.Fill)).Children(func() {
+				flexField(app.T("settings.hostkey_policy"), func() {
+					ui.Dynamic(func() {
+						_ = app.Locale.Get()
+						ui.SelectNamed(ws.HostKeyPolicy, []string{"tofu", "strict", "accept-any"}, func(v string) string {
+							switch v {
+							case "strict":
+								return app.T("settings.hk_strict")
+							case "accept-any":
+								return app.T("settings.hk_accept_any")
+							default:
+								return app.T("settings.hk_tofu")
+							}
+						}).OnChange(func() {
+							app.SyncKnownHostsPathWithVault()
+							_ = app.SaveVault()
+						}).Style(s.Width(s.Fill))
+					})
+				})
+				ui.Button(app.T("menu.known_hosts")).OnClick(func() {
+					ws.DialogOpen.Set(false)
+					app.OpenKnownHostsManager()
 				})
 			})
-			ui.Button(app.T("menu.known_hosts")).OnClick(func() {
-				ws.DialogOpen.Set(false)
-				app.OpenKnownHostsManager()
-			})
-		})
+		}
 	})
 }
 
@@ -1759,7 +1794,8 @@ func renderSettingsDataAndBackupTab(app *AppState, ws *WorkbenchSettings) {
 	})
 
 	// Card 3: Active Session Packet & Terminal Data Export (CSV / JSONL / HexDump / Raw .bin / VT Snapshot)
-	renderSettingsSectionCard(app.T("settings.sec_session_export"), func() {
+	if app.HasFeature(FeatTerm) || app.HasFeature(FeatRemote) || app.HasFeature(FeatSerialPkt) {
+		renderSettingsSectionCard(app.T("settings.sec_session_export"), func() {
 		ui.Row().Style(s.Gap(6), s.Wrap(true), s.Width(s.Fill)).Children(func() {
 			for _, spec := range []struct {
 				fmtKey ExportFormat
@@ -1784,7 +1820,8 @@ func renderSettingsDataAndBackupTab(app *AppState, ws *WorkbenchSettings) {
 				})
 			}
 		})
-	})
+		})
+	}
 
 	// Card 4: Data Sanitization & 2-Step Cryptographic Shred
 	renderSettingsSectionCard(app.T("settings.sec_danger"), func() {

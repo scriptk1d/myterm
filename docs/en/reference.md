@@ -8,7 +8,8 @@ This page indexes upstream architectural documentation, protocol specifications,
 
 These technical references are maintained directly in the upstream repository alongside the codebase:
 
-- **[System Architecture (`docs/ARCHITECTURE.md`)](../ARCHITECTURE.md)** — Overall Go package graph, concurrency model, UI signal boundaries, and zero-CGO build architecture.
+- **[AI Agent & Custom Tool Assembly Playbook (`AGENTS.md`)](../../AGENTS.md)** — 3-layer composable monorepo rules, 16 `modules/*` catalog, 5 typed capabilities, and ~25-line custom tool recipes.
+- **[System Architecture (`docs/ARCHITECTURE.md`)](../ARCHITECTURE.md)** — Complete 56-package (`pkg/*`) & 16-module (`modules/*`) topology, concurrency model, UI signal boundaries, and zero-CGO build architecture.
 - **[P2P Traversal & Relay Protocol (`docs/P2P_TRAVERSAL_AND_RELAY_PROTOCOL.md`)](../P2P_TRAVERSAL_AND_RELAY_PROTOCOL.md)** — Wire specification for `MRLY v1` (`:21118`), `MRDP`/`MUDP` (`:21119`), `HMAC-SHA256` rendezvous, 4-stage UDP hole punching, and `UDPStreamConn` SACK streaming.
 - **[Key Capabilities (`docs/features/KEY_CAPABILITIES.md`)](../features/KEY_CAPABILITIES.md)** — Subsystem-by-subsystem technical capability summary.
 - **[Release Highlights (`docs/features/RELEASE_HIGHLIGHTS.md`)](../features/RELEASE_HIGHLIGHTS.md)** — Detailed engineering changelog across versions.
@@ -18,7 +19,7 @@ These technical references are maintained directly in the upstream repository al
 
 | # | Module Document | Scope |
 | :--- | :--- | :--- |
-| 01 | [App Entry & Workbench UI](../modules/01_app_entry_and_workbench_ui.md) | `cmd/myterm`, MyGo GPU workbench, 5-zone docking, floating windows, theming, i18n |
+| 01 | [App Entry, Kernel & Workbench UI](../modules/01_app_entry_and_workbench_ui.md) | `main.go`, `cmd/*` presets, `pkg/wb` kernel, `pkg/workbench` 5-zone GPU shell, `modules/*`, theming, i18n |
 | 02 | [VT Terminal Engine & UX](../modules/02_vtterm_engine_and_terminal_ux.md) | Pure-Go `pkg/vtterm`, ECMA-48 / VT520, Kitty Graphics, `OSC 7/8/52/133`, `.cast` player |
 | 03 | [Protocols, SSH & Serial Bus](../modules/03_protocols_ssh_and_serial_bus.md) | `pkg/protocol`, SSH `ControlMaster`, Vault SSH Agent, Telnet, Raw TCP/UDP, local/remote UART |
 | 04 | [MyDesk & Graphical Remote Desktop](../modules/04_mydesk_and_graphical_remote_desktop.md) | `pkg/mydesk`, DXGI/CoreGraphics/Wayland/X11 capture, E2EE streaming, RDP, VNC |

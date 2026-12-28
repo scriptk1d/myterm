@@ -54,7 +54,7 @@ func (m *Module) Register(k *wb.Kernel) error {
 		ModuleID: ModuleID,
 		OnStart: func(kern *wb.Kernel) {
 			if m.cfg.AutoOpenTab && kern.App != nil {
-				kern.App.OpenPacketAnalyzerWindow(nil)
+				kern.App.OpenRemoteTcpdumpDialog(nil)
 			}
 		},
 	})

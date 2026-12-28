@@ -66,7 +66,7 @@ func init() {
 		"menu.keyring_studio":    {"密钥环与 KeePass 凭证中心...", "金鑰環與 KeePass 憑證中心...", "Keyring & KeePass Credential Vault...", "キーリング & KeePass 認証情報センター..."},
 		"menu.cryptolab_studio":  {"密码学与编码转换工作台", "密碼學與編碼轉換工作台", "Cryptography & Encoding Workbench", "暗号・エンコード変換ワークベンチ"},
 		"toolkit.sec_crypto_kr":  {"密码学与 KeePass 工作台", "密碼學與 KeePass 工作台", "CryptoLab & KeePass", "暗号ラボ & KeePass"},
-		"toolkit.crypto_kr_desc": {"82 种加解密/哈希/编码主视图工作台 · 兼容 KeePassXC (.kdbx 3.1/4.1) 与实时 OTP 的密钥环", "82 種加解密/雜湊/編碼主視圖工作台 · 相容 KeePassXC (.kdbx 3.1/4.1) 與即時 OTP 的金鑰環", "82-op main-view cipher/encoding workbench & KeePassXC (.kdbx 3.1/4.1) keyring with live OTP", "82種の暗号/変換メインビューと KeePassXC (.kdbx 3.1/4.1) & リアルタイム OTP キーリング"},
+		"toolkit.crypto_kr_desc": {"82 种加解密/哈希/编码主视图工作台 · 原生 KDBX 3.1/4.1 凭据库与实时 OTP 密钥环", "82 種加解密/雜湊/編碼主視圖工作台 · 原生 KDBX 3.1/4.1 憑證庫與即時 OTP 金鑰環", "82-op main-view cipher/encoding workbench & native KDBX 3.1/4.1 keyring with live OTP", "82種の暗号/変換メインビューとネイティブ KDBX 3.1/4.1 & リアルタイム OTP キーリング"},
 
 		// Keyring & KeePass Studio (`kr.*`)
 		"kr.title":                  {"密钥环与 KeePass 凭证中心", "金鑰環與 KeePass 憑證中心", "Keyring & KeePass Credential Center", "キーリング & KeePass 認証情報センター"},
@@ -87,7 +87,7 @@ func init() {
 		"kr.btn_import_export_menu": {"导入 / 导出 ▾", "匯入 / 匯出 ▾", "Import / Export ▾", "インポート / 書出 ▾"},
 		"kr.menu_import_otp":        {"导入 OTP 动态口令列表 (otpauth:// .txt)...", "匯入 OTP 動態口令清單 (otpauth:// .txt)...", "Import OTP List (otpauth:// .txt)...", "OTP リスト読込 (otpauth:// .txt)..."},
 		"kr.menu_export_otp":        {"导出全部 OTP 动态口令 (otpauth:// .txt)...", "匯出全部 OTP 動態口令 (otpauth:// .txt)...", "Export OTP List (otpauth:// .txt)...", "OTP リスト書出 (otpauth:// .txt)..."},
-		"kr.menu_import_csv":        {"导入 CSV 凭证表 (KeePassXC / Chrome / Bitwarden)...", "匯入 CSV 憑證表 (KeePassXC / Chrome / Bitwarden)...", "Import CSV (KeePassXC / Chrome / Bitwarden)...", "CSV インポート (KeePassXC / Chrome / Bitwarden)..."},
+		"kr.menu_import_csv":        {"导入通用 CSV 凭证表 (KDBX / 浏览器导出格式)...", "匯入通用 CSV 憑證表 (KDBX / 瀏覽器匯出格式)...", "Import Universal Credential CSV...", "汎用 CSV 認証情報インポート..."},
 		"kr.menu_export_csv":        {"导出为 CSV 凭证表 (.csv)...", "匯出為 CSV 憑證表 (.csv)...", "Export Credentials to CSV (.csv)...", "CSV エクスポート (.csv)..."},
 		"kr.menu_import_json":       {"导入 JSON 凭证归档 (.json)...", "匯入 JSON 憑證歸檔 (.json)...", "Import JSON Credential Archive (.json)...", "JSON インポート (.json)..."},
 		"kr.menu_export_json":       {"导出为 JSON 凭证归档 (.json)...", "匯出為 JSON 憑證歸檔 (.json)...", "Export Credentials to JSON (.json)...", "JSON エクスポート (.json)..."},

@@ -1,10 +1,20 @@
 # Module Guide 06: Multi-Hop Proxy Chains, Cloudflare Penetration & Hardened Web Sharing
 
 **Covered Packages**:
-- `pkg/relay`
-- `pkg/cftunnel`
-- `pkg/webshare`
-- `pkg/httpfileshare`
+- `pkg/wireguard` (`modules/wireguard`)
+- `pkg/relay` (`modules/tunnels`)
+- `pkg/cftunnel` (`modules/tunnels`)
+- `pkg/webshare` (`modules/tunnels`)
+- `pkg/httpfileshare` (`modules/tunnels`)
+
+---
+
+## 0. Pure-Go Userspace & System TUN WireGuard Mesh Engine (`pkg/wireguard`)
+
+`pkg/wireguard` (exposed via `modules/wireguard`) implements a 100% pure-Go (`CGO_ENABLED=0`) dual-mode WireGuard mesh server and client control plane:
+
+- **Zero-Privilege Userspace `netstack` Bastion Mode (`wg://`)**: Runs a complete WireGuard Noise_IK cryptographic tunnel and TCP/UDP `gvisor/netstack` inside user space with zero root/Administrator privileges, allowing SSH, SFTP, RDP, VNC, MyDesk, and Libvirt sessions to dial directly over `?proxy_url=wg://<client-id>` without modifying host OS routing tables.
+- **System Virtual NIC (`TUN` / `Wintun` / `utun`) Mode**: Provisions OS-level virtual interfaces on Linux (`ip tuntap` / `cap_net_admin`), macOS (`utun`), and Windows (`wintun.dll` via `--install-wintun` elevated helper) with fine-grained service-isolation or custom CIDR/port-mapping policies.
 
 ---
 

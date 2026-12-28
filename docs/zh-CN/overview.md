@@ -34,4 +34,8 @@ MyTerm 的界面可从宽屏运维工作站平滑适配到极窄侧栏（`< 252p
 - **后端与嵌入式开发者**：需要同时维护远端 Linux 服务器、Docker/K8s 工作负载、S3 存储桶以及本地或远端 UART 串口设备。
 - **IT 与技术支持团队**：需要零信任 E2EE 远程桌面（MyDesk）、局域网发现、NAT 穿透以及 Windows UAC/RDP 断连自愈能力。
 
+## 可组合模块化底座：25 行代码构建专属桌面工具
+
+MyTerm 的全部业务能力均解耦为 `modules/*` 下的 16 个零横向耦合 `wb.Module` 模块（`term`、`quickcmd`、`remote`、`mydesk`、`filer`、`nettopo`、`s3cloud`、`kvm`、`wireguard`、`cryptolab`、`serialpkt`、`tunnels`、`opsmon`、`automation`、`keepass`、`editor`）。开发者或 AI 编程助手可以随时挑选任意模块积木，极速编译出纯净无冗余 UI 的独立原生应用（如 `cmd/quickterm`、`cmd/remotedesk`、`cmd/mydesk-app`、`cmd/filer-app`、`cmd/ciphervault`、`cmd/nettopo-app`、`cmd/kvm-studio`、`cmd/serial-analyzer`）。详见 [可组合模块化工作台指南](./guides/modular-workbench.md) 与 [`AGENTS.md`](../../AGENTS.md)。
+
 下一步：阅读 [快速上手](./getting-started.md) 完成安装并建立你的第一个连接。

@@ -38,5 +38,5 @@
 已注册为五区工作台原生可停靠/可悬浮窗口（`PanelPacket`）：
 
 - **参数无缝对接**：从远端网络拓扑一键带入 `Interface`、`Host`、`Port`、`Protocol`、`CustomBPF`、`ExcludeSSHPort` 与 `UseSudo`。
-- **Wireshark 级协议解析**：支持 L2–L7 协议树（`Ethernet`、`IPv4/IPv6`、`TCP/UDP/ICMP`、`DNS`、`HTTP`、`TLS SNI/证书`、`SSH`）、Wireshark 风格显示过滤、**追踪流（Follow Stream）**、**协议层级与 IO 统计**、**端点与会话**、Hex 视图、实时暂停/清空、拖入 `.pcap` 离线分析及 `.pcap`/`.csv` 导出。
+- **深度 L2–L7 协议解析**：支持 L2–L7 协议树（`Ethernet`、`IPv4/IPv6`、`TCP/UDP/ICMP`、`DNS`、`HTTP`、`TLS SNI/证书`、`SSH`）、结构化表达式显示过滤、**追踪流（Follow Stream）**、**协议层级与 IO 统计**、**端点与会话**、Hex 视图、实时暂停/清空、拖入 `.pcap` 离线分析及 `.pcap`/`.csv` 导出。
 - **网络诊断工具**：内置 `tcping`、TLS 证书审计与 SSH 加密套件审计。

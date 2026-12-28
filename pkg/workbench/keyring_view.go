@@ -1915,9 +1915,11 @@ func renderKeyringVaultsThreeColumnBody(app *AppState, st *KeyringStudioState) {
 										st.loadEntryIntoEditor(e)
 									}).
 									ContextMenu(func(m *ui.Menu) {
-										m.Item(app.TP("kr.btn_connect_now")).OnClick(func() {
-											app.LaunchConnectionWithKeyringEntry(e)
-										})
+										if app.HasAnyConnectionDrivers() {
+											m.Item(app.TP("kr.btn_connect_now")).OnClick(func() {
+												app.LaunchConnectionWithKeyringEntry(e)
+											})
+										}
 										if e.Username != "" {
 											m.Item(app.TP("kr.ctx_copy_user") + " (" + e.Username + ")").OnClick(func() {
 												app.CopyTextToClipboard(e.Username)
@@ -2135,7 +2137,7 @@ func renderInlineKDBXOperationCard(app *AppState, st *KeyringStudioState) {
 					case "aes-kdf":
 						return "AES-KDF (KDBX 4)"
 					default:
-						return "Argon2d (KeePassXC Default)"
+						return "Argon2d (KDBX 4 Default)"
 					}
 				})
 				ui.SelectNamed(st.KDBXCipher, []string{"chacha20", "aes256-cbc", "twofish-cbc"}, func(v string) string {
@@ -2598,14 +2600,16 @@ func renderKeyringEntryEditorColumn(app *AppState, st *KeyringStudioState) {
 			ui.PrimaryButton(func() string { return app.T("kr.btn_save_entry") }).Style(s.Shrink(0)).OnClick(func() {
 				st.saveEditorEntry(app)
 			})
-			ui.Button(func() string { return app.T("kr.btn_connect_now") }).Style(s.Shrink(0)).OnClick(func() {
-				st.saveEditorEntry(app)
-				if id := st.EditID.Peek(); id != "" {
-					if e, ok := st.Mgr.Lookup(id); ok {
-						app.LaunchConnectionWithKeyringEntry(e)
+			if app.HasAnyConnectionDrivers() {
+				ui.Button(func() string { return app.T("kr.btn_connect_now") }).Style(s.Shrink(0)).OnClick(func() {
+					st.saveEditorEntry(app)
+					if id := st.EditID.Peek(); id != "" {
+						if e, ok := st.Mgr.Lookup(id); ok {
+							app.LaunchConnectionWithKeyringEntry(e)
+						}
 					}
-				}
-			})
+				})
+			}
 			ui.Spacer()
 			ui.Dynamic(func() {
 				id := st.EditID.Get()

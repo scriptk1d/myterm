@@ -384,7 +384,7 @@ func TestPhase73SixUXUpgradesAndMyDeskFilePasteEndToEnd(t *testing.T) {
 	}
 
 	// =========================================================================
-	// Req 2: QuickBar Buttons ([编辑后发送], [发送(不回车)]) & Double-Click Execute with Enter
+	// Req 2: QuickBar Buttons ([Edit Before Send], [Send Without Enter]) & Double-Click Execute with Enter
 	// =========================================================================
 	// Clear the pasted path line from Req 6B so the PTY shell prompt is fresh
 	if ss := shTab.Session(); ss != nil {
@@ -416,7 +416,7 @@ func TestPhase73SixUXUpgradesAndMyDeskFilePasteEndToEnd(t *testing.T) {
 		t.Fatalf("Req 2 regression: single-clicking QuickCommand must NOT execute it! Term=%q", shTab.Term.Text())
 	}
 
-	// 2B. Click [发送] ("Send No Enter qc-p73-1") -> stages command onto terminal prompt WITHOUT pressing Enter
+	// 2B. Click [Stage] ("Send No Enter qc-p73-1") -> stages command onto terminal prompt WITHOUT pressing Enter
 	if err := tt.Click("Send No Enter qc-p73-1"); err != nil {
 		t.Fatalf("click 'Send No Enter qc-p73-1' failed: %v", err)
 	}
@@ -432,7 +432,7 @@ func TestPhase73SixUXUpgradesAndMyDeskFilePasteEndToEnd(t *testing.T) {
 	}
 	time.Sleep(50 * time.Millisecond)
 
-	// 2C. Click [编辑] ("Edit Before Send qc-p73-1") -> opens Edit Before Send modal, edit & execute with Enter
+	// 2C. Click [Edit] ("Edit Before Send qc-p73-1") -> opens Edit Before Send modal, edit & execute with Enter
 	if err := tt.Click("Edit Before Send qc-p73-1"); err != nil {
 		t.Fatalf("click 'Edit Before Send qc-p73-1' failed: %v", err)
 	}

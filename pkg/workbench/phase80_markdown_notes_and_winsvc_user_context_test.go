@@ -102,7 +102,7 @@ func TestPhase80MarkdownRunbookCodeBlockSendToChosenTerminalAndUserHomeContext(t
 		t.Fatal("expected Markdown heading and BASH / POWERSHELL code block cards rendered in Split view")
 	}
 
-	// 1. Click top-right "发送到终端" on Code Block 1 (`bash`) -> verify menu lists both terminals -> pick Linux-Prod!
+	// 1. Click top-right "Send to Terminal" on Code Block 1 (`bash`) -> verify menu lists both terminals -> pick Linux-Prod!
 	if err := tt.Click("Send Code Block 1 to Terminal"); err != nil {
 		t.Fatalf("click Send Code Block 1 to Terminal failed: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestPhase80MarkdownRunbookCodeBlockSendToChosenTerminalAndUserHomeContext(t
 		t.Fatalf("Code Block 1 dispatched to Linux terminal mismatch:\ngot:  %q\nwant: %q", got, wantLinuxCmd)
 	}
 
-	// 2. Switch to Preview-only mode, click top-right "发送到终端" on Code Block 2 (`powershell`), and pick Win-Node!
+	// 2. Switch to Preview-only mode, click top-right "Send to Terminal" on Code Block 2 (`powershell`), and pick Win-Node!
 	if err := tt.Click(app.T("notes.mode_preview")); err != nil {
 		t.Fatalf("click notes.mode_preview failed: %v", err)
 	}

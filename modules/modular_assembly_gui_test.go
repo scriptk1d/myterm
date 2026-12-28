@@ -462,4 +462,177 @@ func TestModularWorkbenchAssembliesEndToEndGUI(t *testing.T) {
 		tt.Advance(100 * time.Millisecond)
 		saveGUIShot(t, tt, shotDir, "09_myterm_full_16_modules_split_zh_cn.png")
 	})
+
+	// 8. Deep Feature-Boundary Isolation Audit: About Pills, Settings Tabs, Keyring Header, Hotkey Gates & LockScreen Brand
+	t.Run("UI_Isolation_Modals_Hotkeys_And_CustomBrand", func(t *testing.T) {
+		// 8A. QuickTerm: About Dialog Mounted Pills & Unmounted Hotkey Rejection
+		{
+			qtK, err := wb.NewKernel(wb.AppSpec{
+				ID:            "quickterm-audit",
+				Title:         "QuickTerm",
+				DefaultLocale: "en",
+				StoreDir:      t.TempDir(),
+				Modules: []wb.Module{
+					term.New(term.WithAutoOpen(true), term.WithConnFactory(func() io.ReadWriteCloser { return newLoopbackShellConn() })),
+					quickcmd.New(quickcmd.WithSlot(wb.SlotRight), quickcmd.WithDefaultOpen(true)),
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewKernel quickterm-audit: %v", err)
+			}
+			defer qtK.Shutdown()
+
+			tt := ui.NewTester(func() {
+				qtK.Start()
+				wb.RenderShell(qtK)
+			}, 1440, 900)
+			tt.Advance(60 * time.Millisecond)
+
+			// Pressing Ctrl+Shift+N (New Connection) or Ctrl+Shift+R (Relay) must NOT open unmounted dialogs
+			tt.Key(ui.Cmd|ui.Shift, ui.KeyN)
+			tt.Key(ui.Cmd|ui.Shift, ui.KeyR)
+			tt.Key(ui.Ctrl|ui.Alt, ui.KeyC)
+			tt.Advance(40 * time.Millisecond)
+			if qtK.App.NewConnOpen.Peek() || qtK.App.RelayDialogOpen.Peek() || qtK.App.QuickCryptoState().Open.Peek() {
+				t.Fatalf("unmounted hotkeys leaked in QuickTerm: newConn=%v relay=%v crypto=%v",
+					qtK.App.NewConnOpen.Peek(), qtK.App.RelayDialogOpen.Peek(), qtK.App.QuickCryptoState().Open.Peek())
+			}
+
+			qtK.App.OpenAboutDialog()
+			tt.Advance(60 * time.Millisecond)
+			if _, ok := tt.Find("Modular Workbench · Mounted:"); !ok {
+				t.Fatal("expected 'Modular Workbench · Mounted:' badge row in QuickTerm About dialog")
+			}
+			saveGUIShot(t, tt, shotDir, "10_quickterm_about_modular_pills.png")
+			qtK.App.AboutDialogOpen.Set(false)
+		}
+
+		// 8B. CipherVault: Zero Panels Button, Zero Shell [+] Button, Settings without Terminal Tab, Keyring without SSH Tabs, Branded LockScreen
+		{
+			cvK, err := wb.NewKernel(wb.AppSpec{
+				ID:            "ciphervault-audit",
+				Title:         "CipherVault Studio",
+				DefaultLocale: "en",
+				StoreDir:      t.TempDir(),
+				Modules: []wb.Module{
+					keepass.New(keepass.WithAutoOpenTab(true)),
+					cryptolab.New(),
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewKernel ciphervault-audit: %v", err)
+			}
+			defer cvK.Shutdown()
+
+			tt := ui.NewTester(func() {
+				cvK.Start()
+				wb.RenderShell(cvK)
+			}, 1440, 900)
+			tt.Advance(60 * time.Millisecond)
+
+			if _, hasPanelsBtn := tt.Find("Panels"); hasPanelsBtn {
+				t.Fatal("expected status bar 'Panels' button to be hidden when 0 panels are enabled in CipherVault")
+			}
+			if _, hasNewSessMenu := tt.Find("New Session Menu"); hasNewSessMenu {
+				t.Fatal("expected tab strip 'New Session Menu' to be hidden in CipherVault")
+			}
+
+			// Pressing Ctrl+Shift+T or Ctrl+Shift+D in CipherVault must NOT spawn a local shell backdoor tab!
+			initialTabCount := len(cvK.App.Tabs.Peek())
+			tt.Key(ui.Cmd|ui.Shift, ui.KeyT)
+			tt.Key(ui.Cmd|ui.Shift, ui.KeyD)
+			tt.Advance(40 * time.Millisecond)
+			if len(cvK.App.Tabs.Peek()) != initialTabCount {
+				t.Fatalf("expected 0 local shell tabs spawned via hotkeys in CipherVault, got %d -> %d",
+					initialTabCount, len(cvK.App.Tabs.Peek()))
+			}
+
+			// Settings Dialog in CipherVault must NOT display the Terminal settings tab
+			cvK.App.OpenSettingsDialog("general")
+			tt.Advance(60 * time.Millisecond)
+			if _, hasTermTab := tt.Find(cvK.App.T("settings.tab_terminal")); hasTermTab {
+				t.Fatal("expected Settings dialog NOT to render Terminal tab in CipherVault")
+			}
+			if _, hasStartupShell := tt.Find(cvK.App.T("settings.startup_shell")); hasStartupShell {
+				t.Fatal("expected Settings General tab NOT to render StartupLocalShell row in CipherVault")
+			}
+			saveGUIShot(t, tt, shotDir, "11_ciphervault_settings_isolated.png")
+			cvK.App.Settings.DialogOpen.Set(false)
+			tt.Advance(40 * time.Millisecond)
+
+			// Keyring Modal in CipherVault must NOT display SSH Keys / Known Hosts / SSH Config tabs or Connect button
+			cvK.App.KeyringState().Open.Set(true)
+			tt.Advance(60 * time.Millisecond)
+			if _, hasSSHKeysTab := tt.Find(cvK.App.T("sshcenter.tab_keys")); hasSSHKeysTab {
+				t.Fatal("expected Keyring modal NOT to render SSH Keys tab when FeatRemote is unmounted")
+			}
+			if _, hasConnectBtn := tt.Find(cvK.App.T("kr.btn_connect_now")); hasConnectBtn {
+				t.Fatal("expected Keyring modal NOT to render Connect button when 0 connection drivers are mounted")
+			}
+			saveGUIShot(t, tt, shotDir, "12_ciphervault_keyring_no_ssh_tabs.png")
+			cvK.App.KeyringState().Open.Set(false)
+			tt.Advance(40 * time.Millisecond)
+
+			// LockScreen must display custom BrandTitle ("CipherVault Studio")
+			_ = cvK.App.SetSessionLockPassword("VaultLock#2026")
+			cvK.App.LockWorkspaceNow()
+			tt.Advance(60 * time.Millisecond)
+			if _, hasBrandLock := tt.Find("CipherVault Studio — " + cvK.App.T("lock.header_badge")); !hasBrandLock {
+				t.Fatal("expected LockScreen header to show 'CipherVault Studio' custom brand title")
+			}
+			saveGUIShot(t, tt, shotDir, "13_ciphervault_lockscreen_brand.png")
+		}
+
+		// 8C. RemoteDesk (remote without term) + SerialAnalyzer
+		{
+			rdK, err := wb.NewKernel(wb.AppSpec{
+				ID:            "remotedesk-audit",
+				Title:         "RemoteDesk Studio",
+				DefaultLocale: "en",
+				StoreDir:      t.TempDir(),
+				Modules: []wb.Module{
+					remote.New(remote.WithBookmarksSidebar(true, true)),
+					quickcmd.New(quickcmd.WithSlot(wb.SlotRight), quickcmd.WithDefaultOpen(false)),
+					keepass.New(),
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewKernel remotedesk-audit: %v", err)
+			}
+			defer rdK.Shutdown()
+
+			tt := ui.NewTester(func() {
+				rdK.Start()
+				wb.RenderShell(rdK)
+			}, 1440, 900)
+			tt.Advance(60 * time.Millisecond)
+			rdK.App.OpenNewConnectionDialog()
+			tt.Advance(60 * time.Millisecond)
+			saveGUIShot(t, tt, shotDir, "14_remotedesk_new_connection.png")
+		}
+
+		{
+			saK, err := wb.NewKernel(wb.AppSpec{
+				ID:            "serial-audit",
+				Title:         "Serial & Hex Bus Analyzer",
+				DefaultLocale: "en",
+				StoreDir:      t.TempDir(),
+				Modules: []wb.Module{
+					serialpkt.New(serialpkt.WithAutoOpenTab(true)),
+					cryptolab.New(),
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewKernel serial-audit: %v", err)
+			}
+			defer saK.Shutdown()
+
+			tt := ui.NewTester(func() {
+				saK.Start()
+				wb.RenderShell(saK)
+			}, 1440, 900)
+			tt.Advance(60 * time.Millisecond)
+			saveGUIShot(t, tt, shotDir, "15_serial_analyzer_hex_bus.png")
+		}
+	})
 }

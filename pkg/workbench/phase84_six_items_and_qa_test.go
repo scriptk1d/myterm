@@ -317,7 +317,7 @@ func TestPhase84Item4ClipboardNoCrushPopupEditorAndClickToCapture(t *testing.T) 
 		t.Fatalf("REGRESSION (image_adefbd.jpg): 85-line ClipText crushed Remote Desktop Canvas height to %.1fpx (want >= 480px)!", canvasRect.H)
 	}
 
-	// Open Popup Long-Text Editor via the highlighted `弹窗编辑 (85 行)` button!
+	// Open Popup Long-Text Editor via the highlighted Popup Edit (85 lines) button!
 	popupBtnLbl := fmt.Sprintf(app.T("popupedit.btn_lines_fmt"), 85)
 	if !tt.HasText(popupBtnLbl) {
 		t.Fatalf("expected multi-line Popup Edit badge %q in clipboard bar", popupBtnLbl)
@@ -341,7 +341,7 @@ func TestPhase84Item4ClipboardNoCrushPopupEditorAndClickToCapture(t *testing.T) 
 		t.Fatalf("expected PopupEditor Apply to update ClipText, got %q", deskTab.DesktopView.ClipText.Peek())
 	}
 
-	// 4B: Open `远程终端` dropdown menu (`image_adebff.png`), advance across multiple 144ms telemetry updates,
+	// 4B: Open Remote Terminal dropdown menu (`image_adebff.png`), advance across multiple 144ms telemetry updates,
 	//     and verify the dropdown stays open, ToolbarMenuOpen is true, and hovering canvas NEVER captures mouse!
 	deskTab.DesktopView.TelemetryStr.Set("[LAN] DXGI · RTT 2.1ms · 60 FPS · 1.2 MB/s")
 	if err := tt.Click(app.TP("desk.menu_terminal")); err != nil {
@@ -362,7 +362,7 @@ func TestPhase84Item4ClipboardNoCrushPopupEditorAndClickToCapture(t *testing.T) 
 	if _, okExec := tt.Find(app.TP("desk.exec_cmd")); !okExec {
 		t.Fatal("REGRESSION (image_adebff.png): Remote Terminal dropdown item '快捷命令' disappeared during live telemetry updates!")
 	}
-	// Clicking '快捷命令' inside the overlapping menu works cleanly!
+	// Clicking 'Quick Commands' inside the overlapping menu works cleanly!
 	if err := tt.Click(app.TP("desk.exec_cmd")); err != nil {
 		t.Fatalf("click desk.exec_cmd from dropdown menu failed: %v", err)
 	}
