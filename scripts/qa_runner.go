@@ -291,7 +291,7 @@ func buildFullStages(
 				args := []string{"-race", "-count=1", "-timeout=300s"}
 				for _, ln := range strings.Split(listOut, "\n") {
 					pkg := strings.TrimSpace(ln)
-					if pkg == "" || pkg == "myterm/pkg/depcontract" || strings.HasPrefix(pkg, "myterm/pkg/depcontract/") {
+					if pkg == "" || pkg == "myterm/pkg/depcontract" || strings.HasPrefix(pkg, "myterm/pkg/depcontract/") || pkg == "myterm/pkg/workbench" || strings.HasPrefix(pkg, "myterm/pkg/workbench/") {
 						continue
 					}
 					args = append(args, pkg)
@@ -304,7 +304,7 @@ func buildFullStages(
 					[]string{
 						"-race", "-count=1", "-timeout=240s",
 						"-run", "TestPhase69|TestPhase87|TestPhase89_W3|TestTopologyFullRootViewUnifiedEntryAndNoCrash|TestPhase92",
-						"./internal/workbench",
+						"./pkg/workbench",
 					},
 					logBuf,
 				)
@@ -336,7 +336,7 @@ func buildFullStages(
 						guiEnv = withEnv(guiEnv, "MYTERM_PREBUILT_WIN_EXE", prebuiltWinExe)
 					}
 				}
-				return qatrace.RunGoTestJSON(ctx, repoRoot, guiEnv, []string{"-count=1", "-timeout=600s", "./internal/workbench/..."}, logBuf)
+				return qatrace.RunGoTestJSON(ctx, repoRoot, guiEnv, []string{"-count=1", "-timeout=600s", "./pkg/workbench/...", "./modules/..."}, logBuf)
 			},
 		},
 

@@ -31,7 +31,7 @@ jobs:
           GH_EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ inputs.tag }}
         run: |
-          SRC_VER="$(sed -n 's/^var AppVersion = "\(.*\)"/\1/p' internal/workbench/about_view.go | head -n1)"
+          SRC_VER="$(sed -n 's/^var AppVersion = "\(.*\)"/\1/p' pkg/workbench/about_view.go | head -n1)"
           [ -n "$SRC_VER" ] || SRC_VER="2.3.5-beta.2"
           if [ "$GH_EVENT_NAME" = "workflow_dispatch" ]; then
             RAW_TAG="$INPUT_TAG"
@@ -70,14 +70,14 @@ jobs:
           go vet ./...
           PKGS="$(go list . ./pkg/... | grep -v '^myterm/pkg/depcontract')"
           go test -count=1 -timeout 300s $PKGS
-          go test -c -o /dev/null ./internal/workbench
+          go test -c -o /dev/null ./pkg/workbench
 
       - name: Stamp AppVersion & cross-compile all 17 zero-CGO fileless agents once
         env:
           CGO_ENABLED: "0"
           PREP_VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          sed -i "s/^var AppVersion = \".*\"/var AppVersion = \"${PREP_VERSION}\"/" internal/workbench/about_view.go
+          sed -i "s/^var AppVersion = \".*\"/var AppVersion = \"${PREP_VERSION}\"/" pkg/workbench/about_view.go
           go run ./scripts/build_agents.go -tier all -out release-agent-assets
           mkdir -p core-prebuilt-agents
           for f in \
@@ -140,7 +140,7 @@ jobs:
           PREP_VERSION: ${{ needs.prepare.outputs.version }}
           MATRIX_ARCH: ${{ matrix.arch }}
         run: |
-          sed -i "s/^var AppVersion = \".*\"/var AppVersion = \"${PREP_VERSION}\"/" internal/workbench/about_view.go
+          sed -i "s/^var AppVersion = \".*\"/var AppVersion = \"${PREP_VERSION}\"/" pkg/workbench/about_view.go
           go tool mygo build \
             -platform "linux/${MATRIX_ARCH}" \
             -version "${PREP_VERSION}" \
@@ -191,7 +191,7 @@ jobs:
         env:
           PREP_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          sed -i "s/^var AppVersion = \".*\"/var AppVersion = \"${PREP_VERSION}\"/" internal/workbench/about_view.go
+          sed -i "s/^var AppVersion = \".*\"/var AppVersion = \"${PREP_VERSION}\"/" pkg/workbench/about_view.go
           desktop-file-validate packaging/flatpak/io.github.scriptk1d.myterm.desktop
           appstreamcli validate --pedantic --no-net packaging/flatpak/io.github.scriptk1d.myterm.metainfo.xml
           go run ./scripts/gen_flatpak_sources.go -out packaging/flatpak/go-modules.json
@@ -249,7 +249,7 @@ jobs:
             GOOS="${GOOS_T}" GOARCH="${GOARCH_T}" go build \
               -trimpath \
               -tags mygo_noinspector \
-              -ldflags="-s -w -X myterm/internal/workbench.AppVersion=${PREP_VERSION}" \
+              -ldflags="-s -w -X myterm/pkg/workbench.AppVersion=${PREP_VERSION}" \
               -o "${STAGE}/myterm${EXT}" \
               .
             cp LICENSE README.md "$STAGE/"
@@ -295,7 +295,7 @@ jobs:
           PREP_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           $ver = $env:PREP_VERSION
-          (Get-Content internal/workbench/about_view.go) -replace '^var AppVersion = ".*"', "var AppVersion = `"$ver`"" | Set-Content internal/workbench/about_view.go
+          (Get-Content pkg/workbench/about_view.go) -replace '^var AppVersion = ".*"', "var AppVersion = `"$ver`"" | Set-Content pkg/workbench/about_view.go
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
 
           foreach ($arch in @("amd64", "arm64")) {
@@ -349,7 +349,7 @@ jobs:
           CGO_ENABLED: "0"
           PREP_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          sed -i '' "s/^var AppVersion = \".*\"/var AppVersion = \"${PREP_VERSION}\"/" internal/workbench/about_view.go
+          sed -i '' "s/^var AppVersion = \".*\"/var AppVersion = \"${PREP_VERSION}\"/" pkg/workbench/about_view.go
           mkdir -p release-assets
 
           for ARCH in arm64 amd64 universal; do

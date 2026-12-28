@@ -112,10 +112,10 @@ jobs:
           python3 - << 'PY'
           import json, pathlib, re, sys
 
-          about = pathlib.Path("internal/workbench/about_view.go").read_text(encoding="utf-8")
+          about = pathlib.Path("pkg/workbench/about_view.go").read_text(encoding="utf-8")
           m = re.search(r'var\s+AppVersion\s*=\s*"([^"]+)"', about)
           if not m:
-              sys.exit("AppVersion not found in internal/workbench/about_view.go")
+              sys.exit("AppVersion not found in pkg/workbench/about_view.go")
           app_ver = m.group(1)
           mygo_ver = json.loads(pathlib.Path("mygo.json").read_text(encoding="utf-8")).get("version")
           if app_ver != mygo_ver:

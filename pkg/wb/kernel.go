@@ -18,17 +18,21 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
 	terminal "myterm/pkg/vtterm"
+	"myterm/pkg/workbench"
 )
 
 // Kernel is the central, domain-agnostic orchestrator managing mounted modules,
 // UI slots, workspace tabs, split panes, scoped persistence, capabilities,
-// background tasks, and graceful shutdown guards.
+// background tasks, and graceful shutdown guards directly atop the production
+// pkg/workbench runtime.
 type Kernel struct {
 	Spec  AppSpec
 	Store *ScopedStore
+	App   *workbench.AppState
 
-	// Reactive UI signals
+	// Reactive UI signals synchronized with AppState
 	Locale             *ui.Signal[string]
 	ThemeName          *ui.Signal[string]
 	UITheme            *ui.Signal[*ui.Theme]
@@ -52,19 +56,23 @@ type Kernel struct {
 	Tasks              *ui.Signal[[]TaskInfo]
 	CapabilityRevision *ui.Signal[int]
 
-	mu               sync.RWMutex
-	uiCtx            *ui.Context
-	termTheme        *terminal.Theme
-	moduleOrder      []string
-	modulesByID      map[string]Module
-	panels           []PanelSpec
-	launchers        []LauncherSpec
-	commands         []CommandSpec
-	statusItems      []StatusItemSpec
-	settingsSections []SettingsSectionSpec
-	cliHooks         []CLIHookSpec
-	lifecycles       []LifecycleSpec
-	i18n             map[string]map[string]string
+	mu                 sync.RWMutex
+	uiCtx              *ui.Context
+	termTheme          *terminal.Theme
+	moduleOrder        []string
+	modulesByID        map[string]Module
+	enabledFeatures    map[workbench.FeatureID]bool
+	panelZoneOverrides map[workbench.PanelID]workbench.DockZone
+	initialDockOpen    map[string]bool
+	postInits          []func(app *workbench.AppState)
+	panels             []PanelSpec
+	launchers          []LauncherSpec
+	commands           []CommandSpec
+	statusItems        []StatusItemSpec
+	settingsSections   []SettingsSectionSpec
+	cliHooks           []CLIHookSpec
+	lifecycles         []LifecycleSpec
+	i18n               map[string]map[string]string
 
 	capMu sync.RWMutex
 	caps  map[reflect.Type][]any
@@ -81,8 +89,7 @@ type Kernel struct {
 }
 
 // NewKernel constructs and wires a Kernel from AppSpec, registering all modules
-// in deterministic order without opening an OS window yet (enabling both real
-// OS runs via Run and headless 1440x900 GUI tests via ui.NewTester).
+// in deterministic order and binding a tailored production *workbench.AppState.
 func NewKernel(spec AppSpec) (*Kernel, error) {
 	if strings.TrimSpace(spec.ID) == "" {
 		spec.ID = "myterm-wb"
@@ -91,10 +98,7 @@ func NewKernel(spec AppSpec) (*Kernel, error) {
 		spec.Title = spec.ID
 	}
 	if strings.TrimSpace(spec.Version) == "" {
-		spec.Version = "2.3.6-beta.7"
-	}
-	if strings.TrimSpace(spec.DefaultLocale) == "" {
-		spec.DefaultLocale = "en"
+		spec.Version = workbench.AppVersion
 	}
 	if strings.TrimSpace(spec.DefaultTheme) == "" {
 		spec.DefaultTheme = "Catppuccin Mocha"
@@ -110,10 +114,19 @@ func NewKernel(spec AppSpec) (*Kernel, error) {
 	}
 
 	storeDir := strings.TrimSpace(spec.StoreDir)
-	if storeDir == "" {
+	vaultPath := ""
+	if storeDir != "" {
+		vaultPath = filepath.Join(storeDir, "vault.json")
+	} else if !spec.EphemeralVault && !strings.EqualFold(strings.TrimSpace(spec.ID), "myterm") {
 		if cfgBase, err := os.UserConfigDir(); err == nil && cfgBase != "" {
 			storeDir = filepath.Join(cfgBase, sanitizeNamespace(spec.ID))
+			vaultPath = filepath.Join(storeDir, "vault.json")
 		}
+	}
+
+	initLocale := strings.TrimSpace(spec.DefaultLocale)
+	if initLocale == "" {
+		initLocale = workbench.DetectSystemLanguage()
 	}
 
 	uiTheme, termTheme := DeriveThemeFromTerminal(spec.DefaultTheme)
@@ -121,7 +134,7 @@ func NewKernel(spec AppSpec) (*Kernel, error) {
 	k := &Kernel{
 		Spec:               spec,
 		Store:              NewScopedStore(storeDir, spec.MasterPassword),
-		Locale:             ui.NewSignal(spec.DefaultLocale),
+		Locale:             ui.NewSignal(initLocale),
 		ThemeName:          ui.NewSignal(spec.DefaultTheme),
 		UITheme:            ui.NewSignal(uiTheme),
 		ZoomPct:            ui.NewSignal(spec.InitialZoomPct),
@@ -137,7 +150,7 @@ func NewKernel(spec AppSpec) (*Kernel, error) {
 		PaletteOpen:        ui.NewSignal(false),
 		PaletteQuery:       ui.NewSignal(""),
 		SettingsOpen:       ui.NewSignal(false),
-		ActiveSettingsTab:  ui.NewSignal("wb.general"),
+		ActiveSettingsTab:  ui.NewSignal("general"),
 		CloseGuardOpen:     ui.NewSignal(false),
 		CloseGuardReason:   ui.NewSignal(""),
 		StatusBanner:       ui.NewSignal("Ready"),
@@ -145,6 +158,9 @@ func NewKernel(spec AppSpec) (*Kernel, error) {
 		CapabilityRevision: ui.NewSignal(0),
 		termTheme:          termTheme,
 		modulesByID:        make(map[string]Module),
+		enabledFeatures:    make(map[workbench.FeatureID]bool),
+		panelZoneOverrides: make(map[workbench.PanelID]workbench.DockZone),
+		initialDockOpen:    make(map[string]bool),
 		i18n:               defaultKernelCatalog(),
 		caps:               make(map[reflect.Type][]any),
 		taskCancels:        make(map[string]context.CancelFunc),
@@ -169,7 +185,205 @@ func NewKernel(spec AppSpec) (*Kernel, error) {
 	}
 
 	k.finalizeSlotDefaults()
+	k.initProductionWorkbenchApp(vaultPath)
 	return k, nil
+}
+
+// EnableFeature activates one of the 16 built-in production subsystems on Kernel's AppState.
+func (k *Kernel) EnableFeature(f workbench.FeatureID) {
+	k.mu.Lock()
+	k.enabledFeatures[f] = true
+	k.mu.Unlock()
+}
+
+// HideBuiltinPanel defaults a built-in workbench panel to ZoneHidden on startup.
+func (k *Kernel) HideBuiltinPanel(pid workbench.PanelID) {
+	k.mu.Lock()
+	k.panelZoneOverrides[pid] = workbench.ZoneHidden
+	k.mu.Unlock()
+}
+
+// SetBuiltinPanelSlot repositions a built-in workbench panel into SlotLeft, SlotRight, or SlotBottom.
+func (k *Kernel) SetBuiltinPanelSlot(pid workbench.PanelID, slot SlotKind, defaultOpen bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	switch slot {
+	case SlotLeft:
+		if pid == workbench.PanelQuickBar {
+			k.panelZoneOverrides[pid] = workbench.ZoneLeftBottom
+		} else {
+			k.panelZoneOverrides[pid] = workbench.ZoneLeftTop
+		}
+		k.initialDockOpen["left"] = defaultOpen
+	case SlotRight:
+		k.panelZoneOverrides[pid] = workbench.ZoneRightTop
+		k.initialDockOpen["right"] = defaultOpen
+	case SlotBottom:
+		k.panelZoneOverrides[pid] = workbench.ZoneBottom
+		k.initialDockOpen["bottom"] = defaultOpen
+	}
+}
+
+// RegisterPostInit schedules fn to run immediately after the production *workbench.AppState is constructed.
+func (k *Kernel) RegisterPostInit(fn func(app *workbench.AppState)) {
+	if fn == nil {
+		return
+	}
+	k.mu.Lock()
+	k.postInits = append(k.postInits, fn)
+	k.mu.Unlock()
+}
+
+func (k *Kernel) initProductionWorkbenchApp(vaultPath string) {
+	k.mu.RLock()
+	features := make(map[workbench.FeatureID]bool, len(k.enabledFeatures))
+	for f, on := range k.enabledFeatures {
+		features[f] = on
+	}
+	zoneOverrides := make(map[workbench.PanelID]workbench.DockZone, len(k.panelZoneOverrides))
+	for pid, z := range k.panelZoneOverrides {
+		zoneOverrides[pid] = z
+	}
+	dockOpen := make(map[string]bool, len(k.initialDockOpen))
+	for side, open := range k.initialDockOpen {
+		dockOpen[side] = open
+	}
+	panels := append([]PanelSpec(nil), k.panels...)
+	launchers := append([]LauncherSpec(nil), k.launchers...)
+	commands := append([]CommandSpec(nil), k.commands...)
+	statusItems := append([]StatusItemSpec(nil), k.statusItems...)
+	postInits := append(([]func(*workbench.AppState))(nil), k.postInits...)
+	k.mu.RUnlock()
+
+	customPanels := make([]workbench.CustomPanelExtension, 0, len(panels))
+	for _, p := range panels {
+		ps := p
+		defZone := workbench.ZoneRightTop
+		switch ps.Slot {
+		case SlotLeft:
+			defZone = workbench.ZoneLeftTop
+			if ps.DefaultOpen {
+				dockOpen["left"] = true
+			}
+		case SlotRight:
+			defZone = workbench.ZoneRightTop
+			if ps.DefaultOpen {
+				dockOpen["right"] = true
+			}
+		case SlotBottom:
+			defZone = workbench.ZoneBottom
+			if ps.DefaultOpen {
+				dockOpen["bottom"] = true
+			}
+		}
+		customPanels = append(customPanels, workbench.CustomPanelExtension{
+			ID:          workbench.PanelID("custom:" + ps.ID),
+			ModuleID:    ps.ModuleID,
+			Title:       func() string { return k.T(ps.TitleKey, ps.FallbackTitle) },
+			DefaultZone: defZone,
+			DefaultOpen: ps.DefaultOpen,
+			Render: func() {
+				if ps.Render != nil {
+					ps.Render(k)
+				}
+			},
+		})
+	}
+
+	customLaunchers := make([]workbench.CustomLauncherExtension, 0, len(launchers))
+	for _, l := range launchers {
+		ls := l
+		customLaunchers = append(customLaunchers, workbench.CustomLauncherExtension{
+			ID:            ls.ID,
+			ModuleID:      ls.ModuleID,
+			Title:         func() string { return k.T(ls.TitleKey, ls.FallbackTitle) },
+			Description:   func() string { return k.T(ls.DescKey, ls.FallbackDesc) },
+			Badge:         ls.Badge,
+			AccentHex:     ls.AccentHex,
+			ShortcutLabel: ls.ShortcutLabel,
+			OnLaunch: func() {
+				if ls.OnLaunch != nil {
+					ls.OnLaunch(k)
+				}
+			},
+		})
+	}
+
+	customCommands := make([]workbench.CustomCommandExtension, 0, len(commands))
+	for _, c := range commands {
+		cs := c
+		customCommands = append(customCommands, workbench.CustomCommandExtension{
+			ID:            cs.ID,
+			ModuleID:      cs.ModuleID,
+			Title:         func() string { return k.T(cs.TitleKey, cs.FallbackTitle) },
+			ShortcutMod:   cs.ShortcutMod,
+			ShortcutKey:   cs.ShortcutKey,
+			ShortcutLabel: cs.ShortcutLabel,
+			Run: func() {
+				if cs.Run != nil {
+					cs.Run(k)
+				}
+			},
+		})
+	}
+
+	customStatus := make([]workbench.CustomStatusExtension, 0, len(statusItems))
+	for _, st := range statusItems {
+		ss := st
+		var onClick func()
+		if ss.OnClick != nil {
+			onClick = func() { ss.OnClick(k) }
+		}
+		customStatus = append(customStatus, workbench.CustomStatusExtension{
+			ID:         ss.ID,
+			ModuleID:   ss.ModuleID,
+			AlignRight: ss.AlignRight,
+			Text: func() string {
+				if ss.Text != nil {
+					return ss.Text(k)
+				}
+				return ""
+			},
+			OnClick: onClick,
+		})
+	}
+
+	prof := workbench.ModularProfile{
+		AppID:              k.Spec.ID,
+		BrandName:          k.Spec.Title,
+		Version:            k.Spec.Version,
+		VaultPath:          vaultPath,
+		EphemeralVault:     k.Spec.EphemeralVault,
+		MasterPassword:     k.Spec.MasterPassword,
+		DefaultLocale:      k.Spec.DefaultLocale,
+		DefaultTheme:       k.Spec.DefaultTheme,
+		InitialZoomPct:     k.Spec.InitialZoomPct,
+		Features:           features,
+		PanelZoneOverrides: zoneOverrides,
+		InitialDockOpen:    dockOpen,
+		CustomPanels:       customPanels,
+		CustomLaunchers:    customLaunchers,
+		CustomCommands:     customCommands,
+		CustomStatusItems:  customStatus,
+	}
+
+	app := workbench.NewModularAppState(prof)
+	k.App = app
+
+	// Share core reactive signals directly with AppState so external callers reading
+	// either k.StatusBanner / k.Locale / k.ActiveTabID or k.App.* observe unified state.
+	k.Locale = app.Locale
+	k.ThemeName = app.TerminalThemeName
+	k.UITheme = app.UITheme
+	k.StatusBanner = app.StatusBanner
+	k.LeftOpen = app.LeftDockOpen
+	k.RightOpen = app.RightDockOpen
+	k.BottomOpen = app.BottomDockOpen
+	k.ActiveTabID = app.ActiveTabID
+
+	for _, fn := range postInits {
+		fn(app)
+	}
 }
 
 func (k *Kernel) finalizeSlotDefaults() {
@@ -225,12 +439,14 @@ func (k *Kernel) Start() {
 	})
 }
 
-// BindUIContext associates the live MyGo *ui.Context with Kernel for thread-safe
-// PostUI marshaling from background goroutines.
+// BindUIContext associates the live MyGo *ui.Context with Kernel and AppState.
 func (k *Kernel) BindUIContext(ctx *ui.Context) {
 	k.mu.Lock()
 	k.uiCtx = ctx
 	k.mu.Unlock()
+	if k.App != nil {
+		k.App.BindUIContext(ctx)
+	}
 }
 
 // PostUI schedules fn on the MyGo UI thread when a live UI context is bound,
@@ -243,7 +459,11 @@ func (k *Kernel) PostUI(fn func()) {
 	ctx := k.uiCtx
 	k.mu.RUnlock()
 	if ctx != nil {
-		ctx.Post(fn)
+		if k.App != nil {
+			k.App.PostUI(fn)
+		} else {
+			ctx.Post(fn)
+		}
 		return
 	}
 	k.postMu.Lock()
@@ -261,8 +481,7 @@ func (k *Kernel) bumpCapRevision() {
 }
 
 // NotifyCapabilitiesChanged triggers reactive re-evaluation for views watching
-// dynamic capability state (such as unlocking a KeePass vault or connecting an
-// SSH session that exposes a new SFTP VFS mount).
+// dynamic capability state.
 func (k *Kernel) NotifyCapabilitiesChanged() {
 	k.bumpCapRevision()
 }
@@ -284,6 +503,11 @@ func (k *Kernel) HasModule(moduleID string) bool {
 
 // TerminalTheme returns the active *terminal.Theme synchronized with UITheme.
 func (k *Kernel) TerminalTheme() *terminal.Theme {
+	if k.App != nil && k.App.TermTheme != nil {
+		if th := k.App.TermTheme.Peek(); th != nil {
+			return th
+		}
+	}
 	k.mu.RLock()
 	defer k.mu.RUnlock()
 	if k.termTheme != nil {
@@ -294,6 +518,10 @@ func (k *Kernel) TerminalTheme() *terminal.Theme {
 
 // SetTheme updates both the Workbench UITheme and synchronized TerminalTheme.
 func (k *Kernel) SetTheme(themeName string) {
+	if k.App != nil {
+		k.App.ApplyBuiltinTheme(themeName)
+		return
+	}
 	uiTheme, termTheme := DeriveThemeFromTerminal(themeName)
 	k.mu.Lock()
 	k.termTheme = termTheme
@@ -336,14 +564,22 @@ func (k *Kernel) lookupLocale(loc, key, fallback string) string {
 		return fallback
 	}
 	k.mu.RLock()
-	defer k.mu.RUnlock()
 	if m, ok := k.i18n[loc]; ok {
 		if v, exists := m[key]; exists && v != "" {
+			k.mu.RUnlock()
 			return v
 		}
 	}
 	if m, ok := k.i18n["en"]; ok {
 		if v, exists := m[key]; exists && v != "" {
+			k.mu.RUnlock()
+			return v
+		}
+	}
+	k.mu.RUnlock()
+
+	if k.App != nil {
+		if v := workbench.LookupTranslation(loc, key); v != "" && v != key {
 			return v
 		}
 	}
@@ -353,15 +589,14 @@ func (k *Kernel) lookupLocale(loc, key, fallback string) string {
 	return key
 }
 
-// RegisterPanel mounts a dockable panel into SlotLeft, SlotRight, or SlotBottom.
+// RegisterPanel mounts a custom dockable panel into SlotLeft, SlotRight, or SlotBottom.
 func (k *Kernel) RegisterPanel(p PanelSpec) {
 	k.mu.Lock()
 	k.panels = append(k.panels, p)
 	k.mu.Unlock()
 }
 
-// RegisterLauncher mounts a unified workspace entry point into the top bar,
-// Welcome screen, and Command Palette.
+// RegisterLauncher mounts a custom workspace entry point into menus, Welcome Hub, and Command Palette.
 func (k *Kernel) RegisterLauncher(l LauncherSpec) {
 	k.mu.Lock()
 	k.launchers = append(k.launchers, l)
@@ -382,7 +617,7 @@ func (k *Kernel) RegisterStatusItem(item StatusItemSpec) {
 	k.mu.Unlock()
 }
 
-// RegisterSettingsSection adds a module-owned tab to the unified Settings dialog.
+// RegisterSettingsSection adds a module-owned tab to the unified Settings metadata.
 func (k *Kernel) RegisterSettingsSection(sec SettingsSectionSpec) {
 	k.mu.Lock()
 	k.settingsSections = append(k.settingsSections, sec)
@@ -403,7 +638,7 @@ func (k *Kernel) RegisterLifecycle(lc LifecycleSpec) {
 	k.mu.Unlock()
 }
 
-// PanelsForSlot returns all registered panels assigned to slot.
+// PanelsForSlot returns all registered custom panels assigned to slot.
 func (k *Kernel) PanelsForSlot(slot SlotKind) []PanelSpec {
 	k.mu.RLock()
 	defer k.mu.RUnlock()
@@ -416,8 +651,16 @@ func (k *Kernel) PanelsForSlot(slot SlotKind) []PanelSpec {
 	return out
 }
 
-// FocusPanel reveals slot and activates panelID inside it.
+// FocusPanel reveals slot and activates panelID inside the workbench dock.
 func (k *Kernel) FocusPanel(panelID string) bool {
+	if k.App != nil {
+		for _, pid := range k.App.EffectivePanelIDs() {
+			if string(pid) == panelID || string(pid) == "custom:"+panelID {
+				k.App.RevealPanel(pid)
+				return true
+			}
+		}
+	}
 	k.mu.RLock()
 	var found *PanelSpec
 	for i := range k.panels {
@@ -451,7 +694,7 @@ func (k *Kernel) NextID(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, n)
 }
 
-// OpenTab mounts tab into the center workspace and focuses it.
+// OpenTab mounts tab into the production center workspace (and N-ary SplitTree) and focuses it.
 func (k *Kernel) OpenTab(tab *TabSpec) string {
 	if tab == nil {
 		return ""
@@ -463,7 +706,6 @@ func (k *Kernel) OpenTab(tab *TabSpec) string {
 		tab.Title = ui.NewSignal(tab.ID)
 	}
 	if !tab.Closable {
-		// Default workspace tabs to closable unless explicitly pinned.
 		tab.Closable = true
 	}
 	cur := append([]*TabSpec(nil), k.Tabs.Peek()...)
@@ -475,12 +717,44 @@ func (k *Kernel) OpenTab(tab *TabSpec) string {
 	}
 	cur = append(cur, tab)
 	k.Tabs.Set(cur)
-	k.FocusTab(tab.ID)
+
+	if k.App != nil {
+		ts := tab
+		mounted := k.App.OpenCustomStudioTab(
+			ts.ID,
+			ts.Kind,
+			ts.ModuleID,
+			ts.Title,
+			ts.AccentHex,
+			ts.Closable,
+			func() {
+				if ts.Render != nil {
+					ts.Render(k)
+				}
+			},
+			ts.OnActivate,
+			ts.OnClose,
+		)
+		if mounted != nil {
+			ts.ID = mounted.ID
+		}
+	} else {
+		k.FocusTab(tab.ID)
+	}
 	return tab.ID
 }
 
 // FocusTab activates tabID in the primary workspace pane.
 func (k *Kernel) FocusTab(tabID string) {
+	if k.App != nil {
+		for _, t := range k.App.Tabs.Peek() {
+			if t != nil && t.ID == tabID {
+				k.App.ActiveTabID.Set(tabID)
+				k.App.FocusedTabID.Set(tabID)
+				break
+			}
+		}
+	}
 	for _, t := range k.Tabs.Peek() {
 		if t.ID == tabID {
 			k.ActiveTabID.Set(tabID)
@@ -492,7 +766,7 @@ func (k *Kernel) FocusTab(tabID string) {
 	}
 }
 
-// ActiveTab returns the currently focused *TabSpec, or nil when none is open.
+// ActiveTab returns the currently focused *TabSpec if opened via OpenTab, or a synthesized descriptor.
 func (k *Kernel) ActiveTab() *TabSpec {
 	id := k.ActiveTabID.Peek()
 	if id == "" {
@@ -503,14 +777,56 @@ func (k *Kernel) ActiveTab() *TabSpec {
 			return t
 		}
 	}
+	if k.App != nil {
+		if cur := k.App.ActiveTab(); cur != nil {
+			return &TabSpec{
+				ID:        cur.ID,
+				Kind:      tabSyntheticKind(cur),
+				ModuleID:  cur.CustomModuleID,
+				Title:     cur.Title,
+				AccentHex: cur.BadgeHex,
+				Closable:  !cur.IsPinnedPeek(),
+			}
+		}
+	}
 	return nil
 }
 
-// FindTabByKind returns the first open tab matching kind, or nil.
+func tabSyntheticKind(t *workbench.TabSession) string {
+	if t == nil {
+		return ""
+	}
+	if t.Kind == workbench.TabKindCustom && t.CustomSubKind != "" {
+		return t.CustomSubKind
+	}
+	if t.Kind == workbench.TabKindSession && strings.HasPrefix(strings.ToLower(t.RawURI), "mydesk://") {
+		return "mydesk.viewer"
+	}
+	return string(t.Kind)
+}
+
+// FindTabByKind returns the first open tab matching kind across both custom and native workbench tabs.
 func (k *Kernel) FindTabByKind(kind string) *TabSpec {
 	for _, t := range k.Tabs.Peek() {
 		if t.Kind == kind {
 			return t
+		}
+	}
+	if k.App != nil {
+		for _, cur := range k.App.Tabs.Peek() {
+			if cur == nil {
+				continue
+			}
+			if tabSyntheticKind(cur) == kind || string(cur.Kind) == kind {
+				return &TabSpec{
+					ID:        cur.ID,
+					Kind:      kind,
+					ModuleID:  cur.CustomModuleID,
+					Title:     cur.Title,
+					AccentHex: cur.BadgeHex,
+					Closable:  !cur.IsPinnedPeek(),
+				}
+			}
 		}
 	}
 	return nil
@@ -518,6 +834,22 @@ func (k *Kernel) FindTabByKind(kind string) *TabSpec {
 
 // CloseTab invokes the tab's OnClose hook and removes it from the workspace.
 func (k *Kernel) CloseTab(tabID string) bool {
+	if k.App != nil {
+		before := len(k.App.Tabs.Peek())
+		k.App.CloseTab(tabID)
+		if len(k.App.Tabs.Peek()) < before {
+			cur := k.Tabs.Peek()
+			next := make([]*TabSpec, 0, len(cur))
+			for _, t := range cur {
+				if t.ID != tabID {
+					next = append(next, t)
+				}
+			}
+			k.Tabs.Set(next)
+			return true
+		}
+	}
+
 	cur := k.Tabs.Peek()
 	idx := -1
 	var target *TabSpec
@@ -538,36 +870,18 @@ func (k *Kernel) CloseTab(tabID string) bool {
 	next = append(next, cur[:idx]...)
 	next = append(next, cur[idx+1:]...)
 	k.Tabs.Set(next)
-
-	if k.SplitTabID.Peek() == tabID {
-		k.SplitTabID.Set("")
-	}
-	if k.ActiveTabID.Peek() == tabID {
-		if len(next) == 0 {
-			k.ActiveTabID.Set("")
-		} else if idx < len(next) {
-			k.FocusTab(next[idx].ID)
-		} else {
-			k.FocusTab(next[len(next)-1].ID)
-		}
-	}
 	return true
 }
 
-// ToggleSplitWorkspace toggles a side-by-side secondary pane in the center
-// workspace when 2 or more tabs are open.
+// ToggleSplitWorkspace toggles a side-by-side split pane in the center workspace.
 func (k *Kernel) ToggleSplitWorkspace() {
-	if k.SplitTabID.Peek() != "" {
-		k.SplitTabID.Set("")
-		return
-	}
-	tabs := k.Tabs.Peek()
-	active := k.ActiveTabID.Peek()
-	for _, t := range tabs {
-		if t.ID != active {
-			k.SplitTabID.Set(t.ID)
-			return
+	if k.App != nil {
+		if k.App.IsWorkspaceSplit() {
+			k.App.CloseWorkspaceSplit()
+		} else if cur := k.App.ActiveTab(); cur != nil {
+			k.App.SplitWorkspaceDirection(cur, workbench.SplitRight)
 		}
+		return
 	}
 }
 
@@ -682,41 +996,68 @@ func (k *Kernel) ActiveTaskCount() int {
 // DispatchCLI parses args across all registered module CLI hooks and executes
 // any matching headless daemon/utility entrypoint before GUI launch.
 func (k *Kernel) DispatchCLI(ctx context.Context, args []string) (handled bool, exitCode int, err error) {
+	_, handled, exitCode, err = k.dispatchCLIWithLaunchOpts(ctx, args)
+	return handled, exitCode, err
+}
+
+type guiLaunchCLIFlags struct {
+	connectURI   string
+	connectMode  string
+	workDir      string
+	initZoom     string
+	devTools     bool
+	experimental bool
+	autostart    bool
+}
+
+func (k *Kernel) dispatchCLIWithLaunchOpts(ctx context.Context, args []string) (opts guiLaunchCLIFlags, handled bool, exitCode int, err error) {
 	k.mu.RLock()
 	hooks := append([]CLIHookSpec(nil), k.cliHooks...)
 	k.mu.RUnlock()
-	if len(hooks) == 0 {
-		return false, 0, nil
-	}
+
 	fs := flag.NewFlagSet(k.Spec.ID, flag.ContinueOnError)
-	showVer := fs.Bool("version", false, "Print assembled application version and mounted modules")
+	fs.StringVar(&opts.connectURI, "connect", "", "Connect immediately to target URI on window launch")
+	fs.StringVar(&opts.connectMode, "mode", "", "Initial view mode for --connect (vt, split, hex, vfs, desktop)")
+	fs.StringVar(&opts.workDir, "workdir", "", "Initial local shell working directory")
+	fs.StringVar(&opts.initZoom, "zoom", "", "Initial interface zoom multiplier or percentage (e.g. 1.25x or 125%)")
+	fs.BoolVar(&opts.devTools, "devtools", false, "Enable MyGo UI Inspector")
+	fs.BoolVar(&opts.experimental, "experimental", false, "Enable experimental extended features")
+	fs.BoolVar(&opts.autostart, "autostart", false, "Internal marker when launched automatically at OS login")
+	showVer := fs.Bool("version", false, "Print version, mounted modules, and copyright information")
+
 	for _, h := range hooks {
 		if h.RegisterFlags != nil {
 			h.RegisterFlags(fs)
 		}
 	}
 	if parseErr := fs.Parse(args); parseErr != nil {
-		return true, 2, parseErr
+		return opts, true, 2, parseErr
 	}
-	if *showVer {
-		fmt.Printf("%s v%s (modules: %s)\n", k.Spec.Title, k.Spec.Version, strings.Join(k.MountedModules(), ", "))
-		return true, 0, nil
+	if opts.connectURI == "" && fs.NArg() > 0 && strings.Contains(fs.Arg(0), "://") {
+		opts.connectURI = strings.TrimSpace(fs.Arg(0))
 	}
 	for _, h := range hooks {
 		if h.TryHandle != nil {
 			ok, code, hErr := h.TryHandle(ctx)
 			if ok {
-				return true, code, hErr
+				return opts, true, code, hErr
 			}
 		}
 	}
-	return false, 0, nil
+	if *showVer {
+		if strings.EqualFold(k.Spec.ID, "myterm") && k.App != nil && k.App.HasAllBuiltinFeatures() {
+			fmt.Println(workbench.FormatVersionAndCopyrightReport())
+		} else {
+			fmt.Printf("%s v%s (modules: %s)\n%s\n", k.Spec.Title, k.Spec.Version, strings.Join(k.MountedModules(), ", "), workbench.AppCopyright)
+		}
+		return opts, true, 0, nil
+	}
+	return opts, false, 0, nil
 }
 
-// RequestClose checks all module BeforeClose hooks; if any module vetoes close,
-// opens the Kernel's Close Guard confirmation modal and returns false.
+// RequestClose checks all module BeforeClose hooks and AppState's active-connection close guard.
 func (k *Kernel) RequestClose() bool {
-	if k.forceQuit.Load() {
+	if k.forceQuit.Load() || (k.App != nil && k.App.ForceQuitConfirmed()) {
 		return true
 	}
 	k.mu.RLock()
@@ -733,10 +1074,18 @@ func (k *Kernel) RequestClose() bool {
 				k.PostUI(func() {
 					k.CloseGuardReason.Set(reason)
 					k.CloseGuardOpen.Set(true)
+					if k.App != nil && k.App.CloseGuardUI != nil {
+						k.App.CloseGuardUI.ActiveCount.Set(1)
+						k.App.CloseGuardUI.SummaryItems.Set([]string{reason})
+						k.App.CloseGuardUI.Open.Set(true)
+					}
 				})
 				return false
 			}
 		}
+	}
+	if k.App != nil {
+		return k.App.RequestApplicationClose()
 	}
 	return true
 }
@@ -746,11 +1095,13 @@ func (k *Kernel) ConfirmForceClose() {
 	k.forceQuit.Store(true)
 	k.PostUI(func() {
 		k.CloseGuardOpen.Set(false)
+		if k.App != nil && k.App.CloseGuardUI != nil {
+			k.App.CloseGuardUI.Open.Set(false)
+		}
 	})
 }
 
-// Shutdown cancels running tasks, closes open tabs, and runs module OnShutdown
-// hooks with a bounded timeout.
+// Shutdown cancels running tasks, runs module OnShutdown hooks, and tears down all AppState sessions/daemons.
 func (k *Kernel) Shutdown() {
 	k.shutOnce.Do(func() {
 		k.taskMu.Lock()
@@ -780,6 +1131,10 @@ func (k *Kernel) Shutdown() {
 			if hooks[i].OnShutdown != nil {
 				hooks[i].OnShutdown(ctx, k)
 			}
+		}
+
+		if k.App != nil {
+			k.App.ShutdownAllRemoteServicesAndSessions()
 		}
 	})
 }

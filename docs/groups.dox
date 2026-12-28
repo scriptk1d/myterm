@@ -5,7 +5,7 @@
  * @defgroup app_entry Application Entrypoint & Window Chrome
  * @brief Native GPU window bootstrap, CLI flags (`--connect`, `--mode`, `--workdir`, `--zoom`, `--experimental`, `--version`), and 0px square window corner platform hooks.
  *
- * @defgroup workbench Reactive GPU Workbench UI (internal/workbench)
+ * @defgroup workbench Reactive GPU Workbench UI (pkg/workbench)
  * @brief 5-zone dockable & floating sub-window IDE, clean search-box-free custom title/menu bar, multi-pane Workspace Profiles,
  *        Multi-Vendor S3 Object Storage Manager (AWS S3, Cloudflare R2, Alibaba Cloud OSS, Tencent Cloud COS, GCS S3, DigitalOcean Spaces, Hetzner, Backblaze B2, Wasabi, MinIO),
  *        terminal drag-and-drop & clipboard PNG screenshot auto-upload to remote `OSC 7` CWD, local `SSH_AUTH_SOCK` exporter,

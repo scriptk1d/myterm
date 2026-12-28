@@ -30,10 +30,11 @@ import (
 func main() {
 	err := wb.Run(wb.AppSpec{
 		ID:    "myterm-next",
-		Title: "myterm Modular Workbench",
+		Title: "myterm",
 		Modules: []wb.Module{
-			term.New(term.WithAutoOpen(true), term.WithSmoothCursor(true)),
-			remote.New(remote.WithBookmarksSidebar(true, true)),
+			term.New(),
+			quickcmd.New(),
+			remote.New(),
 			mydesk.New(mydesk.WithRoles(true, true, true)),
 			filer.New(),
 			nettopo.New(),
@@ -47,7 +48,6 @@ func main() {
 			automation.New(),
 			keepass.New(),
 			editor.New(),
-			quickcmd.New(quickcmd.WithSlot(wb.SlotRight), quickcmd.WithDefaultOpen(true)),
 		},
 	})
 	if err != nil {

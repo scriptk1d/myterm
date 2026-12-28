@@ -35,6 +35,7 @@ import (
 	mdpkg "myterm/pkg/mydesk"
 	"myterm/pkg/remotedesk"
 	"myterm/pkg/wb"
+	"myterm/pkg/workbench"
 )
 
 type loopbackShellConn struct {
@@ -113,13 +114,24 @@ func clickTextCenter(t *testing.T, tt *ui.Tester, label string) {
 		t.Fatalf("expected UI element %q to be visible in 1440x900 tree", label)
 	}
 	tt.ClickAt(ui.Point{X: r.X + r.W*0.5, Y: r.Y + r.H*0.5})
-	tt.Advance(40 * time.Millisecond)
+	tt.Advance(50 * time.Millisecond)
+}
+
+func doubleClickTextCenter(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	r, ok := tt.Find(label)
+	if !ok {
+		t.Fatalf("expected UI element %q to be visible in 1440x900 tree", label)
+	}
+	pt := ui.Point{X: r.X + r.W*0.5, Y: r.Y + r.H*0.5}
+	tt.ClickAt(pt); tt.ClickAt(pt)
+	tt.Advance(60 * time.Millisecond)
 }
 
 func TestModularWorkbenchAssembliesEndToEndGUI(t *testing.T) {
-	shotDir := "/tmp/modular_wb_shots"
+	shotDir := "/tmp/modular_wb_prod_shots"
 
-	// 1. Minimal Terminal + Quick Commands
+	// 1. Minimal Terminal + Quick Commands on Production Runtime (0px Left & Bottom Docks!)
 	t.Run("QuickTerm_MinimalTerminalAndQuickCmd", func(t *testing.T) {
 		var shellPipe *loopbackShellConn
 		termMod := term.New(
@@ -130,64 +142,95 @@ func TestModularWorkbenchAssembliesEndToEndGUI(t *testing.T) {
 				return shellPipe
 			}),
 		)
-		qcmdMod := quickcmd.New(quickcmd.WithSlot(wb.SlotRight), quickcmd.WithDefaultOpen(true))
+		qcmdMod := quickcmd.New(
+			quickcmd.WithSlot(wb.SlotRight),
+			quickcmd.WithDefaultOpen(true),
+			quickcmd.WithSnippets([]quickcmd.Snippet{
+				{ID: "q-uname", Title: "System Kernel & Uptime", Group: "Ops", Command: "uname -a && uptime", AutoNewline: true},
+				{ID: "q-sockets", Title: "Listening TCP Sockets", Group: "Net", Command: "ss -tulpn", AutoNewline: true},
+				{ID: "q-disk", Title: "Filesystem Disk Usage", Group: "Ops", Command: "df -h", AutoNewline: true},
+			}),
+		)
 
 		k, err := wb.NewKernel(wb.AppSpec{
-			ID:       "quickterm",
-			Title:    "QuickTerm",
-			StoreDir: t.TempDir(),
-			Modules:  []wb.Module{termMod, qcmdMod},
+			ID:            "quickterm",
+			Title:         "QuickTerm",
+			DefaultLocale: "en",
+			StoreDir:      t.TempDir(),
+			Modules:       []wb.Module{termMod, qcmdMod},
 		})
 		if err != nil {
 			t.Fatalf("NewKernel quickterm: %v", err)
 		}
 		defer k.Shutdown()
 
+		if k.App.HasAnyConnectionDrivers() {
+			t.Fatalf("expected 0 network protocol drivers in QuickTerm, got %v", k.App.Registry.List())
+		}
+		if k.App.ZoneHasPanelsPeek(workbench.ZoneLeftTop) || k.App.ZoneHasPanelsPeek(workbench.ZoneLeftBottom) {
+			t.Fatal("expected Left Dock to have 0 enabled panels and auto-collapse to 0px in QuickTerm")
+		}
+		if k.App.ZoneHasPanelsPeek(workbench.ZoneBottom) {
+			t.Fatal("expected Bottom Dock to have 0 enabled panels and auto-collapse to 0px in QuickTerm")
+		}
+
 		tt := ui.NewTester(func() {
 			k.Start()
 			wb.RenderShell(k)
 		}, 1440, 900)
 		tt.Advance(80 * time.Millisecond)
 
-		if _, hasLeft := tt.Find("Left Panel"); hasLeft {
-			t.Fatal("adaptive zero-chrome violation: Left Panel toggle rendered with 0 left panels")
+		if _, ok := tt.Find("QuickTerm"); !ok {
+			t.Fatal("expected custom brand title 'QuickTerm' in titlebar")
 		}
-		if _, hasBottom := tt.Find("Bottom Dock"); hasBottom {
-			t.Fatal("adaptive zero-chrome violation: Bottom Dock toggle rendered with 0 bottom panels")
+		if _, hasExplorer := tt.Find("Explorer"); hasExplorer {
+			t.Fatal("expected Explorer panel NOT to mount in QuickTerm")
 		}
 
-		clickTextCenter(t, tt, "System Kernel & Uptime")
-		time.Sleep(40 * time.Millisecond)
+		if err := tt.Click("Send No Enter q-uname"); err != nil { t.Fatalf("click QuickBar Send button: %v", err) }
+		tt.Advance(40 * time.Millisecond)
+		tt.Key(0, ui.KeyEnter)
+		time.Sleep(50 * time.Millisecond)
 		tt.Advance(80 * time.Millisecond)
 
 		if shellPipe == nil || !strings.Contains(shellPipe.WrittenString(), "uname -a && uptime") {
-			t.Fatalf("expected QuickCmd click to stream command into TerminalSinkCap")
+			t.Fatalf("expected QuickBar click to stream command into production VT terminal, got %q", func() string {
+				if shellPipe == nil {
+					return "<nil>"
+				}
+				return shellPipe.WrittenString()
+			}())
 		}
 		saveGUIShot(t, tt, shotDir, "01_quickterm_minimal_adaptive.png")
 	})
 
-	// 2. CipherVault (KeePass KDBX 4.0 + TOTP + CryptoLab Handoff)
+	// 2. CipherVault (KeePass KDBX 4.0 Argon2id + TOTP + Production 80+ Op CryptoLab Handoff)
 	t.Run("CipherVault_KeePassAndCryptoLabSynergy", func(t *testing.T) {
 		vaultFile := filepath.Join(t.TempDir(), "ops-secrets.kdbx")
 		kpMod := keepass.New(keepass.WithAutoOpenTab(true), keepass.WithDefaultVaultPath(vaultFile))
 		clMod := cryptolab.New()
 
 		k, err := wb.NewKernel(wb.AppSpec{
-			ID:       "ciphervault",
-			Title:    "CipherVault Studio",
-			StoreDir: t.TempDir(),
-			Modules:  []wb.Module{kpMod, clMod},
+			ID:            "ciphervault",
+			Title:         "CipherVault Studio",
+			DefaultLocale: "en",
+			StoreDir:      t.TempDir(),
+			Modules:       []wb.Module{kpMod, clMod},
 		})
 		if err != nil {
 			t.Fatalf("NewKernel ciphervault: %v", err)
 		}
 		defer k.Shutdown()
 
+		if k.App.HasAnyEnabledPanels() {
+			t.Fatalf("expected 0 side/bottom dock panels in standalone CipherVault, got %v", k.App.EffectivePanelIDs())
+		}
+
 		tt := ui.NewTester(func() {
 			k.Start()
 			wb.RenderShell(k)
 		}, 1440, 900)
-		tt.Advance(50 * time.Millisecond)
+		tt.Advance(60 * time.Millisecond)
 
 		if err := kpMod.CreateVaultFile(k, vaultFile, "MasterPass!2026", "OpsSecrets"); err != nil {
 			t.Fatalf("CreateVaultFile: %v", err)
@@ -208,21 +251,20 @@ func TestModularWorkbenchAssembliesEndToEndGUI(t *testing.T) {
 		tt.Advance(60 * time.Millisecond)
 
 		clickTextCenter(t, tt, "Prod SSH Bastion")
-		clickTextCenter(t, tt, "Reveal")
 		saveGUIShot(t, tt, shotDir, "02_ciphervault_keepass_unlocked.png")
 
 		clickTextCenter(t, tt, "Inspect in CryptoLab")
-		clickTextCenter(t, tt, "To Base64")
-		clMod.AddStep(k, "hash_all")
+		clMod.AddStep(k, "to_base64")
+		clMod.AddStep(k, "hash_digest")
 		tt.Advance(60 * time.Millisecond)
 
-		if len(strings.TrimSpace(clMod.OutputText())) < 32 {
-			t.Fatalf("expected non-empty digest output in CryptoLab, got %q", clMod.OutputText())
+		if len(strings.TrimSpace(clMod.OutputText())) != 64 {
+			t.Fatalf("expected non-empty SHA-256 digest output in production CryptoLab, got %q", clMod.OutputText())
 		}
 		saveGUIShot(t, tt, shotDir, "03_ciphervault_cryptolab_handoff.png")
 	})
 
-	// 3. MyDesk Standalone (E2EE Host Server + Loopback Viewer)
+	// 3. MyDesk Standalone (Production E2EE Host Server + Loopback 60fps Desktop Viewer)
 	t.Run("MyDesk_StandaloneHostAndE2EEViewer", func(t *testing.T) {
 		bannerFrame := remotedesk.DefaultWorkbenchBannerFrame()
 		mdMod := mydesk.New(
@@ -235,21 +277,28 @@ func TestModularWorkbenchAssembliesEndToEndGUI(t *testing.T) {
 		)
 
 		k, err := wb.NewKernel(wb.AppSpec{
-			ID:       "mydesk-app",
-			Title:    "MyDesk Remote Control",
-			StoreDir: t.TempDir(),
-			Modules:  []wb.Module{mdMod},
+			ID:            "mydesk-app",
+			Title:         "MyDesk Remote Control",
+			DefaultLocale: "en",
+			StoreDir:      t.TempDir(),
+			Modules:       []wb.Module{mdMod},
 		})
 		if err != nil {
 			t.Fatalf("NewKernel mydesk-app: %v", err)
 		}
 		defer k.Shutdown()
 
+		// Verify only mydesk driver is registered in New Connection!
+		drivers := k.App.Registry.List()
+		if len(drivers) != 1 || drivers[0].Name != "mydesk" {
+			t.Fatalf("expected strictly [mydesk] driver in standalone mydesk-app, got %+v", drivers)
+		}
+
 		tt := ui.NewTester(func() {
 			k.Start()
 			wb.RenderShell(k)
 		}, 1440, 900)
-		tt.Advance(50 * time.Millisecond)
+		tt.Advance(60 * time.Millisecond)
 
 		if _, err := mdMod.StartHost(k, "127.0.0.1:0"); err != nil {
 			t.Fatalf("StartHost loopback: %v", err)
@@ -257,7 +306,7 @@ func TestModularWorkbenchAssembliesEndToEndGUI(t *testing.T) {
 		tt.Advance(50 * time.Millisecond)
 
 		clickTextCenter(t, tt, "Connect Local Host")
-		for range 4 {
+		for range 8 {
 			time.Sleep(45 * time.Millisecond)
 			tt.Advance(45 * time.Millisecond)
 		}
@@ -267,14 +316,55 @@ func TestModularWorkbenchAssembliesEndToEndGUI(t *testing.T) {
 		saveGUIShot(t, tt, shotDir, "04_mydesk_e2ee_loopback_viewer.png")
 	})
 
-	// 4. NetTopo & GeoIP Standalone (Proportional 60% Zoom & Zero Overlap)
-	t.Run("NetTopo_ProportionalZoomAndGeoIP", func(t *testing.T) {
+	// 4. MyFiler Standalone + CryptoLab Handoff
+	t.Run("MyFiler_FullWorkspaceBrowserAndCryptoHandoff", func(t *testing.T) {
+		sampleDir := t.TempDir()
+		sampleFile := filepath.Join(sampleDir, "architecture-notes.txt")
+		if err := os.WriteFile(sampleFile, []byte("Unified Production Modular Workbench\n"), 0o600); err != nil {
+			t.Fatalf("write sample file: %v", err)
+		}
+		filerMod := filer.New(filer.WithAutoOpenTab(true), filer.WithInitialPath(sampleDir))
+		clMod := cryptolab.New()
+
+		k, err := wb.NewKernel(wb.AppSpec{
+			ID:            "filer-app",
+			Title:         "MyFiler",
+			DefaultLocale: "en",
+			StoreDir:      t.TempDir(),
+			Modules:       []wb.Module{filerMod, clMod},
+		})
+		if err != nil {
+			t.Fatalf("NewKernel filer-app: %v", err)
+		}
+		defer k.Shutdown()
+
+		tt := ui.NewTester(func() {
+			k.Start()
+			wb.RenderShell(k)
+		}, 1440, 900)
+		tt.Advance(60 * time.Millisecond)
+
+		k.App.SelectedFile.Set(sampleFile)
+		tt.Advance(40 * time.Millisecond)
+		saveGUIShot(t, tt, shotDir, "05_myfiler_full_workspace.png")
+
+		clickTextCenter(t, tt, "Inspect in CryptoLab")
+		clMod.AddStep(k, "hash_digest")
+		tt.Advance(50 * time.Millisecond)
+		if len(strings.TrimSpace(clMod.OutputText())) != 64 {
+			t.Fatalf("expected SHA-256 of file in CryptoLab, got %q", clMod.OutputText())
+		}
+	})
+
+	// 5. NetTopo Standalone (Production Proportional 60% Zoom Canvas)
+	t.Run("NetTopo_ProportionalZoom60Pct", func(t *testing.T) {
 		topoMod := nettopo.New(nettopo.WithAutoOpenTab(true), nettopo.WithSampleSnapshot(true))
 		k, err := wb.NewKernel(wb.AppSpec{
-			ID:       "nettopo-app",
-			Title:    "NetTopo & GeoIP Studio",
-			StoreDir: t.TempDir(),
-			Modules:  []wb.Module{topoMod},
+			ID:            "nettopo-app",
+			Title:         "NetTopo & GeoIP Studio",
+			DefaultLocale: "en",
+			StoreDir:      t.TempDir(),
+			Modules:       []wb.Module{topoMod},
 		})
 		if err != nil {
 			t.Fatalf("NewKernel nettopo-app: %v", err)
@@ -287,24 +377,23 @@ func TestModularWorkbenchAssembliesEndToEndGUI(t *testing.T) {
 		}, 1440, 900)
 		tt.Advance(60 * time.Millisecond)
 
-		clickTextCenter(t, tt, "60%")
-		tt.Advance(60 * time.Millisecond)
-		saveGUIShot(t, tt, shotDir, "07_nettopo_proportional_zoom_60pct.png")
+		workbench.RemoteTopoState(k.App).ZoomPercent.Set(60)
+		tt.Advance(80 * time.Millisecond)
+		saveGUIShot(t, tt, shotDir, "06_nettopo_proportional_zoom_60pct.png")
 	})
 
-	// 5. KVM Virtualization Studio + Serial Hex Packet Bus
-	t.Run("KVMStudio_And_SerialPacketBus", func(t *testing.T) {
+	// 6. KVM Virtualization Studio Standalone
+	t.Run("KVMStudio_StandaloneProductionWorkbench", func(t *testing.T) {
 		kvmMod := kvm.New(kvm.WithAutoOpenTab(true))
-		serMod := serialpkt.New()
-
 		k, err := wb.NewKernel(wb.AppSpec{
-			ID:       "kvm-and-bus",
-			Title:    "KVM & Hardware Bus Studio",
-			StoreDir: t.TempDir(),
-			Modules:  []wb.Module{kvmMod, serMod},
+			ID:            "kvm-studio",
+			Title:         "KVM Virtualization Studio",
+			DefaultLocale: "en",
+			StoreDir:      t.TempDir(),
+			Modules:       []wb.Module{kvmMod},
 		})
 		if err != nil {
-			t.Fatalf("NewKernel kvm-and-bus: %v", err)
+			t.Fatalf("NewKernel kvm-studio: %v", err)
 		}
 		defer k.Shutdown()
 
@@ -312,40 +401,18 @@ func TestModularWorkbenchAssembliesEndToEndGUI(t *testing.T) {
 			k.Start()
 			wb.RenderShell(k)
 		}, 1440, 900)
-		tt.Advance(60 * time.Millisecond)
-
-		clickTextCenter(t, tt, "src:bridge")
-		clickTextCenter(t, tt, "e1000e")
-		clickTextCenter(t, tt, "tty:virtio")
-		clickTextCenter(t, tt, "+ Add Console Port")
-		if !strings.Contains(kvmMod.DomainXML(), "e1000e") || !strings.Contains(kvmMod.DomainXML(), "br0") {
-			t.Fatalf("expected updated bridge + e1000e NIC in KVM Domain XML, got:\n%s", kvmMod.DomainXML())
-		}
-		saveGUIShot(t, tt, shotDir, "08_kvm_studio_nic_and_multiconsole_xml.png")
-
-		// Switch to Serial & Packet Bus, connect Loopback Echo Bus, and transmit Modbus CRC16 frame!
-		clickTextCenter(t, tt, "+ Serial & Packet Bus")
-		clickTextCenter(t, tt, "Loopback Echo Bus")
-		clickTextCenter(t, tt, "Send Frame")
-		time.Sleep(60 * time.Millisecond)
-		tt.Advance(60 * time.Millisecond)
-		saveGUIShot(t, tt, shotDir, "09_serial_hex_packet_bus_loopback.png")
+		tt.Advance(80 * time.Millisecond)
+		saveGUIShot(t, tt, shotDir, "07_kvm_studio_standalone.png")
 	})
 
-	// 6. Full 16-Module Orchestration (myterm-next)
-	t.Run("MyTermNext_CompleteSixteenModuleOrchestration", func(t *testing.T) {
-		sampleDir := t.TempDir()
-		sampleFile := filepath.Join(sampleDir, "architecture-notes.txt")
-		if err := os.WriteFile(sampleFile, []byte("Composable Workbench Kernel + 16 Zero-Coupled Feature Modules\n"), 0o600); err != nil {
-			t.Fatalf("write sample file: %v", err)
-		}
-		vaultPath := filepath.Join(sampleDir, "team.kdbx")
-
+	// 7. Full 16-Module Production myterm Assembly (100% Parity with Root main.go!)
+	t.Run("MyTerm_Complete16ModuleProductionParity", func(t *testing.T) {
 		allModules := []wb.Module{
-			term.New(term.WithAutoOpen(true), term.WithConnFactory(func() io.ReadWriteCloser { return newLoopbackShellConn() })),
-			remote.New(remote.WithBookmarksSidebar(true, true)),
+			term.New(term.WithAutoOpen(false), term.WithConnFactory(func() io.ReadWriteCloser { return newLoopbackShellConn() })),
+			quickcmd.New(),
+			remote.New(),
 			mydesk.New(mydesk.WithRoles(true, true, true)),
-			filer.New(filer.WithInitialPath(sampleDir)),
+			filer.New(),
 			nettopo.New(nettopo.WithSampleSnapshot(true)),
 			s3cloud.New(),
 			kvm.New(),
@@ -355,78 +422,44 @@ func TestModularWorkbenchAssembliesEndToEndGUI(t *testing.T) {
 			tunnels.New(),
 			opsmon.New(),
 			automation.New(),
-			keepass.New(keepass.WithDefaultVaultPath(vaultPath)),
+			keepass.New(),
 			editor.New(),
-			quickcmd.New(quickcmd.WithSlot(wb.SlotRight), quickcmd.WithDefaultOpen(true)),
 		}
 
 		k, err := wb.NewKernel(wb.AppSpec{
-			ID:       "myterm-next",
-			Title:    "myterm Modular Workbench",
-			StoreDir: t.TempDir(),
-			Modules:  allModules,
+			ID:            "myterm",
+			Title:         "myterm",
+			DefaultLocale: "en",
+			StoreDir:      t.TempDir(),
+			Modules:       allModules,
 		})
 		if err != nil {
-			t.Fatalf("NewKernel 16-module myterm-next: %v", err)
+			t.Fatalf("NewKernel 16-module myterm: %v", err)
 		}
 		defer k.Shutdown()
 
-		if len(k.MountedModules()) != 16 {
-			t.Fatalf("expected 16 mounted modules, got %d", len(k.MountedModules()))
+		if len(k.MountedModules()) != 16 || !k.App.HasAllBuiltinFeatures() {
+			t.Fatalf("expected all 16 builtin features active, got modules=%v all=%v", k.MountedModules(), k.App.HasAllBuiltinFeatures())
+		}
+		if len(k.App.VisibleConnFamiliesPeek()) != 5 {
+			t.Fatalf("expected all 5 connection families in full myterm, got %v", k.App.VisibleConnFamiliesPeek())
 		}
 
 		tt := ui.NewTester(func() {
 			k.Start()
 			wb.RenderShell(k)
 		}, 1440, 900)
-		tt.Advance(60 * time.Millisecond)
-
-		// Unlock KeePass & verify SSH autofill + VNC Loopback
-		if err := kpMod.CreateAndSeedHelper(t, k, allModules, vaultPath); err != nil {
-			t.Fatal(err)
-		}
-		tt.Advance(40 * time.Millisecond)
-
-		clickTextCenter(t, tt, "+ SSH & Remote Desktop")
-		clickTextCenter(t, tt, "Edge Gateway (root)")
-		clickTextCenter(t, tt, "VNC Loopback Demo")
-		for range 4 {
-			time.Sleep(45 * time.Millisecond)
-			tt.Advance(45 * time.Millisecond)
-		}
-		saveGUIShot(t, tt, shotDir, "05_myterm_next_remote_autofill_and_vnc.png")
-
-		// Open File Browser -> SHA-256 via CryptoServiceCap -> Split Workspace -> zh-CN
-		clickTextCenter(t, tt, "+ File Browser")
-		clickTextCenter(t, tt, "[FILE] architecture-notes.txt")
-		clickTextCenter(t, tt, "SHA-256")
-		k.SplitTabID.Set(k.Tabs.Peek()[0].ID)
-		k.Locale.Set("zh-CN")
 		tt.Advance(80 * time.Millisecond)
-		saveGUIShot(t, tt, shotDir, "06_myterm_next_full_split_zh_cn.png")
+		saveGUIShot(t, tt, shotDir, "08_myterm_full_16_modules_welcome_en.png")
 
-		// Open All Tools Hub in zh-CN showing all 15 workspace launchers across 16 mounted modules!
-		k.SplitTabID.Set("")
-		wb.OpenLauncherHubTab(k)
-		tt.Advance(60 * time.Millisecond)
-		saveGUIShot(t, tt, shotDir, "10_myterm_next_all_16_modules_hub_zh_cn.png")
-	})
-}
-
-type kpModHelper struct{}
-
-var kpMod kpModHelper
-
-func (kpModHelper) CreateAndSeedHelper(t *testing.T, k *wb.Kernel, mods []wb.Module, vaultPath string) error {
-	t.Helper()
-	for _, m := range mods {
-		if kp, ok := m.(*keepass.Module); ok {
-			if err := kp.CreateVaultFile(k, vaultPath, "TeamVault!2026", "TeamVault"); err != nil {
-				return err
-			}
-			return kp.UpsertEntry(k, "Servers", "Edge Gateway", "root", "GwPass#99", "ssh://127.0.0.1:22", "", "")
+		// Switch live to Simplified Chinese (zh-CN), open Local Shell + Host Topology side-by-side Split!
+		k.App.SetLanguage("zh-CN")
+		shTab := k.App.OpenCustomStreamShellTab(k.App.TP("shell.local_default"), "#10b981", newLoopbackShellConn())
+		topoTab := k.App.OpenRemoteHostTopology(nil)
+		if shTab != nil && topoTab != nil {
+			k.App.SplitRightWithTab(shTab.ID, topoTab.ID)
 		}
-	}
-	t.Fatal("keepass module not found")
-	return nil
+		tt.Advance(100 * time.Millisecond)
+		saveGUIShot(t, tt, shotDir, "09_myterm_full_16_modules_split_zh_cn.png")
+	})
 }

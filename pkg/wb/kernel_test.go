@@ -170,8 +170,14 @@ func TestModularArchitectureZeroCouplingASTContract(t *testing.T) {
 		t.Fatalf("resolve repo root: %v", err)
 	}
 
+	// Verify legacy internal/ monolith directory has been 100% eliminated.
+	if _, statErr := os.Stat(filepath.Join(repoRoot, "internal")); statErr == nil {
+		t.Fatal("legacy internal/ directory must not exist after full modular migration")
+	}
+
 	fset := token.NewFileSet()
 	checkRoots := []string{
+		filepath.Join(repoRoot, "main.go"),
 		filepath.Join(repoRoot, "pkg", "wb"),
 		filepath.Join(repoRoot, "modules"),
 		filepath.Join(repoRoot, "cmd", "quickterm"),
@@ -250,7 +256,10 @@ func TestModularArchitectureZeroCouplingASTContract(t *testing.T) {
 			for _, imp := range fileAST.Imports {
 				impPath := strings.Trim(imp.Path.Value, `"`)
 				if impPath == "myterm/internal/workbench" || strings.HasPrefix(impPath, "myterm/internal/") {
-					t.Errorf("%s: forbidden coupling to monolith package %q", relSlash, impPath)
+					t.Errorf("%s: forbidden coupling to legacy internal package %q", relSlash, impPath)
+				}
+				if (relSlash == "main.go" || strings.HasPrefix(relSlash, "cmd/")) && impPath == "myterm/pkg/workbench" {
+					t.Errorf("%s: application entrypoint must assemble modules purely via myterm/pkg/wb and myterm/modules/*, not %q", relSlash, impPath)
 				}
 				if strings.HasPrefix(relSlash, "pkg/wb/") && strings.HasPrefix(impPath, "myterm/modules/") {
 					t.Errorf("%s: kernel pkg/wb must not import feature module %q", relSlash, impPath)
@@ -298,7 +307,7 @@ func TestModularArchitectureZeroCouplingASTContract(t *testing.T) {
 		}
 		if m := forbiddenBrandsRe.FindString(string(data)); m != "" {
 			rel, _ := filepath.Rel(repoRoot, path)
-			t.Errorf("repo-wide brand hygiene violation in %s: found %q", filepath.ToSlash(rel), m)
+			t.Errorf("%s: repository brand hygiene violation: contains forbidden third-party brand %q", filepath.ToSlash(rel), m)
 		}
 		return nil
 	})

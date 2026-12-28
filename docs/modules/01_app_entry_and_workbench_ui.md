@@ -5,7 +5,7 @@
 - `pkg/appicon`
 - `pkg/updater`
 - `pkg/autostart`
-- `internal/workbench`
+- `pkg/workbench`
 
 ---
 
@@ -34,11 +34,11 @@ Monochrome SVG icon shaders lose multi-stop brand colors, while Wayland composit
 
 ---
 
-## 3. Five-Zone GPU IDE Workbench (`internal/workbench`)
+## 3. Five-Zone GPU IDE Workbench (`pkg/workbench`)
 
 ### 3.1 Architectural Responsibilities & State Graph (`AppState`)
 
-`internal/workbench` (`115` production files) orchestrates the reactive UI layer, connecting user intent to the underlying protocol, storage, diagnostic, and security packages while keeping all domain logic decoupled inside `pkg/*`.
+`pkg/workbench` (`115` production files) orchestrates the reactive UI layer, connecting user intent to the underlying protocol, storage, diagnostic, and security packages while keeping all domain logic decoupled inside `pkg/*`.
 
 ```mermaid
 flowchart LR
@@ -65,7 +65,7 @@ flowchart LR
     APP <--> VAULT
 ```
 
-### 3.2 Key Subsystems Inside `internal/workbench`
+### 3.2 Key Subsystems Inside `pkg/workbench`
 
 | Subsystem Files | Design Architecture & Key Mechanisms |
 | :--- | :--- |
@@ -80,7 +80,7 @@ flowchart LR
 
 ### 3.3 Reactive Focus & Scroll Retention Architecture
 
-A critical UI engineering pattern enforced across `internal/workbench` is **Fine-Grained Reactive Boundary Isolation**:
+A critical UI engineering pattern enforced across `pkg/workbench` is **Fine-Grained Reactive Boundary Isolation**:
 
 - When a parent `ui.Dynamic(func() { ... })` re-executes, every child widget created directly inside that closure is unmounted and recreated—resetting `ui.Table` / `ui.List` scroll positions to `0` and dropping `ui.TextInput` IME/keyboard focus.
 - Therefore, every modal and panel mounts its structural layout, `ui.TextInput` fields, and `ui.Table` / `ui.List` viewports **outside** volatile `ui.Dynamic` blocks:
@@ -91,7 +91,7 @@ A critical UI engineering pattern enforced across `internal/workbench` is **Fine
 
 ### Round-4 Reactive Scroll & Focus Invariants (`v1.43.0`)
 
-1. **100% Virtualized `.KeepOffset(true)` Mandate**: Every `ui.Table` and `ui.List` across `internal/workbench` (`21/21` instances, enforced statically by `TestPhase49ExhaustiveAllFeaturesLiveGUIClickThroughInChineseAndEnglish`) chains `.KeepOffset(true).KeepScrollbars(true)` so background polling and row clicks never reset scroll position.
+1. **100% Virtualized `.KeepOffset(true)` Mandate**: Every `ui.Table` and `ui.List` across `pkg/workbench` (`21/21` instances, enforced statically by `TestPhase49ExhaustiveAllFeaturesLiveGUIClickThroughInChineseAndEnglish`) chains `.KeepOffset(true).KeepScrollbars(true)` so background polling and row clicks never reset scroll position.
 2. **Master-Detail `ui.ScrollView()` Permanent Mount Rule**: In non-virtualized master-detail views (`cmd_blocks_view.go`, `batch_runner_view.go`, `tmux_manager_view.go`, `playbook_view.go`, `s3_manager_view.go`, `migration_diff_view.go`), `ui.ScrollView()` is mounted *outside* `ui.Dynamic` (wrapping `ui.Dynamic` inside `.Children(...)`) so selecting an item updates highlight state in place with `0.0 px` scroll jump.
 3. **Reactive Closure Placeholders (`AppState.TF`)**: Permanently mounted `ui.TextInput` widgets bind `.Placeholder(app.TF("key"))` (`func() string`) so live locale switching updates placeholder text reactively without unmounting the focused input node.
 
@@ -103,8 +103,8 @@ A critical UI engineering pattern enforced across `internal/workbench` is **Fine
 
 ### v1.49.0 Collapsible Toolkit Sidebar & Unified New Connection MyDesk Entry
 
-- **Toolkit Accordion Architecture (`internal/workbench/toolkit_view.go`, `panels_view.go`)**: Replaces the legacy 2x3 filter selector grid with default-collapsed accordion items, uniform `13.5x13.5` Accent vector icons (`IconDisplay` on Computer Screen Web Share, `IconFolder` on HTTP File Share, `IconShield` on MyDesk Host, `IconServer` on Self-Hosted Relay Hub, `IconSearch` on LAN & Subnet Discovery), and right-aligned `RoleSwitch` toggles.
-- **Unified MyDesk Client Dialog (`internal/workbench/schema_dialog.go`)**: Consolidates all MyDesk client session creation inside `New Connection -> Graphical Desktop -> MyDesk` with inline subnet/IP host scanning, 4-locale Schema translations, and `normalizeMyDeskDialogSnapshot` supporting Device-ID-only, direct IP, or combined `ID / Password` inputs.
+- **Toolkit Accordion Architecture (`pkg/workbench/toolkit_view.go`, `panels_view.go`)**: Replaces the legacy 2x3 filter selector grid with default-collapsed accordion items, uniform `13.5x13.5` Accent vector icons (`IconDisplay` on Computer Screen Web Share, `IconFolder` on HTTP File Share, `IconShield` on MyDesk Host, `IconServer` on Self-Hosted Relay Hub, `IconSearch` on LAN & Subnet Discovery), and right-aligned `RoleSwitch` toggles.
+- **Unified MyDesk Client Dialog (`pkg/workbench/schema_dialog.go`)**: Consolidates all MyDesk client session creation inside `New Connection -> Graphical Desktop -> MyDesk` with inline subnet/IP host scanning, 4-locale Schema translations, and `normalizeMyDeskDialogSnapshot` supporting Device-ID-only, direct IP, or combined `ID / Password` inputs.
 
 ### v1.50.0 Per-Protocol Vector Identity & Multi-Select Pro File Manager (`filer_pro_ops.go`)
 

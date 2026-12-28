@@ -7,6 +7,7 @@ import (
 	"context"
 	"flag"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,19 +22,22 @@ type Module interface {
 
 // AppSpec declaratively describes a complete assembled desktop tool.
 type AppSpec struct {
-	ID             string
-	Title          string
-	Version        string
-	StoreDir       string
-	MasterPassword string
-	DefaultLocale  string
-	DefaultTheme   string
-	InitialZoomPct int
-	Width          int
-	Height         int
-	EnableDevTools bool
-	Modules        []Module
-	OnReady        func(k *Kernel)
+	ID              string
+	Title           string
+	Version         string
+	StoreDir        string
+	EphemeralVault  bool
+	MasterPassword  string
+	DefaultLocale   string
+	DefaultTheme    string
+	InitialZoomPct  int
+	Width           int
+	Height          int
+	EnableDevTools  bool
+	Modules         []Module
+	OnReady         func(k *Kernel)
+	PlatformPreInit func()
+	OnWindowCreated func(win *mygo.Window)
 }
 
 // SlotKind identifies a standard dockable region around the center workspace.
@@ -59,7 +63,7 @@ type PanelSpec struct {
 }
 
 // TabSpec mounts a primary document, session, or studio tab in the center
-// workspace (supporting both single-pane and side-by-side split views).
+// workspace (supporting both single-pane and N-ary split views).
 type TabSpec struct {
 	ID         string
 	Kind       string
@@ -74,7 +78,7 @@ type TabSpec struct {
 }
 
 // LauncherSpec registers a single unified entry point into the Main View
-// (exposed in the top workbench bar, Welcome grid, and Command Palette).
+// (exposed in the top workbench menus, Welcome grid, and Command Palette).
 type LauncherSpec struct {
 	ID            string
 	ModuleID      string
@@ -124,9 +128,9 @@ type SettingsSectionSpec struct {
 	Render        func(k *Kernel)
 }
 
-// CLIHookSpec allows modules (such as MyDesk relay/service daemons) to register
-// optional command-line flags and headless daemon entrypoints without polluting
-// applications that do not mount the module.
+// CLIHookSpec allows modules (such as MyDesk relay/service daemons or WireGuard
+// Wintun helpers) to register optional command-line flags and headless daemon
+// entrypoints without polluting applications that do not mount the module.
 type CLIHookSpec struct {
 	ModuleID      string
 	RegisterFlags func(fs *flag.FlagSet)

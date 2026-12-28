@@ -1,47 +1,77 @@
-# 模块化可组合工作台架构与 AI 极速组装指南
+# 可组合模块化工作台架构指南
 
-`myterm` 提供了零横向耦合、可按需任意拼装的原生 GPU 桌面工作台架构，让每位开发者和 AI 编程助手只需编写约 25 行声明式 Go 代码，即可秒级构建出零冗余的专属单文件桌面工具。
+`myterm` 采用 **100% 纯 Go（`CGO_ENABLED=0`）单仓库零耦合可组合原生 GPU 工作台架构**。无论是完整的 `myterm` 主程序（根目录 `main.go`），还是按需裁剪的轻量级专属桌面工具（`cmd/*`），均通过声明式 `wb.Module` 模块积木在同一个生产级工作台内核（`pkg/wb` + `pkg/workbench`）上编排构建。
 
-## 四层解耦架构
+## 三层解耦单仓库架构
 
-1. **第一层 — 原子 UI 与纯领域引擎底座 (`pkg/*` + 独立 `nothing` 组件库)**：
-   - 100% 纯 Go (`CGO_ENABLED=0`) 的终端仿真 (`pkg/vtterm`)、KeePass KDBX 3.1/4.x (`pkg/keepass`)、动态口令 (`pkg/totp`)、密码学流水线 (`pkg/cryptolab`)、VNC/RDP 图形桌面 (`pkg/remotedesk`)、MyDesk 端到端加密远控 (`pkg/mydesk`)、网络拓扑与 GeoIP (`pkg/nettopo`, `pkg/geoip`)、Libvirt 虚拟化 RPC (`pkg/libvirt`)、WireGuard 组网 (`pkg/wireguard`)、多云 S3 (`pkg/s3vendor`)、串口组帧 (`pkg/framer`)、端口桥接与 HTTP 共享 (`pkg/relay`, `pkg/httpfileshare`)、进程与容器管理 (`pkg/procman`, `pkg/containerctl`)、自动化剧本与会话迁移 (`pkg/playbook`, `pkg/migration`, `pkg/asciicast`) 以及文本对比/JSON 树 (`pkg/textdiff`, `pkg/kvtree`)。
-2. **第二层 — 16 个零横向耦合标准功能模块 (`modules/*`)**：
-   - 每个模块仅实现 `wb.Module` 接口，严禁互相 `import`（由 AST 架构契约测试强制守护）。模块自行声明所需的槽位、启动入口、快捷键、独立加密配置与强类型能力接口。
-3. **第三层 — 主骨架编排内核 (`pkg/wb`)**：
-   - 不包含任何具体业务代码，统一负责：自适应五区槽位编排（未挂载面板的侧栏/底栏自动零痕迹坍缩）、多标签与双栏分屏工作区、基于 AES-256-GCM 的模块隔离存储、四语种多语言字典 (`en` / `zh-CN` / `zh-TW` / `ja`)、后台任务与退出拦截调度器、CLI 守护钩子，以及强类型能力仲介总线 (`wb.Provide[T]` / `wb.Use[T]` / `wb.UseAll[T]`)。
-4. **第四层 — 声明式产物组装层 (`cmd/*`)**：
-   - 任意勾选模块组合即可编译；未勾选的模块由 Go 链接器自动死代码消除。
+1. **主骨架编排内核（`pkg/wb` + `pkg/workbench`）**：
+   - 统一负责原生窗口管理、0px 直角外框、自定义标题与菜单栏、五区拖拽停靠（未挂载面板的侧栏/底栏自动坍缩为 `0px`）、浮动子窗口与独立 OS 窗口分离、递归 N 叉树分屏（`SplitTree`）、命令面板（`Ctrl+K`）、四语种实时切换（`zh-CN` / `zh-TW` / `en` / `ja`）、30+ 终端与界面同步主题、隐私锁屏、系统托盘、UAC / `pkexec` / `setcap` 最小权限提权、按应用隔离的 AES-256-GCM 配置保险库、无头 CLI 守护进程分发，以及跨模块强类型能力总线（`wb.Provide[T]` / `wb.Use[T]`）。
+   - 严格执行 **零反向耦合**：`pkg/wb` 绝不导入任何 `myterm/modules/*`，历史遗留的 `internal/` 单体目录已彻底移除。
+2. **领域协议与底层引擎层（`pkg/*`）**：
+   - 46 个纯 Go 协议与核心引擎包（`pkg/vtterm`、`pkg/protocol`、`pkg/remotedesk`、`pkg/mydesk`、`pkg/libvirt`、`pkg/wireguard`、`pkg/cryptolab`、`pkg/keepass`、`pkg/keyring`、`pkg/nettopo`、`pkg/geoip`、`pkg/s3vendor`、`pkg/rsync`、`pkg/relay`、`pkg/httpfileshare` 等），既可独立无头调用，也可由功能模块封装挂载。
+3. **16 个零横向耦合功能模块（`modules/*`）**：
+   - 每个业务功能独立封装于 `modules/<name>`，仅实现 `wb.Module` 接口。
+   - **零横向导入契约**（CI 通过 `go/parser` AST 静态审计强制守护）：任意 `modules/A` 绝不导入 `modules/B`。跨模块协同（如 KeePass 自动填充 SSH/MyDesk 凭证、快捷指令向终端注入命令、文件浏览器将文件一键送入密码学流水线）完全通过强类型能力契约（`TerminalSinkCap`、`CredentialProviderCap`、`VFSProviderCap`、`CryptoServiceCap`、`URIOpenerCap`）与 `FeatureID` 动态插槽自动对接。
 
-## 全部 16 个标准功能模块清单与自动联动矩阵
+## 全部 16 个可插拔功能模块一览
 
-| 模块包路径 | 对外提供的能力 (Provide) | 自动消费联动的能力 (Use) | 默认槽位与职责 |
-| :--- | :--- | :--- | :--- |
-| `myterm/modules/term` | `wb.TerminalSinkCap` | — | 主工作区 GPU 终端 + 平滑移动与呼吸动画光标 |
-| `myterm/modules/quickcmd` | — | `wb.TerminalSinkCap`（无终端时自动复制） | 右侧栏或底栏快捷命令面板（支持 `{{变量}}` 模板） |
-| `myterm/modules/remote` | `wb.TerminalSinkCap`, `wb.VFSProviderCap`, `wb.URIOpenerCap` | `wb.CredentialProviderCap` | 左侧主机书签 + `ssh://`, `sftp://`, `vnc://`, `rdp://` 连接 |
-| `myterm/modules/mydesk` | `wb.URIOpenerCap` | `wb.CredentialProviderCap` | MyDesk 端到端加密被控端、控制端及 `--mydesk-relay` 中继服务 |
-| `myterm/modules/filer` | `wb.URIOpenerCap` | `wb.VFSProviderCap`, `wb.CryptoServiceCap`, `wb.TerminalSinkCap` | 本地 + 远程 SFTP/S3 虚拟文件浏览器、内容预览与目录检索 |
-| `myterm/modules/nettopo` | — | — | 等比无重叠缩放网络拓扑图、在线更新 GeoIP 地区标识与 TCP 端口探测 |
-| `myterm/modules/s3cloud` | `wb.VFSProviderCap`, `wb.URIOpenerCap` | `wb.CredentialProviderCap` | AWS S3、Cloudflare R2、OSS、COS、MinIO 与 WebDAV 挂载源 |
-| `myterm/modules/kvm` | `wb.URIOpenerCap` | `wb.URIOpenerCap` | 纯 Go KVM/Libvirt 虚拟化管理、统一网络源网卡与多串口 XML 工坊 |
-| `myterm/modules/wireguard` | — | — | 纯 Go 用户态 netstack 与系统网卡 WireGuard 加密隧道工坊 |
-| `myterm/modules/cryptolab` | `wb.CryptoServiceCap` | — | 哈希、AEAD 对称加密、密钥派生与编码可视化配方工坊 |
-| `myterm/modules/serialpkt` | `wb.URIOpenerCap` | — | 硬件 UART 串口枚举、Raw TCP/UDP 总线、CRC16-Modbus 与十六进制抓包 |
-| `myterm/modules/tunnels` | — | — | 跨协议 TCP/UDP/串口流量桥接转发与带 PIN 保护的 HTTP 临时文件共享 |
-| `myterm/modules/opsmon` | — | `wb.TerminalSinkCap` | 实时系统进程、监听端口、Docker/Podman 容器与 Systemd/Tmux 巡检 |
-| `myterm/modules/automation` | — | `wb.TerminalSinkCap`, `wb.URIOpenerCap` | 多步运维剧本执行、OpenSSH/CSV 会话导入与 `.cast` 录制回放 |
-| `myterm/modules/keepass` | `wb.CredentialProviderCap`, `wb.URIOpenerCap` | `wb.CryptoServiceCap`, `wb.URIOpenerCap` | KDBX 3.1/4.x 密码保险箱 + 实时 RFC 6238 TOTP 动态口令 |
-| `myterm/modules/editor` | — | — | 隔离加密随手笔记、Myers 文本差异对比与结构化 JSON/KV 配置树解析 |
+| 模块包路径 | 核心功能与对外能力 |
+| --- | --- |
+| `modules/term` | GPU 虚拟终端（`pkg/vtterm`）、平滑移动与呼吸渐变光标、OSC 133 语义命令块（`TerminalSinkCap`） |
+| `modules/quickcmd` | 可停靠快捷指令面板与 `{{param}}` 参数化模板，自动向活跃终端流式下发指令 |
+| `modules/remote` | SSHv2、SFTP、Telnet、纯 Go Rsync、VNC（RFB 3.8）与 RDP 远程桌面（`TerminalSinkCap`、`VFSProviderCap`、`URIOpenerCap`） |
+| `modules/mydesk` | 零信任 X25519 + ChaCha20-Poly1305 端到端加密远程控制客户端、服务端、Windows 系统服务与 `--mydesk-*` CLI 守护进程 |
+| `modules/filer` | 本地与远程多协议 VFS 文件浏览器、目录差异同步、全局文件搜索与弹窗编辑器 |
+| `modules/nettopo` | 1:1 等比缩放主机与网络拓扑画布、GeoIP MMDB 地区标识与 TCP/TLS 路径诊断 |
+| `modules/s3cloud` | 多云 S3 对象存储（AWS / R2 / OSS / COS / GCS / Spaces / MinIO）、WebDAV、FTP/FTPS 与 TFTP |
+| `modules/kvm` | 原生 Libvirt XDR RPC 虚拟化工作台、统一网络源选择器、多串口/VirtIO 控制台切换与嵌入式 VNC 控制台 |
+| `modules/wireguard` | 用户态 `netstack` 与系统 TUN WireGuard 组网工作台及 `--install-wintun` 驱动助手 |
+| `modules/cryptolab` | 82 种算子可视化密码学与编码配方流水线工作台（哈希、AEAD、KDF、非对称签名、JWT 等，`CryptoServiceCap`） |
+| `modules/serialpkt` | 硬件 UART 串口、Raw TCP/UDP/WebSocket/Unix 总线、CRC/SLIP 分帧与十六进制报文分析仪 |
+| `modules/tunnels` | 多跳 SOCKS5/HTTP 代理链、Cloudflare 隧道、公网端口穿透、屏幕 Web 共享与 PIN 保护临时 HTTP 文件共享 |
+| `modules/opsmon` | 主机 CPU/内存/磁盘/网卡实时监控、进程与监听端口管理、Docker/Podman 容器运维、Crontab 与 Tmux 管理器 |
+| `modules/automation` | 多步运维剧本（Playbook）、集群并发批处理、Expect 自动应答、多格式会话迁移导入向导与 `.cast` 录制回放 |
+| `modules/keepass` | 原生 KeePass KDBX 3.1/4.x（Argon2id/Argon2d/ChaCha20）密码库、SSH 密钥环与 1 秒实时 RFC 6238 TOTP（`CredentialProviderCap`） |
+| `modules/editor` | 内置代码编辑器、加密独立/会话笔记、Myers 双栏文本差异对比与大纲时间线 |
 
-## 九大官方预设组合产物
+## 25 行代码让 AI 快速拼装专属工具
 
-- **1. 带快捷命令的极简终端**：`CGO_ENABLED=0 go build ./cmd/quickterm`
-- **2. SSH 与图形远程桌面工具**：`CGO_ENABLED=0 go build ./cmd/remotedesk`
-- **3. MyDesk 远控客户端/服务端/中继**：`CGO_ENABLED=0 go build ./cmd/mydesk-app`
-- **4. 独立文件浏览器**：`CGO_ENABLED=0 go build ./cmd/filer-app`
-- **5. 密码学工坊 + KeePass 密码库**：`CGO_ENABLED=0 go build ./cmd/ciphervault`
-- **6. 独立网络拓扑与 GeoIP 分析仪**：`CGO_ENABLED=0 go build ./cmd/nettopo-app`
-- **7. 独立 KVM 虚拟化管理工坊**：`CGO_ENABLED=0 go build ./cmd/kvm-studio`
-- **8. 独立硬件串口与十六进制报文分析仪**：`CGO_ENABLED=0 go build ./cmd/serial-analyzer`
-- **9. 全部 16 模块完整合体工作台**：`CGO_ENABLED=0 go build ./cmd/myterm-next`
+任何开发者或 AI 只需挑选所需的 `modules/*` 传给 `wb.Run`，未选中的菜单、弹窗、边栏与协议驱动在运行时彻底不挂载：
+
+```go
+package main
+
+import (
+	"log"
+
+	"myterm/modules/quickcmd"
+	"myterm/modules/term"
+	"myterm/pkg/wb"
+)
+
+func main() {
+	err := wb.Run(wb.AppSpec{
+		ID:    "quickterm",
+		Title: "QuickTerm",
+		Modules: []wb.Module{
+			term.New(term.WithAutoOpen(true), term.WithSmoothCursor(true)),
+			quickcmd.New(quickcmd.WithSlot(wb.SlotRight), quickcmd.WithDefaultOpen(true)),
+		},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+## 仓库内置的声明式组合预设
+
+- **根目录 `myterm`（`.`）**：编排全部 16 个 `modules/*`，100% 无损保留 `myterm` 全部生产功能、CLI 守护参数与 `~/.config/myterm/vault.json` 兼容性。
+- **`cmd/quickterm`**：带右侧快捷指令面板的极简 GPU 终端（左栏与底栏自动坍缩为 `0px`）。
+- **`cmd/remotedesk`**：SSHv2 终端 + VNC/RDP 远程桌面 + 快捷指令 + KeePass 凭证自动填充。
+- **`cmd/mydesk-app`**：独立零信任端到端加密 MyDesk 远程控制客户端、服务端与 `--mydesk-relay` 中继守护工具。
+- **`cmd/filer-app`**：独立全工作区文件浏览器（`MyFiler`）。
+- **`cmd/ciphervault`**：独立 KeePass KDBX 4.x + 实时 TOTP 密码库与 82 算子密码学流水线工作台。
+- **`cmd/nettopo-app`**：独立等比缩放网络拓扑与 GeoIP 分析工具。
+- **`cmd/kvm-studio`**：独立 KVM / Libvirt 虚拟化管理工作台。
+- **`cmd/serial-analyzer`**：独立硬件串口与十六进制分帧总线分析仪 + 密码学工作台。

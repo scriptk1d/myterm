@@ -1,48 +1,77 @@
-# Composable Modular Workbench Architecture & AI Assembly Guide
+# Composable Modular Workbench Architecture
 
-`myterm` provides a zero-coupled, composable native GPU desktop workbench architecture designed so developers and AI coding agents can assemble custom, single-binary desktop tools in ~25 lines of declarative Go code.
+`myterm` is engineered as a **zero-coupled, composable native GPU workbench monorepo** (`CGO_ENABLED=0` pure Go). Both the full `myterm` suite (`main.go`) and custom lightweight desktop tools (`cmd/*`) assemble declarative `wb.Module` blocks onto the exact same production Workbench Kernel (`pkg/wb` + `pkg/workbench`).
 
-## Four-Layer Architecture
+## Three-Layer Monorepo Architecture
 
-1. **Layer 1 — Atomic UI & Pure Domain Engines (`pkg/*` + external `nothing` UI kit)**:
-   - Pure-Go (`CGO_ENABLED=0`) protocol, cryptography, terminal emulation (`pkg/vtterm`), KeePass KDBX 3.1/4.x (`pkg/keepass`), TOTP (`pkg/totp`), CryptoLab (`pkg/cryptolab`), VNC/RDP (`pkg/remotedesk`), MyDesk E2EE (`pkg/mydesk`), Network Topology & GeoIP (`pkg/nettopo`, `pkg/geoip`), Libvirt XDR RPC (`pkg/libvirt`), WireGuard (`pkg/wireguard`), S3 Cloud (`pkg/s3vendor`), Serial/Framing (`pkg/framer`), Relay/HTTP Share (`pkg/relay`, `pkg/httpfileshare`), Process/Container Ops (`pkg/procman`, `pkg/containerctl`), Automation (`pkg/playbook`, `pkg/migration`, `pkg/asciicast`), and Diff/KV (`pkg/textdiff`, `pkg/kvtree`) engines.
-2. **Layer 2 — 16 Zero-Coupled Feature Modules (`modules/*`)**:
-   - Self-contained feature packages implementing `wb.Module`.
-   - **Zero Horizontal Import Rule**: `modules/<A>` never imports `modules/<B>` (enforced by AST tests). Modules declare UI slots, launchers, commands, scoped persistence, and optional typed capabilities.
-3. **Layer 3 — Workbench Kernel (`pkg/wb`)**:
-   - Domain-agnostic orchestrator managing window lifecycle, adaptive 5-zone UI slots (auto-collapsing unused rails to zero chrome), multi-tab & side-by-side split workspace, AES-256-GCM scoped module storage, 4-locale i18n (`en`, `zh-CN`, `zh-TW`, `ja`), background task scheduler, CLI daemon hooks, and the generic Capability Broker (`wb.Provide[T]`, `wb.Use[T]`, `wb.UseAll[T]`).
-4. **Layer 4 — Declarative App Assemblies (`cmd/*`)**:
-   - Minimal `main.go` files selecting an arbitrary subset of modules. Unused modules are eliminated at link time by the Go compiler.
+1. **Workbench Orchestration Kernel (`pkg/wb` + `pkg/workbench`)**:
+   - Manages OS windows, 0px square-corner native borders, custom title/menu chrome, 5-zone drag-and-snap docking (auto-collapsing unused docks to `0px`), floating sub-windows, detached OS windows, recursive N-ary `SplitTree` panes, Command Palette (`Ctrl+K`), 4-language live i18n (`en`, `zh-CN`, `zh-TW`, `ja`), 30+ synchronized terminal/UI themes, Lockscreen, System Tray, UAC/`pkexec`/`setcap` elevation, app-scoped AES-256-GCM vault isolation, headless CLI daemon dispatch, and typed cross-module capabilities (`wb.Provide[T]` / `wb.Use[T]`).
+   - Enforces **zero upward coupling**: `pkg/wb` never imports `myterm/modules/*`, and the legacy `internal/` monolith directory is completely eliminated.
+2. **Domain Protocol & Engine Packages (`pkg/*`)**:
+   - 46 pure-Go protocol and engine packages (`pkg/vtterm`, `pkg/protocol`, `pkg/remotedesk`, `pkg/mydesk`, `pkg/libvirt`, `pkg/wireguard`, `pkg/cryptolab`, `pkg/keepass`, `pkg/keyring`, `pkg/nettopo`, `pkg/geoip`, `pkg/s3vendor`, `pkg/rsync`, `pkg/relay`, `pkg/httpfileshare`, etc.) usable headlessly or via feature modules.
+3. **16 Zero-Coupled Pluggable Feature Modules (`modules/*`)**:
+   - Every feature lives in its own `modules/<name>` package implementing `wb.Module`.
+   - **Strict zero horizontal coupling** (enforced in CI via `go/parser` AST audit): `modules/A` never imports `modules/B`. Cross-module synergy (such as KeePass autofilling SSH/MyDesk credentials, QuickBar streaming commands into local/SSH terminals, or Filer handing files to CryptoLab) happens exclusively through typed capabilities (`TerminalSinkCap`, `CredentialProviderCap`, `VFSProviderCap`, `CryptoServiceCap`, `URIOpenerCap`) and dynamic `FeatureID` slot mounting.
 
-## Complete 16-Module Catalog
+## All 16 Composable Feature Modules
 
-| Module Import Path | Provided Capabilities | Consumed Capabilities | UI Slots & Role |
-| :--- | :--- | :--- | :--- |
-| `myterm/modules/term` | `wb.TerminalSinkCap` | — | Center GPU VT terminal tab + smooth animated cursor + settings |
-| `myterm/modules/quickcmd` | — | `wb.TerminalSinkCap` (falls back to clipboard) | `SlotRight` or `SlotBottom` quick commands & `{{param}}` templates |
-| `myterm/modules/remote` | `wb.TerminalSinkCap`, `wb.VFSProviderCap`, `wb.URIOpenerCap` | `wb.CredentialProviderCap` | `SlotLeft` bookmarks + `ssh://`, `sftp://`, `vnc://`, `rdp://` tabs |
-| `myterm/modules/mydesk` | `wb.URIOpenerCap` | `wb.CredentialProviderCap` | MyDesk E2EE Host Server, Remote Viewer, and `--mydesk-relay` CLI |
-| `myterm/modules/filer` | `wb.URIOpenerCap` | `wb.VFSProviderCap`, `wb.CryptoServiceCap`, `wb.TerminalSinkCap` | Local + mounted SFTP/S3 file browser with preview & search |
-| `myterm/modules/nettopo` | — | — | Proportional-zoom NIC/Gateway/Peer topology graph + GeoIP MMDB + TCP probe |
-| `myterm/modules/s3cloud` | `wb.VFSProviderCap`, `wb.URIOpenerCap` | `wb.CredentialProviderCap` | Multi-vendor S3 (AWS, R2, OSS, COS, MinIO) & WebDAV/FTP bucket mounter |
-| `myterm/modules/kvm` | `wb.URIOpenerCap` | `wb.URIOpenerCap` | Pure-Go KVM/Libvirt hypervisor manager, virtual NIC/console & XML architect |
-| `myterm/modules/wireguard` | — | — | Pure-Go userspace netstack & system TUN WireGuard tunnel studio |
-| `myterm/modules/cryptolab` | `wb.CryptoServiceCap` | — | Hashing, AEAD encryption, KDF, and encoding pipeline studio |
-| `myterm/modules/serialpkt` | `wb.URIOpenerCap` | — | Hardware UART serial ports, Raw TCP/UDP bus, CRC16-Modbus & Hex frame spy |
-| `myterm/modules/tunnels` | — | — | Cross-protocol TCP/UDP/Serial relay bridges & temporary HTTP file server |
-| `myterm/modules/opsmon` | — | `wb.TerminalSinkCap` | Live OS processes, listening sockets, Docker/Podman containers & systemd/tmux |
-| `myterm/modules/automation` | — | `wb.TerminalSinkCap`, `wb.URIOpenerCap` | DevOps multi-step playbooks, SSH/CSV session importer & `.cast` player |
-| `myterm/modules/keepass` | `wb.CredentialProviderCap`, `wb.URIOpenerCap` | `wb.CryptoServiceCap`, `wb.URIOpenerCap` | KDBX 3.1/4.x password vault + live RFC 6238 TOTP generator |
-| `myterm/modules/editor` | — | — | Encrypted scratchpad notes, Myers text diff viewer & JSON/KV tree inspector |
+| Module Package | Capability / Subsystem |
+| --- | --- |
+| `modules/term` | GPU virtual terminal (`pkg/vtterm`), smooth cursor glide and breathing animation, OSC 133 command blocks (`TerminalSinkCap`) |
+| `modules/quickcmd` | Dockable QuickBar macros and `{{param}}` templates streaming to active shells |
+| `modules/remote` | SSHv2, SFTP, Telnet, pure-Go Rsync, VNC (RFB 3.8), and RDP remote desktop (`TerminalSinkCap`, `VFSProviderCap`, `URIOpenerCap`) |
+| `modules/mydesk` | Zero-Trust X25519 + ChaCha20-Poly1305 E2EE Remote Control Client, Host Server, Windows Service, and `--mydesk-*` CLI daemons |
+| `modules/filer` | Dual/Full-workspace Local and remote VFS File Browser, Directory Sync, Search, and Popup Editor |
+| `modules/nettopo` | Proportional-zoom Host and Network Topology canvas, GeoIP MMDB region badges, and TCP/TLS Path Diagnostics |
+| `modules/s3cloud` | Multi-Vendor S3 Object Storage (AWS, R2, OSS, COS, GCS, Spaces, MinIO), WebDAV, FTP/FTPS, and TFTP |
+| `modules/kvm` | Native Libvirt XDR RPC Virtualization Studio, unified Network Source selector, multi-port Serial/VirtIO switcher, and VNC console |
+| `modules/wireguard` | Userspace `netstack` and system TUN WireGuard Mesh Studio plus `--install-wintun` helper |
+| `modules/cryptolab` | 82-operation Visual Recipe Pipeline Studio for hashing, AEAD, KDF, asymmetric keys, JWT, and encodings (`CryptoServiceCap`) |
+| `modules/serialpkt` | Hardware UART Serial, Raw TCP/UDP/WebSocket/Unix sockets, CRC/SLIP framing, and Hex Packet Analyzer |
+| `modules/tunnels` | Multi-hop SOCKS5/HTTP proxy chains, Cloudflare tunnels, port penetration, Web screen share, and PIN-protected HTTP file share |
+| `modules/opsmon` | Live Host CPU/RAM/Disk/NIC telemetry, Process and Listening Port Manager, Docker/Podman containers, Crontab, and Tmux Manager |
+| `modules/automation` | Multi-step DevOps Playbooks, Cluster Batch Runner, Expect rules, Session Migration Wizard, and `.cast` recorder/player |
+| `modules/keepass` | Native KeePass KDBX 3.1/4.x (Argon2id/Argon2d/ChaCha20) vault, SSH Keyring, and live 1s RFC 6238 TOTP (`CredentialProviderCap`) |
+| `modules/editor` | Built-in Code Editor, encrypted standalone/session notes, Myers side-by-side text diff, and Outline timeline |
 
-## Ready-to-Build Preset Assemblies
+## Building Custom Tools in ~25 Lines of Go
 
-- **Minimal Terminal + Quick Commands**: `CGO_ENABLED=0 go build ./cmd/quickterm`
-- **SSH & Graphical Remote Desktop**: `CGO_ENABLED=0 go build ./cmd/remotedesk`
-- **MyDesk E2EE Client / Host / Relay**: `CGO_ENABLED=0 go build ./cmd/mydesk-app`
-- **Standalone File Browser**: `CGO_ENABLED=0 go build ./cmd/filer-app`
-- **CryptoLab + KeePass Vault**: `CGO_ENABLED=0 go build ./cmd/ciphervault`
-- **Network Topology & GeoIP Studio**: `CGO_ENABLED=0 go build ./cmd/nettopo-app`
-- **KVM Virtualization Studio**: `CGO_ENABLED=0 go build ./cmd/kvm-studio`
-- **Serial & Hex Bus Analyzer**: `CGO_ENABLED=0 go build ./cmd/serial-analyzer`
-- **Full 16-Module Workbench**: `CGO_ENABLED=0 go build ./cmd/myterm-next`
+Any developer or AI agent can assemble a focused standalone native GPU desktop application with zero unused menus, panels, or protocol drivers:
+
+```go
+package main
+
+import (
+	"log"
+
+	"myterm/modules/quickcmd"
+	"myterm/modules/term"
+	"myterm/pkg/wb"
+)
+
+func main() {
+	err := wb.Run(wb.AppSpec{
+		ID:    "quickterm",
+		Title: "QuickTerm",
+		Modules: []wb.Module{
+			term.New(term.WithAutoOpen(true), term.WithSmoothCursor(true)),
+			quickcmd.New(quickcmd.WithSlot(wb.SlotRight), quickcmd.WithDefaultOpen(true)),
+		},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+## Ready-to-Build Assemblies in This Monorepo
+
+- **Root `myterm` (`.`)**: Assembles all 16 `modules/*` into the complete `myterm` workstation with 100% feature, CLI daemon, and `~/.config/myterm/vault.json` parity.
+- **`cmd/quickterm`**: Minimal GPU terminal + right-docked QuickBar (`Left` and `Bottom` docks auto-collapsed to `0px`).
+- **`cmd/remotedesk`**: SSHv2 terminal + VNC/RDP remote desktop + QuickBar + KeePass autofill.
+- **`cmd/mydesk-app`**: Standalone Zero-Trust E2EE MyDesk Remote Control Client, Host Server, and `--mydesk-relay` daemon.
+- **`cmd/filer-app`**: Standalone full-workspace File Browser (`MyFiler`).
+- **`cmd/ciphervault`**: Standalone KeePass KDBX 4.x + TOTP Vault paired with the 82-op CryptoLab Recipe Pipeline Studio.
+- **`cmd/nettopo-app`**: Standalone proportional-zoom Host and Network Topology + GeoIP Studio.
+- **`cmd/kvm-studio`**: Standalone KVM / Libvirt Virtualization Studio.
+- **`cmd/serial-analyzer`**: Standalone Hardware UART Serial and Framed Hex Bus Analyzer + CryptoLab.

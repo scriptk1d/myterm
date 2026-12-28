@@ -31,9 +31,9 @@ modules:
         GOMODCACHE: /run/build/myterm/go-mod-cache
     build-commands:
       - |
-        APP_VER="$(sed -n 's/^var AppVersion = "\(.*\)"/\1/p' internal/workbench/about_view.go | head -n1)"
+        APP_VER="$(sed -n 's/^var AppVersion = "\(.*\)"/\1/p' pkg/workbench/about_view.go | head -n1)"
         go build -trimpath -tags mygo_noinspector \
-          -ldflags="-s -w -X myterm/internal/workbench.AppVersion=${APP_VER}" \
+          -ldflags="-s -w -X myterm/pkg/workbench.AppVersion=${APP_VER}" \
           -o myterm .
       - install -Dm755 myterm /app/bin/myterm
       - install -Dm644 packaging/flatpak/io.github.scriptk1d.myterm.desktop /app/share/applications/io.github.scriptk1d.myterm.desktop

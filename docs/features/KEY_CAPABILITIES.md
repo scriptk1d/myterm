@@ -6,7 +6,7 @@ This folder preserves the comprehensive technical breakdown of all **myterm** su
 
 ## 1. Visual Cryptography & KeePass Keyring (`v2.3.0`)
 
-- **Visual Cryptography & Encoding Pipeline Studio (`pkg/cryptolab`)**: 82-operation pure-Go (`CGO_ENABLED=0`) recipe pipeline studio (`internal/workbench/cryptolab_view.go`) covering:
+- **Visual Cryptography & Encoding Pipeline Studio (`pkg/cryptolab`)**: 82-operation pure-Go (`CGO_ENABLED=0`) recipe pipeline studio (`pkg/workbench/cryptolab_view.go`) covering:
   - **Encoding / Decoding**: Base64, Base32, Base58, ASCII85, Hex, Binary, URL, HTML, Unicode, Punycode.
   - **Symmetric AEAD / Block / Stream Ciphers**: AES-128/192/256 (GCM/CBC/CTR/CFB/OFB/ECB), ChaCha20-Poly1305, XChaCha20-Poly1305, 3DES, DES, Blowfish, Twofish, CAST5, XTEA, Salsa20, RC4, XOR, Caesar/ROT.
   - **Digests / MACs / Checksums**: SHA-2, SHA-3, Keccak-256, BLAKE2b/2s, RIPEMD-160, MD5, HMAC, CRC-8/16-MODBUS/16-CCITT/32-IEEE/32C/64, Adler-32.
