@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file uac_agent.go
  * @brief AEAD-encrypted loopback IPC protocol (`ChaCha20-Poly1305` + `HMAC-SHA256` token proof) for the on-demand
@@ -44,8 +46,10 @@ type HostStatusPayload struct {
 	DesktopDetail      string `json:"desktop_detail,omitempty"`
 	LocalSystemActive  bool   `json:"local_system_active,omitempty"`
 	ServiceInstalled   bool   `json:"service_installed,omitempty"`
-	ServiceRunning     bool   `json:"service_running,omitempty"`
-	CanHandoffConsole  bool   `json:"can_handoff_console,omitempty"`
+	ServiceRunning         bool   `json:"service_running,omitempty"`
+	CanHandoffConsole      bool   `json:"can_handoff_console,omitempty"`
+	MacScreenRecDenied     bool   `json:"mac_screen_rec_denied,omitempty"`
+	MacAccessibilityDenied bool   `json:"mac_accessibility_denied,omitempty"`
 }
 
 // ElevationReqPayload carries a Viewer's request to release stuck modifier keys or trigger a Host UAC helper prompt.

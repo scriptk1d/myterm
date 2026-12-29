@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file input.go
  * @brief Cross-platform Zero-CGO OS mouse, keyboard, special-combo, and clipboard injection abstractions
@@ -184,6 +186,12 @@ func expandSpecialCombo(inj InputInjector, combo string) error {
 		return pressSeq(remotedesk.KeysymSuperL, 'r')
 	case "win+e", "super+e":
 		return pressSeq(remotedesk.KeysymSuperL, 'e')
+	case "cmd+tab", "super+tab":
+		return pressSeq(remotedesk.KeysymSuperL, remotedesk.KeysymTab)
+	case "cmd+space", "super+space":
+		return pressSeq(remotedesk.KeysymSuperL, ' ')
+	case "cmd+opt+esc", "cmd+alt+esc":
+		return pressSeq(remotedesk.KeysymSuperL, remotedesk.KeysymAltL, remotedesk.KeysymEscape)
 	case "release+modifiers", "release_modifiers":
 		ReleaseAllModifierKeys(inj)
 		return nil
@@ -436,12 +444,46 @@ func KeysymToMacKeyCode(keysym uint32) (code int, ok bool) {
 		return 53, true
 	case remotedesk.KeysymSuperL:
 		return 55, true
+	case 0xffec: // Super_R (Right Command)
+		return 54, true
 	case remotedesk.KeysymShiftL:
 		return 56, true
+	case 0xffe2: // Shift_R
+		return 60, true
+	case 0xffe5: // Caps_Lock
+		return 57, true
 	case remotedesk.KeysymAltL:
 		return 58, true
+	case 0xffea: // Alt_R (Right Option)
+		return 61, true
 	case remotedesk.KeysymControlL:
 		return 59, true
+	case 0xffe4: // Control_R
+		return 62, true
+	case remotedesk.KeysymF1:
+		return 122, true
+	case remotedesk.KeysymF2:
+		return 120, true
+	case remotedesk.KeysymF3:
+		return 99, true
+	case remotedesk.KeysymF4:
+		return 118, true
+	case remotedesk.KeysymF5:
+		return 96, true
+	case remotedesk.KeysymF6:
+		return 97, true
+	case remotedesk.KeysymF7:
+		return 98, true
+	case remotedesk.KeysymF8:
+		return 100, true
+	case remotedesk.KeysymF9:
+		return 101, true
+	case remotedesk.KeysymF10:
+		return 109, true
+	case remotedesk.KeysymF11:
+		return 103, true
+	case remotedesk.KeysymF12:
+		return 111, true
 	case remotedesk.KeysymDelete:
 		return 117, true
 	case remotedesk.KeysymHome:
@@ -462,4 +504,17 @@ func KeysymToMacKeyCode(keysym uint32) (code int, ok bool) {
 		return 126, true
 	}
 	return 0, false
+}
+
+// KeysymImpliesMacShift reports whether an X11 keysym represents an uppercase ASCII letter or shifted US ANSI symbol.
+func KeysymImpliesMacShift(keysym uint32) bool {
+	if keysym >= 'A' && keysym <= 'Z' {
+		return true
+	}
+	switch keysym {
+	case '!', '@', '#', '$', '%', '^', '&', '*', '(', ')', '_', '+', '{', '}', '|', ':', '"', '<', '>', '?', '~':
+		return true
+	default:
+		return false
+	}
 }

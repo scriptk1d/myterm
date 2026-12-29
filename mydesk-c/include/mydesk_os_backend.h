@@ -28,7 +28,8 @@ typedef enum md_capture_kind {
     MD_CAP_HEADLESS = 1,
     MD_CAP_LINUX_FB = 2,
     MD_CAP_LINUX_X11 = 3,
-    MD_CAP_WIN32_GDI = 4
+    MD_CAP_WIN32_GDI = 4,
+    MD_CAP_DARWIN_CG = 5
 } md_capture_kind_t;
 
 typedef struct md_capturer {
@@ -78,6 +79,10 @@ typedef struct md_capturer {
     void *win_bits;
     int win_virt_x;
     int win_virt_y;
+    int darwin_origin_x;
+    int darwin_origin_y;
+    int darwin_logical_w;
+    int darwin_logical_h;
 
     md_mutex_t lock;
 } md_capturer_t;
@@ -92,6 +97,11 @@ typedef struct md_injector {
     uint8_t x11_min_keycode;
     uint8_t x11_max_keycode;
     uint8_t prev_btn_mask;
+    int origin_x;
+    int origin_y;
+    int logical_w;
+    int logical_h;
+    uint64_t darwin_mod_flags;
 
     /* Keyboard mapping cache (X11) */
     uint32_t *keysyms;

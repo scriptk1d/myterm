@@ -34,6 +34,10 @@
 #include <sys/un.h>
 #include <netdb.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <dlfcn.h>
+#include <stdbool.h>
+#endif
 #ifdef __linux__
 #include <linux/fb.h>
 #include <sys/ioctl.h>
@@ -963,6 +967,334 @@ static int win32_grab_rgba(md_capturer_t *cap, uint8_t *dst, int dst_stride)
 
 #endif /* _WIN32 */
 
+
+#ifdef __APPLE__
+
+typedef struct { double x; double y; } md_cg_point_t;
+typedef struct { double w; double h; } md_cg_size_t;
+typedef struct { md_cg_point_t origin; md_cg_size_t size; } md_cg_rect_t;
+
+typedef uint32_t (*fn_cg_main_disp_t)(void);
+typedef md_cg_rect_t (*fn_cg_disp_bounds_t)(uint32_t);
+typedef size_t (*fn_cg_disp_px_t)(uint32_t);
+typedef void *(*fn_cg_disp_img_t)(uint32_t);
+typedef void (*fn_cg_img_rel_t)(void *);
+typedef size_t (*fn_cg_img_dim_t)(void *);
+typedef uint32_t (*fn_cg_img_binfo_t)(void *);
+typedef void *(*fn_cg_img_prov_t)(void *);
+typedef void *(*fn_cg_prov_copy_t)(void *);
+typedef const uint8_t *(*fn_cf_data_ptr_t)(void *);
+typedef long (*fn_cf_data_len_t)(void *);
+typedef void (*fn_cf_rel_t)(void *);
+typedef bool (*fn_cg_preflight_t)(void);
+
+typedef void *(*fn_cg_src_create_t)(int32_t);
+typedef void *(*fn_cg_mouse_ev_t)(void *, uint32_t, md_cg_point_t, uint32_t);
+typedef void *(*fn_cg_scroll_ev2_t)(void *, uint32_t, uint32_t, int32_t, int32_t, int32_t);
+typedef void *(*fn_cg_key_ev_t)(void *, uint16_t, bool);
+typedef void (*fn_cg_set_int_t)(void *, uint32_t, int64_t);
+typedef void (*fn_cg_set_flags_t)(void *, uint64_t);
+typedef void (*fn_cg_post_t)(uint32_t, void *);
+typedef bool (*fn_ax_trusted_t)(void);
+
+static struct {
+    int loaded;
+    int ok;
+    uint32_t main_id;
+    void *ev_src;
+    fn_cg_main_disp_t main_disp;
+    fn_cg_disp_bounds_t disp_bounds;
+    fn_cg_disp_px_t px_wide;
+    fn_cg_disp_px_t px_high;
+    fn_cg_disp_img_t create_img;
+    fn_cg_img_rel_t img_rel;
+    fn_cg_img_dim_t img_w;
+    fn_cg_img_dim_t img_h;
+    fn_cg_img_dim_t img_bpr;
+    fn_cg_img_dim_t img_bpp;
+    fn_cg_img_binfo_t img_binfo;
+    fn_cg_img_prov_t img_prov;
+    fn_cg_prov_copy_t prov_copy;
+    fn_cf_data_ptr_t data_ptr;
+    fn_cf_data_len_t data_len;
+    fn_cf_rel_t cf_rel;
+    fn_cg_preflight_t preflight_sc;
+    fn_cg_src_create_t src_create;
+    fn_cg_mouse_ev_t mouse_ev;
+    fn_cg_scroll_ev2_t scroll_ev2;
+    fn_cg_key_ev_t key_ev;
+    fn_cg_set_int_t set_int;
+    fn_cg_set_flags_t set_flags;
+    fn_cg_post_t post_ev;
+    fn_ax_trusted_t ax_trusted;
+} g_darwin_cg;
+
+#define MD_DLSYM_BIND(lib, dst, name) do { \
+    void *sym_ = dlsym((lib), (name)); \
+    if (sym_) { memcpy(&(dst), &sym_, sizeof(dst)); } \
+} while (0)
+
+static int darwin_cg_load(void)
+{
+    void *cg;
+    void *cf;
+    void *ax;
+    if (g_darwin_cg.loaded) {
+        return g_darwin_cg.ok ? 0 : -1;
+    }
+    g_darwin_cg.loaded = 1;
+    cg = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY | RTLD_GLOBAL);
+    if (!cg) {
+        cg = dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", RTLD_LAZY | RTLD_GLOBAL);
+    }
+    cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_LAZY | RTLD_GLOBAL);
+    ax = dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", RTLD_LAZY | RTLD_GLOBAL);
+    if (!cg || !cf) {
+        return -1;
+    }
+
+    MD_DLSYM_BIND(cg, g_darwin_cg.main_disp, "CGMainDisplayID");
+    MD_DLSYM_BIND(cg, g_darwin_cg.disp_bounds, "CGDisplayBounds");
+    MD_DLSYM_BIND(cg, g_darwin_cg.px_wide, "CGDisplayPixelsWide");
+    MD_DLSYM_BIND(cg, g_darwin_cg.px_high, "CGDisplayPixelsHigh");
+    MD_DLSYM_BIND(cg, g_darwin_cg.create_img, "CGDisplayCreateImage");
+    MD_DLSYM_BIND(cg, g_darwin_cg.img_rel, "CGImageRelease");
+    MD_DLSYM_BIND(cg, g_darwin_cg.img_w, "CGImageGetWidth");
+    MD_DLSYM_BIND(cg, g_darwin_cg.img_h, "CGImageGetHeight");
+    MD_DLSYM_BIND(cg, g_darwin_cg.img_bpr, "CGImageGetBytesPerRow");
+    MD_DLSYM_BIND(cg, g_darwin_cg.img_bpp, "CGImageGetBitsPerPixel");
+    MD_DLSYM_BIND(cg, g_darwin_cg.img_binfo, "CGImageGetBitmapInfo");
+    MD_DLSYM_BIND(cg, g_darwin_cg.img_prov, "CGImageGetDataProvider");
+    MD_DLSYM_BIND(cg, g_darwin_cg.prov_copy, "CGDataProviderCopyData");
+    MD_DLSYM_BIND(cg, g_darwin_cg.preflight_sc, "CGPreflightScreenCaptureAccess");
+    MD_DLSYM_BIND(cg, g_darwin_cg.src_create, "CGEventSourceCreate");
+    MD_DLSYM_BIND(cg, g_darwin_cg.mouse_ev, "CGEventCreateMouseEvent");
+    MD_DLSYM_BIND(cg, g_darwin_cg.scroll_ev2, "CGEventCreateScrollWheelEvent2");
+    MD_DLSYM_BIND(cg, g_darwin_cg.key_ev, "CGEventCreateKeyboardEvent");
+    MD_DLSYM_BIND(cg, g_darwin_cg.set_int, "CGEventSetIntegerValueField");
+    MD_DLSYM_BIND(cg, g_darwin_cg.set_flags, "CGEventSetFlags");
+    MD_DLSYM_BIND(cg, g_darwin_cg.post_ev, "CGEventPost");
+
+    MD_DLSYM_BIND(cf, g_darwin_cg.data_ptr, "CFDataGetBytePtr");
+    MD_DLSYM_BIND(cf, g_darwin_cg.data_len, "CFDataGetLength");
+    MD_DLSYM_BIND(cf, g_darwin_cg.cf_rel, "CFRelease");
+    if (ax) {
+        MD_DLSYM_BIND(ax, g_darwin_cg.ax_trusted, "AXIsProcessTrusted");
+    }
+
+    if (!g_darwin_cg.main_disp || !g_darwin_cg.create_img || !g_darwin_cg.img_rel ||
+        !g_darwin_cg.img_w || !g_darwin_cg.img_h || !g_darwin_cg.img_bpr ||
+        !g_darwin_cg.img_bpp || !g_darwin_cg.img_binfo || !g_darwin_cg.img_prov ||
+        !g_darwin_cg.prov_copy || !g_darwin_cg.data_ptr || !g_darwin_cg.data_len ||
+        !g_darwin_cg.cf_rel) {
+        return -1;
+    }
+    if (g_darwin_cg.src_create) {
+        g_darwin_cg.ev_src = g_darwin_cg.src_create(-1 /* kCGEventSourceStatePrivate */);
+    }
+    g_darwin_cg.ok = 1;
+    return 0;
+}
+
+static int darwin_try_init(md_capturer_t *cap)
+{
+    uint32_t did;
+    void *test_img;
+    int pw, ph;
+    if (darwin_cg_load() != 0) {
+        return -1;
+    }
+    did = g_darwin_cg.main_disp();
+    if (did == 0U) {
+        return -1;
+    }
+    if (g_darwin_cg.preflight_sc && !g_darwin_cg.preflight_sc()) {
+        md_log_diag(0, "macos", "WARN: macOS TCC Screen Recording permission not granted to mydeskd; other apps' windows will be hidden until authorized in System Settings -> Privacy & Security -> Screen Recording");
+    }
+    if (g_darwin_cg.ax_trusted && !g_darwin_cg.ax_trusted()) {
+        md_log_diag(0, "macos", "WARN: macOS TCC Accessibility permission not granted to mydeskd; remote mouse/keyboard control requires System Settings -> Privacy & Security -> Accessibility");
+    }
+    test_img = g_darwin_cg.create_img(did);
+    if (!test_img) {
+        return -1;
+    }
+    pw = (int)g_darwin_cg.img_w(test_img);
+    ph = (int)g_darwin_cg.img_h(test_img);
+    g_darwin_cg.img_rel(test_img);
+    if (pw <= 0 || ph <= 0) {
+        return -1;
+    }
+    g_darwin_cg.main_id = did;
+    cap->kind = MD_CAP_DARWIN_CG;
+    cap->width = pw;
+    cap->height = ph;
+    cap->darwin_logical_w = pw;
+    cap->darwin_logical_h = ph;
+    if (g_darwin_cg.disp_bounds) {
+        md_cg_rect_t b = g_darwin_cg.disp_bounds(did);
+        if (b.size.w > 0.0 && b.size.h > 0.0) {
+            cap->darwin_origin_x = (int)b.origin.x;
+            cap->darwin_origin_y = (int)b.origin.y;
+            cap->darwin_logical_w = (int)b.size.w;
+            cap->darwin_logical_h = (int)b.size.h;
+        }
+    }
+    snprintf(cap->backend_name, sizeof(cap->backend_name), "darwin-coregraphics");
+    return 0;
+}
+
+static int darwin_grab_rgba(md_capturer_t *cap, uint8_t *dst, int dst_stride)
+{
+    void *img;
+    void *prov;
+    void *cfdata;
+    const uint8_t *src;
+    long dlen;
+    int iw, ih, bpr, bpp, y, x;
+    uint32_t binfo, byte_order, alpha_info;
+    int is_le32, alpha_first;
+
+    img = g_darwin_cg.create_img(g_darwin_cg.main_id);
+    if (!img) {
+        return -1;
+    }
+    iw = (int)g_darwin_cg.img_w(img);
+    ih = (int)g_darwin_cg.img_h(img);
+    bpr = (int)g_darwin_cg.img_bpr(img);
+    bpp = (int)g_darwin_cg.img_bpp(img);
+    binfo = g_darwin_cg.img_binfo(img);
+    if (iw != cap->width || ih != cap->height || bpp != 32 || bpr < iw * 4) {
+        g_darwin_cg.img_rel(img);
+        return -1;
+    }
+    prov = g_darwin_cg.img_prov(img);
+    cfdata = prov ? g_darwin_cg.prov_copy(prov) : NULL;
+    if (!cfdata) {
+        g_darwin_cg.img_rel(img);
+        return -1;
+    }
+    src = g_darwin_cg.data_ptr(cfdata);
+    dlen = g_darwin_cg.data_len(cfdata);
+    if (!src || dlen < (long)(ih - 1) * (long)bpr + (long)iw * 4L) {
+        g_darwin_cg.cf_rel(cfdata);
+        g_darwin_cg.img_rel(img);
+        return -1;
+    }
+
+    byte_order = binfo & 0x7000U;
+    alpha_info = binfo & 0x1FU;
+    is_le32 = (byte_order == 0x2000U); /* kCGBitmapByteOrder32Little */
+    alpha_first = (alpha_info == 2U || alpha_info == 4U || alpha_info == 6U);
+
+    for (y = 0; y < ih; ++y) {
+        const uint8_t *srow = src + (size_t)y * (size_t)bpr;
+        uint8_t *drow = dst + (size_t)y * (size_t)dst_stride;
+        if (is_le32 && alpha_first) {
+            /* Standard macOS BGRA (kCGBitmapByteOrder32Little | PremultipliedFirst/NoneSkipFirst) */
+            for (x = 0; x < iw; ++x) {
+                drow[x * 4 + 0] = srow[x * 4 + 2];
+                drow[x * 4 + 1] = srow[x * 4 + 1];
+                drow[x * 4 + 2] = srow[x * 4 + 0];
+                drow[x * 4 + 3] = 255U;
+            }
+        } else {
+            for (x = 0; x < iw; ++x) {
+                drow[x * 4 + 0] = srow[x * 4 + 0];
+                drow[x * 4 + 1] = srow[x * 4 + 1];
+                drow[x * 4 + 2] = srow[x * 4 + 2];
+                drow[x * 4 + 3] = 255U;
+            }
+        }
+    }
+
+    g_darwin_cg.cf_rel(cfdata);
+    g_darwin_cg.img_rel(img);
+    return 0;
+}
+
+static int darwin_keysym_to_keycode(uint32_t ks, uint16_t *out_kc)
+{
+    uint32_t c = ks;
+    if (c >= 'A' && c <= 'Z') {
+        c += 'a' - 'A';
+    }
+    switch (c) {
+    case 'a': *out_kc = 0; return 1;
+    case 's': *out_kc = 1; return 1;
+    case 'd': *out_kc = 2; return 1;
+    case 'f': *out_kc = 3; return 1;
+    case 'h': *out_kc = 4; return 1;
+    case 'g': *out_kc = 5; return 1;
+    case 'z': *out_kc = 6; return 1;
+    case 'x': *out_kc = 7; return 1;
+    case 'c': *out_kc = 8; return 1;
+    case 'v': *out_kc = 9; return 1;
+    case 'b': *out_kc = 11; return 1;
+    case 'q': *out_kc = 12; return 1;
+    case 'w': *out_kc = 13; return 1;
+    case 'e': *out_kc = 14; return 1;
+    case 'r': *out_kc = 15; return 1;
+    case 'y': *out_kc = 16; return 1;
+    case 't': *out_kc = 17; return 1;
+    case '1': case '!': *out_kc = 18; return 1;
+    case '2': case '@': *out_kc = 19; return 1;
+    case '3': case '#': *out_kc = 20; return 1;
+    case '4': case '$': *out_kc = 21; return 1;
+    case '6': case '^': *out_kc = 22; return 1;
+    case '5': case '%': *out_kc = 23; return 1;
+    case '=': case '+': *out_kc = 24; return 1;
+    case '9': case '(': *out_kc = 25; return 1;
+    case '7': case '&': *out_kc = 26; return 1;
+    case '-': case '_': *out_kc = 27; return 1;
+    case '8': case '*': *out_kc = 28; return 1;
+    case '0': case ')': *out_kc = 29; return 1;
+    case ']': case '}': *out_kc = 30; return 1;
+    case 'o': *out_kc = 31; return 1;
+    case 'u': *out_kc = 32; return 1;
+    case '[': case '{': *out_kc = 33; return 1;
+    case 'i': *out_kc = 34; return 1;
+    case 'p': *out_kc = 35; return 1;
+    case 0xFF0D: *out_kc = 36; return 1; /* Return */
+    case 'l': *out_kc = 37; return 1;
+    case 'j': *out_kc = 38; return 1;
+    case '\'': case '"': *out_kc = 39; return 1;
+    case 'k': *out_kc = 40; return 1;
+    case ';': case ':': *out_kc = 41; return 1;
+    case '\\': case '|': *out_kc = 42; return 1;
+    case ',': case '<': *out_kc = 43; return 1;
+    case '/': case '?': *out_kc = 44; return 1;
+    case 'n': *out_kc = 45; return 1;
+    case 'm': *out_kc = 46; return 1;
+    case '.': case '>': *out_kc = 47; return 1;
+    case 0xFF09: *out_kc = 48; return 1; /* Tab */
+    case ' ': *out_kc = 49; return 1;
+    case '`': case '~': *out_kc = 50; return 1;
+    case 0xFF08: *out_kc = 51; return 1; /* BackSpace */
+    case 0xFF1B: *out_kc = 53; return 1; /* Escape */
+    case 0xFFEC: *out_kc = 54; return 1; /* Super_R */
+    case 0xFFEB: *out_kc = 55; return 1; /* Super_L */
+    case 0xFFE1: *out_kc = 56; return 1; /* Shift_L */
+    case 0xFFE5: *out_kc = 57; return 1; /* Caps_Lock */
+    case 0xFFE9: *out_kc = 58; return 1; /* Alt_L */
+    case 0xFFE3: *out_kc = 59; return 1; /* Control_L */
+    case 0xFFE2: *out_kc = 60; return 1; /* Shift_R */
+    case 0xFFEA: *out_kc = 61; return 1; /* Alt_R */
+    case 0xFFE4: *out_kc = 62; return 1; /* Control_R */
+    case 0xFF50: *out_kc = 115; return 1; /* Home */
+    case 0xFF55: *out_kc = 116; return 1; /* PageUp */
+    case 0xFFFF: *out_kc = 117; return 1; /* Delete */
+    case 0xFF57: *out_kc = 119; return 1; /* End */
+    case 0xFF56: *out_kc = 121; return 1; /* PageDown */
+    case 0xFF51: *out_kc = 123; return 1; /* Left */
+    case 0xFF53: *out_kc = 124; return 1; /* Right */
+    case 0xFF54: *out_kc = 125; return 1; /* Down */
+    case 0xFF52: *out_kc = 126; return 1; /* Up */
+    default: return 0;
+    }
+}
+
+#endif /* __APPLE__ */
+
 /* --------------------------------------------------------------------------
  * Public Capturer API
  * -------------------------------------------------------------------------- */
@@ -983,6 +1315,10 @@ int md_capturer_init(md_capturer_t *cap, const char *device_id_pretty)
 
 #ifdef _WIN32
     if (win32_try_init(cap) == 0) {
+        return 0;
+    }
+#elif defined(__APPLE__)
+    if (darwin_try_init(cap) == 0) {
         return 0;
     }
 #elif defined(__linux__)
@@ -1070,6 +1406,10 @@ int md_capturer_grab_rgba(md_capturer_t *cap,
 #ifdef _WIN32
     case MD_CAP_WIN32_GDI:
         rc = win32_grab_rgba(cap, *out_rgba, stride);
+        break;
+#elif defined(__APPLE__)
+    case MD_CAP_DARWIN_CG:
+        rc = darwin_grab_rgba(cap, *out_rgba, stride);
         break;
 #elif defined(__linux__)
     case MD_CAP_LINUX_X11:
@@ -1240,6 +1580,10 @@ int md_injector_init(md_injector_t *inj, md_capturer_t *cap)
     if (cap) {
         inj->screen_w = cap->width;
         inj->screen_h = cap->height;
+        inj->origin_x = cap->darwin_origin_x;
+        inj->origin_y = cap->darwin_origin_y;
+        inj->logical_w = cap->darwin_logical_w;
+        inj->logical_h = cap->darwin_logical_h;
         inj->kind = (int)cap->kind;
 #if !defined(_WIN32) && defined(__linux__)
         if (cap->kind == MD_CAP_LINUX_X11 && cap->x11_fd >= 0 && cap->x11_xtest_opcode != 0) {
@@ -1320,6 +1664,68 @@ int md_injector_pointer(md_injector_t *inj, int x, int y, uint8_t btn_mask)
             }
         }
     }
+#elif defined(__APPLE__)
+    if (darwin_cg_load() == 0 && g_darwin_cg.mouse_ev && g_darwin_cg.post_ev) {
+        md_cg_point_t pt;
+        uint32_t mv_type = 5U; /* kCGEventMouseMoved */
+        uint32_t mv_btn = 0U;
+        void *ev;
+        if (inj->logical_w > 0 && inj->logical_h > 0 && inj->screen_w > 0 && inj->screen_h > 0 &&
+            (inj->logical_w != inj->screen_w || inj->logical_h != inj->screen_h)) {
+            int cx = x < 0 ? 0 : (x >= inj->screen_w ? inj->screen_w - 1 : x);
+            int cy = y < 0 ? 0 : (y >= inj->screen_h ? inj->screen_h - 1 : y);
+            pt.x = (double)inj->origin_x + ((double)cx + 0.5) * (double)inj->logical_w / (double)inj->screen_w;
+            pt.y = (double)inj->origin_y + ((double)cy + 0.5) * (double)inj->logical_h / (double)inj->screen_h;
+        } else {
+            pt.x = (double)(inj->origin_x + x);
+            pt.y = (double)(inj->origin_y + y);
+        }
+        if (btn_mask & 0x01U) { mv_type = 6U; mv_btn = 0U; }
+        else if (btn_mask & 0x04U) { mv_type = 7U; mv_btn = 1U; }
+        else if (btn_mask & 0x02U) { mv_type = 27U; mv_btn = 2U; }
+        ev = g_darwin_cg.mouse_ev(g_darwin_cg.ev_src, mv_type, pt, mv_btn);
+        if (ev) {
+            if (g_darwin_cg.set_flags && inj->darwin_mod_flags) g_darwin_cg.set_flags(ev, inj->darwin_mod_flags);
+            g_darwin_cg.post_ev(0U, ev);
+            g_darwin_cg.cf_rel(ev);
+        }
+        if (changed & 0x01U) {
+            ev = g_darwin_cg.mouse_ev(g_darwin_cg.ev_src, (btn_mask & 0x01U) ? 1U : 2U, pt, 0U);
+            if (ev) {
+                if (g_darwin_cg.set_flags && inj->darwin_mod_flags) g_darwin_cg.set_flags(ev, inj->darwin_mod_flags);
+                if (g_darwin_cg.set_int) g_darwin_cg.set_int(ev, 1U, 1);
+                g_darwin_cg.post_ev(0U, ev);
+                g_darwin_cg.cf_rel(ev);
+            }
+        }
+        if (changed & 0x04U) {
+            ev = g_darwin_cg.mouse_ev(g_darwin_cg.ev_src, (btn_mask & 0x04U) ? 3U : 4U, pt, 1U);
+            if (ev) {
+                if (g_darwin_cg.set_flags && inj->darwin_mod_flags) g_darwin_cg.set_flags(ev, inj->darwin_mod_flags);
+                if (g_darwin_cg.set_int) g_darwin_cg.set_int(ev, 1U, 1);
+                g_darwin_cg.post_ev(0U, ev);
+                g_darwin_cg.cf_rel(ev);
+            }
+        }
+        if (changed & 0x02U) {
+            ev = g_darwin_cg.mouse_ev(g_darwin_cg.ev_src, (btn_mask & 0x02U) ? 25U : 26U, pt, 2U);
+            if (ev) {
+                if (g_darwin_cg.set_flags && inj->darwin_mod_flags) g_darwin_cg.set_flags(ev, inj->darwin_mod_flags);
+                if (g_darwin_cg.set_int) g_darwin_cg.set_int(ev, 3U, 2);
+                g_darwin_cg.post_ev(0U, ev);
+                g_darwin_cg.cf_rel(ev);
+            }
+        }
+        if ((btn_mask & 0x18U) && g_darwin_cg.scroll_ev2) {
+            int32_t dy = (btn_mask & 0x08U) ? 3 : -3;
+            ev = g_darwin_cg.scroll_ev2(g_darwin_cg.ev_src, 1U, 1U, dy, 0, 0);
+            if (ev) {
+                if (g_darwin_cg.set_flags && inj->darwin_mod_flags) g_darwin_cg.set_flags(ev, inj->darwin_mod_flags);
+                g_darwin_cg.post_ev(0U, ev);
+                g_darwin_cg.cf_rel(ev);
+            }
+        }
+    }
 #else
     (void)x;
     (void)y;
@@ -1356,6 +1762,29 @@ int md_injector_key(md_injector_t *inj, uint32_t keysym, uint16_t scancode, int 
         uint8_t kc = x11_keysym_to_keycode(inj, keysym);
         if (kc != 0) {
             x11_fake_input(inj, down ? 2 /* KeyPress */ : 3 /* KeyRelease */, kc, 0, 0);
+        }
+    }
+#elif defined(__APPLE__)
+    if (darwin_cg_load() == 0 && g_darwin_cg.key_ev && g_darwin_cg.post_ev) {
+        uint16_t kc = 0;
+        if (darwin_keysym_to_keycode(keysym, &kc)) {
+            uint64_t mbit = 0ULL;
+            void *kev;
+            if (kc == 56U || kc == 60U) mbit = 0x00020000ULL;
+            else if (kc == 59U || kc == 62U) mbit = 0x00040000ULL;
+            else if (kc == 58U || kc == 61U) mbit = 0x00080000ULL;
+            else if (kc == 55U || kc == 54U) mbit = 0x00100000ULL;
+            else if (kc == 57U) mbit = 0x00010000ULL;
+            if (mbit != 0ULL) {
+                if (down) inj->darwin_mod_flags |= mbit;
+                else inj->darwin_mod_flags &= ~mbit;
+            }
+            kev = g_darwin_cg.key_ev(g_darwin_cg.ev_src, kc, down != 0);
+            if (kev) {
+                if (g_darwin_cg.set_flags) g_darwin_cg.set_flags(kev, inj->darwin_mod_flags);
+                g_darwin_cg.post_ev(0U, kev);
+                g_darwin_cg.cf_rel(kev);
+            }
         }
     }
 #else

@@ -33,7 +33,12 @@
   "macos": {
     "minimumSystemVersion": "13.0",
     "dmgTitle": "myterm",
-    "icon": "assets/icon.icns"
+    "icon": "assets/icon.icns",
+    "signCommand": "scripts/sign_macos_bundle.sh %1",
+    "infoPlist": {
+      "NSScreenCaptureUsageDescription": "myterm requires Screen Recording access to stream your macOS desktop during encrypted MyDesk remote control and WebShare sessions.",
+      "NSAccessibilityUsageDescription": "myterm requires Accessibility access to inject mouse, scroll, and keyboard events during encrypted MyDesk remote control sessions."
+    }
   },
   "icon": "assets/icon.png"
 }

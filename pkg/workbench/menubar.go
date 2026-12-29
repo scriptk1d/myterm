@@ -25,6 +25,23 @@ import (
 func RenderCustomTitleMenuBar(app *AppState) {
 	bar := ui.Current().TitleBar()
 
+	ui.Effect(func() {
+		_ = app.Locale.Get()
+		w := app.Window()
+		if w == nil {
+			return
+		}
+		if tab := app.ActiveTab(); tab != nil && tab.Title != nil {
+			w.SetTitle(app.BrandTitle() + " — " + tab.Title.Get())
+			return
+		}
+		if strings.EqualFold(app.BrandTitle(), AppName) {
+			w.SetTitle(app.T("app.window_title"))
+			return
+		}
+		w.SetTitle(app.BrandTitle())
+	})
+
 	ui.Dynamic(func() {
 		_ = app.Locale.Get()
 
@@ -78,21 +95,7 @@ func RenderCustomTitleMenuBar(app *AppState) {
 				}
 				renderTopMenuButton(app.T("menu.help"), func(m *ui.Menu) { PopulateHelpMenu(m, app) })
 
-				// 2. Unobstructed Center OS Window Drag Handle + Active Title
-				ui.Spacer()
-				ui.Text(func() string {
-					if tab := app.ActiveTab(); tab != nil {
-						return app.BrandTitle() + " — " + tab.Title.Get()
-					}
-					if strings.EqualFold(app.BrandTitle(), AppName) {
-						return app.T("app.window_title")
-					}
-					return app.BrandTitle()
-				}).Style(
-					s.FontSize(11),
-					s.TextColor(s.Palette.TextMuted),
-					s.SingleLine(true),
-				)
+				// 2. Unobstructed Center OS Window Drag Handle (no off-center title clutter)
 				ui.Spacer()
 
 				// Quick Workspace Profiles Switcher Pill on Right Action Cluster

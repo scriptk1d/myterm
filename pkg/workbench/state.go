@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file state.go
  * @brief Root reactive AppState and TabSession store driving sessions, vault persistence, and VFS.
@@ -625,6 +627,7 @@ type AppState struct {
 	AutoReconnectBaseDelay time.Duration
 	AutostartBaseDir       string                     // Isolated override for unit tests (empty in production = real OS user autostart)
 	WinServiceOps          MyDeskWinServiceController // Optional test controller for Windows LocalSystem MyDesk Service
+	MacPermOps             MyDeskMacPermissionController // Optional test controller for macOS TCC Screen Recording & Accessibility
 	clipGuard              osClipboardGuard
 
 	// Active Remote Connection Close Guard & System Tray background lifecycle

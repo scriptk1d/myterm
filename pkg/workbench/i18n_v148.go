@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file i18n_v148.go
  * @brief Four-language UI translations (`en`, `zh-CN`, `zh-TW`, `ja`) and diagnostic formatter for `myterm v1.48.0`:
@@ -96,6 +98,22 @@ func init() {
 		"mydesk.diag_retry_btn":          "Diagnose (-v)",
 		"mydesk.diag_retry_tip":          "Enable ssh -v protocol trace console and retry connection with step-by-step diagnostics",
 		"desk.mydesk_proto_log_title":    "Live MyDesk Protocol Handshake & Diagnostic Log (MRDP / MRLY)",
+		"mydesk.mac_perm_ready_badge":    "macOS Screen Recording & Accessibility Ready",
+		"mydesk.mac_perm_both_missing":   "macOS Screen Recording & Accessibility inactive: other apps' windows are hidden and remote input is blocked.",
+		"mydesk.mac_perm_screen_missing": "macOS Screen Recording inactive: remote viewer only sees wallpaper & myterm window (other windows redacted).",
+		"mydesk.mac_perm_access_missing": "macOS Accessibility inactive: remote mouse, scroll & keyboard events are blocked by macOS TCC.",
+		"mydesk.mac_perm_stale_hint":     "If System Settings already shows ON after an update, click 'Reset TCC Cache', toggle ON again, and click 'Relaunch myterm'.",
+		"mydesk.mac_btn_open_screen":     "Screen Recording Settings",
+		"mydesk.mac_btn_open_access":     "Accessibility Settings",
+		"mydesk.mac_btn_reset_tcc":       "Reset TCC Cache",
+		"mydesk.mac_btn_relaunch":        "Relaunch myterm",
+		"mydesk.mac_tcc_reset_ok":        "Cleared stale macOS TCC signature cache; re-enable switches in System Settings and click Relaunch",
+		"desk.mac_hud_both_denied":       "Remote Mac lacks active Screen Recording & Accessibility: other app windows are hidden and mouse/keyboard control is blocked.",
+		"desk.mac_hud_screen_denied":     "Remote Mac lacks active Screen Recording permission: macOS hides all windows except wallpaper and myterm until granted & relaunched.",
+		"desk.mac_hud_access_denied":     "Remote Mac lacks active Accessibility permission: remote mouse and keyboard control is blocked by macOS TCC.",
+		"desk.mac_btn_remote_prompt":     "Open Settings on Mac",
+		"desk.mac_btn_remote_reset_tcc":  "Reset Stale TCC on Mac",
+		"desk.mac_remote_req_sent":       "Sent macOS TCC permission action to remote Mac host",
 	})
 
 	mergeV148("zh-CN", map[string]string{
@@ -168,6 +186,22 @@ func init() {
 		"mydesk.diag_retry_btn":          "诊断重连 (-v)",
 		"mydesk.diag_retry_tip":          "自动展开底部协议日志台并开启 ssh -v 级详细状态机诊断重新连接",
 		"desk.mydesk_proto_log_title":    "MyDesk 实时协议握手与状态机诊断日志 (MRDP / MRLY)",
+		"mydesk.mac_perm_ready_badge":    "macOS 录屏与辅助功能权限已就绪",
+		"mydesk.mac_perm_both_missing":   "macOS 录屏与辅助功能权限未生效：远端仅能看见壁纸与 myterm 自身窗口，且无法远程操控键鼠。",
+		"mydesk.mac_perm_screen_missing": "macOS 录屏权限未生效：系统已隐藏除壁纸与 myterm 自身窗口以外的所有其他应用窗口。",
+		"mydesk.mac_perm_access_missing": "macOS 辅助功能权限未生效：远程鼠标、滚轮与键盘控制已被系统 TCC 拦截。",
+		"mydesk.mac_perm_stale_hint":     "若系统设置中开关已显示开启仍无效（多为版本更新后旧签名缓存失效或未重启），请点击“重置权限缓存”，重新勾选后点击“重启应用生效”。",
+		"mydesk.mac_btn_open_screen":     "打开录屏设置",
+		"mydesk.mac_btn_open_access":     "打开辅助功能",
+		"mydesk.mac_btn_reset_tcc":       "重置权限缓存",
+		"mydesk.mac_btn_relaunch":        "重启应用生效",
+		"mydesk.mac_tcc_reset_ok":        "已重置 macOS 旧签名权限缓存，请在弹出的系统设置中重新开启权限并点击“重启应用生效”",
+		"desk.mac_hud_both_denied":       "远端 Mac 录屏与辅助功能权限未生效：其他应用窗口已被系统隐藏且无法操控键鼠（如设置已开启，请在远端重置权限缓存并重启 myterm）。",
+		"desk.mac_hud_screen_denied":     "远端 Mac 录屏权限未生效：macOS 已隐藏除壁纸与 myterm 自身窗口以外的其他窗口，需在远端授权并重启应用。",
+		"desk.mac_hud_access_denied":     "远端 Mac 辅助功能权限未生效：远程鼠标与键盘输入被 macOS TCC 拦截，需在远端开启辅助功能（若已开启请重置缓存并重启）。",
+		"desk.mac_btn_remote_prompt":     "在远端打开权限设置",
+		"desk.mac_btn_remote_reset_tcc":  "重置远端失效权限缓存",
+		"desk.mac_remote_req_sent":       "已向远端 Mac 发送系统权限设置与缓存自愈指令",
 	})
 
 	mergeV148("zh-TW", map[string]string{
@@ -240,6 +274,22 @@ func init() {
 		"mydesk.diag_retry_btn":          "診斷重連 (-v)",
 		"mydesk.diag_retry_tip":          "自動展開底部協定日誌台並開啟 ssh -v 詳細狀態機診斷重新連線",
 		"desk.mydesk_proto_log_title":    "MyDesk 即時協定交握與狀態機診斷日誌 (MRDP / MRLY)",
+		"mydesk.mac_perm_ready_badge":    "macOS 螢幕錄製與輔助使用權限已就緒",
+		"mydesk.mac_perm_both_missing":   "macOS 螢幕錄製與輔助使用權限未生效：遠端僅能看見桌布與 myterm 視窗，且無法操控鍵鼠。",
+		"mydesk.mac_perm_screen_missing": "macOS 螢幕錄製權限未生效：系統已隱藏除桌布與 myterm 自身視窗以外的所有其他應用程式視窗。",
+		"mydesk.mac_perm_access_missing": "macOS 輔助使用權限未生效：遠端滑鼠、滾輪與鍵盤控制已被系統 TCC 攔截。",
+		"mydesk.mac_perm_stale_hint":     "若系統設定中開關已顯示開啟仍無效（多為更新後舊簽章快取失效或未重啟），請點擊「重設權限快取」，重新勾選後點擊「重啟應用生效」。",
+		"mydesk.mac_btn_open_screen":     "開啟螢幕錄製設定",
+		"mydesk.mac_btn_open_access":     "開啟輔助使用設定",
+		"mydesk.mac_btn_reset_tcc":       "重設權限快取",
+		"mydesk.mac_btn_relaunch":        "重啟應用生效",
+		"mydesk.mac_tcc_reset_ok":        "已重設 macOS 舊簽章權限快取，請在系統設定中重新開啟權限並點擊「重啟應用生效」",
+		"desk.mac_hud_both_denied":       "遠端 Mac 螢幕錄製與輔助使用權限未生效：其他視窗已被隱藏且無法操控鍵鼠（若已開啟請重設快取並重啟 myterm）。",
+		"desk.mac_hud_screen_denied":     "遠端 Mac 螢幕錄製權限未生效：macOS 已隱藏除桌布與 myterm 以外的其他視窗，需在遠端授權並重啟。",
+		"desk.mac_hud_access_denied":     "遠端 Mac 輔助使用權限未生效：遠端滑鼠與鍵盤輸入被 macOS TCC 攔截。",
+		"desk.mac_btn_remote_prompt":     "在遠端開啟權限設定",
+		"desk.mac_btn_remote_reset_tcc":  "重設遠端失效權限快取",
+		"desk.mac_remote_req_sent":       "已向遠端 Mac 傳送系統權限設定與快取自癒指令",
 	})
 
 	mergeV148("ja", map[string]string{
@@ -312,6 +362,22 @@ func init() {
 		"mydesk.diag_retry_btn":          "診断再接続 (-v)",
 		"mydesk.diag_retry_tip":          "下部のプロトコルログを開き ssh -v 詳細トレースを有効にして再接続します",
 		"desk.mydesk_proto_log_title":    "MyDesk リアルタイムプロトコル診断ログ (MRDP / MRLY)",
+		"mydesk.mac_perm_ready_badge":    "macOS 画面収録・アクセシビリティ権限 有効",
+		"mydesk.mac_perm_both_missing":   "macOS の画面収録とアクセシビリティ権限が無効です。他アプリのウィンドウが非表示になり操作もブロックされています。",
+		"mydesk.mac_perm_screen_missing": "macOS の画面収録権限が無効です。壁紙と myterm 以外のウィンドウがシステムにより非表示になっています。",
+		"mydesk.mac_perm_access_missing": "macOS のアクセシビリティ権限が無効です。リモートからのマウス・キーボード操作がブロックされています。",
+		"mydesk.mac_perm_stale_hint":     "システム設定で既にオンでも機能しない場合（更新後の古い署名キャッシュ等）は「権限キャッシュをリセット」を押して再許可し「再起動して適用」をクリックしてください。",
+		"mydesk.mac_btn_open_screen":     "画面収録の設定",
+		"mydesk.mac_btn_open_access":     "アクセシビリティ設定",
+		"mydesk.mac_btn_reset_tcc":       "権限キャッシュをリセット",
+		"mydesk.mac_btn_relaunch":        "再起動して適用",
+		"mydesk.mac_tcc_reset_ok":        "macOS の古い TCC 署名キャッシュをリセットしました。システム設定で再度オンにして再起動してください",
+		"desk.mac_hud_both_denied":       "リモート Mac の画面収録とアクセシビリティ権限が無効です。他アプリのウィンドウが隠され操作もブロックされています。",
+		"desk.mac_hud_screen_denied":     "リモート Mac の画面収録権限が無効です。許可して再起動するまで壁紙と myterm 以外のウィンドウは表示されません。",
+		"desk.mac_hud_access_denied":     "リモート Mac のアクセシビリティ権限が無効です。マウス・キーボード操作が macOS によりブロックされています。",
+		"desk.mac_btn_remote_prompt":     "リモートで権限設定を開く",
+		"desk.mac_btn_remote_reset_tcc":  "リモートの権限キャッシュをリセット",
+		"desk.mac_remote_req_sent":       "リモート Mac ホストへ権限設定・キャッシュリセット要求を送信しました",
 	})
 }
 

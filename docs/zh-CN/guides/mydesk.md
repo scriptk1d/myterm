@@ -54,4 +54,10 @@ MyDesk 对每一个握手阶段、系统套接字错误码、外协议端口横�
   - **图形界面一键诊断**：连接异常卡片上直接点击 **“诊断重连 (-v)”**，即可自动展开底部协议日志台并升至 `-vv` 级别重新握手；也可在日志台标题栏随时点击 **`调试: 关 / Debug: -v / -vv / -vvv`** 实时切换追踪粒度。
   - **命令行与环境变量**：`myterm` 支持 `--mydesk-debug vv` 或 `MYDESK_DEBUG=2`；C11 `mydeskd` 支持 `-v`、`-vv`、`-vvv`、`--verbose`、`--debug 1..3` 或 `MYDESK_DEBUG=1..3`。所有密码与中继令牌均自动脱敏为 SHA-256 指纹标签（`<set:len=N,fp=8hex>`），零明文泄漏。
 
+## 6. macOS 录屏、辅助功能授权与更新后 TCC 缓存一键自愈
+
+- **进程内原生 `ScreenCaptureKit` 与 `CGEventPost`**：在 macOS 14 Sonoma / 15 Sequoia+ 上，MyTerm 直接在进程内调用 `ScreenCaptureKit`（`SCScreenshotManager`，macOS 13 Ventura 自动回退 `CoreGraphics`）采集全屏窗口，并通过 `CoreGraphics.framework` 原生注入鼠标移动、双击/三击（`kCGMouseEventClickState`）、非变参滚轮（`CGEventCreateScrollWheelEvent2`）、修饰键组合（`CGEventFlags`）与 Unicode 按键，不再依赖 `osascript` 子进程。
+- **为何系统设置已开启却只能看见壁纸与 `myterm` 自身窗口、且无法操控**：当 macOS TCC 尚未对当前运行进程生效（如首次勾选后未重启应用，或旧版 Ad-Hoc 签名更新后旧 `CDHash` 记录仍残留在系统设置列表中导致开关看似开启实则签名校验被拒）时，macOS 会自动抹除所有第三方应用窗口（仅保留壁纸与 `myterm` 自身窗口）并静默拦截键鼠事件。
+- **一键自愈恢复**：在 Mac 被控端打开 **工具集 -> MyDesk 远程桌面控制服务** 首屏警告卡（或在控制端顶部黄色提示条直接点击 **“重置远端失效权限缓存”**），点击 **“重置权限缓存”**（自动执行非 root `tccutil reset ScreenCapture/Accessibility io.github.scriptk1d.myterm` 清除旧缓存），在弹出的系统设置中重新打开两项开关后点击 **“重启应用生效”** 即可。新版打包脚本已采用稳定 Bundle ID 指定要求签名（`designated => identifier "io.github.scriptk1d.myterm"`），避免后续升级再次触发 `CDHash` 失效。
+
 完整报文格式请见 [操作手册：图形远控](../manual/remote-desktop.md) 与 [P2P 穿透与中继协议规范](../../P2P_TRAVERSAL_AND_RELAY_PROTOCOL.md)。

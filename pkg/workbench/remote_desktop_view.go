@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file remote_desktop_view.go
  * @brief Interactive GPU-accelerated VNC (RFB 3.8) & RDP (NLA/TLS/MCS + CLIPRDR + RDPDR + PowerShell VT) graphical remote desktop tab canvas
@@ -66,6 +68,8 @@ type RemoteDesktopViewState struct {
 	DesktopIssueDetail      *ui.Signal[string]
 	CanHandoffConsole       *ui.Signal[bool]
 	HostServiceRunning      *ui.Signal[bool]
+	MacScreenRecDenied      *ui.Signal[bool]
+	MacAccessibilityDenied  *ui.Signal[bool]
 	FileClipReady           *ui.Signal[bool]
 	InteractiveAllowed      *ui.Signal[bool]
 	CanvasMouseCaptured     *ui.Signal[bool]
@@ -122,8 +126,10 @@ func NewRemoteDesktopViewState() *RemoteDesktopViewState {
 		DesktopUnavailable: ui.NewSignal(false),
 		DesktopIssueCode:   ui.NewSignal(""),
 		DesktopIssueDetail: ui.NewSignal(""),
-		CanHandoffConsole:  ui.NewSignal(false),
-		HostServiceRunning: ui.NewSignal(false),
+		CanHandoffConsole:      ui.NewSignal(false),
+		HostServiceRunning:     ui.NewSignal(false),
+		MacScreenRecDenied:     ui.NewSignal(false),
+		MacAccessibilityDenied: ui.NewSignal(false),
 		FileClipReady:       ui.NewSignal(false),
 		InteractiveAllowed:  ui.NewSignal(true),
 		CanvasMouseCaptured: ui.NewSignal(false),
@@ -330,6 +336,12 @@ func syncRemoteDesktopDiagnosticLogs(app *AppState, tab *TabSession, dv *RemoteD
 		}
 		if dv.HostServiceRunning.Peek() != tel.HostServiceRunning {
 			dv.HostServiceRunning.Set(tel.HostServiceRunning)
+		}
+		if dv.MacScreenRecDenied.Peek() != tel.HostMacScreenRecDenied {
+			dv.MacScreenRecDenied.Set(tel.HostMacScreenRecDenied)
+		}
+		if dv.MacAccessibilityDenied.Peek() != tel.HostMacAccessibilityDenied {
+			dv.MacAccessibilityDenied.Set(tel.HostMacAccessibilityDenied)
 		}
 		prevFiles := dv.FileClipReady.Peek()
 		if prevFiles != tel.AllowFiles {
@@ -2158,6 +2170,44 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 								_ = mdSess.ReleaseRemoteModifiers()
 							}
 							dv.UIPIBlocked.Set(false)
+						})
+					})
+				}
+
+				// Conditional Zone 3C: Remote macOS TCC Screen Recording / Accessibility Authorization Alert & 1-Click Self-Heal
+				macScDenied := dv.MacScreenRecDenied.Get()
+				macAxDenied := dv.MacAccessibilityDenied.Get()
+				if scheme == "mydesk" && (macScDenied || macAxDenied) {
+					macWarn := app.T("desk.mac_hud_both_denied")
+					if macScDenied && !macAxDenied {
+						macWarn = app.T("desk.mac_hud_screen_denied")
+					} else if !macScDenied && macAxDenied {
+						macWarn = app.T("desk.mac_hud_access_denied")
+					}
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Padding(5, 10),
+						s.Gap(8),
+						s.Wrap(true),
+						s.Align(s.Center),
+						s.Background(s.Palette.Background),
+						s.BorderWidth(0, 0, 1, 0),
+						s.BorderColor(s.Palette.Warning),
+					).Children(func() {
+						ui.Icon(IconShield).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Warning), s.Shrink(0))
+						ui.Text(macWarn).
+							Style(s.FontSize(10.5), s.TextColor(s.Palette.Warning), s.Grow(1), s.MinWidth(200))
+						GhostPillButton(app.T("desk.mac_btn_remote_prompt"), app.TP("desk.mac_btn_remote_prompt"), true, func() {
+							if mdSess, ok := tab.Session().(*mydesk.ClientSession); ok && mdSess != nil {
+								_ = mdSess.RequestRemoteMacPermissions()
+								app.StatusBanner.Set(app.TP("desk.mac_remote_req_sent"))
+							}
+						})
+						GhostPillButton(app.T("desk.mac_btn_remote_reset_tcc"), app.TP("mydesk.mac_perm_stale_hint"), false, func() {
+							if mdSess, ok := tab.Session().(*mydesk.ClientSession); ok && mdSess != nil {
+								_ = mdSess.RequestRemoteMacTCCReset()
+								app.StatusBanner.Set(app.TP("desk.mac_remote_req_sent"))
+							}
 						})
 					})
 				}

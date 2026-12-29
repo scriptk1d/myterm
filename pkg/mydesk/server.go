@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file server.go
  * @brief Cross-platform E2EE Remote Desktop Control Host Server (`HostServer`) for `pkg/mydesk`,
@@ -116,6 +118,8 @@ type HostConfig struct {
 	AllowRemoteAdminActions   bool // Explicit policy opt-in for remote handoff_console / install_service when AllowShell is false
 	CustomConsoleHandoff      func(sessionID uint32) error
 	CustomServiceInstaller    func() error
+	CustomMacPermissionStatus func() MacPermissionStatus
+	CustomMacPermissionAction func(action string) error
 }
 
 // HostSnapshot reports atomic runtime status and bandwidth metrics for an active HostServer.
@@ -263,8 +267,11 @@ type HostServer struct {
 	lastUACReqUnix        atomic.Int64
 	lastHandoffReqUnix    atomic.Int64
 	lastSvcInstallReqUnix atomic.Int64
+	lastMacPermReqUnix    atomic.Int64
 	elevActionBusy        atomic.Bool
 	lastUIPIBlock         atomic.Bool
+	lastMacScreenDenied   atomic.Bool
+	lastMacAccessDenied   atomic.Bool
 
 	hostClipMu            sync.RWMutex
 	nextHostClipSeq       atomic.Uint64
@@ -476,6 +483,10 @@ func (s *HostServer) Start(cfg HostConfig) (string, error) {
 		if wantsDefaultPort {
 			lanResp, _ = startLANDiscoveryResponder(ctx, s, bindHost, directPort, cfg.DiscoveryPort)
 		}
+	}
+
+	if runtime.GOOS == "darwin" && cfg.CustomCapturer == nil && cfg.CustomInput == nil && cfg.CustomMacPermissionStatus == nil {
+		EnsureMacHostPermissionsRegisteredOnce(cfg.AllowInput)
 	}
 
 	s.mu.Lock()
@@ -2837,10 +2848,41 @@ func (s *HostServer) probeUIPIState() (bool, string) {
 	return DetectForegroundUIPIBlock()
 }
 
+func (s *HostServer) probeMacPermDenied() (screenDenied, accessDenied bool) {
+	s.mu.RLock()
+	customFn := s.cfg.CustomMacPermissionStatus
+	hasCustomCap := s.cfg.CustomCapturer != nil
+	hasCustomInp := s.cfg.CustomInput != nil
+	s.mu.RUnlock()
+	var st MacPermissionStatus
+	if customFn != nil {
+		st = customFn()
+	} else if runtime.GOOS == "darwin" {
+		st = QueryMacPermissionStatus()
+		if hasCustomCap {
+			st.ScreenRecordingGranted = true
+		}
+		if hasCustomInp {
+			st.AccessibilityGranted = true
+		}
+	} else {
+		return false, false
+	}
+	if !st.Supported {
+		return false, false
+	}
+	screenDenied = !st.ScreenRecordingGranted
+	accessDenied = s.allowInput.Load() && !st.AccessibilityGranted
+	return screenDenied, accessDenied
+}
+
 func (s *HostServer) refreshUIPIStatusIfChanged() {
 	blocked, title := s.probeUIPIState()
 	prev := s.lastUIPIBlock.Swap(blocked)
-	if prev != blocked {
+	macScDenied, macAxDenied := s.probeMacPermDenied()
+	prevSc := s.lastMacScreenDenied.Swap(macScDenied)
+	prevAx := s.lastMacAccessDenied.Swap(macAxDenied)
+	if prev != blocked || prevSc != macScDenied || prevAx != macAxDenied {
 		s.broadcastHostStatus(title)
 	}
 }
@@ -2862,20 +2904,25 @@ func (s *HostServer) buildHostStatusPayload(fgTitle string) HostStatusPayload {
 	hasCustomHandoff := s.cfg.CustomConsoleHandoff != nil
 	s.mu.RUnlock()
 	canHandoff := runtime.GOOS == "windows" || hasCustomHandoff
+	macScDenied, macAxDenied := s.probeMacPermDenied()
+	s.lastMacScreenDenied.Store(macScDenied)
+	s.lastMacAccessDenied.Store(macAxDenied)
 
 	return HostStatusPayload{
-		UIPIBlocked:        blocked,
-		ForegroundTitle:    sysfallback.SanitizePeerDisplayString(fgTitle, 80),
-		ProcessElevated:    elev || isSys,
-		UACHelperActive:    uacOn,
-		DesktopUnavailable: unavail,
-		DesktopIssueCode:   code,
-		DesktopState:       dState,
-		DesktopDetail:      sysfallback.SanitizePeerDisplayString(detail, 140),
-		LocalSystemActive:  isSys,
-		ServiceInstalled:   svcSt.Installed,
-		ServiceRunning:     svcSt.Running,
-		CanHandoffConsole:  canHandoff,
+		UIPIBlocked:            blocked,
+		ForegroundTitle:        sysfallback.SanitizePeerDisplayString(fgTitle, 80),
+		ProcessElevated:        elev || isSys,
+		UACHelperActive:        uacOn,
+		DesktopUnavailable:     unavail,
+		DesktopIssueCode:       code,
+		DesktopState:           dState,
+		DesktopDetail:          sysfallback.SanitizePeerDisplayString(detail, 140),
+		LocalSystemActive:      isSys,
+		ServiceInstalled:       svcSt.Installed,
+		ServiceRunning:         svcSt.Running,
+		CanHandoffConsole:      canHandoff,
+		MacScreenRecDenied:     macScDenied,
+		MacAccessibilityDenied: macAxDenied,
 	}
 }
 
@@ -2938,14 +2985,43 @@ func (s *HostServer) StartElevatedUACHelper() error {
 }
 
 func (s *HostServer) handleViewerElevationReq(v *hostViewer, payload []byte) {
-	if !s.viewerCanInput(v) {
-		return
-	}
 	var req ElevationReqPayload
 	if json.Unmarshal(payload, &req) != nil {
 		return
 	}
-	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	act := strings.ToLower(strings.TrimSpace(req.Action))
+	if act != "mac_request_permissions" && act != "mac_reset_tcc" && !s.viewerCanInput(v) {
+		return
+	}
+	switch act {
+	case "mac_request_permissions", "mac_reset_tcc":
+		now := time.Now().Unix()
+		last := s.lastMacPermReqUnix.Load()
+		if now-last < 3 || !s.lastMacPermReqUnix.CompareAndSwap(last, now) {
+			return
+		}
+		s.mu.RLock()
+		customAct := s.cfg.CustomMacPermissionAction
+		s.mu.RUnlock()
+		go func() {
+			if customAct != nil {
+				_ = customAct(act)
+			} else if runtime.GOOS == "darwin" {
+				st := QueryMacPermissionStatus()
+				if act == "mac_reset_tcc" {
+					_ = ResetMacTCCPermissions(!st.ScreenRecordingGranted, !st.AccessibilityGranted)
+				} else {
+					if !st.ScreenRecordingGranted {
+						_ = RequestMacScreenRecordingPermission()
+					}
+					if !st.AccessibilityGranted {
+						_ = RequestMacAccessibilityPermission()
+					}
+				}
+			}
+			s.wakeCapture()
+			s.broadcastHostStatus("")
+		}()
 	case "release_modifiers":
 		if uacP := s.activeUACProxy(); uacP != nil {
 			_ = uacP.ReleaseModifiers()

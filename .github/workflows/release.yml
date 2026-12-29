@@ -379,6 +379,7 @@ jobs:
             done
 
             if [ -d "${OUT_DIR}/myterm.app" ]; then
+              codesign -dv -r- "${OUT_DIR}/myterm.app" 2>&1 || true
               ditto -c -k --sequesterRsrc --keepParent \
                 "${OUT_DIR}/myterm.app" \
                 "release-assets/myterm-${PREP_VERSION}-macos-${ARCH}.app.zip"

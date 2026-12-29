@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file client.go
  * @brief Zero-CGO `remotedesk.DesktopSession` viewer implementation (`ClientSession`) for `pkg/mydesk`,
@@ -82,8 +84,10 @@ type ClientTelemetry struct {
 	HostDesktopState       string
 	HostDesktopDetail      string
 	HostLocalSystem        bool
-	HostServiceRunning     bool
-	HostCanHandoffConsole  bool
+	HostServiceRunning         bool
+	HostCanHandoffConsole      bool
+	HostMacScreenRecDenied     bool
+	HostMacAccessibilityDenied bool
 }
 
 type ClientSession struct {
@@ -765,8 +769,10 @@ func (c *ClientSession) LiveTelemetry() ClientTelemetry {
 		HostDesktopState:       hs.DesktopState,
 		HostDesktopDetail:      hs.DesktopDetail,
 		HostLocalSystem:        hs.LocalSystemActive,
-		HostServiceRunning:     hs.ServiceRunning,
-		HostCanHandoffConsole:  hs.CanHandoffConsole,
+		HostServiceRunning:         hs.ServiceRunning,
+		HostCanHandoffConsole:      hs.CanHandoffConsole,
+		HostMacScreenRecDenied:     hs.MacScreenRecDenied,
+		HostMacAccessibilityDenied: hs.MacAccessibilityDenied,
 	}
 }
 
@@ -1375,6 +1381,26 @@ func (c *ClientSession) RequestRemoteConsoleHandoff() error {
 // (`myterm-mydesk-svc`) so `Winlogon` lock screens and disconnected `3389` sessions stay controllable.
 func (c *ClientSession) RequestRemoteServiceInstall() error {
 	raw, err := json.Marshal(ElevationReqPayload{Action: "install_service"})
+	if err != nil {
+		return err
+	}
+	return c.sendEncrypted(MsgElevationReq, raw)
+}
+
+// RequestRemoteMacPermissions asks a remote macOS MyDesk Host to prompt for missing Screen Recording / Accessibility
+// authorization and open the corresponding macOS System Settings -> Privacy & Security pane.
+func (c *ClientSession) RequestRemoteMacPermissions() error {
+	raw, err := json.Marshal(ElevationReqPayload{Action: "mac_request_permissions"})
+	if err != nil {
+		return err
+	}
+	return c.sendEncrypted(MsgElevationReq, raw)
+}
+
+// RequestRemoteMacTCCReset asks a remote macOS MyDesk Host to clear stale ad-hoc CDHash TCC entries via
+// `tccutil reset` and re-register the running binary in System Settings.
+func (c *ClientSession) RequestRemoteMacTCCReset() error {
+	raw, err := json.Marshal(ElevationReqPayload{Action: "mac_reset_tcc"})
 	if err != nil {
 		return err
 	}

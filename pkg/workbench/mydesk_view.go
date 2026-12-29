@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file mydesk_view.go
  * @brief Workbench controller & overflow-proof UI card for the built-in `MyDesk` E2EE Remote Control Host Server,
@@ -77,6 +79,8 @@ type MyDeskUIState struct {
 	AutoConsoleHandoff *ui.Signal[bool]
 	WinServiceInstalled *ui.Signal[bool]
 	WinServiceRunning   *ui.Signal[bool]
+	MacScreenGranted    *ui.Signal[bool]
+	MacAccessGranted    *ui.Signal[bool]
 
 	// 1-Click Client Quick-Connect & Protocol Diagnostic Verbosity (0..3 -> OFF / -v / -vv / -vvv)
 	RemoteTarget   *ui.Signal[string]
@@ -136,6 +140,8 @@ func NewMyDeskUIState() *MyDeskUIState {
 		AutoConsoleHandoff:  ui.NewSignal(true),
 		WinServiceInstalled: ui.NewSignal(mydesk.QueryMyDeskWindowsServiceStatus().Installed),
 		WinServiceRunning:   ui.NewSignal(mydesk.QueryMyDeskWindowsServiceStatus().Running),
+		MacScreenGranted:    ui.NewSignal(mydesk.QueryMacPermissionStatus().ScreenRecordingGranted),
+		MacAccessGranted:    ui.NewSignal(mydesk.QueryMacPermissionStatus().AccessibilityGranted),
 
 		HubSectionOpen: ui.NewSignal(false),
 		HubBindAddr:    ui.NewSignal(fmt.Sprintf("0.0.0.0:%d", mydesk.DefaultRelayPort)),
@@ -1217,6 +1223,39 @@ func replaceMyDeskBindPort(curBindAddr, selectedNIC, newPortStr string) string {
 	return net.JoinHostPort(host, portDigits)
 }
 
+
+// MyDeskMacPermissionController abstracts macOS TCC Screen Recording & Accessibility queries and self-heal actions
+// so UI workflows can be deterministically verified across all host platforms.
+type MyDeskMacPermissionController interface {
+	QueryStatus() mydesk.MacPermissionStatus
+	OpenPrivacyPane(pane string) error
+	ResetTCC(resetScreen, resetAccess bool) error
+	RelaunchApp() error
+}
+
+func (a *AppState) queryMyDeskMacPermStatus() mydesk.MacPermissionStatus {
+	if a != nil && a.MacPermOps != nil {
+		return a.MacPermOps.QueryStatus()
+	}
+	return mydesk.QueryMacPermissionStatus()
+}
+
+// RefreshMyDeskMacPermissionStatus probes live macOS TCC Screen Recording and Accessibility states and updates UI signals.
+func (a *AppState) RefreshMyDeskMacPermissionStatus() mydesk.MacPermissionStatus {
+	st := a.queryMyDeskMacPermStatus()
+	if a != nil && a.MyDeskUI != nil {
+		a.RunOnUI(func() {
+			if a.MyDeskUI.MacScreenGranted != nil && a.MyDeskUI.MacScreenGranted.Peek() != st.ScreenRecordingGranted {
+				a.MyDeskUI.MacScreenGranted.Set(st.ScreenRecordingGranted)
+			}
+			if a.MyDeskUI.MacAccessGranted != nil && a.MyDeskUI.MacAccessGranted.Peek() != st.AccessibilityGranted {
+				a.MyDeskUI.MacAccessGranted.Set(st.AccessibilityGranted)
+			}
+		})
+	}
+	return st
+}
+
 // MyDeskWinServiceController abstracts Windows LocalSystem service operations so UI & close-guard workflows
 // can be deterministically verified on all host platforms.
 type MyDeskWinServiceController interface {
@@ -1391,6 +1430,103 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 			})
 		},
 		func() {
+			if runtime.GOOS == "darwin" || app.MacPermOps != nil {
+				ui.Dynamic(func() {
+					_ = app.Locale.Get()
+					scOK := u.MacScreenGranted.Get()
+					axOK := u.MacAccessGranted.Get()
+					if scOK && axOK {
+						ui.Text("● " + app.T("mydesk.mac_perm_ready_badge")).
+							Style(s.FontSize(10), s.TextColor(s.Palette.Success))
+						return
+					}
+					warnMsg := app.T("mydesk.mac_perm_both_missing")
+					if !scOK && axOK {
+						warnMsg = app.T("mydesk.mac_perm_screen_missing")
+					} else if scOK && !axOK {
+						warnMsg = app.T("mydesk.mac_perm_access_missing")
+					}
+					ui.Column().Style(
+						s.Width(s.Fill),
+						s.Padding(6, 8),
+						s.Gap(4),
+						s.Background(s.Palette.Background),
+						s.BorderWidth(1),
+						s.BorderColor(s.Palette.Warning),
+					).Children(func() {
+						ui.Text(warnMsg).Style(
+							s.FontSize(10.5),
+							s.FontWeight(s.Semibold),
+							s.TextColor(s.Palette.Warning),
+							s.Width(s.Fill),
+						)
+						ui.Text(app.T("mydesk.mac_perm_stale_hint")).Style(
+							s.FontSize(9.5),
+							s.TextColor(s.Palette.TextMuted),
+							s.Width(s.Fill),
+						)
+						ui.Row().Style(s.Gap(4), s.Wrap(true), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+							if !scOK {
+								GhostPillButton(app.T("mydesk.mac_btn_open_screen"), app.TP("mydesk.mac_btn_open_screen"), true, func() {
+									go func() {
+										if app.MacPermOps != nil {
+											_ = app.MacPermOps.OpenPrivacyPane("screen")
+										} else {
+											_ = mydesk.RequestMacScreenRecordingPermission()
+										}
+										app.RefreshMyDeskMacPermissionStatus()
+									}()
+								})
+							}
+							if !axOK {
+								GhostPillButton(app.T("mydesk.mac_btn_open_access"), app.TP("mydesk.mac_btn_open_access"), true, func() {
+									go func() {
+										if app.MacPermOps != nil {
+											_ = app.MacPermOps.OpenPrivacyPane("accessibility")
+										} else {
+											_ = mydesk.RequestMacAccessibilityPermission()
+										}
+										app.RefreshMyDeskMacPermissionStatus()
+									}()
+								})
+							}
+							GhostPillButton(app.T("mydesk.mac_btn_reset_tcc"), app.TP("mydesk.mac_perm_stale_hint"), false, func() {
+								go func() {
+									var err error
+									if app.MacPermOps != nil {
+										err = app.MacPermOps.ResetTCC(!scOK, !axOK)
+									} else {
+										err = mydesk.ResetMacTCCPermissions(!scOK, !axOK)
+									}
+									app.RefreshMyDeskMacPermissionStatus()
+									app.PostUI(func() {
+										if err != nil {
+											u.ErrorText.Set(err.Error())
+										} else {
+											app.StatusBanner.Set(app.TP("mydesk.mac_tcc_reset_ok"))
+										}
+									})
+								}()
+							})
+							GhostPillButton(app.T("mydesk.mac_btn_relaunch"), app.TP("mydesk.mac_btn_relaunch"), false, func() {
+								go func() {
+									var err error
+									if app.MacPermOps != nil {
+										err = app.MacPermOps.RelaunchApp()
+									} else {
+										err = mydesk.RelaunchMacAppBundle()
+									}
+									if err != nil {
+										app.PostUI(func() { u.ErrorText.Set(err.Error()) })
+									}
+								}()
+							})
+						})
+					})
+				})
+			}
+
+
 			// 1. Host Device ID & E2EE Access Password Row (Hardware-Bound Fixed ID + Vault Persistence)
 			// Split into separate label & input rows so InfoHelpPopover height never offsets the right TextInput.
 			ui.Column().Style(s.Gap(3), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
