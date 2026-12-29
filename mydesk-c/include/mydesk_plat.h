@@ -1,5 +1,5 @@
 /*
- * MIT AND LicenseRef-MITNC-1.0
+ * SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
  *
  * Copyright (c) 2026 scriptk1d
  *
@@ -27,6 +27,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -145,6 +146,7 @@ int md_net_init(void);
 void md_net_cleanup(void);
 uint64_t md_now_unix_ns(void);
 uint64_t md_now_mono_ms(void);
+int md_gmtime_utc(time_t sec, struct tm *out);
 void md_sleep_ms(uint32_t ms);
 int md_rand_bytes(uint8_t *buf, size_t len);
 

@@ -2,18 +2,9 @@
  * main.c - Unified standalone CLI daemon (mydeskd) for MRLY v1 Relay Server
  *          and MRDP v1 Controlled Host Agent.
  *
- * MIT AND LicenseRef-MITNC-1.0
+ * SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
  * Copyright (c) 2026 scriptk1d
  */
-
-#ifndef _WIN32
-#ifndef _POSIX_C_SOURCE
-#define _POSIX_C_SOURCE 200809L
-#endif
-#ifndef _DEFAULT_SOURCE
-#define _DEFAULT_SOURCE
-#endif
-#endif
 
 #include "mydesk_host.h"
 #include "mydesk_plat.h"

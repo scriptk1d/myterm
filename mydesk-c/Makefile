@@ -1,4 +1,4 @@
-# MIT AND LicenseRef-MITNC-1.0
+# SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
 # Copyright (c) 2026 scriptk1d
 #
 # Standalone Zero-Dependency Multi-Architecture C11 Build System for mydeskd
@@ -16,13 +16,28 @@ endif
 HAS_CLANG := $(shell command -v $(CLANG) >/dev/null 2>&1 && echo 1 || echo 0)
 
 BUILD_DIR ?= build
-LIB_SRCS := src/mydesk_plat.c \
+
+PLAT_SRCS := src/mydesk_plat.c \
+             src/mydesk_plat_posix.c \
+             src/mydesk_plat_win32.c
+
+OS_BACKEND_SRCS := src/mydesk_os_backend.c \
+                   src/mydesk_os_backend_linux.c \
+                   src/mydesk_os_backend_darwin.c \
+                   src/mydesk_os_backend_win32.c \
+                   src/mydesk_os_backend_stub.c
+
+HOST_SRCS := src/mydesk_host.c \
+             src/mydesk_host_plat_posix.c \
+             src/mydesk_host_plat_win32.c
+
+LIB_SRCS := $(PLAT_SRCS) \
             src/mydesk_crypto.c \
             src/mydesk_json.c \
             src/mydesk_relay.c \
             src/mydesk_codec.c \
-            src/mydesk_os_backend.c \
-            src/mydesk_host.c
+            $(OS_BACKEND_SRCS) \
+            $(HOST_SRCS)
 
 APP_SRCS := $(LIB_SRCS) src/main.c
 
@@ -79,11 +94,11 @@ daemon: $(APP_BIN)
 $(APP_BIN): $(APP_SRCS) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(APP_SRCS) -o $(APP_BIN) $(LDFLAGS)
 
-$(BUILD_DIR)/test_crypto_and_plat$(NATIVE_EXT): src/mydesk_plat.c src/mydesk_crypto.c src/mydesk_json.c tests/test_crypto_and_plat.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) src/mydesk_plat.c src/mydesk_crypto.c src/mydesk_json.c tests/test_crypto_and_plat.c -o $@ $(LDFLAGS)
+$(BUILD_DIR)/test_crypto_and_plat$(NATIVE_EXT): $(PLAT_SRCS) src/mydesk_crypto.c src/mydesk_json.c tests/test_crypto_and_plat.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(PLAT_SRCS) src/mydesk_crypto.c src/mydesk_json.c tests/test_crypto_and_plat.c -o $@ $(LDFLAGS)
 
-$(BUILD_DIR)/test_relay$(NATIVE_EXT): src/mydesk_plat.c src/mydesk_crypto.c src/mydesk_json.c src/mydesk_relay.c tests/test_relay.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) src/mydesk_plat.c src/mydesk_crypto.c src/mydesk_json.c src/mydesk_relay.c tests/test_relay.c -o $@ $(LDFLAGS)
+$(BUILD_DIR)/test_relay$(NATIVE_EXT): $(PLAT_SRCS) src/mydesk_crypto.c src/mydesk_json.c src/mydesk_relay.c tests/test_relay.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(PLAT_SRCS) src/mydesk_crypto.c src/mydesk_json.c src/mydesk_relay.c tests/test_relay.c -o $@ $(LDFLAGS)
 
 $(BUILD_DIR)/test_track3$(NATIVE_EXT): $(LIB_SRCS) tests/test_track3.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(LIB_SRCS) tests/test_track3.c -o $@ $(LDFLAGS)

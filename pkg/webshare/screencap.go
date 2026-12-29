@@ -1,30 +1,22 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file screencap.go
- * @brief Cross-platform Zero-CGO Host OS Physical Computer Screen & Multi-Monitor Capturer (`pkg/webshare`),
- *        enabling live full computer desktop sharing across Windows (Per-Monitor V2 HiDPI Win32 GDI `BitBlt` +
- *        hardware cursor hotspot compositing), Linux (pure-Go X11 Root Window + cursor / Wayland `xdg-desktop-portal` + `grim`),
- *        and macOS (`screencapture -x -C`).
+ * @brief OS-agnostic Host Screen & Multi-Monitor Capturer coordinator (`pkg/webshare`),
+ *        delegating to dedicated per-platform backends (`*_windows.go`, `*_darwin.go`, `*_linux.go`).
  * @ingroup webshare
  */
 package webshare
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"image"
-	"image/jpeg"
-	"image/png"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"myterm/pkg/sysfallback"
 )
 
 // HostDisplay describes a physical monitor or full virtual desktop on the local computer.
@@ -113,39 +105,13 @@ func DiscoverOSMonitors() []HostDisplay {
 	if native := discoverNativePlatformMonitors(); len(native) > 0 {
 		return native
 	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 	defer cancel()
-
-	if runtime.GOOS == "linux" {
-		if disp := strings.TrimSpace(os.Getenv("DISPLAY")); disp != "" {
-			if path, err := exec.LookPath("xrandr"); err == nil {
-				cmd := exec.CommandContext(ctx, path, "--query")
-				sysfallback.HideSubprocessWindow(cmd)
-				if raw, err := cmd.Output(); err == nil {
-					if mons := ParseXrandrMonitors(string(raw)); len(mons) > 0 {
-						return mons
-					}
-				}
-			}
-			var g x11DesktopGrabber
-			defer g.Close()
-			if w, h, err := g.RootBounds(disp); err == nil && w > 0 && h > 0 {
-				return []HostDisplay{{
-					ID:      "screen:0",
-					Index:   0,
-					Name:    disp,
-					Bounds:  image.Rect(0, 0, w, h),
-					Primary: true,
-				}}
-			}
-		}
-	}
-	return nil
+	return discoverPlatformFallbackMonitors(ctx)
 }
 
 // HostScreenCapturer captures the physical Host OS desktop (primary monitor, specific monitor, or all monitors)
-// across Linux, Windows, and macOS with zero CGO.
+// via isolated per-platform backends.
 type HostScreenCapturer struct {
 	x11        x11DesktopGrabber
 	nativeGrab nativePlatformGrabber
@@ -156,7 +122,7 @@ type HostScreenCapturer struct {
 	x11Disp  string // Optional override for testing against dedicated Xtigervnc / Xvfb displays
 }
 
-// NewHostScreenCapturer creates a reusable zero-CGO Host OS Physical Computer Screen Capturer.
+// NewHostScreenCapturer creates a reusable Host OS Physical Computer Screen Capturer.
 func NewHostScreenCapturer() *HostScreenCapturer {
 	return &HostScreenCapturer{}
 }
@@ -178,7 +144,7 @@ func (c *HostScreenCapturer) UpdateDisplays(list []HostDisplay) {
 }
 
 // RefreshDisplays forces a fresh OS-level physical monitor discovery so dynamic display mode changes
-// (`ChangeDisplaySettingsExW` / `xrandr`) or hot-plugged monitors take immediate uncropped effect.
+// or hot-plugged monitors take immediate uncropped effect.
 func (c *HostScreenCapturer) RefreshDisplays() []HostDisplay {
 	discovered := DiscoverOSMonitors()
 	if len(discovered) > 0 {
@@ -202,7 +168,7 @@ func (c *HostScreenCapturer) Displays() []HostDisplay {
 	return c.RefreshDisplays()
 }
 
-// Close releases any persistent X11 socket, Wayland stream, or Win32 GDI DIB resources.
+// Close releases any persistent X11 socket, Wayland stream, macOS ScreenCaptureKit cache, or Win32 GDI/DXGI resources.
 func (c *HostScreenCapturer) Close() {
 	c.x11.Close()
 	c.nativeGrab.Close()
@@ -228,13 +194,13 @@ func (c *HostScreenCapturer) ResetWaylandSelection() {
 }
 
 // PrepareSession pre-authorizes OS screen-recording permission when required (specifically Wayland xdg-desktop-portal
-// `org.freedesktop.portal.ScreenCast`, which opens the native system monitor/window selection popup).
+// `org.freedesktop.portal.ScreenCast`).
 func (c *HostScreenCapturer) PrepareSession(ctx context.Context, sourceMode string, jpegQuality int) error {
 	return c.prepareSessionInternal(ctx, sourceMode, jpegQuality, false)
 }
 
 // PrepareRemoteDesktopSession pre-authorizes both Wayland screen capture and native compositor-level remote mouse/keyboard
-// input (`org.freedesktop.portal.RemoteDesktop` + `ScreenCast`), falling back to `ScreenCast` if `RemoteDesktop` is unsupported.
+// input (`org.freedesktop.portal.RemoteDesktop` + `ScreenCast`).
 func (c *HostScreenCapturer) PrepareRemoteDesktopSession(ctx context.Context, sourceMode string, jpegQuality int) error {
 	return c.prepareSessionInternal(ctx, sourceMode, jpegQuality, true)
 }
@@ -315,8 +281,6 @@ func (c *HostScreenCapturer) resolveTargetDisplay(sourceMode string) (targetKey 
 	return "primary", image.Rectangle{}, "Primary Desktop Display", 0
 }
 
-// CaptureRGBA grabs a live frame of the Host OS desktop, returning direct `*image.RGBA` without intermediate JPEG re-encoding
-// whenever supported (Windows Win32 GDI `BitBlt` and Linux X11), plus the top-left virtual desktop origin of the captured display.
 // CaptureDesktopEx captures the physical desktop with optional out-of-band hardware cursor separation (`separateCursor = true`),
 // returning DXGI `Unchanged` zero-copy idle status, kernel `MoveRects` motion hints, and capture backend telemetry.
 func (c *HostScreenCapturer) CaptureDesktopEx(sourceMode string, jpegQuality int, separateCursor bool) (DesktopCaptureResult, error) {
@@ -366,37 +330,10 @@ func (c *HostScreenCapturer) CaptureDesktopEx(sourceMode string, jpegQuality int
 		}
 	}
 
-	if !IsWaylandSession() && runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
-		if x11Disp := strings.TrimSpace(os.Getenv("DISPLAY")); x11Disp != "" {
-			useCrop := crop
-			if targetKey == "all" {
-				useCrop = image.Rectangle{}
-				origin = image.Point{}
-			}
-			img, cur, xErr := c.x11.CaptureEx(x11Disp, useCrop, separateCursor)
-			if xErr == nil && img != nil {
-				b := img.Bounds()
-				logicalBounds := image.Rect(origin.X, origin.Y, origin.X+b.Dx(), origin.Y+b.Dy())
-				if useCrop.Dx() > 0 && useCrop.Dy() > 0 {
-					logicalBounds = useCrop
-					origin = useCrop.Min
-				}
-				return DesktopCaptureResult{
-					RGBA:          img,
-					Width:         b.Dx(),
-					Height:        b.Dy(),
-					Origin:        origin,
-					LogicalBounds: logicalBounds,
-					Title:         label,
-					Backend:       "x11",
-					Cursor:        cur,
-				}, nil
-			}
-		}
+	if dispRes, handled, dErr := c.tryPlatformDisplayServerCapture(targetKey, crop, origin, label, separateCursor); handled {
+		return dispRes, dErr
 	}
 
-	// Fallback to Wayland / CLI / macOS JPEG path
-	_ = monIdx
 	rgba, jpg, w, h, orig, ttl, err := c.captureLegacyFallback(sourceMode, jpegQuality, targetKey, crop, label, monIdx, origin)
 	var logicalBounds image.Rectangle
 	backend := "fallback"
@@ -412,26 +349,8 @@ func (c *HostScreenCapturer) CaptureDesktopEx(sourceMode string, jpegQuality int
 			logicalBounds = crop
 			orig = crop.Min
 		}
-	} else if runtime.GOOS == "darwin" {
-		if crop.Dx() > 0 && crop.Dy() > 0 {
-			logicalBounds = crop
-			orig = crop.Min
-		} else if targetKey == "all" {
-			var union image.Rectangle
-			for _, m := range c.Displays() {
-				if m.Bounds.Dx() > 0 && m.Bounds.Dy() > 0 {
-					if union.Empty() {
-						union = m.Bounds
-					} else {
-						union = union.Union(m.Bounds)
-					}
-				}
-			}
-			logicalBounds = union
-			if !union.Empty() {
-				orig = union.Min
-			}
-		}
+	} else {
+		logicalBounds, orig = c.resolvePlatformFallbackBounds(targetKey, crop, orig)
 	}
 	return DesktopCaptureResult{
 		RGBA:          rgba,
@@ -445,15 +364,14 @@ func (c *HostScreenCapturer) CaptureDesktopEx(sourceMode string, jpegQuality int
 	}, err
 }
 
+// CaptureRGBA grabs a live frame of the Host OS desktop, returning direct `*image.RGBA` or pre-encoded `jpegBytes`.
 func (c *HostScreenCapturer) CaptureRGBA(sourceMode string, jpegQuality int) (rgba *image.RGBA, jpegBytes []byte, width, height int, origin image.Point, title string, err error) {
 	res, cErr := c.CaptureDesktopEx(sourceMode, jpegQuality, false)
 	return res.RGBA, res.JPEG, res.Width, res.Height, res.Origin, res.Title, cErr
 }
 
 func (c *HostScreenCapturer) captureLegacyFallback(sourceMode string, jpegQuality int, targetKey string, crop image.Rectangle, label string, monIdx int, origin image.Point) (rgba *image.RGBA, jpegBytes []byte, width, height int, outOrigin image.Point, title string, err error) {
-	_ = sourceMode
 	outOrigin = origin
-	// 3. Native Wayland session (xdg-desktop-portal PipeWire or wlroots grim)
 	if IsWaylandSession() {
 		if c.wayland.IsAuthorized() {
 			jpg, w, h, pTitle, pErr := c.wayland.LatestFrame()
@@ -485,133 +403,11 @@ func (c *HostScreenCapturer) captureLegacyFallback(sourceMode string, jpegQualit
 		return nil, nil, 0, 0, outOrigin, label, pErr
 	}
 
-	// 4. Native X11 session on Linux/BSD
-	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
-		if x11Disp := strings.TrimSpace(os.Getenv("DISPLAY")); x11Disp != "" {
-			useCrop := crop
-			if targetKey == "all" {
-				useCrop = image.Rectangle{}
-				outOrigin = image.Point{}
-			}
-			img, xErr := c.x11.Capture(x11Disp, useCrop)
-			if xErr == nil && img != nil {
-				b := img.Bounds()
-				return img, nil, b.Dx(), b.Dy(), outOrigin, label, nil
-			}
-			err = xErr
-		}
-	}
-
-	switch runtime.GOOS {
-	case "darwin":
-		jpg, w, h, mErr := captureMacOSScreenJPEG(monIdx, targetKey == "all")
-		if mErr == nil && len(jpg) > 0 {
-			return nil, jpg, w, h, outOrigin, label, nil
-		}
-		return nil, nil, 0, 0, outOrigin, label, mErr
-
-	default:
-		jpg, w, h, lErr := captureWaylandOrCLIScreenJPEG(crop, jpegQuality)
-		if lErr == nil && len(jpg) > 0 {
-			return nil, jpg, w, h, outOrigin, label, nil
-		}
-		if err != nil {
-			return nil, nil, 0, 0, outOrigin, label, err
-		}
-		return nil, nil, 0, 0, outOrigin, label, lErr
-	}
+	return c.capturePlatformCLIFallback(sourceMode, jpegQuality, targetKey, crop, label, monIdx, outOrigin)
 }
 
 // Capture grabs a live frame of the Host OS computer screen for sourceMode ("screen:primary", "screen:all", "screen:0"...).
-// It returns either pre-encoded `jpegBytes` or `*image.RGBA`.
 func (c *HostScreenCapturer) Capture(sourceMode string, jpegQuality int) (jpegBytes []byte, rgba *image.RGBA, width, height int, title string, err error) {
 	img, jpg, w, h, _, label, cErr := c.CaptureRGBA(sourceMode, jpegQuality)
 	return jpg, img, w, h, label, cErr
-}
-
-func captureMacOSScreenJPEG(monitorIdx int, allScreens bool) ([]byte, int, int, error) {
-	tmpFile := filepath.Join(os.TempDir(), fmt.Sprintf("myterm-maccap-%d.jpg", time.Now().UnixNano()))
-	defer os.Remove(tmpFile)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	args := []string{"-x", "-C", "-t", "jpg"}
-	if !allScreens && monitorIdx >= 0 {
-		args = append(args, "-D", strconv.Itoa(monitorIdx+1))
-	}
-	args = append(args, tmpFile)
-
-	scBin, ok := sysfallback.LookupHostBinary("screencapture")
-	if !ok {
-		scBin = "/usr/sbin/screencapture"
-	}
-	cmd := exec.CommandContext(ctx, scBin, args...)
-	sysfallback.HideSubprocessWindow(cmd)
-	if err := cmd.Run(); err != nil {
-		return nil, 0, 0, err
-	}
-	raw, err := os.ReadFile(tmpFile)
-	if err != nil || len(raw) == 0 {
-		return nil, 0, 0, fmt.Errorf("screencapture produced empty output")
-	}
-	cfg, cErr := jpeg.DecodeConfig(bytes.NewReader(raw))
-	if cErr != nil {
-		return raw, 1920, 1080, nil
-	}
-	return raw, cfg.Width, cfg.Height, nil
-}
-
-func tryCaptureWaylandGrimJPEG(crop image.Rectangle, quality int) ([]byte, int, int, error) {
-	grimPath, err := exec.LookPath("grim")
-	if err != nil || strings.TrimSpace(os.Getenv("WAYLAND_DISPLAY")) == "" {
-		return nil, 0, 0, fmt.Errorf("grim unavailable")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel()
-	args := []string{"-c", "-t", "jpeg", "-q", strconv.Itoa(quality)}
-	if crop.Dx() > 0 && crop.Dy() > 0 {
-		args = append(args, "-g", fmt.Sprintf("%d,%d %dx%d", crop.Min.X, crop.Min.Y, crop.Dx(), crop.Dy()))
-	}
-	args = append(args, "-")
-	gCmd := exec.CommandContext(ctx, grimPath, args...)
-	sysfallback.HideSubprocessWindow(gCmd)
-	raw, gErr := gCmd.Output()
-	if gErr != nil || len(raw) == 0 {
-		return nil, 0, 0, fmt.Errorf("grim failed: %v", gErr)
-	}
-	cfg, cErr := jpeg.DecodeConfig(bytes.NewReader(raw))
-	if cErr != nil {
-		return nil, 0, 0, cErr
-	}
-	return raw, cfg.Width, cfg.Height, nil
-}
-
-func captureWaylandOrCLIScreenJPEG(crop image.Rectangle, quality int) ([]byte, int, int, error) {
-	if raw, w, h, gErr := tryCaptureWaylandGrimJPEG(crop, quality); gErr == nil {
-		return raw, w, h, nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-
-	// `gnome-screenshot` PNG fallback
-	if gsPath, err := exec.LookPath("gnome-screenshot"); err == nil {
-		tmpPNG := filepath.Join(os.TempDir(), fmt.Sprintf("myterm-gscap-%d.png", time.Now().UnixNano()))
-		defer os.Remove(tmpPNG)
-		gsCmd := exec.CommandContext(ctx, gsPath, "-p", "-f", tmpPNG)
-		sysfallback.HideSubprocessWindow(gsCmd)
-		if err := gsCmd.Run(); err == nil {
-			if rawPNG, rErr := os.ReadFile(tmpPNG); rErr == nil {
-				if img, dErr := png.Decode(bytes.NewReader(rawPNG)); dErr == nil {
-					var buf bytes.Buffer
-					if eErr := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); eErr == nil {
-						b := img.Bounds()
-						return buf.Bytes(), b.Dx(), b.Dy(), nil
-					}
-				}
-			}
-		}
-	}
-
-	return nil, 0, 0, fmt.Errorf("no physical X11 or Wayland desktop display available")
 }

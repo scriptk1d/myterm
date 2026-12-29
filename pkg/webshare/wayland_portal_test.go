@@ -1,4 +1,5 @@
-//go:build !windows
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+//go:build !windows && !darwin
 
 /**
  * @file wayland_portal_test.go

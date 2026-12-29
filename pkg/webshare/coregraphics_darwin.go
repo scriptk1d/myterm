@@ -93,7 +93,7 @@ func derefCFStringSymbol(lib uintptr, symName string) uintptr {
 	if err != nil || addr == 0 {
 		return 0
 	}
-	return *(*uintptr)(unsafe.Pointer(addr))
+	return **(**uintptr)(unsafe.Pointer(&addr))
 }
 
 func ensureCoreGraphicsLoaded() error {

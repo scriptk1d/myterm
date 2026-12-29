@@ -65,7 +65,7 @@ func ensureMacAXLoaded() {
 			purego.RegisterFunc(&axIsTrustedEx, addr)
 		}
 		if addr, sErr := purego.Dlsym(appSvc, "kAXTrustedCheckOptionPrompt"); sErr == nil && addr != 0 {
-			axPromptKey = *(*uintptr)(unsafe.Pointer(addr))
+			axPromptKey = **(**uintptr)(unsafe.Pointer(&addr))
 		}
 		if addr, sErr := purego.Dlsym(cfLib, "CFDictionaryCreate"); sErr == nil && addr != 0 {
 			purego.RegisterFunc(&cfDictCreate, addr)
@@ -74,7 +74,7 @@ func ensureMacAXLoaded() {
 			purego.RegisterFunc(&axCFRelease, addr)
 		}
 		if addr, sErr := purego.Dlsym(cfLib, "kCFBooleanTrue"); sErr == nil && addr != 0 {
-			cfBoolTrue = *(*uintptr)(unsafe.Pointer(addr))
+			cfBoolTrue = **(**uintptr)(unsafe.Pointer(&addr))
 		}
 		if addr, sErr := purego.Dlsym(cfLib, "kCFTypeDictionaryKeyCallBacks"); sErr == nil {
 			cfTypeDictKeyCB = addr

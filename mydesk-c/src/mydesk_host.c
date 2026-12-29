@@ -1,26 +1,12 @@
 /*
  * mydesk_host.c - MRDP v1 controlled host agent and session multiplexer.
  *
- * MIT AND LicenseRef-MITNC-1.0
+ * SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
  * Copyright (c) 2026 scriptk1d
  */
 
-#ifndef _WIN32
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
-#ifndef _XOPEN_SOURCE
-#define _XOPEN_SOURCE 600
-#endif
-#ifndef _POSIX_C_SOURCE
-#define _POSIX_C_SOURCE 200809L
-#endif
-#ifndef _DEFAULT_SOURCE
-#define _DEFAULT_SOURCE
-#endif
-#endif
-
 #include "mydesk_host.h"
+#include "mydesk_host_plat.h"
 #include "mydesk_json.h"
 
 #include <string.h>
@@ -43,32 +29,7 @@ static int host_json_bool(const char *j, const char *k, int *out) {
 
 #include <limits.h>
 
-#ifdef _WIN32
-#ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0600
-#elif _WIN32_WINNT < 0x0600
-#undef _WIN32_WINNT
-#define _WIN32_WINNT 0x0600
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <direct.h>
-#include <io.h>
-#include <sys/stat.h>
-#include <windows.h>
-#else
-#include <dirent.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <signal.h>
-#include <sys/ioctl.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <termios.h>
-#include <unistd.h>
-#endif
+/* OS-specific VFS and PTY headers are isolated in mydesk_host_plat_{posix,win32}.c */
 
 #define MD_MAX_SHELL_CHANS 16
 #define MD_MAX_IN_FLIGHT   3
@@ -300,57 +261,20 @@ static int canonicalize_path_symlinks(const char *abs_in, char *out, size_t cap)
 
     for (;;) {
         probe[split_at] = '\0';
-#ifdef _WIN32
         {
             const char *open_p = (split_at == 0U) ? "/" : probe;
-            DWORD attrs = GetFileAttributesA(open_p);
-            if (attrs != INVALID_FILE_ATTRIBUTES) {
-                HANDLE h = CreateFileA(open_p, 0,
-                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                       NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-                if (h == INVALID_HANDLE_VALUE) {
-                    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0U) {
-                        return -1; /* Broken or inaccessible reparse point / symlink */
-                    }
-                } else {
-                    char win_final[2048];
-                    DWORD n = GetFinalPathNameByHandleA(h, win_final, (DWORD)sizeof(win_final), 0);
-                    CloseHandle(h);
-                    if (n > 0U && n < sizeof(win_final)) {
-                        const char *clean_p = win_final;
-                        if (strncmp(clean_p, "\\?\\UNC\\", 8) == 0) {
-                            clean_p += 6;
-                        } else if (strncmp(clean_p, "\\?\\", 4) == 0) {
-                            clean_p += 4;
-                        }
-                        if (normalize_abs_path(clean_p, resolved_anc, sizeof(resolved_anc)) != 0) {
-                            return -1;
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-#else
-        {
-            const char *rp_in = (split_at == 0U) ? "/" : probe;
-            char *rp = realpath(rp_in, NULL);
-            if (rp != NULL) {
-                int nrc = normalize_abs_path(rp, resolved_anc, sizeof(resolved_anc));
-                free(rp);
-                if (nrc != 0) {
+            char raw_resolved[2048];
+            int fatal_link = 0;
+            if (md_host_fs_resolve_existing(open_p, raw_resolved, sizeof(raw_resolved), &fatal_link) == 0) {
+                if (normalize_abs_path(raw_resolved, resolved_anc, sizeof(resolved_anc)) != 0) {
                     return -1;
                 }
                 break;
             }
-            {
-                struct stat lst;
-                if (lstat(rp_in, &lst) == 0 && S_ISLNK(lst.st_mode)) {
-                    return -1; /* Reject dangling or looping symlink */
-                }
+            if (fatal_link) {
+                return -1;
             }
         }
-#endif
         if (split_at == 0U) {
             return -1;
         }
@@ -408,15 +332,9 @@ static int resolve_vfs_path(const md_host_t *host, const char *req_path,
             }
             return canonicalize_path_symlinks(norm_root, out, cap);
         }
-#ifdef _WIN32
-        if (_getcwd(out, (int)cap) != NULL) {
+        if (md_host_fs_getcwd(out, cap) == 0) {
             return 0;
         }
-#else
-        if (getcwd(out, cap) != NULL) {
-            return 0;
-        }
-#endif
         snprintf(out, cap, "/");
         return 0;
     }
@@ -476,62 +394,20 @@ static int resolve_vfs_path(const md_host_t *host, const char *req_path,
     if (is_path_sep(req_path[0])) {
         return normalize_abs_path(req_path, out, cap);
     }
-#ifdef _WIN32
-    if (_getcwd(out, (int)cap) == NULL) {
-        return -1;
-    }
-#else
     {
         char cwd[1024];
         char joined[2048];
-        if (getcwd(cwd, sizeof(cwd)) == NULL) {
+        if (md_host_fs_getcwd(cwd, sizeof(cwd)) != 0) {
             return -1;
         }
         snprintf(joined, sizeof(joined), "%s/%s", cwd, req_path);
         return normalize_abs_path(joined, out, cap);
     }
-#endif
-    return 0;
 }
 
 static int remove_recursive(const char *path)
 {
-#ifdef _WIN32
-    struct _stat st;
-    if (_stat(path, &st) != 0) {
-        return -1;
-    }
-    if ((st.st_mode & _S_IFDIR) != 0) {
-        return _rmdir(path);
-    }
-    return _unlink(path);
-#else
-    struct stat st;
-    if (lstat(path, &st) != 0) {
-        return -1;
-    }
-    if (S_ISDIR(st.st_mode)) {
-        DIR *dir = opendir(path);
-        struct dirent *ent;
-        char child[1024];
-        if (!dir) {
-            return -1;
-        }
-        while ((ent = readdir(dir)) != NULL) {
-            if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
-                continue;
-            }
-            snprintf(child, sizeof(child), "%s/%s", path, ent->d_name);
-            if (remove_recursive(child) != 0) {
-                closedir(dir);
-                return -1;
-            }
-        }
-        closedir(dir);
-        return rmdir(path);
-    }
-    return unlink(path);
-#endif
+    return md_host_fs_remove_recursive(path);
 }
 
 /* --------------------------------------------------------------------------
@@ -545,15 +421,7 @@ typedef struct md_shell_chan {
     int reader_started;
     uint32_t chan_id;
     struct md_viewer_session *sess;
-#ifdef _WIN32
-    HANDLE proc;
-    HANDLE stdin_wr;
-    HANDLE stdout_rd;
-#else
-    int master_fd;
-    int reader_fd;
-    pid_t pid;
-#endif
+    md_host_shell_os_t os;
     md_thread_t reader_thread;
 } md_shell_chan_t;
 
@@ -603,61 +471,57 @@ static int sess_write_json(md_viewer_session_t *sess, uint8_t msg_type,
 
 static int md_fseek64(FILE *f, int64_t offset)
 {
-#ifdef _WIN32
-    return _fseeki64(f, (__int64)offset, SEEK_SET);
-#else
-    return fseeko(f, (off_t)offset, SEEK_SET);
-#endif
+    return md_host_fs_fseek64(f, offset);
 }
 
 /* --------------------------------------------------------------------------
  * VFS Request Handler (MsgVFSReq 0x10 -> MsgVFSResp 0x11)
  * -------------------------------------------------------------------------- */
 
-static int mkdir_single(const char *p)
-{
-    struct stat st;
-    if (stat(p, &st) == 0) {
-        return 0;
-    }
-#ifdef _WIN32
-    if (_mkdir(p) == 0 || errno == EEXIST) {
-        return 0;
-    }
-#else
-    if (mkdir(p, 0755) == 0 || errno == EEXIST) {
-        return 0;
-    }
-#endif
-    return -1;
-}
-
 static int mkdir_recursive(const char *abs_path)
 {
-    char tmp[1024];
-    size_t len, i;
-    if (!abs_path || !abs_path[0]) {
-        return -1;
+    return md_host_fs_mkdir_p(abs_path);
+}
+
+typedef struct md_vfs_readdir_ctx {
+    md_strbuf_t *sb;
+    const char *base_virt;
+    int first;
+} md_vfs_readdir_ctx_t;
+
+static void vfs_readdir_entry_cb(const char *name,
+                                 uint64_t size,
+                                 int is_dir,
+                                 int mode,
+                                 int64_t mtime,
+                                 int include_mod_time,
+                                 void *userdata)
+{
+    md_vfs_readdir_ctx_t *ctx = (md_vfs_readdir_ctx_t *)userdata;
+    char child_virt[1280];
+    snprintf(child_virt, sizeof(child_virt), "%s/%s",
+             (strcmp(ctx->base_virt, "/") == 0) ? "" : ctx->base_virt, name);
+    if (!ctx->first) {
+        sb_append_str(ctx->sb, ",");
     }
-    snprintf(tmp, sizeof(tmp), "%s", abs_path);
-    len = strlen(tmp);
-    while (len > 1U && (tmp[len - 1U] == '/' || tmp[len - 1U] == '\\')) {
-        tmp[--len] = '\0';
+    ctx->first = 0;
+    sb_append_str(ctx->sb, "{\"name\":");
+    sb_append_json_str(ctx->sb, name);
+    sb_append_str(ctx->sb, ",\"path\":");
+    sb_append_json_str(ctx->sb, child_virt);
+    sb_append_str(ctx->sb, ",\"size\":");
+    sb_append_i64(ctx->sb, (int64_t)size);
+    sb_append_str(ctx->sb, ",\"is_dir\":");
+    sb_append_str(ctx->sb, is_dir ? "true" : "false");
+    sb_append_str(ctx->sb, ",\"mode\":");
+    sb_append_i64(ctx->sb, (int64_t)mode);
+    sb_append_str(ctx->sb, ",\"mod_unix\":");
+    sb_append_i64(ctx->sb, mtime);
+    if (include_mod_time) {
+        sb_append_str(ctx->sb, ",\"mod_time\":");
+        sb_append_i64(ctx->sb, mtime);
     }
-    for (i = 1U; i < len; ++i) {
-        if (tmp[i] == '/' || tmp[i] == '\\') {
-            char saved = tmp[i];
-#ifdef _WIN32
-            if (i == 2U && tmp[1] == ':') {
-                continue;
-            }
-#endif
-            tmp[i] = '\0';
-            (void)mkdir_single(tmp);
-            tmp[i] = saved;
-        }
-    }
-    return mkdir_single(tmp);
+    sb_append_str(ctx->sb, "}");
 }
 
 static void handle_vfs_req(md_viewer_session_t *sess, const char *json)
@@ -700,141 +564,76 @@ static void handle_vfs_req(md_viewer_session_t *sess, const char *json)
         if (resolve_vfs_path(sess->host, req_path, abs_path, sizeof(abs_path)) != 0) {
             sb_append_str(&sb, ",\"err\":\"access denied\"");
         } else {
-#ifdef _WIN32
-            char pattern[1100];
-            WIN32_FIND_DATAA ffd;
-            HANDLE hFind;
-            snprintf(pattern, sizeof(pattern), "%s\\*", abs_path);
-            hFind = FindFirstFileA(pattern, &ffd);
-            if (hFind == INVALID_HANDLE_VALUE) {
-                sb_append_str(&sb, ",\"err\":\"opendir failed\"");
-            } else {
-                int first = 1;
-                sb_append_str(&sb, ",\"entries\":[");
-                do {
-                    char child_virt[1280];
-                    uint64_t fsz;
-                    int is_d;
-                    if (strcmp(ffd.cFileName, ".") == 0 || strcmp(ffd.cFileName, "..") == 0) {
-                        continue;
-                    }
-                    is_d = (ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
-                    fsz = ((uint64_t)ffd.nFileSizeHigh << 32) | (uint64_t)ffd.nFileSizeLow;
-                    snprintf(child_virt, sizeof(child_virt), "%s/%s",
-                             (req_path[0] && strcmp(req_path, "/") != 0) ? req_path : "", ffd.cFileName);
-                    if (!first) sb_append_str(&sb, ",");
-                    first = 0;
-                    sb_append_str(&sb, "{\"name\":");
-                    sb_append_json_str(&sb, ffd.cFileName);
-                    sb_append_str(&sb, ",\"path\":");
-                    sb_append_json_str(&sb, child_virt);
-                    sb_append_str(&sb, ",\"size\":");
-                    sb_append_i64(&sb, (int64_t)fsz);
-                    sb_append_str(&sb, ",\"is_dir\":");
-                    sb_append_str(&sb, is_d ? "true" : "false");
-                    sb_append_str(&sb, ",\"mode\":");
-                    sb_append_i64(&sb, is_d ? 0755 : 0644);
-                    sb_append_str(&sb, ",\"mod_unix\":0}");
-                } while (FindNextFileA(hFind, &ffd) != 0);
-                FindClose(hFind);
-                sb_append_str(&sb, "]");
-            }
-#else
-            DIR *dir = opendir(abs_path);
-            if (!dir) {
-                sb_append_str(&sb, ",\"err\":\"opendir failed\"");
-            } else {
-                struct dirent *ent;
-                int first = 1;
+            {
+                md_strbuf_t entries_sb;
+                md_vfs_readdir_ctx_t rctx;
+                int emit_root_path = 0;
                 const char *base_virt = sess->host->cfg.shared_root[0]
                     ? ((req_path[0] && strcmp(req_path, "/") != 0) ? req_path : "")
                     : abs_path;
-                sb_append_str(&sb, ",\"path\":");
-                sb_append_json_str(&sb, abs_path);
-                sb_append_str(&sb, ",\"entries\":[");
-                while ((ent = readdir(dir)) != NULL) {
-                    char full[1280];
-                    char child_virt[1280];
-                    struct stat st;
-                    if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
-                        continue;
+                sb_init(&entries_sb, 512U);
+                rctx.sb = &entries_sb;
+                rctx.base_virt = base_virt;
+                rctx.first = 1;
+                if (md_host_fs_readdir(abs_path, vfs_readdir_entry_cb, &rctx, &emit_root_path) != 0) {
+                    sb_append_str(&sb, ",\"err\":\"opendir failed\"");
+                } else {
+                    if (emit_root_path) {
+                        sb_append_str(&sb, ",\"path\":");
+                        sb_append_json_str(&sb, abs_path);
                     }
-                    snprintf(full, sizeof(full), "%s/%s", abs_path, ent->d_name);
-                    snprintf(child_virt, sizeof(child_virt), "%s/%s",
-                             (strcmp(base_virt, "/") == 0) ? "" : base_virt, ent->d_name);
-                    memset(&st, 0, sizeof(st));
-                    lstat(full, &st);
-                    if (!first) {
-                        sb_append_str(&sb, ",");
+                    sb_append_str(&sb, ",\"entries\":[");
+                    if (!entries_sb.err && entries_sb.data && entries_sb.len > 0U) {
+                        sb_append_mem(&sb, entries_sb.data, entries_sb.len);
                     }
-                    first = 0;
-                    sb_append_str(&sb, "{\"name\":");
-                    sb_append_json_str(&sb, ent->d_name);
-                    sb_append_str(&sb, ",\"path\":");
-                    sb_append_json_str(&sb, child_virt);
-                    sb_append_str(&sb, ",\"size\":");
-                    sb_append_i64(&sb, (int64_t)st.st_size);
-                    sb_append_str(&sb, ",\"is_dir\":");
-                    sb_append_str(&sb, S_ISDIR(st.st_mode) ? "true" : "false");
-                    sb_append_str(&sb, ",\"mode\":");
-                    sb_append_i64(&sb, (int64_t)(st.st_mode & 07777));
-                    sb_append_str(&sb, ",\"mod_unix\":");
-                    sb_append_i64(&sb, (int64_t)st.st_mtime);
-                    sb_append_str(&sb, ",\"mod_time\":");
-                    sb_append_i64(&sb, (int64_t)st.st_mtime);
-                    sb_append_str(&sb, "}");
+                    sb_append_str(&sb, "]");
                 }
-                closedir(dir);
-                sb_append_str(&sb, "]");
+                sb_free(&entries_sb);
             }
-#endif
         }
     } else if (strcmp(op, "stat") == 0) {
         if (resolve_vfs_path(sess->host, req_path, abs_path, sizeof(abs_path)) != 0) {
             sb_append_str(&sb, ",\"err\":\"access denied\"");
         } else {
-            struct stat st;
-            if (stat(abs_path, &st) != 0) {
+            uint64_t st_size = 0;
+            int is_d = 0;
+            int st_mode = 0;
+            int64_t st_mtime = 0;
+            if (md_host_fs_stat(abs_path, &st_size, &is_d, &st_mode, &st_mtime) != 0) {
                 sb_append_str(&sb, ",\"err\":\"stat failed\"");
             } else {
                 const char *bname = strrchr(abs_path, '/');
-#ifdef _WIN32
                 const char *bname_w = strrchr(abs_path, '\\');
-                if (bname_w && (!bname || bname_w > bname)) bname = bname_w;
-#endif
+                if (bname_w && (!bname || bname_w > bname)) {
+                    bname = bname_w;
+                }
                 bname = (bname && bname[1]) ? (bname + 1) : abs_path;
                 const char *epath = sess->host->cfg.shared_root[0]
                     ? (req_path[0] ? req_path : "/")
                     : abs_path;
-                int is_d =
-#ifdef _WIN32
-                    ((st.st_mode & _S_IFDIR) != 0) ? 1 : 0;
-#else
-                    S_ISDIR(st.st_mode) ? 1 : 0;
-#endif
                 sb_append_str(&sb, ",\"entry\":{\"name\":");
                 sb_append_json_str(&sb, bname);
                 sb_append_str(&sb, ",\"path\":");
                 sb_append_json_str(&sb, epath);
                 sb_append_str(&sb, ",\"size\":");
-                sb_append_i64(&sb, (int64_t)st.st_size);
+                sb_append_i64(&sb, (int64_t)st_size);
                 sb_append_str(&sb, ",\"is_dir\":");
                 sb_append_str(&sb, is_d ? "true" : "false");
                 sb_append_str(&sb, ",\"mode\":");
-                sb_append_i64(&sb, (int64_t)(st.st_mode & 07777));
+                sb_append_i64(&sb, (int64_t)st_mode);
                 sb_append_str(&sb, ",\"mod_unix\":");
-                sb_append_i64(&sb, (int64_t)st.st_mtime);
+                sb_append_i64(&sb, st_mtime);
                 sb_append_str(&sb, "}");
                 sb_append_str(&sb, ",\"path\":");
                 sb_append_json_str(&sb, epath);
                 sb_append_str(&sb, ",\"size\":");
-                sb_append_i64(&sb, (int64_t)st.st_size);
+                sb_append_i64(&sb, (int64_t)st_size);
                 sb_append_str(&sb, ",\"is_dir\":");
                 sb_append_str(&sb, is_d ? "true" : "false");
                 sb_append_str(&sb, ",\"mode\":");
-                sb_append_i64(&sb, (int64_t)(st.st_mode & 07777));
+                sb_append_i64(&sb, (int64_t)st_mode);
                 sb_append_str(&sb, ",\"mod_time\":");
-                sb_append_i64(&sb, (int64_t)st.st_mtime);
+                sb_append_i64(&sb, st_mtime);
             }
         }
     } else if (strcmp(op, "mkdir") == 0) {
@@ -987,16 +786,11 @@ static void handle_vfs_req(md_viewer_session_t *sess, const char *json)
         if (resolve_vfs_path(sess->host, req_path, abs_path, sizeof(abs_path)) != 0) {
             sb_append_str(&sb, ",\"err\":\"access denied\"");
         } else {
-#ifdef _WIN32
-            (void)mode;
-            sb_append_str(&sb, ",\"ok\":true");
-#else
-            if (chmod(abs_path, (mode_t)(mode & 07777)) != 0) {
+            if (md_host_fs_chmod(abs_path, (int)(mode & 07777)) != 0) {
                 sb_append_str(&sb, ",\"err\":\"chmod failed\"");
             } else {
                 sb_append_str(&sb, ",\"ok\":true");
             }
-#endif
         }
     } else {
         sb_append_str(&sb, ",\"err\":\"unknown vfs op\"");
@@ -1014,59 +808,13 @@ vfs_done:
  * PTY Shell Multiplexer (MsgShellOpen/Data/Resize/Close/Exec)
  * -------------------------------------------------------------------------- */
 
-#ifndef _WIN32
-#if !defined(__linux__)
-static pthread_mutex_t g_ptsname_mu = PTHREAD_MUTEX_INITIALIZER;
-#endif
-
-static int md_ptsname_safe(int mfd, char *buf, size_t cap)
-{
-#if defined(__linux__)
-    return ptsname_r(mfd, buf, cap);
-#else
-    int rc = -1;
-    const char *p;
-    pthread_mutex_lock(&g_ptsname_mu);
-    p = ptsname(mfd);
-    if (p && strlen(p) < cap) {
-        snprintf(buf, cap, "%s", p);
-        rc = 0;
-    }
-    pthread_mutex_unlock(&g_ptsname_mu);
-    return rc;
-#endif
-}
-#endif
-
 static void shell_chan_close_locked(md_shell_chan_t *ch)
 {
     if (!ch->in_use) {
         return;
     }
     ch->in_use = 0;
-#ifdef _WIN32
-    if (ch->stdin_wr) {
-        CloseHandle(ch->stdin_wr);
-        ch->stdin_wr = NULL;
-    }
-    if (ch->proc) {
-        TerminateProcess(ch->proc, 0);
-        WaitForSingleObject(ch->proc, 1000);
-        CloseHandle(ch->proc);
-        ch->proc = NULL;
-    }
-#else
-    if (ch->master_fd >= 0) {
-        close(ch->master_fd);
-        ch->master_fd = -1;
-    }
-    if (ch->pid > 0) {
-        kill(ch->pid, SIGHUP);
-        kill(ch->pid, SIGTERM);
-        waitpid(ch->pid, NULL, WNOHANG);
-        ch->pid = -1;
-    }
-#endif
+    md_host_shell_os_close(&ch->os);
 }
 
 static void *shell_reader_proc(void *arg)
@@ -1075,94 +823,38 @@ static void *shell_reader_proc(void *arg)
     md_viewer_session_t *sess = ch->sess;
     uint32_t chan_id;
     uint8_t buf[4 + 4096];
-#ifdef _WIN32
-    HANDLE rpipe = NULL;
-#else
-    int rfd = -1;
-#endif
+    intptr_t rh;
 
     md_mutex_lock(&sess->shell_lock);
     chan_id = ch->chan_id;
-#ifdef _WIN32
-    rpipe = ch->stdout_rd;
-    ch->stdout_rd = NULL;
-#else
-    rfd = ch->reader_fd;
-    ch->reader_fd = -1;
-#endif
+    rh = md_host_shell_os_take_reader(&ch->os);
     md_mutex_unlock(&sess->shell_lock);
 
     md_be32_write(buf, chan_id);
 
-#ifdef _WIN32
-    if (rpipe != NULL) {
+    if (md_host_shell_os_reader_valid(rh)) {
         for (;;) {
-            DWORD nread = 0;
             int active;
+            int n;
             md_mutex_lock(&sess->shell_lock);
             active = (!sess->stop_flag && ch->in_use && ch->chan_id == chan_id);
             md_mutex_unlock(&sess->shell_lock);
             if (!active) {
                 break;
             }
-            if (!ReadFile(rpipe, buf + 4, 4096, &nread, NULL) || nread == 0) {
-                break;
-            }
-            if (sess->stop_flag || sess_write_msg(sess, MD_MSG_SHELL_DATA, buf, 4U + (size_t)nread) != 0) {
-                break;
-            }
-        }
-        CloseHandle(rpipe);
-    }
-#else
-    if (rfd >= 0) {
-        for (;;) {
-            struct pollfd pfd;
-            int prc;
-            int active;
-            ssize_t n;
-
-            md_mutex_lock(&sess->shell_lock);
-            active = (!sess->stop_flag && ch->in_use && ch->chan_id == chan_id);
-            md_mutex_unlock(&sess->shell_lock);
-            if (!active) {
-                break;
-            }
-
-            pfd.fd = rfd;
-            pfd.events = POLLIN;
-            pfd.revents = 0;
-            prc = poll(&pfd, 1, 50);
-            if (prc < 0) {
-                if (errno == EINTR) {
-                    continue;
-                }
-                break;
-            }
-            if (prc == 0) {
+            n = md_host_shell_os_read(rh, buf + 4, 4096U);
+            if (n == 0) {
                 continue;
             }
-            if ((pfd.revents & POLLIN) == 0) {
-                break;
-            }
-
-            n = read(rfd, buf + 4, 4096);
             if (n < 0) {
-                if (errno == EINTR) {
-                    continue;
-                }
-                break;
-            }
-            if (n == 0) {
                 break;
             }
             if (sess->stop_flag || sess_write_msg(sess, MD_MSG_SHELL_DATA, buf, 4U + (size_t)n) != 0) {
                 break;
             }
         }
-        close(rfd);
+        md_host_shell_os_close_reader(rh);
     }
-#endif
 
     md_mutex_lock(&sess->shell_lock);
     if (ch->in_use && ch->chan_id == chan_id) {
@@ -1247,153 +939,17 @@ static void handle_shell_open(md_viewer_session_t *sess, const char *json)
         }
     }
 
-#ifdef _WIN32
-    {
-        SECURITY_ATTRIBUTES sa;
-        HANDLE in_r = NULL, in_w = NULL, out_r = NULL, out_w = NULL;
-        STARTUPINFOA si;
-        PROCESS_INFORMATION pi;
-        char cmd[] = "cmd.exe";
-
-        memset(&sa, 0, sizeof(sa));
-        sa.nLength = sizeof(sa);
-        sa.bInheritHandle = TRUE;
-        if (!CreatePipe(&in_r, &in_w, &sa, 0) || !CreatePipe(&out_r, &out_w, &sa, 0)) {
-            if (in_r) CloseHandle(in_r);
-            if (in_w) CloseHandle(in_w);
-            if (out_r) CloseHandle(out_r);
-            if (out_w) CloseHandle(out_w);
-            sess->shells[slot].in_use = 0;
-            md_mutex_unlock(&sess->shell_lock);
-            return;
-        }
-        SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
-        SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
-
-        memset(&si, 0, sizeof(si));
-        si.cb = sizeof(si);
-        si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdInput = in_r;
-        si.hStdOutput = out_w;
-        si.hStdError = out_w;
-        memset(&pi, 0, sizeof(pi));
-        if (!CreateProcessA(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW,
-                            NULL, NULL, &si, &pi)) {
-            CloseHandle(in_r);
-            CloseHandle(in_w);
-            CloseHandle(out_r);
-            CloseHandle(out_w);
-            sess->shells[slot].in_use = 0;
-            md_mutex_unlock(&sess->shell_lock);
-            return;
-        }
-        CloseHandle(in_r);
-        CloseHandle(out_w);
-        CloseHandle(pi.hThread);
-
-        sess->shells[slot].in_use = 1;
-        sess->shells[slot].chan_id = chan_id;
-        sess->shells[slot].sess = sess;
-        sess->shells[slot].proc = pi.hProcess;
-        sess->shells[slot].stdin_wr = in_w;
-        sess->shells[slot].stdout_rd = out_r;
+    if (md_host_shell_os_spawn(&sess->shells[slot].os,
+                               (uint16_t)cols64, (uint16_t)rows64) != 0) {
+        sess->shells[slot].in_use = 0;
+        md_mutex_unlock(&sess->shell_lock);
+        return;
     }
-#else
-    {
-        int mfd = posix_openpt(O_RDWR | O_NOCTTY);
-        int rfd = -1;
-        char slave_name[128];
-        pid_t pid;
-
-        if (mfd < 0) {
-            sess->shells[slot].in_use = 0;
-            md_mutex_unlock(&sess->shell_lock);
-            return;
-        }
-        if (grantpt(mfd) != 0 || unlockpt(mfd) != 0 ||
-            md_ptsname_safe(mfd, slave_name, sizeof(slave_name)) != 0) {
-            close(mfd);
-            sess->shells[slot].in_use = 0;
-            md_mutex_unlock(&sess->shell_lock);
-            return;
-        }
-        rfd = dup(mfd);
-        if (rfd < 0) {
-            close(mfd);
-            sess->shells[slot].in_use = 0;
-            md_mutex_unlock(&sess->shell_lock);
-            return;
-        }
-
-        pid = fork();
-        if (pid < 0) {
-            close(rfd);
-            close(mfd);
-            sess->shells[slot].in_use = 0;
-            md_mutex_unlock(&sess->shell_lock);
-            return;
-        }
-        if (pid == 0) {
-            int sfd;
-            struct winsize ws;
-            const char *shell = getenv("SHELL");
-            char *argv[2];
-
-            setsid();
-            sfd = open(slave_name, O_RDWR);
-            if (sfd < 0) {
-                _exit(127);
-            }
-            ioctl(sfd, TIOCSCTTY, 0);
-            memset(&ws, 0, sizeof(ws));
-            ws.ws_col = (unsigned short)cols64;
-            ws.ws_row = (unsigned short)rows64;
-            ioctl(sfd, TIOCSWINSZ, &ws);
-
-            dup2(sfd, STDIN_FILENO);
-            dup2(sfd, STDOUT_FILENO);
-            dup2(sfd, STDERR_FILENO);
-            if (sfd > STDERR_FILENO) {
-                close(sfd);
-            }
-            close(rfd);
-            close(mfd);
-
-            setenv("TERM", "xterm-256color", 1);
-            if (!shell || !shell[0]) {
-                if (access("/bin/bash", X_OK) == 0) {
-                    shell = "/bin/bash";
-                } else {
-                    shell = "/bin/sh";
-                }
-            }
-            argv[0] = (char *)shell;
-            argv[1] = NULL;
-            execvp(shell, argv);
-            _exit(127);
-        }
-
-        sess->shells[slot].in_use = 1;
-        sess->shells[slot].chan_id = chan_id;
-        sess->shells[slot].sess = sess;
-        sess->shells[slot].master_fd = mfd;
-        sess->shells[slot].reader_fd = rfd;
-        sess->shells[slot].pid = pid;
-    }
-#endif
+    sess->shells[slot].in_use = 1;
+    sess->shells[slot].chan_id = chan_id;
+    sess->shells[slot].sess = sess;
 
     if (md_thread_create(&sess->shells[slot].reader_thread, shell_reader_proc, &sess->shells[slot]) != 0) {
-#ifdef _WIN32
-        if (sess->shells[slot].stdout_rd) {
-            CloseHandle(sess->shells[slot].stdout_rd);
-            sess->shells[slot].stdout_rd = NULL;
-        }
-#else
-        if (sess->shells[slot].reader_fd >= 0) {
-            close(sess->shells[slot].reader_fd);
-            sess->shells[slot].reader_fd = -1;
-        }
-#endif
         shell_chan_close_locked(&sess->shells[slot]);
         md_mutex_unlock(&sess->shell_lock);
         return;
@@ -1415,22 +971,7 @@ static void handle_shell_data(md_viewer_session_t *sess, const uint8_t *data, si
     md_mutex_lock(&sess->shell_lock);
     for (i = 0; i < MD_MAX_SHELL_CHANS; ++i) {
         if (sess->shells[i].in_use && sess->shells[i].chan_id == chan_id) {
-#ifdef _WIN32
-            DWORD nw = 0;
-            WriteFile(sess->shells[i].stdin_wr, data + 4, (DWORD)(len - 4U), &nw, NULL);
-#else
-            size_t off = 4U;
-            while (off < len) {
-                ssize_t nw = write(sess->shells[i].master_fd, data + off, len - off);
-                if (nw <= 0) {
-                    if (nw < 0 && errno == EINTR) {
-                        continue;
-                    }
-                    break;
-                }
-                off += (size_t)nw;
-            }
-#endif
+            md_host_shell_os_write(&sess->shells[i].os, data + 4U, len - 4U);
             break;
         }
     }
@@ -1451,16 +992,7 @@ static void handle_shell_resize(md_viewer_session_t *sess, const uint8_t *data, 
     md_mutex_lock(&sess->shell_lock);
     for (i = 0; i < MD_MAX_SHELL_CHANS; ++i) {
         if (sess->shells[i].in_use && sess->shells[i].chan_id == chan_id) {
-#ifndef _WIN32
-            struct winsize ws;
-            memset(&ws, 0, sizeof(ws));
-            ws.ws_col = cols;
-            ws.ws_row = rows;
-            ioctl(sess->shells[i].master_fd, TIOCSWINSZ, &ws);
-#else
-            (void)cols;
-            (void)rows;
-#endif
+            md_host_shell_os_resize(&sess->shells[i].os, cols, rows);
             break;
         }
     }
@@ -1531,11 +1063,7 @@ static void handle_shell_exec(md_viewer_session_t *sess, const char *json)
         int rc;
 
         sb_init(&out_sb, 1024U);
-#ifdef _WIN32
-        fp = _popen(cmd, "r");
-#else
-        fp = popen(cmd, "r");
-#endif
+        fp = md_host_popen_read(cmd);
         if (!fp) {
             sb_append_str(&sb, ",\"output\":\"\",\"err\":\"popen failed\"}");
             sb_free(&out_sb);
@@ -1546,11 +1074,7 @@ static void handle_shell_exec(md_viewer_session_t *sess, const char *json)
                 }
                 sb_append_mem(&out_sb, chunk, n);
             }
-#ifdef _WIN32
-            rc = _pclose(fp);
-#else
-            rc = pclose(fp);
-#endif
+            rc = md_host_pclose(fp);
             sb_append_str(&sb, ",\"output\":");
             sb_append_json_str(&sb, out_sb.data ? out_sb.data : "");
             if (rc != 0) {
@@ -1762,11 +1286,7 @@ void md_host_serve_viewer_sock(md_host_t *host, md_sock_t sock)
     md_cond_init(&sess.ack_cond);
     md_mutex_init(&sess.shell_lock);
     for (i = 0; i < MD_MAX_SHELL_CHANS; ++i) {
-#ifndef _WIN32
-        sess.shells[i].master_fd = -1;
-        sess.shells[i].reader_fd = -1;
-        sess.shells[i].pid = -1;
-#endif
+        md_host_shell_os_reset(&sess.shells[i].os);
     }
 
     /* 1. Send MsgServerInfo (0x0A): [granted_perms(1B)||be16(w)||be16(h)] */

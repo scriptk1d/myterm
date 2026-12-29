@@ -317,15 +317,9 @@ func TestC11MydeskdErrorBranchesRateLimitShellDenyAndVerboseLogs(t *testing.T) {
 		t.Fatalf("resolve mydesk-c: %v", err)
 	}
 	binPath := filepath.Join(t.TempDir(), "mydeskd")
-	cSrcs := []string{
-		filepath.Join(cRoot, "src", "mydesk_plat.c"),
-		filepath.Join(cRoot, "src", "mydesk_crypto.c"),
-		filepath.Join(cRoot, "src", "mydesk_json.c"),
-		filepath.Join(cRoot, "src", "mydesk_relay.c"),
-		filepath.Join(cRoot, "src", "mydesk_codec.c"),
-		filepath.Join(cRoot, "src", "mydesk_os_backend.c"),
-		filepath.Join(cRoot, "src", "mydesk_host.c"),
-		filepath.Join(cRoot, "src", "main.c"),
+	cSrcs, err := filepath.Glob(filepath.Join(cRoot, "src", "*.c"))
+	if err != nil || len(cSrcs) == 0 {
+		t.Fatalf("glob mydesk-c sources: %v", err)
 	}
 	args := append([]string{"-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread", "-I" + filepath.Join(cRoot, "include")}, cSrcs...)
 	args = append(args, "-o", binPath, "-pthread")

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
 /**
  * @file c_interop_test.go
  * @brief Cross-language end-to-end wire interoperability test verifying that Go `myterm`
@@ -79,15 +80,9 @@ func TestC11MydeskdCrossLanguageInterop(t *testing.T) {
 	}
 
 	binPath := filepath.Join(t.TempDir(), "mydeskd")
-	cSrcs := []string{
-		filepath.Join(cRoot, "src", "mydesk_plat.c"),
-		filepath.Join(cRoot, "src", "mydesk_crypto.c"),
-		filepath.Join(cRoot, "src", "mydesk_json.c"),
-		filepath.Join(cRoot, "src", "mydesk_relay.c"),
-		filepath.Join(cRoot, "src", "mydesk_codec.c"),
-		filepath.Join(cRoot, "src", "mydesk_os_backend.c"),
-		filepath.Join(cRoot, "src", "mydesk_host.c"),
-		filepath.Join(cRoot, "src", "main.c"),
+	cSrcs, err := filepath.Glob(filepath.Join(cRoot, "src", "*.c"))
+	if err != nil || len(cSrcs) == 0 {
+		t.Fatalf("glob mydesk-c sources: %v", err)
 	}
 	compileArgs := append([]string{
 		"-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread",

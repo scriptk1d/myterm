@@ -1,4 +1,5 @@
-//go:build !windows
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+//go:build !windows && !darwin
 
 /**
  * @file wayland_portal_unix.go
@@ -23,7 +24,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,9 +34,6 @@ import (
 
 // IsWaylandSession reports whether the current Linux/Unix desktop session is running under Wayland.
 func IsWaylandSession() bool {
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		return false
-	}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("XDG_SESSION_TYPE")), "wayland") {
 		return true
 	}

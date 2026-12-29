@@ -95,10 +95,10 @@ func ensureMacDisplayModesLoaded() bool {
 		purego.RegisterLibFunc(&dmCFRelease, cfLib, "CFRelease")
 
 		if addr, sErr := purego.Dlsym(cgLib, "kCGDisplayShowDuplicateLowResolutionModes"); sErr == nil && addr != 0 {
-			dmKeyShowDuplicateLowRes = *(*uintptr)(unsafe.Pointer(addr))
+			dmKeyShowDuplicateLowRes = **(**uintptr)(unsafe.Pointer(&addr))
 		}
 		if addr, sErr := purego.Dlsym(cfLib, "kCFBooleanTrue"); sErr == nil && addr != 0 {
-			dmCFBooleanTrue = *(*uintptr)(unsafe.Pointer(addr))
+			dmCFBooleanTrue = **(**uintptr)(unsafe.Pointer(&addr))
 		}
 		if addr, sErr := purego.Dlsym(cfLib, "kCFTypeDictionaryKeyCallBacks"); sErr == nil && addr != 0 {
 			dmKeyTypeDictCallBacks = addr
