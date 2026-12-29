@@ -4,6 +4,18 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.4.0-beta.2 -- In-Process macOS ScreenCaptureKit & CGEventPost Remote Control, TCC Self-Healing, Exhaustive MRDP/MRLY Diagnostics (`ssh -v`) & Clean Top Bar
+
+- **In-Process macOS `ScreenCaptureKit` & Quartz `CGEventPost` Remote Control (`pkg/webshare/screencapturekit_darwin.go`, `coregraphics_darwin.go`, `pkg/mydesk/input_darwin.go`, `mac_permissions_darwin.go`, `mydesk-c/src/mydesk_os_backend.c`)**:
+  - Replaced the legacy `/usr/bin/osascript` JXA child worker on macOS with 100% in-process zero-CGO `ebitengine/purego` `CoreGraphics.framework` HID injection (`CGEventSourceCreate(-1)`, ABI-exact flattened `CGEventCreateMouseEvent`, non-variadic `CGEventCreateScrollWheelEvent2` for Apple Silicon `arm64`, live modifier `CGEventFlags`, double/triple-click `kCGMouseEventClickState`, `F1..F12`/right-modifiers, and UTF-16 `CGEventKeyboardSetUnicodeString` fallback), plus a dynamic `dlopen` `CoreGraphics` capture & input backend for C11 `mydeskd` on macOS.
+  - Added a zero-CGO macOS 14+/15+ `ScreenCaptureKit` (`SCScreenshotManager` via heap-safe `__NSGlobalBlock__` callbacks) primary display capturer with automatic `CoreGraphics` fallback on macOS 13 and live `CGPreflightScreenCaptureAccess()` + `CGWindowListCopyWindowInfo` third-party window redaction detection.
+  - Declared `NSScreenCaptureUsageDescription` and `NSAccessibilityUsageDescription` in `mygo.json` and pinned macOS ad-hoc bundle signatures to `designated => identifier "io.github.scriptk1d.myterm"` (`scripts/sign_macos_bundle.sh`) so macOS TCC permissions survive `.app` updates without breaking on `CDHash` changes; added 1-click non-root `tccutil reset` + `.app` relaunch self-healing in both the MyDesk Host panel and Remote Viewer HUD (`HostStatusPayload`).
+- **Exhaustive 27-Code `MRDP v1` / `MRLY v1` Wire Status Classification & `ssh -v` Protocol Diagnostics (`mydesk-c/`, `pkg/mydesk/`, `pkg/workbench/`)**:
+  - Expanded wire status handling and deterministic error classification across 27 canonical status codes (`MRDP-100..508`, `MRLY-400..504`) with 4-locale (`en`, `zh-CN`, `zh-TW`, `ja`) remediation hints, adding `MRLY` `0x05 BAD_REQUEST` (`MRLY-400`), `0x06 SESSION_LIMIT` (`MRLY-503`), `0x07 DEVICE_CONFLICT` (`MRLY-409` with C11 `0x80` Ed25519 host key-pinning interop), `0x08 SESSION_GONE` (`MRLY-410`), `0x09 FORBIDDEN` (`MRLY-403`), 6-byte foreign wire banner auto-detection (`MRDP-426` / `MRLY-426`), DNS failure (`MRDP-501` / `MRLY-501`), AEAD tag integrity (`MRDP-507`), keepalive timeout (`MRDP-508`), and amber graceful `MsgDisconnect (0x36)` close (`MRDP-410`).
+  - Implemented OpenSSH-style `-v` / `-vv` / `-vvv` (`debug1:` / `debug2:` / `debug3:`) diagnostic tracing with SHA-256 secret fingerprint redaction (`<set:len=N,fp=8hex>`) across `mydeskd`, `myterm --mydesk-debug`, `?debug=vv` URIs, live `Debug: OFF/-v/-vv/-vvv` console toggle, and 1-click `Diagnose (-v)` reconnect button.
+- **Clean Unobstructed Top Menu Bar (`pkg/workbench/menubar.go`)**:
+  - Removed the off-center inline title string from `RenderCustomTitleMenuBar` while keeping the native OS taskbar / Dock / Mission Control window title synchronized reactively via `Window.SetTitle`.
+
 ## v2.4.0-beta.1 -- Composable Modular Workbench Architecture, 16 Zero-Coupled Feature Modules & Custom Native GPU Tool Presets
 
 - **3-Layer Composable Monorepo Architecture (`pkg/wb`, `pkg/workbench`, `modules/*`, `AGENTS.md`)**:

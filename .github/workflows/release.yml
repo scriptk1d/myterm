@@ -32,7 +32,7 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           SRC_VER="$(sed -n 's/^var AppVersion = "\(.*\)"/\1/p' pkg/workbench/about_view.go | head -n1)"
-          [ -n "$SRC_VER" ] || SRC_VER="2.4.0-beta.1"
+          [ -n "$SRC_VER" ] || SRC_VER="2.4.0-beta.2"
           if [ "$GH_EVENT_NAME" = "workflow_dispatch" ]; then
             RAW_TAG="$INPUT_TAG"
             [ -n "$RAW_TAG" ] || RAW_TAG="v${SRC_VER}"
@@ -379,7 +379,15 @@ jobs:
             done
 
             if [ -d "${OUT_DIR}/myterm.app" ]; then
-              codesign -dv -r- "${OUT_DIR}/myterm.app" 2>&1 || true
+              codesign --verify --deep --strict "${OUT_DIR}/myterm.app"
+              codesign -dv "${OUT_DIR}/myterm.app" 2>&1
+              DR_OUT="$(codesign -d -r- "${OUT_DIR}/myterm.app" 2>/dev/null)"
+              echo "Designated requirement: ${DR_OUT}"
+              echo "$DR_OUT" | grep -F 'identifier "io.github.scriptk1d.myterm"'
+              if echo "$DR_OUT" | grep -qi 'cdhash'; then
+                echo "ERROR: myterm.app designated requirement is still locked to a per-build CDHash" >&2
+                exit 1
+              fi
               ditto -c -k --sequesterRsrc --keepParent \
                 "${OUT_DIR}/myterm.app" \
                 "release-assets/myterm-${PREP_VERSION}-macos-${ARCH}.app.zip"

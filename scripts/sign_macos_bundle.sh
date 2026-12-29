@@ -17,16 +17,32 @@ IDENTITY="${MYTERM_MACOS_SIGN_IDENTITY:--}"
 BUNDLE_ID="io.github.scriptk1d.myterm"
 
 if [ "$IDENTITY" = "-" ]; then
-  # Default ad-hoc signing (`codesign -s -`) pins the designated requirement (csreq) to the
-  # binary's per-build CDHash, causing macOS TCC (Screen Recording & Accessibility) to silently
-  # deny updated builds even while System Settings still displays the toggle as ON.
-  # Pinning the designated requirement to the bundle identifier keeps TCC grants stable across updates.
-  codesign --force --deep --sign - \
+  # 1. Sign any nested dynamic libraries / bundles inside Frameworks, Resources, or PlugIns first
+  #    without overriding their library identifiers.
+  for sub in Frameworks Resources PlugIns; do
+    if [ -d "$APP_PATH/Contents/$sub" ]; then
+      find "$APP_PATH/Contents/$sub" -type f \( -name "*.dylib" -o -name "*.so" \) | while IFS= read -r nested_bin; do
+        codesign --force --sign - "$nested_bin"
+      done
+    fi
+  done
+
+  # 2. Sign the outer .app bundle with an explicit identifier-only designated requirement (csreq)
+  #    instead of the default per-build CDHash, so macOS TCC (Screen Recording & Accessibility)
+  #    grants survive future myterm.app updates without silently breaking.
+  codesign --force --sign - \
     --identifier "$BUNDLE_ID" \
     -r="designated => identifier \"${BUNDLE_ID}\"" \
     "$APP_PATH"
 else
-  codesign --force --deep --sign "$IDENTITY" \
+  for sub in Frameworks Resources PlugIns; do
+    if [ -d "$APP_PATH/Contents/$sub" ]; then
+      find "$APP_PATH/Contents/$sub" -type f \( -name "*.dylib" -o -name "*.so" \) | while IFS= read -r nested_bin; do
+        codesign --force --sign "$IDENTITY" --options runtime --timestamp "$nested_bin"
+      done
+    fi
+  done
+  codesign --force --sign "$IDENTITY" \
     --options runtime \
     --timestamp \
     "$APP_PATH"
