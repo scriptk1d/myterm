@@ -488,7 +488,19 @@ typedef struct md_relay_splice_node {
     struct md_relay_splice_node *next;
 } md_relay_splice_node_t;
 
-static void md_relay_splice_pair(md_relay_server_t *rs, md_sock_t a, md_sock_t b) {
+static int md_relay_has_session_capacity(md_relay_server_t *rs) {
+    int ok = 1;
+    md_mutex_lock(&rs->mu);
+    if (!rs->running ||
+        (rs->cfg.max_sessions > 0 &&
+         rs->active_sessions >= (int64_t)rs->cfg.max_sessions)) {
+        ok = 0;
+    }
+    md_mutex_unlock(&rs->mu);
+    return ok;
+}
+
+static void md_relay_splice_pair_pre_reserved(md_relay_server_t *rs, md_sock_t a, md_sock_t b, int already_reserved) {
     md_relay_splice_dir_t d1;
     md_relay_splice_dir_t d2;
     md_relay_splice_node_t snode;
@@ -499,16 +511,28 @@ static void md_relay_splice_pair(md_relay_server_t *rs, md_sock_t a, md_sock_t b
     snode.next = NULL;
 
     md_mutex_lock(&rs->mu);
-    if (!rs->running ||
-        (rs->cfg.max_sessions > 0 &&
-         rs->active_sessions >= (int64_t)rs->cfg.max_sessions)) {
+    if (!already_reserved) {
+        if (!rs->running ||
+            (rs->cfg.max_sessions > 0 &&
+             rs->active_sessions >= (int64_t)rs->cfg.max_sessions)) {
+            md_mutex_unlock(&rs->mu);
+            md_log_diag(1, "relay", "[MRLY-503] Closing pair: relay at max_sessions=%u",
+                        (unsigned)rs->cfg.max_sessions);
+            md_sock_close(a);
+            md_sock_close(b);
+            return;
+        }
+        rs->active_sessions++;
+        rs->total_sessions++;
+    } else if (!rs->running) {
+        if (rs->active_sessions > 0) {
+            rs->active_sessions--;
+        }
         md_mutex_unlock(&rs->mu);
         md_sock_close(a);
         md_sock_close(b);
         return;
     }
-    rs->active_sessions++;
-    rs->total_sessions++;
     snode.next = rs->splices;
     rs->splices = &snode;
     md_mutex_unlock(&rs->mu);
@@ -549,6 +573,10 @@ static void md_relay_splice_pair(md_relay_server_t *rs, md_sock_t a, md_sock_t b
 
     md_sock_close(a);
     md_sock_close(b);
+}
+
+static void md_relay_splice_pair(md_relay_server_t *rs, md_sock_t a, md_sock_t b) {
+    md_relay_splice_pair_pre_reserved(rs, a, b, 0);
 }
 
 /* ---------- Port tunnel helpers ---------- */
@@ -725,9 +753,14 @@ static void md_relay_handle_register_host(md_relay_server_t *rs,
                                           md_sock_t sock,
                                           const char *id_raw) {
     char norm_id[MD_RELAY_MAX_ID_LEN + 1];
+    char peer[96];
     md_relay_host_t *entry;
 
+    md_sock_get_peer_addr(sock, peer, sizeof(peer));
     if (md_normalize_device_id(id_raw, norm_id, sizeof(norm_id)) != 0) {
+        md_log_diag(1, "relay", "[MRLY-400] Host registration from %s rejected: malformed device_id '%s'",
+                    peer, id_raw);
+        (void)md_relay_send_status(sock, MD_RELAY_STATUS_BAD_REQUEST);
         md_sock_close(sock);
         return;
     }
@@ -743,6 +776,7 @@ static void md_relay_handle_register_host(md_relay_server_t *rs,
         md_relay_host_unregister(rs, entry);
         return;
     }
+    md_log_diag(1, "relay", "Host registered online: device_id=%s peer=%s", norm_id, peer);
 
     md_sock_set_timeout(sock, MD_RELAY_HOST_PING_TIMEOUT_MS);
     while (md_relay_is_running(rs)) {
@@ -752,12 +786,18 @@ static void md_relay_handle_register_host(md_relay_server_t *rs,
         }
         if (cmd == MD_RELAY_CTRL_PING) {
             uint8_t pong = MD_RELAY_CTRL_PONG;
+            md_log_diag(3, "relay", "Heartbeat PING/PONG for host %s", norm_id);
             if (md_relay_write_locked(&entry->write_mu, sock, &pong, 1) != 0) {
                 break;
             }
+        } else {
+            md_log_diag(1, "relay", "[MRLY-426] Unexpected control byte 0x%02x from registered host %s; closing",
+                        (unsigned)cmd, norm_id);
+            break;
         }
     }
 
+    md_log_diag(1, "relay", "Host unregistered: device_id=%s peer=%s", norm_id, peer);
     md_relay_host_unregister(rs, entry);
 }
 
@@ -765,15 +805,23 @@ static void md_relay_handle_accept_rendezvous(md_relay_server_t *rs,
                                               md_sock_t sock,
                                               const char *id_raw) {
     uint8_t sid[MD_RELAY_SID_LEN];
+    char peer[96];
     md_relay_pending_t *p;
 
+    md_sock_get_peer_addr(sock, peer, sizeof(peer));
     if (md_relay_hex_decode16(id_raw, sid) != 0) {
+        md_log_diag(1, "relay", "[MRLY-400] Accept rendezvous from %s has malformed sid '%s'",
+                    peer, id_raw);
+        (void)md_relay_send_status(sock, MD_RELAY_STATUS_BAD_REQUEST);
         md_sock_close(sock);
         return;
     }
 
     p = md_relay_pending_take(rs, sid);
     if (p == NULL) {
+        md_log_diag(1, "relay", "[MRLY-410] Accept rendezvous sid=%s from %s expired or not found",
+                    id_raw, peer);
+        (void)md_relay_send_status(sock, MD_RELAY_STATUS_SESSION_GONE);
         md_sock_close(sock);
         return;
     }
@@ -800,6 +848,7 @@ static void md_relay_handle_accept_rendezvous(md_relay_server_t *rs,
     md_cond_signal(&p->cv);
     md_mutex_unlock(&p->mu);
     md_relay_pending_release(p);
+    md_log_diag(2, "relay", "Host data tunnel paired for sid=%s from %s", id_raw, peer);
     /* Ownership of sock transferred to the waiting client/ingress thread. */
 }
 
@@ -807,20 +856,32 @@ static void md_relay_handle_connect_client(md_relay_server_t *rs,
                                            md_sock_t client_conn,
                                            const char *id_raw) {
     char target_id[MD_RELAY_MAX_ID_LEN + 1];
+    char sid_hex[36];
     md_relay_host_t *host;
     uint8_t sid[MD_RELAY_SID_LEN];
     uint8_t wake[1 + MD_RELAY_SID_LEN];
     md_relay_pending_t *pend;
     md_sock_t host_data_conn;
+    int reserved = 0;
 
     if (md_normalize_device_id(id_raw, target_id, sizeof(target_id)) != 0) {
-        (void)md_relay_send_status(client_conn, MD_RELAY_STATUS_HOST_OFFLINE);
+        md_log_diag(1, "relay", "[MRLY-400] CONNECT_CLIENT malformed target id '%s'", id_raw);
+        (void)md_relay_send_status(client_conn, MD_RELAY_STATUS_BAD_REQUEST);
+        md_sock_close(client_conn);
+        return;
+    }
+
+    if (!md_relay_has_session_capacity(rs)) {
+        md_log_diag(1, "relay", "[MRLY-503] CONNECT_CLIENT for %s rejected: max_sessions=%u reached",
+                    target_id, (unsigned)rs->cfg.max_sessions);
+        (void)md_relay_send_status(client_conn, MD_RELAY_STATUS_SESSION_LIMIT);
         md_sock_close(client_conn);
         return;
     }
 
     host = md_relay_host_lookup(rs, target_id);
     if (host == NULL) {
+        md_log_diag(1, "relay", "[MRLY-404] CONNECT_CLIENT target %s is offline", target_id);
         (void)md_relay_send_status(client_conn, MD_RELAY_STATUS_HOST_OFFLINE);
         md_sock_close(client_conn);
         return;
@@ -841,6 +902,9 @@ static void md_relay_handle_connect_client(md_relay_server_t *rs,
         return;
     }
 
+    md_hex_prefix(sid, sizeof(sid), 8U, sid_hex, sizeof(sid_hex));
+    md_log_diag(2, "relay", "Waking host %s with CTRL_WAKE(0x12) sid=%s", target_id, sid_hex);
+
     wake[0] = MD_RELAY_CTRL_WAKE;
     memcpy(wake + 1, sid, MD_RELAY_SID_LEN);
     if (md_relay_write_locked(&host->write_mu, host->sock,
@@ -848,6 +912,7 @@ static void md_relay_handle_connect_client(md_relay_server_t *rs,
         md_relay_pending_remove(rs, pend);
         md_relay_pending_release(pend);
         md_relay_host_release(host);
+        md_log_diag(1, "relay", "[MRLY-404] Writing CTRL_WAKE to host %s failed; marking offline", target_id);
         (void)md_relay_send_status(client_conn, MD_RELAY_STATUS_HOST_OFFLINE);
         md_sock_close(client_conn);
         return;
@@ -856,24 +921,50 @@ static void md_relay_handle_connect_client(md_relay_server_t *rs,
 
     host_data_conn = md_relay_pending_wait(rs, pend, MD_RELAY_PENDING_WAIT_TIMEOUT_MS);
     if (host_data_conn == MD_INVALID_SOCK) {
+        md_log_diag(1, "relay", "[MRLY-504] Wake rendezvous timed out (8000ms) waiting for host %s", target_id);
         (void)md_relay_send_status(client_conn, MD_RELAY_STATUS_TIMEOUT);
         md_sock_close(client_conn);
         return;
     }
 
-    if (md_relay_send_status(client_conn, MD_RELAY_STATUS_OK) != 0) {
+    /* Atomically reserve session slot before sending STATUS_OK so client never gets OK + silent EOF. */
+    md_mutex_lock(&rs->mu);
+    if (rs->running &&
+        (rs->cfg.max_sessions == 0 || rs->active_sessions < (int64_t)rs->cfg.max_sessions)) {
+        rs->active_sessions++;
+        rs->total_sessions++;
+        reserved = 1;
+    }
+    md_mutex_unlock(&rs->mu);
+    if (!reserved) {
+        md_log_diag(1, "relay", "[MRLY-503] Session limit %u reached while splicing %s",
+                    (unsigned)rs->cfg.max_sessions, target_id);
+        (void)md_relay_send_status(client_conn, MD_RELAY_STATUS_SESSION_LIMIT);
         md_sock_close(host_data_conn);
         md_sock_close(client_conn);
         return;
     }
 
-    md_relay_splice_pair(rs, host_data_conn, client_conn);
+    if (md_relay_send_status(client_conn, MD_RELAY_STATUS_OK) != 0) {
+        md_mutex_lock(&rs->mu);
+        if (rs->active_sessions > 0) {
+            rs->active_sessions--;
+        }
+        md_mutex_unlock(&rs->mu);
+        md_sock_close(host_data_conn);
+        md_sock_close(client_conn);
+        return;
+    }
+
+    md_log_diag(1, "relay", "Splicing encrypted TCP stream for target %s (sid=%s)", target_id, sid_hex);
+    md_relay_splice_pair_pre_reserved(rs, host_data_conn, client_conn, 1);
 }
 
 static void md_relay_handle_connect_p2p(md_relay_server_t *rs,
                                         md_sock_t client_conn,
                                         const char *id_raw) {
     char target_id[MD_RELAY_MAX_ID_LEN + 1];
+    char sid_hex[36];
     md_relay_host_t *host;
     uint8_t *offer_buf = NULL;
     uint16_t offer_len = 0;
@@ -889,13 +980,23 @@ static void md_relay_handle_connect_p2p(md_relay_server_t *rs,
     uint8_t decision = 0;
 
     if (md_normalize_device_id(id_raw, target_id, sizeof(target_id)) != 0) {
-        (void)md_relay_send_status(client_conn, MD_RELAY_STATUS_HOST_OFFLINE);
+        md_log_diag(1, "relay", "[MRLY-400] CONNECT_P2P malformed target id '%s'", id_raw);
+        (void)md_relay_send_status(client_conn, MD_RELAY_STATUS_BAD_REQUEST);
+        md_sock_close(client_conn);
+        return;
+    }
+
+    if (!md_relay_has_session_capacity(rs)) {
+        md_log_diag(1, "relay", "[MRLY-503] CONNECT_P2P for %s rejected: max_sessions=%u reached",
+                    target_id, (unsigned)rs->cfg.max_sessions);
+        (void)md_relay_send_status(client_conn, MD_RELAY_STATUS_SESSION_LIMIT);
         md_sock_close(client_conn);
         return;
     }
 
     host = md_relay_host_lookup(rs, target_id);
     if (host == NULL) {
+        md_log_diag(1, "relay", "[MRLY-404] CONNECT_P2P target %s is offline", target_id);
         (void)md_relay_send_status(client_conn, MD_RELAY_STATUS_HOST_OFFLINE);
         md_sock_close(client_conn);
         return;
@@ -958,8 +1059,11 @@ static void md_relay_handle_connect_p2p(md_relay_server_t *rs,
     free(wake_buf);
     md_relay_host_release(host);
 
+    md_hex_prefix(sid, sizeof(sid), 8U, sid_hex, sizeof(sid_hex));
     host_data_conn = md_relay_pending_wait(rs, pend, MD_RELAY_PENDING_WAIT_TIMEOUT_MS);
     if (host_data_conn == MD_INVALID_SOCK) {
+        md_log_diag(1, "relay", "[MRLY-504] CONNECT_P2P wake timed out (8000ms) waiting for host %s (sid=%s)",
+                    target_id, sid_hex);
         md_sock_close(client_conn);
         return;
     }
@@ -1291,7 +1395,7 @@ static void md_relay_handle_query_devices(md_relay_server_t *rs,
             pos += (size_t)wrote;
         }
         wrote = snprintf(json_buf + pos, json_cap - pos,
-                         "],\"online_count\":%zu}", online_count);
+                         "],\"online_count\":%lu}", (unsigned long)online_count);
         if (wrote > 0 && (size_t)wrote < json_cap - pos) {
             md_sock_set_timeout(client_conn, MD_RELAY_HANDSHAKE_TIMEOUT_MS);
             if (md_relay_send_status(client_conn, MD_RELAY_STATUS_OK) == 0) {
@@ -1311,59 +1415,101 @@ static void *md_relay_handle_conn(void *arg) {
     md_relay_conn_arg_t *ca = (md_relay_conn_arg_t *)arg;
     md_relay_server_t *rs = ca->rs;
     md_sock_t sock = ca->sock;
+    md_sock_err_t serr = MD_SOCK_OK;
+    char peer[96];
+    char hex_buf[36];
     uint8_t hdr[MD_RELAY_HDR_LEN];
     uint8_t role;
     uint8_t chal[MD_RELAY_CHAL_LEN];
-    uint8_t id_len = 0;
+    uint8_t raw_id_len = 0;
+    uint8_t actual_id_len = 0;
+    int has_host_key_bind = 0;
     char id_raw[MD_RELAY_MAX_ID_LEN + 1];
     uint8_t got_mac[MD_RELAY_MAC_LEN];
 
     free(ca);
 
+    md_sock_get_peer_addr(sock, peer, sizeof(peer));
     md_sock_set_timeout(sock, MD_RELAY_HANDSHAKE_TIMEOUT_MS);
 
-    if (md_sock_read_full(sock, hdr, sizeof(hdr)) != 0) {
+    /* Read 6B magic first so foreign protocols (< 7B) are logged accurately. */
+    if (md_sock_read_full_ex(sock, hdr, MD_RELAY_MAGIC_LEN, &serr) != 0) {
+        md_log_diag(2, "relay", "Peer %s disconnected before MRLY magic (%s)",
+                    peer, md_sock_err_name(serr));
         md_sock_close(sock);
         md_relay_worker_leave(rs);
         return NULL;
     }
     if (memcmp(hdr, MD_RELAY_MAGIC, MD_RELAY_MAGIC_LEN) != 0) {
+        const char *foreign = md_detect_foreign_wire_magic(hdr, MD_RELAY_MAGIC_LEN, 1);
+        md_hex_prefix(hdr, MD_RELAY_MAGIC_LEN, MD_RELAY_MAGIC_LEN, hex_buf, sizeof(hex_buf));
+        md_log_diag(1, "relay", "[MRLY-426] Rejecting non-MRLY greeting from %s: %s (bytes=%s)",
+                    peer, foreign ? foreign : "unrecognized magic", hex_buf);
+        md_sock_close(sock);
+        md_relay_worker_leave(rs);
+        return NULL;
+    }
+    if (md_sock_read_full_ex(sock, &hdr[6], 1U, &serr) != 0) {
         md_sock_close(sock);
         md_relay_worker_leave(rs);
         return NULL;
     }
     role = hdr[6];
+    md_log_diag(2, "relay", "Accepted MRLY greeting from %s: role=%s (0x%02x)",
+                peer, md_relay_role_name(role), (unsigned)role);
 
     if (md_rand_bytes(chal, sizeof(chal)) != 0 ||
-        md_sock_write_full(sock, chal, sizeof(chal)) != 0) {
+        md_sock_write_full_ex(sock, chal, sizeof(chal), &serr) != 0) {
         md_sock_close(sock);
         md_relay_worker_leave(rs);
         return NULL;
     }
 
-    if (md_sock_read_full(sock, &id_len, 1) != 0 ||
-        id_len < 1u || id_len > MD_RELAY_MAX_ID_LEN) {
+    if (md_sock_read_full_ex(sock, &raw_id_len, 1U, &serr) != 0) {
         md_sock_close(sock);
         md_relay_worker_leave(rs);
         return NULL;
     }
-    if (md_sock_read_full(sock, (uint8_t *)id_raw, id_len) != 0) {
+    /* Support Go Host Ed25519 key-bind flag (high bit 0x80 on REGISTER_HOST id_len). */
+    has_host_key_bind = (role == MD_RELAY_ROLE_REGISTER_HOST && (raw_id_len & 0x80U) != 0U) ? 1 : 0;
+    actual_id_len = has_host_key_bind ? (uint8_t)(raw_id_len & 0x7FU) : raw_id_len;
+    if (actual_id_len < 1U || actual_id_len > MD_RELAY_MAX_ID_LEN) {
+        md_log_diag(1, "relay", "[MRLY-400] Invalid id_len=%u (raw=0x%02x) from %s for role=%s",
+                    (unsigned)actual_id_len, (unsigned)raw_id_len, peer, md_relay_role_name(role));
+        (void)md_relay_send_status(sock, MD_RELAY_STATUS_BAD_REQUEST);
         md_sock_close(sock);
         md_relay_worker_leave(rs);
         return NULL;
     }
-    id_raw[id_len] = '\0';
+    if (md_sock_read_full_ex(sock, (uint8_t *)id_raw, actual_id_len, &serr) != 0) {
+        md_sock_close(sock);
+        md_relay_worker_leave(rs);
+        return NULL;
+    }
+    id_raw[actual_id_len] = '\0';
 
-    if (md_sock_read_full(sock, got_mac, sizeof(got_mac)) != 0) {
+    if (md_sock_read_full_ex(sock, got_mac, sizeof(got_mac), &serr) != 0) {
         md_sock_close(sock);
         md_relay_worker_leave(rs);
         return NULL;
+    }
+    if (has_host_key_bind) {
+        uint8_t key_bind_ext[96];
+        if (md_sock_read_full_ex(sock, key_bind_ext, sizeof(key_bind_ext), &serr) != 0) {
+            md_sock_close(sock);
+            md_relay_worker_leave(rs);
+            return NULL;
+        }
+        md_log_diag(2, "relay", "Received 96B Ed25519 host-key bind extension from %s for id=%s",
+                    peer, id_raw);
     }
 
     if (rs->cfg.relay_token[0] != '\0') {
         uint8_t want_mac[MD_RELAY_MAC_LEN];
         md_compute_relay_token_mac(rs->cfg.relay_token, chal, role, id_raw, want_mac);
         if (!md_ct_memeq(got_mac, want_mac, MD_RELAY_MAC_LEN)) {
+            md_log_diag(1, "relay", "[MRLY-401] Relay token HMAC verification failed for %s (role=%s, id='%s')",
+                        peer, md_relay_role_name(role), id_raw);
             (void)md_relay_send_status(sock, MD_RELAY_STATUS_UNAUTHORIZED);
             md_sock_close(sock);
             md_relay_worker_leave(rs);
@@ -1395,6 +1541,9 @@ static void *md_relay_handle_conn(void *arg) {
             md_relay_handle_query_devices(rs, sock, id_raw);
             break;
         default:
+            md_log_diag(1, "relay", "[MRLY-400] Unknown MRLY role 0x%02x from %s",
+                        (unsigned)role, peer);
+            (void)md_relay_send_status(sock, MD_RELAY_STATUS_BAD_REQUEST);
             md_sock_close(sock);
             break;
     }
@@ -1690,22 +1839,28 @@ void md_relay_get_snapshot(md_relay_server_t *rs, md_relay_snapshot_t *out) {
     md_mutex_unlock(&rs->mu);
 }
 
-int md_relay_query_devices(const char *relay_host,
-                           uint16_t relay_port,
-                           const char *relay_token,
-                           const char *check_device_id,
-                           int *out_target_online,
-                           char *out_json,
-                           size_t out_json_cap) {
+int md_relay_query_devices_ex(const char *relay_host,
+                              uint16_t relay_port,
+                              const char *relay_token,
+                              const char *check_device_id,
+                              int *out_target_online,
+                              char *out_json,
+                              size_t out_json_cap,
+                              md_proto_err_t *out_err) {
     char norm_id[MD_RELAY_MAX_ID_LEN + 1];
     const char *wire_id = "*";
     const char *tok = (relay_token != NULL) ? relay_token : "";
+    md_sock_err_t serr = MD_SOCK_OK;
+    md_proto_err_t perr = MD_PROTO_OK;
     md_sock_t sock;
     uint8_t status = 0u;
     char json_buf[8192];
     size_t json_len = 0u;
     int t_online = 0;
 
+    if (out_err != NULL) {
+        *out_err = MD_PROTO_OK;
+    }
     if (out_target_online != NULL) {
         *out_target_online = 0;
     }
@@ -1713,6 +1868,9 @@ int md_relay_query_devices(const char *relay_host,
         out_json[0] = '\0';
     }
     if (relay_host == NULL || relay_host[0] == '\0' || relay_port == 0u) {
+        if (out_err != NULL) {
+            *out_err = MD_PROTO_ERR_RELAY_BAD_REQUEST;
+        }
         return -1;
     }
 
@@ -1722,21 +1880,23 @@ int md_relay_query_devices(const char *relay_host,
         }
     }
 
-    sock = md_tcp_dial(relay_host, relay_port, 4000u);
+    sock = md_tcp_dial_ex(relay_host, relay_port, 4000u, &serr);
     if (sock == MD_INVALID_SOCK) {
+        perr = md_map_sock_err_to_proto(serr, 1);
+        md_log_diag(1, "relay-query", "[%s] Failed dialing relay %s:%u: %s",
+                    md_proto_err_code(perr), relay_host, (unsigned)relay_port, md_sock_err_name(serr));
+        if (out_err != NULL) {
+            *out_err = perr;
+        }
         return -1;
     }
     md_sock_set_timeout(sock, 5000u);
 
-    if (md_relay_client_handshake(sock, tok, MD_RELAY_ROLE_QUERY_DEVICES, wire_id, &status) != 0) {
+    if (md_relay_client_handshake_ex(sock, tok, MD_RELAY_ROLE_QUERY_DEVICES, wire_id, &status, &perr) != 0) {
         md_sock_close(sock);
-        if (status == MD_RELAY_STATUS_UNAUTHORIZED) {
-            return -2;
+        if (out_err != NULL) {
+            *out_err = perr;
         }
-        return -1;
-    }
-    if (status != MD_RELAY_STATUS_OK) {
-        md_sock_close(sock);
         if (status == MD_RELAY_STATUS_UNAUTHORIZED) {
             return -2;
         }
@@ -1745,6 +1905,9 @@ int md_relay_query_devices(const char *relay_host,
 
     if (md_read_len16_json(sock, json_buf, sizeof(json_buf), &json_len) != 0) {
         md_sock_close(sock);
+        if (out_err != NULL) {
+            *out_err = MD_PROTO_ERR_RELAY_PROTOCOL_MISMATCH;
+        }
         return -1;
     }
     md_sock_close(sock);
@@ -1756,9 +1919,24 @@ int md_relay_query_devices(const char *relay_host,
     }
     if (out_json != NULL && out_json_cap > 0u) {
         if (json_len + 1u > out_json_cap) {
+            if (out_err != NULL) {
+                *out_err = MD_PROTO_ERR_RELAY_BAD_REQUEST;
+            }
             return -1;
         }
         memcpy(out_json, json_buf, json_len + 1u);
     }
     return 0;
+}
+
+int md_relay_query_devices(const char *relay_host,
+                           uint16_t relay_port,
+                           const char *relay_token,
+                           const char *check_device_id,
+                           int *out_target_online,
+                           char *out_json,
+                           size_t out_json_cap) {
+    return md_relay_query_devices_ex(relay_host, relay_port, relay_token,
+                                     check_device_id, out_target_online,
+                                     out_json, out_json_cap, NULL);
 }

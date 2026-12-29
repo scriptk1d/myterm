@@ -78,10 +78,11 @@ type MyDeskUIState struct {
 	WinServiceInstalled *ui.Signal[bool]
 	WinServiceRunning   *ui.Signal[bool]
 
-	// 1-Click Client Quick-Connect
+	// 1-Click Client Quick-Connect & Protocol Diagnostic Verbosity (0..3 -> OFF / -v / -vv / -vvv)
 	RemoteTarget   *ui.Signal[string]
 	RemotePassword *ui.Signal[string]
 	RemoteViewOnly *ui.Signal[bool]
+	DebugLevel     *ui.Signal[int]
 	RelayMgr       *MyDeskRelayMgrState
 
 	pollMu        sync.Mutex
@@ -146,6 +147,7 @@ func NewMyDeskUIState() *MyDeskUIState {
 		RemoteTarget:   ui.NewSignal(""),
 		RemotePassword: ui.NewSignal(""),
 		RemoteViewOnly: ui.NewSignal(false),
+		DebugLevel:     ui.NewSignal(mydesk.GlobalDebugLevel()),
 		RelayMgr:       NewMyDeskRelayMgrState(),
 	}
 }
@@ -2232,4 +2234,59 @@ func (a *AppState) UninstallMyDeskWindowsServiceAsync() {
 			}
 		})
 	}()
+}
+
+// MyDeskDebugLevel reactively reads the active ssh -v style MyDesk protocol debug verbosity ([0..3]).
+func (a *AppState) MyDeskDebugLevel() int {
+	if a == nil {
+		return mydesk.GlobalDebugLevel()
+	}
+	if a.MyDeskUI == nil {
+		a.MyDeskUI = NewMyDeskUIState()
+	}
+	if a.MyDeskUI.DebugLevel == nil {
+		a.MyDeskUI.DebugLevel = ui.NewSignal(mydesk.GlobalDebugLevel())
+	}
+	return a.MyDeskUI.DebugLevel.Get()
+}
+
+// SetMyDeskDebugLevel updates both the process-wide `mydesk` tracer level and the reactive UI signal.
+func (a *AppState) SetMyDeskDebugLevel(level int) int {
+	mydesk.SetGlobalDebugLevel(level)
+	eff := mydesk.GlobalDebugLevel()
+	if a != nil {
+		if a.MyDeskUI == nil {
+			a.MyDeskUI = NewMyDeskUIState()
+		}
+		if a.MyDeskUI.DebugLevel == nil {
+			a.MyDeskUI.DebugLevel = ui.NewSignal(eff)
+		} else {
+			a.MyDeskUI.DebugLevel.Set(eff)
+		}
+	}
+	return eff
+}
+
+// CycleMyDeskDebugLevel advances MyDesk protocol trace verbosity (`OFF -> -v -> -vv -> -vvv -> OFF`).
+func (a *AppState) CycleMyDeskDebugLevel() int {
+	cur := mydesk.GlobalDebugLevel()
+	next := (cur + 1) % 4
+	return a.SetMyDeskDebugLevel(next)
+}
+
+// MyDeskDebugPillLabel returns the localized pill label for `level` (`Debug: OFF` or `Debug: -v` / `-vv` / `-vvv`).
+func (a *AppState) MyDeskDebugPillLabel(level int) string {
+	switch level {
+	case 1:
+		return "Debug: -v"
+	case 2:
+		return "Debug: -vv"
+	case 3:
+		return "Debug: -vvv"
+	default:
+		if a != nil {
+			return a.T("desk.debug_off")
+		}
+		return "Debug: OFF"
+	}
 }

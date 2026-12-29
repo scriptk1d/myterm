@@ -153,6 +153,19 @@ func (d *MyDeskDriver) Schema() protocol.ConfigSchema {
 				Default: false,
 			},
 			{
+				Key:     "debug_level",
+				Label:   "Protocol Diagnostic Verbosity (ssh -v style)",
+				Group:   "Advanced",
+				Type:    protocol.FieldSelect,
+				Default: "0",
+				Options: []protocol.SelectOption{
+					{Value: "0", Label: "Standard (Status Codes & Milestones Only)"},
+					{Value: "1", Label: "Debug 1 (-v): Handshake States, Wire Codes & Capabilities"},
+					{Value: "2", Label: "Debug 2 (-vv): Challenges, P2P Candidates & Multiplexed RPCs"},
+					{Value: "3", Label: "Debug 3 (-vvv): Full Keepalive Heartbeats, STUN & AEAD Frames"},
+				},
+			},
+			{
 				Key:   "path",
 				Label: "URI Path",
 				Group: "Advanced",
@@ -203,6 +216,14 @@ func (d *MyDeskDriver) Open(ctx context.Context, req protocol.OpenRequest) (prot
 		}
 	}
 
+	rawDebug := strings.TrimSpace(req.Config.String("debug"))
+	if rawDebug == "" {
+		rawDebug = strings.TrimSpace(req.Config.String("debug_level"))
+	}
+	if rawDebug == "" {
+		rawDebug = strings.TrimSpace(req.Config.String("verbose"))
+	}
+
 	cfg := ClientConfig{
 		SessionID:   req.SessionID,
 		URI:         req.URI,
@@ -218,6 +239,7 @@ func (d *MyDeskDriver) Open(ctx context.Context, req protocol.OpenRequest) (prot
 		MaxFPS:      req.Config.Int("max_fps"),
 		Transport:   req.Config.String("transport"),
 		DisableP2P:  strings.EqualFold(strings.TrimSpace(req.Config.String("p2p")), "off") || strings.EqualFold(strings.TrimSpace(req.Config.String("transport")), "tcp"),
+		DebugLevel:  ParseDebugLevel(rawDebug),
 	}
 	if req.Transport != nil {
 		if !protocol.IsDirectTransport(req.Transport) {

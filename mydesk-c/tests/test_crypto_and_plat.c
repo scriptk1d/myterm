@@ -333,6 +333,205 @@ static void test_misc_helpers(void) {
     check_true("base64 decode", md_base64_decode(b64_enc, strlen(b64_enc), b64_dec, sizeof(b64_dec), &out_len) == 0 && out_len == 6 && memcmp(b64_dec, "mydesk", 6) == 0);
 }
 
+typedef struct diag_cap {
+    int count_l1;
+    int count_l2;
+    int count_l3;
+    int leaked_secret;
+    char last_line[896];
+} diag_cap_t;
+
+static void test_diag_cb(int level, const char *line, void *ud) {
+    diag_cap_t *dc = (diag_cap_t *)ud;
+    if (!dc || !line) return;
+    if (level == 1) dc->count_l1++;
+    else if (level == 2) dc->count_l2++;
+    else if (level >= 3) dc->count_l3++;
+    if (strstr(line, "top-secret-pw-999") != NULL || strstr(line, "top-secret-tok-888") != NULL) {
+        dc->leaked_secret = 1;
+    }
+    snprintf(dc->last_line, sizeof(dc->last_line), "%s", line);
+}
+
+typedef struct mock_wire_arg {
+    md_sock_t ln;
+    uint8_t mode; /* 1=send SSH banner, 2=send MRDP magic to MRLY client, 3=APPROVAL_PENDING->REJECTED, 4=HOST_BUSY, 5=RATE_LIMITED */
+} mock_wire_arg_t;
+
+static void *mock_wire_srv_fn(void *p) {
+    mock_wire_arg_t *ma = (mock_wire_arg_t *)p;
+    char peer[96];
+    md_sock_t cs = md_tcp_accept(ma->ln, peer, sizeof(peer));
+    if (cs == MD_INVALID_SOCK) return NULL;
+    md_sock_set_timeout(cs, 3000U);
+
+    if (ma->mode == 1) {
+        static const char ssh_b[] = "SSH-2.0-OpenSSH_9.6\r\n";
+        (void)md_sock_write_full(cs, (const uint8_t *)ssh_b, sizeof(ssh_b) - 1U);
+        md_sleep_ms(50);
+    } else if (ma->mode == 2) {
+        uint8_t req[7];
+        (void)md_sock_read_full(cs, req, sizeof(req));
+        (void)md_sock_write_full(cs, (const uint8_t *)MD_MRDP_MAGIC, MD_MAGIC_LEN);
+        md_sleep_ms(50);
+    } else if (ma->mode == 3 || ma->mode == 4 || ma->mode == 5) {
+        uint8_t srv_priv[32], srv_pub[32], srv_salt[32];
+        const char *jb = "{\"device_id\":\"111-222-333\",\"hostname\":\"mock\",\"os\":\"linux\",\"arch\":\"amd64\",\"proto_caps\":7}";
+        uint16_t jlen = (uint16_t)strlen(jb);
+        uint8_t hdr[MD_MAGIC_LEN + 32U + 32U + 2U];
+        uint8_t cli_hdr[98];
+        char cb[512];
+        (void)md_rand_bytes(srv_priv, 32U);
+        (void)md_rand_bytes(srv_salt, 32U);
+        md_x25519_base(srv_pub, srv_priv);
+        memcpy(hdr, MD_MRDP_MAGIC, MD_MAGIC_LEN);
+        memcpy(hdr + MD_MAGIC_LEN, srv_pub, 32U);
+        memcpy(hdr + MD_MAGIC_LEN + 32U, srv_salt, 32U);
+        md_be16_write(hdr + MD_MAGIC_LEN + 64U, jlen);
+        (void)md_sock_write_full(cs, hdr, sizeof(hdr));
+        (void)md_sock_write_full(cs, (const uint8_t *)jb, jlen);
+        if (md_sock_read_full(cs, cli_hdr, sizeof(cli_hdr)) == 0) {
+            uint16_t cblen = md_be16_read(cli_hdr + 96U);
+            if (cblen > 0 && cblen < sizeof(cb)) {
+                (void)md_sock_read_full(cs, (uint8_t *)cb, cblen);
+            }
+            if (ma->mode == 3) {
+                uint8_t pend = MD_HS_STATUS_APPROVAL_PENDING;
+                uint8_t rej = MD_HS_STATUS_REJECTED;
+                (void)md_sock_write_full(cs, &pend, 1U);
+                md_sleep_ms(30);
+                (void)md_sock_write_full(cs, &rej, 1U);
+            } else if (ma->mode == 4) {
+                uint8_t busy = MD_HS_STATUS_HOST_BUSY;
+                (void)md_sock_write_full(cs, &busy, 1U);
+            } else {
+                uint8_t rl = MD_HS_STATUS_RATE_LIMITED;
+                (void)md_sock_write_full(cs, &rl, 1U);
+            }
+        }
+        md_sleep_ms(30);
+    }
+    md_sock_close(cs);
+    return NULL;
+}
+
+static void test_protocol_states_and_verbose_diag(void) {
+    diag_cap_t dc;
+    memset(&dc, 0, sizeof(dc));
+    md_set_debug_callback(test_diag_cb, &dc);
+    md_set_debug_level(3);
+
+    /* Verify secret redaction format */
+    char tag[48];
+    md_redact_secret_tag("top-secret-pw-999", tag, sizeof(tag));
+    check_true("secret redaction hides plaintext", strstr(tag, "top-secret") == NULL && strstr(tag, "<set:len=17,fp=") == tag);
+    md_redact_secret_tag("   ", tag, sizeof(tag));
+    check_true("empty secret redacts to <none>", strcmp(tag, "<none>") == 0);
+
+    /* Verify closed port refused classification -> MD_SOCK_ERR_REFUSED -> MRDP-502 */
+    uint16_t closed_port = 0;
+    md_sock_t tmp_ln = md_tcp_listen("127.0.0.1", 0, &closed_port);
+    check_true("ephemeral port for refused check", tmp_ln != MD_INVALID_SOCK && closed_port > 0);
+    md_sock_close(tmp_ln);
+    md_sock_err_t serr = MD_SOCK_OK;
+    md_sock_t s_ref = md_tcp_dial_ex("127.0.0.1", closed_port, 1500U, &serr);
+    check_true("closed port classified as MD_SOCK_ERR_REFUSED", s_ref == MD_INVALID_SOCK && serr == MD_SOCK_ERR_REFUSED);
+    check_true("refused maps to MRDP-502 / MRLY-502",
+               md_map_sock_err_to_proto(serr, 0) == MD_PROTO_ERR_CONN_REFUSED &&
+               md_map_sock_err_to_proto(serr, 1) == MD_PROTO_ERR_RELAY_UNREACHABLE);
+
+    uint16_t mport = 0;
+    md_sock_t mln = md_tcp_listen("127.0.0.1", 0, &mport);
+    check_true("mock wire listener", mln != MD_INVALID_SOCK);
+
+    md_client_banner_t cb;
+    memset(&cb, 0, sizeof(cb));
+    snprintf(cb.client_name, sizeof(cb.client_name), "diag-viewer");
+    snprintf(cb.quality_mode, sizeof(cb.quality_mode), "balanced");
+    cb.max_fps = 30;
+    cb.proto_caps = MD_PROTO_CAP_COPYRECT | MD_PROTO_CAP_STATUS_V2;
+
+    /* Branch A: MRDP client connected to SSH port -> MRDP-426 */
+    {
+        mock_wire_arg_t ma = { mln, 1 };
+        md_thread_t th;
+        md_encconn_t ec;
+        md_proto_err_t perr = MD_PROTO_OK;
+        uint8_t wst = 0;
+        md_thread_create(&th, mock_wire_srv_fn, &ma);
+        md_sock_t cs = md_tcp_dial("127.0.0.1", mport, 2000U);
+        md_sock_set_timeout(cs, 2000U);
+        int rc = md_mrdp_client_handshake_ex(cs, &cb, "top-secret-pw-999", &ec, NULL, NULL, NULL, NULL, &wst, &perr);
+        md_sock_close(cs);
+        md_thread_join(th);
+        check_true("MRDP vs SSH banner -> MRDP-426", rc < 0 && perr == MD_PROTO_ERR_PROTOCOL_MISMATCH && strcmp(md_proto_err_code(perr), "MRDP-426") == 0);
+    }
+
+    /* Branch B: MRLY client connected to MRDP host port (21119 instead of 21118) -> MRLY-426 */
+    {
+        mock_wire_arg_t ma = { mln, 2 };
+        md_thread_t th;
+        md_proto_err_t perr = MD_PROTO_OK;
+        uint8_t wst = 0;
+        md_thread_create(&th, mock_wire_srv_fn, &ma);
+        md_sock_t cs = md_tcp_dial("127.0.0.1", mport, 2000U);
+        md_sock_set_timeout(cs, 2000U);
+        int rc = md_relay_client_handshake_ex(cs, "top-secret-tok-888", MD_RELAY_ROLE_REGISTER_HOST, "123456789", &wst, &perr);
+        md_sock_close(cs);
+        md_thread_join(th);
+        check_true("MRLY vs MRDP magic -> MRLY-426", rc < 0 && perr == MD_PROTO_ERR_RELAY_PROTOCOL_MISMATCH && strcmp(md_proto_err_code(perr), "MRLY-426") == 0);
+    }
+
+    /* Branch C: ProtoCapStatusV2 APPROVAL_PENDING (0x10) -> REJECTED (0x03) -> MRDP-403 */
+    {
+        mock_wire_arg_t ma = { mln, 3 };
+        md_thread_t th;
+        md_encconn_t ec;
+        md_proto_err_t perr = MD_PROTO_OK;
+        uint8_t wst = 0;
+        md_thread_create(&th, mock_wire_srv_fn, &ma);
+        md_sock_t cs = md_tcp_dial("127.0.0.1", mport, 2000U);
+        md_sock_set_timeout(cs, 2000U);
+        int rc = md_mrdp_client_handshake_ex(cs, &cb, "top-secret-pw-999", &ec, NULL, NULL, NULL, NULL, &wst, &perr);
+        md_sock_close(cs);
+        md_thread_join(th);
+        check_true("MRDP 0x10->0x03 -> MRDP-403", rc == -5 && wst == MD_HS_STATUS_REJECTED && perr == MD_PROTO_ERR_REJECTED);
+    }
+
+    /* Branch D: HOST_BUSY (0x04) -> MRDP-409 & RATE_LIMITED (0x02) -> MRDP-429 */
+    {
+        mock_wire_arg_t ma4 = { mln, 4 };
+        md_thread_t th;
+        md_encconn_t ec;
+        md_proto_err_t perr = MD_PROTO_OK;
+        uint8_t wst = 0;
+        md_thread_create(&th, mock_wire_srv_fn, &ma4);
+        md_sock_t cs = md_tcp_dial("127.0.0.1", mport, 2000U);
+        md_sock_set_timeout(cs, 2000U);
+        int rc = md_mrdp_client_handshake_ex(cs, &cb, "top-secret-pw-999", &ec, NULL, NULL, NULL, NULL, &wst, &perr);
+        md_sock_close(cs);
+        md_thread_join(th);
+        check_true("MRDP 0x04 -> MRDP-409", rc == -6 && wst == MD_HS_STATUS_HOST_BUSY && perr == MD_PROTO_ERR_HOST_BUSY);
+
+        mock_wire_arg_t ma5 = { mln, 5 };
+        md_thread_create(&th, mock_wire_srv_fn, &ma5);
+        cs = md_tcp_dial("127.0.0.1", mport, 2000U);
+        md_sock_set_timeout(cs, 2000U);
+        rc = md_mrdp_client_handshake_ex(cs, &cb, "top-secret-pw-999", &ec, NULL, NULL, NULL, NULL, &wst, &perr);
+        md_sock_close(cs);
+        md_thread_join(th);
+        check_true("MRDP 0x02 -> MRDP-429", rc == -4 && wst == MD_HS_STATUS_RATE_LIMITED && perr == MD_PROTO_ERR_RATE_LIMITED);
+    }
+
+    md_sock_close(mln);
+
+    check_true("debug1 & debug2 traces emitted", dc.count_l1 >= 6 && dc.count_l2 >= 2);
+    check_true("zero plaintext secret leaks in debug traces", dc.leaked_secret == 0);
+
+    md_set_debug_level(0);
+    md_set_debug_callback(NULL, NULL);
+}
+
 int main(void) {
     if (md_net_init() != 0) {
         fprintf(stderr, "md_net_init failed\n");
@@ -345,6 +544,7 @@ int main(void) {
     test_rfc5869_hkdf_case1();
     test_mrdp_loopback();
     test_misc_helpers();
+    test_protocol_states_and_verbose_diag();
 
     md_net_cleanup();
     if (failures > 0) {

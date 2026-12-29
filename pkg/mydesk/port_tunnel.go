@@ -621,7 +621,11 @@ func dialAndRegisterPortTunnel(ctx context.Context, tun *managedPortTunnel) (net
 		if msg == "" {
 			msg = "relay rejected port mapping"
 		}
-		return nil, 0, errors.New("port tunnel: " + msg)
+		rawErr := errors.New("port tunnel: " + msg)
+		if strings.Contains(strings.ToLower(msg), "disabled") {
+			return nil, 0, NewProtocolError(StatusRelayFeatureDisabled, "relay", tun.spec.RelayAddr, rawErr.Error(), rawErr)
+		}
+		return nil, 0, NewProtocolError(StatusRelayBadRequest, "relay", tun.spec.RelayAddr, rawErr.Error(), rawErr)
 	}
 	return conn, resp.AssignedPort, nil
 }

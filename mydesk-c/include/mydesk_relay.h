@@ -70,6 +70,15 @@ int md_relay_query_devices(const char *relay_host,
                            char *out_json,
                            size_t out_json_cap);
 
+int md_relay_query_devices_ex(const char *relay_host,
+                              uint16_t relay_port,
+                              const char *relay_token,
+                              const char *check_device_id,
+                              int *out_target_online,
+                              char *out_json,
+                              size_t out_json_cap,
+                              md_proto_err_t *out_err);
+
 #ifdef __cplusplus
 }
 #endif

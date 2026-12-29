@@ -544,6 +544,118 @@ int main(void) {
     assert(snap.p2p_sessions == 1);
     assert(snap.total_bytes_relayed >= (1024u * 1024u * 2u));
 
+    /* Test 6b: Exhaustive MRLY Error Branches (0x03 OFFLINE, 0x05 BAD_REQUEST, 0x08 SESSION_GONE, Go 0x80 key-bind, 0x06 SESSION_LIMIT) */
+    {
+        uint8_t st = 0;
+        md_proto_err_t perr = MD_PROTO_OK;
+        md_sock_t s;
+
+        /* 0x03 HOST_OFFLINE -> MRLY-404 */
+        s = md_tcp_dial("127.0.0.1", port, 3000);
+        assert(s != MD_INVALID_SOCK);
+        assert(md_relay_client_handshake_ex(s, token, MD_RELAY_ROLE_CONNECT_CLIENT, "999888777", &st, &perr) != 0);
+        assert(st == MD_RELAY_STATUS_HOST_OFFLINE && perr == MD_PROTO_ERR_RELAY_HOST_OFFLINE);
+        md_sock_close(s);
+
+        /* 0x05 BAD_REQUEST on unknown role 0xFE -> MRLY-400 */
+        s = relay_handshake(port, 0xFEu, "abc123456", token, &st);
+        assert(st == MD_RELAY_STATUS_BAD_REQUEST);
+        md_sock_close(s);
+
+        /* 0x05 BAD_REQUEST on malformed sid in ACCEPT_SESSION */
+        s = relay_handshake(port, MD_RELAY_ROLE_ACCEPT_SESSION, "not-a-32-hex-sid", token, &st);
+        assert(st == MD_RELAY_STATUS_BAD_REQUEST);
+        md_sock_close(s);
+
+        /* 0x08 SESSION_GONE on unknown/expired 32-hex sid in ACCEPT_SESSION -> MRLY-410 */
+        s = md_tcp_dial("127.0.0.1", port, 3000);
+        assert(s != MD_INVALID_SOCK);
+        assert(md_relay_client_handshake_ex(s, token, MD_RELAY_ROLE_ACCEPT_SESSION,
+                                            "00112233445566778899aabbccddeeff", &st, &perr) != 0);
+        assert(st == MD_RELAY_STATUS_SESSION_GONE && perr == MD_PROTO_ERR_RELAY_SESSION_GONE);
+        md_sock_close(s);
+
+        /* Go Host 0x80 Ed25519 key-bind 96B extension accepted cleanly */
+        {
+            md_sock_t gs = md_tcp_dial("127.0.0.1", port, 3000);
+            uint8_t ghdr[7] = { 'M', 'R', 'L', 'Y', 0x00, 0x01, MD_RELAY_ROLE_REGISTER_HOST };
+            uint8_t gchal[16];
+            const char *gid = "777666555";
+            uint8_t raw_len = (uint8_t)(strlen(gid) | 0x80u);
+            uint8_t gmac[32];
+            uint8_t key_ext[96];
+            uint8_t gst = 0;
+            memset(key_ext, 0x42, sizeof(key_ext));
+            assert(gs != MD_INVALID_SOCK);
+            assert(md_sock_write_full(gs, ghdr, sizeof(ghdr)) == 0);
+            assert(md_sock_read_full(gs, gchal, sizeof(gchal)) == 0);
+            md_compute_relay_token_mac(token, gchal, MD_RELAY_ROLE_REGISTER_HOST, gid, gmac);
+            assert(md_sock_write_full(gs, &raw_len, 1) == 0);
+            assert(md_sock_write_full(gs, (const uint8_t *)gid, strlen(gid)) == 0);
+            assert(md_sock_write_full(gs, gmac, sizeof(gmac)) == 0);
+            assert(md_sock_write_full(gs, key_ext, sizeof(key_ext)) == 0);
+            assert(md_sock_read_full(gs, &gst, 1) == 0);
+            assert(gst == MD_RELAY_STATUS_OK);
+            md_sock_close(gs);
+            md_sleep_ms(40);
+        }
+
+        /* 0x06 SESSION_LIMIT when max_sessions=1 is saturated -> MRLY-503 */
+        {
+            md_relay_server_t *rs_lim = md_relay_create();
+            md_relay_config_t lcfg;
+            uint16_t lport = 0;
+            md_sock_t lh, lc1, lc2;
+            host_relay_arg_t lha;
+            md_thread_t lht;
+            uint8_t lst = 0;
+            md_proto_err_t lerr = MD_PROTO_OK;
+
+            memset(&lcfg, 0, sizeof(lcfg));
+            snprintf(lcfg.bind_host, sizeof(lcfg.bind_host), "%s", "127.0.0.1");
+            lcfg.port = 0;
+            snprintf(lcfg.relay_token, sizeof(lcfg.relay_token), "%s", token);
+            lcfg.max_sessions = 1;
+            assert(md_relay_start(rs_lim, &lcfg, &lport) == 0);
+
+            lh = relay_handshake(lport, MD_RELAY_ROLE_REGISTER_HOST, "111222333", token, &lst);
+            assert(lst == MD_RELAY_STATUS_OK);
+
+            lha.port = lport;
+            lha.token = token;
+            lha.ctrl = lh;
+            lha.bytes_to_echo = 4;
+            assert(md_thread_create(&lht, host_tcp_splice_thread, &lha) == 0);
+
+            lc1 = relay_handshake(lport, MD_RELAY_ROLE_CONNECT_CLIENT, "111222333", token, &lst);
+            assert(lst == MD_RELAY_STATUS_OK);
+
+            /* While session 1 is active, session 2 must get 0x06 SESSION_LIMIT (MRLY-503), NOT silent EOF! */
+            lc2 = md_tcp_dial("127.0.0.1", lport, 3000);
+            assert(md_relay_client_handshake_ex(lc2, token, MD_RELAY_ROLE_CONNECT_CLIENT, "111222333", &lst, &lerr) != 0);
+            assert(lst == MD_RELAY_STATUS_SESSION_LIMIT && lerr == MD_PROTO_ERR_RELAY_SESSION_LIMIT);
+            md_sock_close(lc2);
+
+            /* Also CONNECT_P2P must get 0x06 SESSION_LIMIT (MRLY-503) */
+            lc2 = md_tcp_dial("127.0.0.1", lport, 3000);
+            assert(md_relay_client_handshake_ex(lc2, token, MD_RELAY_ROLE_CONNECT_P2P, "111222333", &lst, &lerr) != 0);
+            assert(lst == MD_RELAY_STATUS_SESSION_LIMIT && lerr == MD_PROTO_ERR_RELAY_SESSION_LIMIT);
+            md_sock_close(lc2);
+
+            {
+                uint8_t rx4[4];
+                assert(md_sock_write_full(lc1, (const uint8_t *)"ping", 4) == 0);
+                assert(md_sock_read_full(lc1, rx4, 4) == 0);
+            }
+            md_sock_close(lc1);
+            md_thread_join(lht);
+            md_sock_close(lh);
+            md_relay_stop(rs_lim);
+            md_relay_destroy(rs_lim);
+        }
+        printf("[PASS] Test 6b: Exhaustive MRLY status codes (0x03/0x05/0x06/0x08) & Go 0x80 key-bind\n");
+    }
+
     /* Test 7: md_relay_stop() delivers immediate EOF (<= 100 ms) to parked role 0x01 host */
     {
         uint64_t t0_ms = md_now_mono_ms();

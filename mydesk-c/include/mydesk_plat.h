@@ -182,6 +182,50 @@ int md_thread_create_detached(md_thread_fn fn, void *arg);
 void md_thread_join(md_thread_t t);
 
 /* --------------------------------------------------------------------------
+ * Structured Socket Error Classification
+ * -------------------------------------------------------------------------- */
+
+typedef enum md_sock_err {
+    MD_SOCK_OK = 0,
+    MD_SOCK_ERR_INVALID_ARG = 1,
+    MD_SOCK_ERR_DNS = 2,
+    MD_SOCK_ERR_REFUSED = 3,
+    MD_SOCK_ERR_UNREACHABLE = 4,
+    MD_SOCK_ERR_TIMEOUT = 5,
+    MD_SOCK_ERR_RESET = 6,
+    MD_SOCK_ERR_EOF = 7,
+    MD_SOCK_ERR_IO = 8
+} md_sock_err_t;
+
+const char *md_sock_err_name(md_sock_err_t err);
+
+/* --------------------------------------------------------------------------
+ * OpenSSH-Style Verbose Diagnostic Logger (-v / -vv / -vvv)
+ * -------------------------------------------------------------------------- */
+
+typedef void (*md_debug_log_cb_t)(int level, const char *line, void *userdata);
+
+/* Verbosity levels:
+ *   0 = standard operational notices/errors only
+ *   1 = debug1 (-v): state transitions, wire greetings, status codes, capability negotiation
+ *   2 = debug2 (-vv): nonces/SIDs, candidate bundles, VFS/PTY/control RPCs
+ *   3 = debug3 (-vvv): keepalive heartbeats, STUN packets, AEAD sequence frames
+ */
+void md_set_debug_level(int level);
+int md_get_debug_level(void);
+void md_init_debug_from_env(void);
+void md_set_debug_callback(md_debug_log_cb_t cb, void *userdata);
+
+void md_log_diag(int level, const char *component, const char *fmt, ...);
+
+/* Formats a secret into a safe fingerprint tag ("<none>" or "<set:len=N,fp=XXXXXXXX>")
+ * so debug logs never leak plaintext passwords or relay tokens. */
+void md_redact_secret_tag(const char *secret, char *out, size_t cap);
+
+/* Formats the first max_bytes of data as lowercase hex (plus "..." if truncated). */
+void md_hex_prefix(const uint8_t *data, size_t len, size_t max_bytes, char *out, size_t cap);
+
+/* --------------------------------------------------------------------------
  * Sockets
  * -------------------------------------------------------------------------- */
 
@@ -196,6 +240,7 @@ typedef int md_sock_t;
 md_sock_t md_tcp_listen(const char *bind_host, uint16_t port, uint16_t *out_bound_port);
 md_sock_t md_tcp_accept(md_sock_t ln_sock, char *peer_addr_buf, size_t peer_cap);
 md_sock_t md_tcp_dial(const char *host, uint16_t port, uint32_t timeout_ms);
+md_sock_t md_tcp_dial_ex(const char *host, uint16_t port, uint32_t timeout_ms, md_sock_err_t *out_err);
 md_sock_t md_udp_bind(const char *bind_host, uint16_t port, int enable_broadcast, uint16_t *out_bound_port);
 /* Returns bytes > 0, 0 on timeout, -1 on error or closed socket. */
 int md_udp_recvfrom(md_sock_t s, uint8_t *buf, size_t cap, char *sender_ip_port, size_t addr_cap, uint32_t timeout_ms);
@@ -204,9 +249,12 @@ int md_sock_set_timeout(md_sock_t s, uint32_t rw_timeout_ms);
 int md_last_sock_err_timeout_or_intr(void);
 /* Returns 0 when exactly len bytes are read/written, -1 on EOF or error. */
 int md_sock_read_full(md_sock_t s, uint8_t *buf, size_t len);
+int md_sock_read_full_ex(md_sock_t s, uint8_t *buf, size_t len, md_sock_err_t *out_err);
 int md_sock_write_full(md_sock_t s, const uint8_t *buf, size_t len);
+int md_sock_write_full_ex(md_sock_t s, const uint8_t *buf, size_t len, md_sock_err_t *out_err);
 /* Returns > 0 bytes read, <= 0 on EOF or error. */
 int md_sock_read_some(md_sock_t s, uint8_t *buf, size_t cap);
+void md_sock_get_peer_addr(md_sock_t s, char *buf, size_t cap);
 void md_sock_shutdown(md_sock_t s);
 void md_sock_close(md_sock_t s);
 int md_split_host_port(const char *endpoint, char *host_out, size_t host_cap, uint16_t *port_out);

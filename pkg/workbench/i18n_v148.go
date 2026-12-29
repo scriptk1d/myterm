@@ -8,6 +8,7 @@
 package workbench
 
 import (
+	"errors"
 	"strings"
 
 	"myterm/pkg/mydesk"
@@ -68,6 +69,33 @@ func init() {
 		"mydesk.status.MRLY-502.hint":    "Cannot connect to the configured Relay Hub. Verify the Relay IP/domain, TCP/UDP port 21118, and server firewall rules.",
 		"mydesk.status.MRLY-504.title":   "Relay Wake Timed Out Waiting for Host",
 		"mydesk.status.MRLY-504.hint":    "Relay notified the remote host, but the host did not open a data tunnel within 8s. Check outbound network access on the remote host.",
+		"mydesk.status.MRDP-410.title":   "Session Closed by Remote Host",
+		"mydesk.status.MRDP-410.hint":    "The remote host or operator gracefully ended the active remote desktop session. Click Reconnect whenever you wish to start a new session.",
+		"mydesk.status.MRDP-501.title":   "Target Host DNS Resolution Failed",
+		"mydesk.status.MRDP-501.hint":    "Could not resolve the target hostname. Check the domain spelling, local DNS/VPN resolver settings, or connect using the host IPv4/IPv6 address directly.",
+		"mydesk.status.MRDP-507.title":   "Encrypted Stream AEAD Integrity Failure",
+		"mydesk.status.MRDP-507.hint":    "ChaCha20-Poly1305 record authentication failed mid-stream (corrupted frame or active MITM interference). Reconnect over a trusted path or inspect Protocol Log (-vv).",
+		"mydesk.status.MRDP-508.title":   "Session Keepalive Heartbeat Timed Out",
+		"mydesk.status.MRDP-508.hint":    "The encrypted session stopped receiving frames or heartbeat replies for over 4.5s. Check Wi-Fi/VPN stability or whether the remote computer went to sleep.",
+		"mydesk.status.MRLY-400.title":   "Malformed Public Relay Request",
+		"mydesk.status.MRLY-400.hint":    "The Relay Hub rejected the request framing or Device ID format. Verify the 9-digit Device ID and ensure both endpoints run compatible MyDesk versions.",
+		"mydesk.status.MRLY-403.title":   "Relay Feature Disabled by Server Policy",
+		"mydesk.status.MRLY-403.hint":    "Public raw TCP/UDP port penetration is disabled on this Relay Hub (--no-port-tunnels). Enable port tunnels on mydeskd or use standard Device-ID remote control.",
+		"mydesk.status.MRLY-409.title":   "Device ID Conflict on Relay Server",
+		"mydesk.status.MRLY-409.hint":    "This 9-digit Device ID is actively registered or Ed25519-key-pinned to another host on the Relay Hub. Generate or assign a distinct Device ID on the conflicting host.",
+		"mydesk.status.MRLY-410.title":   "Relay Rendezvous Session Expired",
+		"mydesk.status.MRLY-410.hint":    "The temporary rendezvous session expired or was cancelled before tunnel pairing finished. Click Reconnect to initiate a fresh relay wake cycle.",
+		"mydesk.status.MRLY-426.title":   "Incompatible Protocol on Relay Port",
+		"mydesk.status.MRLY-426.hint":    "The configured Relay address is not speaking MRLY v1 (for example, pointing to Direct Host port 21119, SSH, or HTTPS instead of Relay port 21118).",
+		"mydesk.status.MRLY-501.title":   "Public Relay DNS Resolution Failed",
+		"mydesk.status.MRLY-501.hint":    "Could not resolve the Relay Server domain name. Verify the Relay hostname spelling and local DNS connectivity, or enter the Relay IP:21118 directly.",
+		"mydesk.status.MRLY-503.title":   "Public Relay Server at Maximum Session Capacity",
+		"mydesk.status.MRLY-503.hint":    "The Relay Hub reached its configured --max-sessions limit. Retry after active sessions close, raise --max-sessions on mydeskd, or enable UDP P2P direct mode.",
+		"desk.debug_off":                 "Debug: OFF",
+		"desk.debug_tip":                 "Cycle ssh -v style protocol debug trace verbosity (OFF -> -v -> -vv -> -vvv)",
+		"mydesk.diag_retry_btn":          "Diagnose (-v)",
+		"mydesk.diag_retry_tip":          "Enable ssh -v protocol trace console and retry connection with step-by-step diagnostics",
+		"desk.mydesk_proto_log_title":    "Live MyDesk Protocol Handshake & Diagnostic Log (MRDP / MRLY)",
 	})
 
 	mergeV148("zh-CN", map[string]string{
@@ -113,6 +141,33 @@ func init() {
 		"mydesk.status.MRLY-502.hint":    "中继服务器连接失败，请检查中继服务器 IP/域名、端口（默认 21118）是否已启动且云安全组已放行。",
 		"mydesk.status.MRLY-504.title":   "中继唤醒被控端建立隧道超时",
 		"mydesk.status.MRLY-504.hint":    "中继已下发唤醒指令，但被控端 8 秒内未回连数据通道；请检查被控端网络稳定性及出站防火墙策略。",
+		"mydesk.status.MRDP-410.title":   "被控端已主动结束本次远程会话",
+		"mydesk.status.MRDP-410.hint":    "远端主机服务已停止或操作员主动断开了当前连接；如需继续远控，请确认被控端在线后点击“重新连接”。",
+		"mydesk.status.MRDP-501.title":   "目标主机域名 DNS 解析失败",
+		"mydesk.status.MRDP-501.hint":    "无法解析目标主机域名，请检查域名拼写、本机 DNS / VPN 解析配置，或直接使用 IPv4/IPv6 地址连接。",
+		"mydesk.status.MRDP-507.title":   "加密数据流 AEAD 完整性校验失败",
+		"mydesk.status.MRDP-507.hint":    "ChaCha20-Poly1305 帧认证标签不匹配或记录长度异常（链路字节损坏或中间设备干扰），请点击重连并开启 Debug (-vv) 查看帧级诊断。",
+		"mydesk.status.MRDP-508.title":   "加密会话心跳保活超时（远端连接中断）",
+		"mydesk.status.MRDP-508.hint":    "连续 4.5 秒未收到远端画面帧或心跳响应；请检查网络/VPN 是否闪断，或远端电脑是否进入休眠/断网状态。",
+		"mydesk.status.MRLY-400.title":   "公网中继握手请求格式无效",
+		"mydesk.status.MRLY-400.hint":    "中继服务器拒绝了请求报文或设备 ID 格式；请核对 9 位设备 ID，并确保两端与 mydeskd 版本兼容。",
+		"mydesk.status.MRLY-403.title":   "中继服务器策略已禁用端口穿透功能",
+		"mydesk.status.MRLY-403.hint":    "当前中继启用了 --no-port-tunnels 策略；请在 mydeskd 服务端开启端口穿透，或改用标准设备 ID 远控模式。",
+		"mydesk.status.MRLY-409.title":   "设备 ID 在中继服务器上存在冲突或密钥已绑定",
+		"mydesk.status.MRLY-409.hint":    "该 9 位设备 ID 当前已被另一台在线主机占用或绑定了不同的 Ed25519 主机密钥；请为冲突主机更换独立设备 ID。",
+		"mydesk.status.MRLY-410.title":   "中继配对会话已过期或已取消",
+		"mydesk.status.MRLY-410.hint":    "临时中继唤醒会话号在数据通道配对完成前已失效；请直接点击“重新连接”发起新一轮唤醒握手。",
+		"mydesk.status.MRLY-426.title":   "中继服务器端口协议不匹配（非 MRLY v1 端口）",
+		"mydesk.status.MRLY-426.hint":    "当前填写的中继地址未运行 MRLY v1 中继协议（例如误填了被控端直连端口 21119、SSH 或 HTTPS 端口）；中继默认端口为 21118。",
+		"mydesk.status.MRLY-501.title":   "公网中继服务器域名 DNS 解析失败",
+		"mydesk.status.MRLY-501.hint":    "无法解析中继服务器域名；请核对中继域名拼写与本机 DNS 连通性，或直接填写中继服务器 IP:21118。",
+		"mydesk.status.MRLY-503.title":   "公网中继服务器并发会话数已达上限",
+		"mydesk.status.MRLY-503.hint":    "中继服务端已达到 --max-sessions 并发限制；请等待空闲会话释放、调大 mydeskd 的 --max-sessions，或启用 UDP P2P 直连。",
+		"desk.debug_off":                 "调试: 关",
+		"desk.debug_tip":                 "切换 ssh -v 风格协议诊断日志级别（关闭 -> -v -> -vv -> -vvv）",
+		"mydesk.diag_retry_btn":          "诊断重连 (-v)",
+		"mydesk.diag_retry_tip":          "自动展开底部协议日志台并开启 ssh -v 级详细状态机诊断重新连接",
+		"desk.mydesk_proto_log_title":    "MyDesk 实时协议握手与状态机诊断日志 (MRDP / MRLY)",
 	})
 
 	mergeV148("zh-TW", map[string]string{
@@ -158,6 +213,33 @@ func init() {
 		"mydesk.status.MRLY-502.hint":    "中繼伺服器連線失敗，請檢查中繼 IP/網域、連接埠 21118 及雲端防火牆設定。",
 		"mydesk.status.MRLY-504.title":   "中繼喚醒被控端建立通道逾時",
 		"mydesk.status.MRLY-504.hint":    "中繼已通知被控端，但被控端未在 8 秒內建立資料通道；請檢查被控端網路與出站防火牆。",
+		"mydesk.status.MRDP-410.title":   "被控端已主動結束本次遠端工作階段",
+		"mydesk.status.MRDP-410.hint":    "遠端主機服務已停止或操作員主動中斷了連線；如需繼續遠控，請確認被控端在線後點擊「重新連線」。",
+		"mydesk.status.MRDP-501.title":   "目標主機網域名稱 DNS 解析失敗",
+		"mydesk.status.MRDP-501.hint":    "無法解析目標主機網域名稱，請檢查拼寫、本機 DNS / VPN 設定，或改用 IPv4/IPv6 位址直接連線。",
+		"mydesk.status.MRDP-507.title":   "加密資料流 AEAD 完整性驗證失敗",
+		"mydesk.status.MRDP-507.hint":    "ChaCha20-Poly1305 驗證標籤不符或封包長度異常，請重新連線並開啟 Debug (-vv) 檢視詳細診斷日誌。",
+		"mydesk.status.MRDP-508.title":   "加密工作階段心跳保活逾時（遠端連線中斷）",
+		"mydesk.status.MRDP-508.hint":    "連續 4.5 秒未收到遠端畫面或心跳回應；請檢查網路/VPN 穩定性，或遠端電腦是否進入休眠。",
+		"mydesk.status.MRLY-400.title":   "公網中繼交握請求格式無效",
+		"mydesk.status.MRLY-400.hint":    "中繼伺服器拒絕了請求封包或設備 ID 格式；請核對 9 位設備 ID 並確認版本相容。",
+		"mydesk.status.MRLY-403.title":   "中繼伺服器原則已停用連接埠穿透功能",
+		"mydesk.status.MRLY-403.hint":    "目前中繼啟用了 --no-port-tunnels 原則；請在 mydeskd 開啟連接埠穿透或改用標準設備 ID 遠控。",
+		"mydesk.status.MRLY-409.title":   "設備 ID 在中繼伺服器上發生衝突或金鑰已綁定",
+		"mydesk.status.MRLY-409.hint":    "該 9 位設備 ID 已被另一台在線主機佔用或綁定了不同的 Ed25519 主機金鑰；請為衝突主機更換設備 ID。",
+		"mydesk.status.MRLY-410.title":   "中繼配對工作階段已過期或已取消",
+		"mydesk.status.MRLY-410.hint":    "臨時中繼喚醒工作階段在資料通道配對完成前已失效；請點擊「重新連線」發起新一輪交握。",
+		"mydesk.status.MRLY-426.title":   "中繼伺服器連接埠協定不符（非 MRLY v1 連接埠）",
+		"mydesk.status.MRLY-426.hint":    "目前填寫的中繼位址未執行 MRLY v1 中繼協定（例如誤填被控端直連連接埠 21119、SSH 或 HTTPS）；中繼預設連接埠為 21118。",
+		"mydesk.status.MRLY-501.title":   "公網中繼伺服器網域名稱 DNS 解析失敗",
+		"mydesk.status.MRLY-501.hint":    "無法解析中繼伺服器網域名稱；請檢查網域拼寫與 DNS 連通性，或直接填寫中繼 IP:21118。",
+		"mydesk.status.MRLY-503.title":   "公網中繼伺服器並行工作階段數已達上限",
+		"mydesk.status.MRLY-503.hint":    "中繼伺服器已達 --max-sessions 上限；請稍後重試、調高 mydeskd 的 --max-sessions，或啟用 UDP P2P 直連。",
+		"desk.debug_off":                 "除錯: 關",
+		"desk.debug_tip":                 "切換 ssh -v 風格協定診斷日誌層級（關閉 -> -v -> -vv -> -vvv）",
+		"mydesk.diag_retry_btn":          "診斷重連 (-v)",
+		"mydesk.diag_retry_tip":          "自動展開底部協定日誌台並開啟 ssh -v 詳細狀態機診斷重新連線",
+		"desk.mydesk_proto_log_title":    "MyDesk 即時協定交握與狀態機診斷日誌 (MRDP / MRLY)",
 	})
 
 	mergeV148("ja", map[string]string{
@@ -203,13 +285,60 @@ func init() {
 		"mydesk.status.MRLY-502.hint":    "中継サーバーのアドレスとポート（21118）およびファイアウォール設定を確認してください。",
 		"mydesk.status.MRLY-504.title":   "中継サーバーからのホスト呼び出しがタイムアウトしました",
 		"mydesk.status.MRLY-504.hint":    "ホストが8秒以内にデータトンネルを確立しませんでした。ホスト側の外向き通信設定を確認してください。",
+		"mydesk.status.MRDP-410.title":   "リモートホストによりセッションが終了されました",
+		"mydesk.status.MRDP-410.hint":    "ホスト側のサービス停止またはオペレーター操作により切断されました。再開する場合は「再接続」をクリックしてください。",
+		"mydesk.status.MRDP-501.title":   "接続先ホスト名の DNS 名前解決に失敗しました",
+		"mydesk.status.MRDP-501.hint":    "ホスト名のスペルや DNS / VPN 設定を確認するか、IPv4/IPv6 アドレスを直接指定してください。",
+		"mydesk.status.MRDP-507.title":   "暗号化ストリームの AEAD 整合性検証エラー",
+		"mydesk.status.MRDP-507.hint":    "ChaCha20-Poly1305 認証タグまたはレコード長が不正です。再接続するか Debug (-vv) でプロトコルログを確認してください。",
+		"mydesk.status.MRDP-508.title":   "セッションのキープアライブ応答がタイムアウトしました",
+		"mydesk.status.MRDP-508.hint":    "4.5秒以上ホストからの応答がありません。ネットワーク/VPN の瞬断やホスト側のスリープ状態を確認してください。",
+		"mydesk.status.MRLY-400.title":   "中継サーバーへのリクエスト形式が無効です",
+		"mydesk.status.MRLY-400.hint":    "9桁のデバイス ID 形式およびクライアントと mydeskd のバージョン互換性を確認してください。",
+		"mydesk.status.MRLY-403.title":   "中継サーバーのポリシーによりポート公開機能が無効です",
+		"mydesk.status.MRLY-403.hint":    "この中継サーバーでは --no-port-tunnels が有効です。mydeskd 側で許可するか通常のデバイス ID 接続を使用してください。",
+		"mydesk.status.MRLY-409.title":   "中継サーバー上でデバイス ID が競合しています",
+		"mydesk.status.MRLY-409.hint":    "このデバイス ID は既に別ホストで稼働中か別の Ed25519 鍵に固定されています。別のデバイス ID を設定してください。",
+		"mydesk.status.MRLY-410.title":   "中継ランデブーセッションの有効期限が切れました",
+		"mydesk.status.MRLY-410.hint":    "トンネル確立前に一時セッションが失効しました。「再接続」をクリックして新しいセッションを開始してください。",
+		"mydesk.status.MRLY-426.title":   "中継サーバーポートのプロトコルが一致しません",
+		"mydesk.status.MRLY-426.hint":    "指定された中継アドレスは MRLY v1 ではありません（ホストポート 21119 や SSH ではなく中継ポート 21118 を指定してください）。",
+		"mydesk.status.MRLY-501.title":   "中継サーバーの DNS 名前解決に失敗しました",
+		"mydesk.status.MRLY-501.hint":    "中継サーバーのドメイン名と DNS 設定を確認するか、IP:21118 を直接入力してください。",
+		"mydesk.status.MRLY-503.title":   "中継サーバーの同時セッション上限に達しました",
+		"mydesk.status.MRLY-503.hint":    "mydeskd の --max-sessions 上限に達しています。空きを待つか上限を引き上げるか UDP P2P モードを有効にしてください。",
+		"desk.debug_off":                 "Debug: OFF",
+		"desk.debug_tip":                 "ssh -v 形式のプロトコル診断ログ詳細度を切り替え (OFF -> -v -> -vv -> -vvv)",
+		"mydesk.diag_retry_btn":          "診断再接続 (-v)",
+		"mydesk.diag_retry_tip":          "下部のプロトコルログを開き ssh -v 詳細トレースを有効にして再接続します",
+		"desk.mydesk_proto_log_title":    "MyDesk リアルタイムプロトコル診断ログ (MRDP / MRLY)",
 	})
 }
 
 // FormatMyDeskDiagnostic resolves any MyDesk connection failure string into its canonical `StatusCode`,
 // localized cause title, localized troubleshooting guidance, and stripped technical detail.
 func FormatMyDeskDiagnostic(app *AppState, reason string) (code mydesk.StatusCode, title, hint, cleanDetail string) {
+	return FormatMyDeskDiagnosticForScheme(app, reason, false)
+}
+
+// FormatMyDeskDiagnosticForScheme resolves `reason` into a canonical `StatusCode` + localized title & troubleshooting hint.
+// When `forceMyDeskFallback == true` (i.e. a `mydesk://` tab), any unexpected unbadged error string is deterministically
+// classified through `mydesk.ClassifyProtocolError` so the UI NEVER collapses into an uncoded generic failure card.
+func FormatMyDeskDiagnosticForScheme(app *AppState, reason string, forceMyDeskFallback bool) (code mydesk.StatusCode, title, hint, cleanDetail string) {
 	code = mydesk.ExtractStatusCode(reason)
+	if code == "" && forceMyDeskFallback && strings.TrimSpace(reason) != "" {
+		viaRelay := strings.Contains(strings.ToLower(reason), "mydesk relay:") || strings.Contains(strings.ToLower(reason), "relay ")
+		stage := "session"
+		if viaRelay {
+			stage = "relay"
+		}
+		if cErr := mydesk.ClassifyProtocolError(errors.New(reason), stage, "", viaRelay); cErr != nil {
+			code = mydesk.ExtractStatusCode(cErr.Error())
+		}
+		if code == "" {
+			code = mydesk.StatusNetUnreachable
+		}
+	}
 	cleanDetail = mydesk.StripStatusCodePrefix(reason)
 	if app == nil {
 		if code != "" {

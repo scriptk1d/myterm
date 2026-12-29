@@ -91,7 +91,8 @@ func ProbeRelayServer(ctx context.Context, relayAddr, relayToken, checkDeviceID 
 	}
 	normAddr := NormalizeRelayAddr(relayAddr)
 	if normAddr == "" {
-		return RelayProbeResult{}, errors.New("mydesk relay: relay server address is empty")
+		detail := "mydesk relay: relay server address is required"
+		return RelayProbeResult{}, NewProtocolError(StatusBadTarget, "relay", relayAddr, detail, errors.New(detail))
 	}
 
 	normDeviceID := NormalizeDeviceID(checkDeviceID)
@@ -122,7 +123,8 @@ func ProbeRelayServer(ctx context.Context, relayAddr, relayToken, checkDeviceID 
 
 	var qResp RelayQueryResponse
 	if err := readLenPrefixedJSON(conn, &qResp); err != nil {
-		return res, fmt.Errorf("mydesk relay: read device discovery response from %s: %w", normAddr, err)
+		detail := fmt.Sprintf("mydesk relay: malformed device discovery response from %s (%v)", normAddr, err)
+		return res, NewProtocolError(StatusRelayProtocolMismatch, "relay", normAddr, detail, err)
 	}
 
 	res.RTTMillis = float64(time.Since(t0).Microseconds()) / 1000.0

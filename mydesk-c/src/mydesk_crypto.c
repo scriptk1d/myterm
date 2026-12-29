@@ -896,49 +896,359 @@ void md_compute_relay_token_mac(const char *token, const uint8_t challenge[16],
     }
 }
 
-int md_relay_client_handshake(md_sock_t sock, const char *relay_token,
-                              uint8_t role, const char *id_payload,
-                              uint8_t *out_status) {
+const char *md_proto_err_code(md_proto_err_t err) {
+    switch (err) {
+        case MD_PROTO_OK:                          return "OK";
+        case MD_PROTO_ERR_BAD_TARGET:              return "MRDP-400";
+        case MD_PROTO_ERR_AUTH_FAILED:             return "MRDP-401";
+        case MD_PROTO_ERR_REJECTED:                return "MRDP-403";
+        case MD_PROTO_ERR_LAN_NOT_FOUND:           return "MRDP-404";
+        case MD_PROTO_ERR_APPROVAL_TIMEOUT:        return "MRDP-408";
+        case MD_PROTO_ERR_HOST_BUSY:               return "MRDP-409";
+        case MD_PROTO_ERR_SESSION_CLOSED:          return "MRDP-410";
+        case MD_PROTO_ERR_DEVICE_ID_MISMATCH:      return "MRDP-422";
+        case MD_PROTO_ERR_PROTOCOL_MISMATCH:       return "MRDP-426";
+        case MD_PROTO_ERR_RATE_LIMITED:            return "MRDP-429";
+        case MD_PROTO_ERR_DNS_FAILED:              return "MRDP-501";
+        case MD_PROTO_ERR_CONN_REFUSED:            return "MRDP-502";
+        case MD_PROTO_ERR_NET_UNREACHABLE:         return "MRDP-503";
+        case MD_PROTO_ERR_TIMEOUT:                 return "MRDP-504";
+        case MD_PROTO_ERR_AEAD_INTEGRITY:          return "MRDP-507";
+        case MD_PROTO_ERR_HEARTBEAT_TIMEOUT:       return "MRDP-508";
+        case MD_PROTO_ERR_RELAY_BAD_REQUEST:       return "MRLY-400";
+        case MD_PROTO_ERR_RELAY_UNAUTHORIZED:      return "MRLY-401";
+        case MD_PROTO_ERR_RELAY_FEATURE_DISABLED:  return "MRLY-403";
+        case MD_PROTO_ERR_RELAY_HOST_OFFLINE:      return "MRLY-404";
+        case MD_PROTO_ERR_RELAY_DEVICE_CONFLICT:   return "MRLY-409";
+        case MD_PROTO_ERR_RELAY_SESSION_GONE:      return "MRLY-410";
+        case MD_PROTO_ERR_RELAY_PROTOCOL_MISMATCH: return "MRLY-426";
+        case MD_PROTO_ERR_RELAY_DNS_FAILED:        return "MRLY-501";
+        case MD_PROTO_ERR_RELAY_UNREACHABLE:       return "MRLY-502";
+        case MD_PROTO_ERR_RELAY_SESSION_LIMIT:     return "MRLY-503";
+        case MD_PROTO_ERR_RELAY_TIMEOUT:           return "MRLY-504";
+        default:                                   return "MRDP-503";
+    }
+}
+
+const char *md_proto_err_title(md_proto_err_t err) {
+    switch (err) {
+        case MD_PROTO_OK:                          return "OK";
+        case MD_PROTO_ERR_BAD_TARGET:              return "Invalid Target or Missing Relay Configuration";
+        case MD_PROTO_ERR_AUTH_FAILED:             return "Access Password Rejected (E2EE MAC Failed)";
+        case MD_PROTO_ERR_REJECTED:                return "Remote Operator Declined Session Request";
+        case MD_PROTO_ERR_LAN_NOT_FOUND:           return "Device ID Not Found on Local Network";
+        case MD_PROTO_ERR_APPROVAL_TIMEOUT:        return "Remote Operator Approval Timed Out";
+        case MD_PROTO_ERR_HOST_BUSY:               return "Remote Host Busy (Single-Viewer Policy Active)";
+        case MD_PROTO_ERR_SESSION_CLOSED:          return "Remote Host Closed Session";
+        case MD_PROTO_ERR_DEVICE_ID_MISMATCH:      return "Target Device ID Mismatch";
+        case MD_PROTO_ERR_PROTOCOL_MISMATCH:       return "MRDP v1 Protocol Handshake Mismatch";
+        case MD_PROTO_ERR_RATE_LIMITED:            return "Authentication Rate Limit Triggered";
+        case MD_PROTO_ERR_DNS_FAILED:              return "Host DNS Resolution Failed";
+        case MD_PROTO_ERR_CONN_REFUSED:            return "TCP Connection Refused by Target Host";
+        case MD_PROTO_ERR_NET_UNREACHABLE:         return "Target Host Network Unreachable";
+        case MD_PROTO_ERR_TIMEOUT:                 return "Connection Timed Out";
+        case MD_PROTO_ERR_AEAD_INTEGRITY:          return "Encrypted Stream AEAD Integrity Failure";
+        case MD_PROTO_ERR_HEARTBEAT_TIMEOUT:       return "Encrypted Session Keepalive Watchdog Timed Out";
+        case MD_PROTO_ERR_RELAY_BAD_REQUEST:       return "Malformed Relay Handshake Request";
+        case MD_PROTO_ERR_RELAY_UNAUTHORIZED:      return "Relay Token Authentication Rejected";
+        case MD_PROTO_ERR_RELAY_FEATURE_DISABLED:  return "Relay Port Penetration Disabled by Server Policy";
+        case MD_PROTO_ERR_RELAY_HOST_OFFLINE:      return "Target Device Offline on Relay Server";
+        case MD_PROTO_ERR_RELAY_DEVICE_CONFLICT:   return "Device ID Already Registered or Key-Pinned on Relay";
+        case MD_PROTO_ERR_RELAY_SESSION_GONE:      return "Relay Rendezvous Session Expired or Cancelled";
+        case MD_PROTO_ERR_RELAY_PROTOCOL_MISMATCH: return "Relay Endpoint Protocol Mismatch (Not MRLY v1)";
+        case MD_PROTO_ERR_RELAY_DNS_FAILED:        return "Public Relay DNS Resolution Failed";
+        case MD_PROTO_ERR_RELAY_UNREACHABLE:       return "Public Relay Server Unreachable";
+        case MD_PROTO_ERR_RELAY_SESSION_LIMIT:     return "Public Relay Server at Maximum Session Capacity";
+        case MD_PROTO_ERR_RELAY_TIMEOUT:           return "Relay Wake Timed Out Waiting for Host";
+        default:                                   return "Protocol Transport Error";
+    }
+}
+
+const char *md_relay_role_name(uint8_t role) {
+    switch (role) {
+        case MD_RELAY_ROLE_REGISTER_HOST:        return "REGISTER_HOST(0x01)";
+        case MD_RELAY_ROLE_ACCEPT_SESSION:       return "ACCEPT_SESSION(0x02)";
+        case MD_RELAY_ROLE_CONNECT_CLIENT:       return "CONNECT_CLIENT(0x03)";
+        case MD_RELAY_ROLE_CONNECT_P2P:          return "CONNECT_P2P(0x04)";
+        case MD_RELAY_ROLE_ACCEPT_P2P:           return "ACCEPT_P2P(0x05)";
+        case MD_RELAY_ROLE_REGISTER_PORT_TUNNEL: return "REGISTER_PORT_TUNNEL(0x06)";
+        case MD_RELAY_ROLE_ACCEPT_PORT_STREAM:   return "ACCEPT_PORT_STREAM(0x07)";
+        case MD_RELAY_ROLE_QUERY_DEVICES:        return "QUERY_DEVICES(0x08)";
+        default:                                 return "UNKNOWN_ROLE";
+    }
+}
+
+const char *md_relay_status_name(uint8_t status) {
+    switch (status) {
+        case MD_RELAY_STATUS_OK:               return "OK(0x01)";
+        case MD_RELAY_STATUS_UNAUTHORIZED:     return "UNAUTHORIZED(0x02)";
+        case MD_RELAY_STATUS_HOST_OFFLINE:     return "HOST_OFFLINE(0x03)";
+        case MD_RELAY_STATUS_TIMEOUT:          return "TIMEOUT(0x04)";
+        case MD_RELAY_STATUS_BAD_REQUEST:      return "BAD_REQUEST(0x05)";
+        case MD_RELAY_STATUS_SESSION_LIMIT:    return "SESSION_LIMIT(0x06)";
+        case MD_RELAY_STATUS_DEVICE_CONFLICT:  return "DEVICE_CONFLICT(0x07)";
+        case MD_RELAY_STATUS_SESSION_GONE:     return "SESSION_GONE(0x08)";
+        case MD_RELAY_STATUS_FEATURE_DISABLED: return "FEATURE_DISABLED(0x09)";
+        default:                               return "UNKNOWN_RELAY_STATUS";
+    }
+}
+
+const char *md_mrdp_status_name(uint8_t status) {
+    switch (status) {
+        case MD_HS_STATUS_AUTH_FAIL:        return "AUTH_FAIL(0x00)";
+        case MD_HS_STATUS_OK:               return "OK(0x01)";
+        case MD_HS_STATUS_RATE_LIMITED:     return "RATE_LIMITED(0x02)";
+        case MD_HS_STATUS_REJECTED:         return "REJECTED(0x03)";
+        case MD_HS_STATUS_HOST_BUSY:        return "HOST_BUSY(0x04)";
+        case MD_HS_STATUS_APPROVAL_TIMEOUT: return "APPROVAL_TIMEOUT(0x05)";
+        case MD_HS_STATUS_APPROVAL_PENDING: return "APPROVAL_PENDING(0x10)";
+        default:                            return "UNKNOWN_MRDP_STATUS";
+    }
+}
+
+const char *md_mrdp_msg_name(uint8_t msg_type) {
+    switch (msg_type) {
+        case MD_MSG_FRAME_PATCH:         return "FRAME_PATCH(0x01)";
+        case MD_MSG_FRAME_ACK:           return "FRAME_ACK(0x02)";
+        case MD_MSG_POINTER:             return "POINTER(0x03)";
+        case MD_MSG_KEY:                 return "KEY(0x04)";
+        case MD_MSG_CLIPBOARD:           return "CLIPBOARD(0x05)";
+        case MD_MSG_SPECIAL_KEY:         return "SPECIAL_KEY(0x06)";
+        case MD_MSG_PING:                return "PING(0x07)";
+        case MD_MSG_PONG:                return "PONG(0x08)";
+        case MD_MSG_FORCE_KEY:           return "FORCE_KEY(0x09)";
+        case MD_MSG_SERVER_INFO:         return "SERVER_INFO(0x0A)";
+        case MD_MSG_DISPLAY_LIST:        return "DISPLAY_LIST(0x0B)";
+        case MD_MSG_CONTROL_UPDATE:      return "CONTROL_UPDATE(0x0C)";
+        case MD_MSG_CURSOR_POS:          return "CURSOR_POS(0x0D)";
+        case MD_MSG_CURSOR_SHAPE:        return "CURSOR_SHAPE(0x0E)";
+        case MD_MSG_VFS_REQ:             return "VFS_REQ(0x10)";
+        case MD_MSG_VFS_RESP:            return "VFS_RESP(0x11)";
+        case MD_MSG_SHELL_OPEN:          return "SHELL_OPEN(0x20)";
+        case MD_MSG_SHELL_DATA:          return "SHELL_DATA(0x21)";
+        case MD_MSG_SHELL_RESIZE:        return "SHELL_RESIZE(0x22)";
+        case MD_MSG_SHELL_CLOSE:         return "SHELL_CLOSE(0x23)";
+        case MD_MSG_SHELL_EXEC_REQ:      return "SHELL_EXEC_REQ(0x24)";
+        case MD_MSG_SHELL_EXEC_RESP:     return "SHELL_EXEC_RESP(0x25)";
+        case MD_MSG_CLIP_FILES_OFFER:    return "CLIP_FILES_OFFER(0x30)";
+        case MD_MSG_CLIP_FILE_PULL_REQ:  return "CLIP_FILE_PULL_REQ(0x31)";
+        case MD_MSG_CLIP_FILE_PULL_RESP: return "CLIP_FILE_PULL_RESP(0x32)";
+        case MD_MSG_CLIP_FILES_READY:    return "CLIP_FILES_READY(0x33)";
+        case MD_MSG_HOST_STATUS:         return "HOST_STATUS(0x34)";
+        case MD_MSG_ELEVATION_REQ:       return "ELEVATION_REQ(0x35)";
+        case MD_MSG_DISCONNECT:          return "DISCONNECT(0x36)";
+        default:                         return "UNKNOWN_MSG";
+    }
+}
+
+const char *md_detect_foreign_wire_magic(const uint8_t *buf, size_t len, int expect_mrly) {
+    if (!buf || len < 4U) {
+        return NULL;
+    }
+    if (expect_mrly && len >= 6U && memcmp(buf, MD_MRDP_MAGIC, 6U) == 0) {
+        return "MRDP v1 Host Port (connected to port 21119 instead of Relay port 21118)";
+    }
+    if (!expect_mrly && len >= 6U && memcmp(buf, MD_MRLY_MAGIC, 6U) == 0) {
+        return "MRLY v1 Relay Port (connected to port 21118 instead of Host port 21119)";
+    }
+    if (len >= 6U && (memcmp(buf, "SSH-2.", 6U) == 0 || memcmp(buf, "SSH-1.", 6U) == 0)) {
+        return "SSH Server Banner";
+    }
+    if (len >= 6U && memcmp(buf, "RFB 00", 6U) == 0) {
+        return "VNC/RFB Server Banner";
+    }
+    if (len >= 6U && (memcmp(buf, "HTTP/1", 6U) == 0 || memcmp(buf, "HTTP/2", 6U) == 0)) {
+        return "HTTP Response Banner";
+    }
+    if (!expect_mrly && len >= 4U &&
+        (memcmp(buf, "GET ", 4U) == 0 || memcmp(buf, "POST", 4U) == 0 ||
+         memcmp(buf, "HEAD", 4U) == 0 || memcmp(buf, "PUT ", 4U) == 0)) {
+        return "HTTP Request";
+    }
+    if (len >= 5U && (buf[0] == 0x15U || buf[0] == 0x16U) &&
+        buf[1] == 0x03U && buf[2] <= 0x04U && buf[3] == 0x00U) {
+        return "TLS/HTTPS Record";
+    }
+    return NULL;
+}
+
+md_proto_err_t md_map_sock_err_to_proto(md_sock_err_t serr, int is_relay) {
+    switch (serr) {
+        case MD_SOCK_OK:
+            return MD_PROTO_OK;
+        case MD_SOCK_ERR_INVALID_ARG:
+            return is_relay ? MD_PROTO_ERR_RELAY_BAD_REQUEST : MD_PROTO_ERR_BAD_TARGET;
+        case MD_SOCK_ERR_DNS:
+            return is_relay ? MD_PROTO_ERR_RELAY_DNS_FAILED : MD_PROTO_ERR_DNS_FAILED;
+        case MD_SOCK_ERR_TIMEOUT:
+            return is_relay ? MD_PROTO_ERR_RELAY_TIMEOUT : MD_PROTO_ERR_TIMEOUT;
+        case MD_SOCK_ERR_REFUSED:
+            return is_relay ? MD_PROTO_ERR_RELAY_UNREACHABLE : MD_PROTO_ERR_CONN_REFUSED;
+        case MD_SOCK_ERR_UNREACHABLE:
+        case MD_SOCK_ERR_RESET:
+        case MD_SOCK_ERR_EOF:
+        case MD_SOCK_ERR_IO:
+        default:
+            return is_relay ? MD_PROTO_ERR_RELAY_UNREACHABLE : MD_PROTO_ERR_NET_UNREACHABLE;
+    }
+}
+
+md_proto_err_t md_map_relay_wire_status(uint8_t status) {
+    switch (status) {
+        case MD_RELAY_STATUS_OK:               return MD_PROTO_OK;
+        case MD_RELAY_STATUS_UNAUTHORIZED:     return MD_PROTO_ERR_RELAY_UNAUTHORIZED;
+        case MD_RELAY_STATUS_HOST_OFFLINE:     return MD_PROTO_ERR_RELAY_HOST_OFFLINE;
+        case MD_RELAY_STATUS_TIMEOUT:          return MD_PROTO_ERR_RELAY_TIMEOUT;
+        case MD_RELAY_STATUS_BAD_REQUEST:      return MD_PROTO_ERR_RELAY_BAD_REQUEST;
+        case MD_RELAY_STATUS_SESSION_LIMIT:    return MD_PROTO_ERR_RELAY_SESSION_LIMIT;
+        case MD_RELAY_STATUS_DEVICE_CONFLICT:  return MD_PROTO_ERR_RELAY_DEVICE_CONFLICT;
+        case MD_RELAY_STATUS_SESSION_GONE:     return MD_PROTO_ERR_RELAY_SESSION_GONE;
+        case MD_RELAY_STATUS_FEATURE_DISABLED: return MD_PROTO_ERR_RELAY_FEATURE_DISABLED;
+        default:                               return MD_PROTO_ERR_RELAY_PROTOCOL_MISMATCH;
+    }
+}
+
+md_proto_err_t md_map_mrdp_wire_status(uint8_t status) {
+    switch (status) {
+        case MD_HS_STATUS_OK:               return MD_PROTO_OK;
+        case MD_HS_STATUS_AUTH_FAIL:        return MD_PROTO_ERR_AUTH_FAILED;
+        case MD_HS_STATUS_RATE_LIMITED:     return MD_PROTO_ERR_RATE_LIMITED;
+        case MD_HS_STATUS_REJECTED:         return MD_PROTO_ERR_REJECTED;
+        case MD_HS_STATUS_HOST_BUSY:        return MD_PROTO_ERR_HOST_BUSY;
+        case MD_HS_STATUS_APPROVAL_TIMEOUT: return MD_PROTO_ERR_APPROVAL_TIMEOUT;
+        default:                            return MD_PROTO_ERR_PROTOCOL_MISMATCH;
+    }
+}
+
+int md_relay_client_handshake_ex(md_sock_t sock, const char *relay_token,
+                                 uint8_t role, const char *id_payload,
+                                 uint8_t *out_status,
+                                 md_proto_err_t *out_err) {
+    md_sock_err_t serr = MD_SOCK_OK;
+    char peer[96];
+    char tok_tag[48];
+    char hex_buf[48];
+    const char *id = id_payload ? id_payload : "";
+    size_t id_len = strlen(id);
+
+    if (out_status) {
+        *out_status = 0U;
+    }
+    if (out_err) {
+        *out_err = MD_PROTO_OK;
+    }
+    if (sock == MD_INVALID_SOCK || id_len == 0U || id_len > 64U) {
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_RELAY_BAD_REQUEST;
+        }
+        return -1;
+    }
+
+    md_sock_get_peer_addr(sock, peer, sizeof(peer));
+    md_redact_secret_tag(relay_token, tok_tag, sizeof(tok_tag));
+    md_log_diag(1, "mrly", "Sending MRLY v1 greeting to %s: role=%s id='%s' token=%s",
+                peer, md_relay_role_name(role), id, tok_tag);
+
     uint8_t init[MD_MAGIC_LEN + 1U];
     memcpy(init, MD_MRLY_MAGIC, MD_MAGIC_LEN);
     init[MD_MAGIC_LEN] = role;
-    if (md_sock_write_full(sock, init, sizeof(init)) != 0) {
+    if (md_sock_write_full_ex(sock, init, sizeof(init), &serr) != 0) {
+        md_proto_err_t perr = md_map_sock_err_to_proto(serr, 1);
+        md_log_diag(1, "mrly", "[%s] Failed sending MRLY greeting to %s: %s",
+                    md_proto_err_code(perr), peer, md_sock_err_name(serr));
+        if (out_err) {
+            *out_err = perr;
+        }
         return -1;
     }
 
+    /* Read first 6 bytes of challenge so foreign 6..12-byte banners (MRDP/SSH/VNC/HTTP/TLS)
+     * are detected immediately without stalling for 16 bytes. */
     uint8_t challenge[16];
-    if (md_sock_read_full(sock, challenge, sizeof(challenge)) != 0) {
+    if (md_sock_read_full_ex(sock, challenge, 6U, &serr) != 0) {
+        md_proto_err_t perr = md_map_sock_err_to_proto(serr, 1);
+        md_log_diag(1, "mrly", "[%s] Failed reading MRLY challenge prefix from %s: %s",
+                    md_proto_err_code(perr), peer, md_sock_err_name(serr));
+        if (out_err) {
+            *out_err = perr;
+        }
+        return -1;
+    }
+    const char *foreign = md_detect_foreign_wire_magic(challenge, 6U, 1);
+    if (foreign != NULL) {
+        md_hex_prefix(challenge, 6U, 6U, hex_buf, sizeof(hex_buf));
+        md_log_diag(1, "mrly", "[MRLY-426] Foreign protocol detected on %s: %s (bytes=%s)",
+                    peer, foreign, hex_buf);
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_RELAY_PROTOCOL_MISMATCH;
+        }
+        return -1;
+    }
+    if (md_sock_read_full_ex(sock, challenge + 6U, 10U, &serr) != 0) {
+        md_proto_err_t perr = md_map_sock_err_to_proto(serr, 1);
+        md_log_diag(1, "mrly", "[%s] Failed reading MRLY 16B challenge from %s: %s",
+                    md_proto_err_code(perr), peer, md_sock_err_name(serr));
+        if (out_err) {
+            *out_err = perr;
+        }
         return -1;
     }
 
-    const char *id = id_payload ? id_payload : "";
-    size_t id_len = strlen(id);
-    if (id_len > 255U) {
-        return -1;
-    }
+    md_hex_prefix(challenge, sizeof(challenge), 8U, hex_buf, sizeof(hex_buf));
+    md_log_diag(2, "mrly", "Received 16B challenge from %s: chal=%s", peer, hex_buf);
 
     uint8_t mac[32];
     md_compute_relay_token_mac(relay_token, challenge, role, id, mac);
 
     uint8_t id_len_b = (uint8_t)id_len;
-    if (md_sock_write_full(sock, &id_len_b, 1) != 0) {
-        return -1;
-    }
-    if (id_len > 0 && md_sock_write_full(sock, (const uint8_t *)id, id_len) != 0) {
-        return -1;
-    }
-    if (md_sock_write_full(sock, mac, sizeof(mac)) != 0) {
+    if (md_sock_write_full_ex(sock, &id_len_b, 1U, &serr) != 0 ||
+        md_sock_write_full_ex(sock, (const uint8_t *)id, id_len, &serr) != 0 ||
+        md_sock_write_full_ex(sock, mac, sizeof(mac), &serr) != 0) {
+        md_proto_err_t perr = md_map_sock_err_to_proto(serr, 1);
+        md_log_diag(1, "mrly", "[%s] Failed sending MRLY HMAC response to %s: %s",
+                    md_proto_err_code(perr), peer, md_sock_err_name(serr));
+        if (out_err) {
+            *out_err = perr;
+        }
         return -1;
     }
 
-    uint8_t status = 0;
-    if (md_sock_read_full(sock, &status, 1) != 0) {
+    uint8_t status = 0U;
+    if (md_sock_read_full_ex(sock, &status, 1U, &serr) != 0) {
+        md_proto_err_t perr = (serr == MD_SOCK_ERR_TIMEOUT &&
+                               (role == MD_RELAY_ROLE_CONNECT_CLIENT || role == MD_RELAY_ROLE_CONNECT_P2P))
+                              ? MD_PROTO_ERR_RELAY_TIMEOUT
+                              : md_map_sock_err_to_proto(serr, 1);
+        md_log_diag(1, "mrly", "[%s] Failed reading MRLY status byte from %s: %s",
+                    md_proto_err_code(perr), peer, md_sock_err_name(serr));
+        if (out_err) {
+            *out_err = perr;
+        }
         return -1;
     }
     if (out_status) {
         *out_status = status;
     }
-    return (status == MD_RELAY_STATUS_OK) ? 0 : -1;
+
+    md_proto_err_t mapped = md_map_relay_wire_status(status);
+    if (out_err) {
+        *out_err = mapped;
+    }
+    if (status == MD_RELAY_STATUS_OK) {
+        md_log_diag(1, "mrly", "MRLY handshake accepted by %s: role=%s status=%s",
+                    peer, md_relay_role_name(role), md_relay_status_name(status));
+        return 0;
+    }
+    md_log_diag(1, "mrly", "[%s] MRLY handshake rejected by %s: role=%s wire_status=0x%02x (%s) - %s",
+                md_proto_err_code(mapped), peer, md_relay_role_name(role),
+                (unsigned)status, md_relay_status_name(status), md_proto_err_title(mapped));
+    return -1;
+}
+
+int md_relay_client_handshake(md_sock_t sock, const char *relay_token,
+                              uint8_t role, const char *id_payload,
+                              uint8_t *out_status) {
+    return md_relay_client_handshake_ex(sock, relay_token, role, id_payload, out_status, NULL);
 }
 
 /* --------------------------------------------------------------------------
@@ -1039,21 +1349,39 @@ static void encconn_init(md_encconn_t *c, md_sock_t sock,
     }
 }
 
-int md_mrdp_server_handshake(md_sock_t sock,
-                             const md_server_banner_t *srv_banner,
-                             const char *access_password,
-                             uint8_t default_perm_flags,
-                             uint16_t init_w, uint16_t init_h,
-                             int is_rate_limited, int is_host_busy,
-                             md_encconn_t *out_conn,
-                             md_client_banner_t *out_cli_banner,
-                             uint8_t *out_granted_perms) {
-    if (!srv_banner || !out_conn) {
+int md_mrdp_server_handshake_ex(md_sock_t sock,
+                                const md_server_banner_t *srv_banner,
+                                const char *access_password,
+                                uint8_t default_perm_flags,
+                                uint16_t init_w, uint16_t init_h,
+                                int is_rate_limited, int is_host_busy,
+                                md_encconn_t *out_conn,
+                                md_client_banner_t *out_cli_banner,
+                                uint8_t *out_granted_perms,
+                                md_proto_err_t *out_err) {
+    md_sock_err_t serr = MD_SOCK_OK;
+    char peer[96];
+    char pw_tag[48];
+    char pub_hex[48];
+
+    if (out_err) {
+        *out_err = MD_PROTO_OK;
+    }
+    if (!srv_banner || !out_conn || sock == MD_INVALID_SOCK) {
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_BAD_TARGET;
+        }
         return -1;
     }
 
+    md_sock_get_peer_addr(sock, peer, sizeof(peer));
+    md_redact_secret_tag(access_password, pw_tag, sizeof(pw_tag));
+
     uint8_t srv_priv[32], srv_pub[32], srv_salt[32];
     if (md_rand_bytes(srv_priv, 32U) != 0 || md_rand_bytes(srv_salt, 32U) != 0) {
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_NET_UNREACHABLE;
+        }
         return -1;
     }
     md_x25519_base(srv_pub, srv_priv);
@@ -1070,8 +1398,16 @@ int md_mrdp_server_handshake(md_sock_t sock,
                         e_id, e_host, e_os, e_arch, (unsigned)srv_banner->proto_caps);
     if (jlen < 0 || (size_t)jlen >= sizeof(json_buf) || jlen > 0xFFFF) {
         md_secure_zero(srv_priv, sizeof(srv_priv));
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_PROTOCOL_MISMATCH;
+        }
         return -1;
     }
+
+    md_hex_prefix(srv_pub, 32U, 8U, pub_hex, sizeof(pub_hex));
+    md_log_diag(1, "mrdp-srv", "Sending MRDP v1 ServerHello to %s: id=%s caps=0x%x pw=%s",
+                peer, srv_banner->device_id, (unsigned)srv_banner->proto_caps, pw_tag);
+    md_log_diag(2, "mrdp-srv", "ServerHello ephemeral X25519 pub=%s banner_len=%d", pub_hex, jlen);
 
     /* Send magic(6) || srvPub(32) || srvSalt(32) || be16(jsonLen) || json */
     uint8_t hdr[MD_MAGIC_LEN + 32U + 32U + 2U];
@@ -1080,30 +1416,74 @@ int md_mrdp_server_handshake(md_sock_t sock,
     memcpy(hdr + MD_MAGIC_LEN + 32U, srv_salt, 32U);
     md_be16_write(hdr + MD_MAGIC_LEN + 64U, (uint16_t)jlen);
 
-    if (md_sock_write_full(sock, hdr, sizeof(hdr)) != 0 ||
-        md_sock_write_full(sock, (const uint8_t *)json_buf, (size_t)jlen) != 0) {
+    if (md_sock_write_full_ex(sock, hdr, sizeof(hdr), &serr) != 0 ||
+        md_sock_write_full_ex(sock, (const uint8_t *)json_buf, (size_t)jlen, &serr) != 0) {
+        md_proto_err_t perr = md_map_sock_err_to_proto(serr, 0);
+        md_log_diag(1, "mrdp-srv", "[%s] Failed writing ServerHello to %s: %s",
+                    md_proto_err_code(perr), peer, md_sock_err_name(serr));
         md_secure_zero(srv_priv, sizeof(srv_priv));
+        if (out_err) {
+            *out_err = perr;
+        }
         return -1;
     }
 
     /* Read cliPub(32) || cliSalt(32) || cliMAC(32) || be16(cbLen) */
     uint8_t cli_hdr[32U + 32U + 32U + 2U];
-    if (md_sock_read_full(sock, cli_hdr, sizeof(cli_hdr)) != 0) {
+    if (md_sock_read_full_ex(sock, cli_hdr, 6U, &serr) != 0) {
+        md_proto_err_t perr = md_map_sock_err_to_proto(serr, 0);
+        md_log_diag(2, "mrdp-srv", "[%s] Peer %s closed before ClientAuth (%s)",
+                    md_proto_err_code(perr), peer, md_sock_err_name(serr));
         md_secure_zero(srv_priv, sizeof(srv_priv));
+        if (out_err) {
+            *out_err = perr;
+        }
         return -1;
     }
+    const char *foreign_cli = md_detect_foreign_wire_magic(cli_hdr, 6U, 0);
+    if (foreign_cli != NULL) {
+        md_log_diag(1, "mrdp-srv", "[MRDP-426] Peer %s sent foreign protocol instead of MRDP ClientAuth: %s",
+                    peer, foreign_cli);
+        md_secure_zero(srv_priv, sizeof(srv_priv));
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_PROTOCOL_MISMATCH;
+        }
+        return -1;
+    }
+    if (md_sock_read_full_ex(sock, cli_hdr + 6U, sizeof(cli_hdr) - 6U, &serr) != 0) {
+        md_proto_err_t perr = md_map_sock_err_to_proto(serr, 0);
+        md_log_diag(1, "mrdp-srv", "[%s] Truncated MRDP ClientAuth from %s: %s",
+                    md_proto_err_code(perr), peer, md_sock_err_name(serr));
+        md_secure_zero(srv_priv, sizeof(srv_priv));
+        if (out_err) {
+            *out_err = perr;
+        }
+        return -1;
+    }
+
     const uint8_t *cli_pub = cli_hdr;
     const uint8_t *cli_salt = cli_hdr + 32U;
     const uint8_t *cli_mac = cli_hdr + 64U;
     uint16_t cb_len = md_be16_read(cli_hdr + 96U);
     if (cb_len > 8192U) {
+        md_log_diag(1, "mrdp-srv", "[MRDP-426] ClientBanner length %u from %s exceeds 8192B limit",
+                    (unsigned)cb_len, peer);
         md_secure_zero(srv_priv, sizeof(srv_priv));
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_PROTOCOL_MISMATCH;
+        }
         return -1;
     }
 
     char cb_raw[8193];
-    if (cb_len > 0 && md_sock_read_full(sock, (uint8_t *)cb_raw, (size_t)cb_len) != 0) {
+    if (cb_len > 0 && md_sock_read_full_ex(sock, (uint8_t *)cb_raw, (size_t)cb_len, &serr) != 0) {
+        md_proto_err_t perr = md_map_sock_err_to_proto(serr, 0);
+        md_log_diag(1, "mrdp-srv", "[%s] Failed reading ClientBanner (%uB) from %s: %s",
+                    md_proto_err_code(perr), (unsigned)cb_len, peer, md_sock_err_name(serr));
         md_secure_zero(srv_priv, sizeof(srv_priv));
+        if (out_err) {
+            *out_err = perr;
+        }
         return -1;
     }
     cb_raw[cb_len] = '\0';
@@ -1130,10 +1510,19 @@ int md_mrdp_server_handshake(md_sock_t sock,
         *out_cli_banner = parsed_cb;
     }
 
+    md_log_diag(2, "mrdp-srv", "Received ClientAuth from %s: client='%s' view_only=%d quality=%s fps=%d caps=0x%x",
+                peer, parsed_cb.client_name[0] ? parsed_cb.client_name : "<anonymous>",
+                parsed_cb.view_only, parsed_cb.quality_mode[0] ? parsed_cb.quality_mode : "default",
+                parsed_cb.max_fps, (unsigned)parsed_cb.proto_caps);
+
     if (is_rate_limited) {
         uint8_t st = MD_HS_STATUS_RATE_LIMITED;
         (void)md_sock_write_full(sock, &st, 1);
         md_secure_zero(srv_priv, sizeof(srv_priv));
+        md_log_diag(1, "mrdp-srv", "[MRDP-429] Rejecting %s with RATE_LIMITED (0x02)", peer);
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_RATE_LIMITED;
+        }
         return -1;
     }
 
@@ -1142,6 +1531,10 @@ int md_mrdp_server_handshake(md_sock_t sock,
         uint8_t st = MD_HS_STATUS_AUTH_FAIL;
         (void)md_sock_write_full(sock, &st, 1);
         md_secure_zero(srv_priv, sizeof(srv_priv));
+        md_log_diag(1, "mrdp-srv", "[MRDP-401] Low-order X25519 public key from %s rejected", peer);
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_AUTH_FAILED;
+        }
         return -2;
     }
     md_secure_zero(srv_priv, sizeof(srv_priv));
@@ -1164,6 +1557,11 @@ int md_mrdp_server_handshake(md_sock_t sock,
         md_secure_zero(s2c_key, sizeof(s2c_key));
         md_secure_zero(c2s_key, sizeof(c2s_key));
         md_secure_zero(expected_cli_mac, sizeof(expected_cli_mac));
+        md_log_diag(1, "mrdp-srv", "[MRDP-401] Access password HMAC verification failed for %s (client='%s')",
+                    peer, parsed_cb.client_name);
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_AUTH_FAILED;
+        }
         return -2;
     }
     md_secure_zero(expected_cli_mac, sizeof(expected_cli_mac));
@@ -1174,6 +1572,11 @@ int md_mrdp_server_handshake(md_sock_t sock,
         md_secure_zero(auth_key, sizeof(auth_key));
         md_secure_zero(s2c_key, sizeof(s2c_key));
         md_secure_zero(c2s_key, sizeof(c2s_key));
+        md_log_diag(1, "mrdp-srv", "[MRDP-409] Rejecting authenticated peer %s with HOST_BUSY (0x04; single-viewer policy)",
+                    peer);
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_HOST_BUSY;
+        }
         return -3;
     }
 
@@ -1196,66 +1599,158 @@ int md_mrdp_server_handshake(md_sock_t sock,
     md_be16_write(resp + 34, init_w);
     md_be16_write(resp + 36, init_h);
 
-    if (md_sock_write_full(sock, resp, sizeof(resp)) != 0) {
+    if (md_sock_write_full_ex(sock, resp, sizeof(resp), &serr) != 0) {
+        md_proto_err_t perr = md_map_sock_err_to_proto(serr, 0);
+        md_log_diag(1, "mrdp-srv", "[%s] Failed sending ServerFinish to %s: %s",
+                    md_proto_err_code(perr), peer, md_sock_err_name(serr));
         md_secure_zero(s2c_key, sizeof(s2c_key));
         md_secure_zero(c2s_key, sizeof(c2s_key));
+        if (out_err) {
+            *out_err = perr;
+        }
         return -1;
     }
 
     encconn_init(out_conn, sock, s2c_key, c2s_key, fp_hex);
     md_secure_zero(s2c_key, sizeof(s2c_key));
     md_secure_zero(c2s_key, sizeof(c2s_key));
+    md_log_diag(1, "mrdp-srv", "MRDP v1 E2EE session established with %s: client='%s' perms=0x%02x screen=%ux%u fp=%s",
+                peer, parsed_cb.client_name[0] ? parsed_cb.client_name : "<anonymous>",
+                (unsigned)perms, (unsigned)init_w, (unsigned)init_h, fp_hex);
     return 0;
 }
 
-int md_mrdp_client_handshake(md_sock_t sock,
-                             const md_client_banner_t *cli_banner,
+int md_mrdp_server_handshake(md_sock_t sock,
+                             const md_server_banner_t *srv_banner,
                              const char *access_password,
+                             uint8_t default_perm_flags,
+                             uint16_t init_w, uint16_t init_h,
+                             int is_rate_limited, int is_host_busy,
                              md_encconn_t *out_conn,
-                             md_server_banner_t *out_srv_banner,
-                             uint8_t *out_perms,
-                             uint16_t *out_w, uint16_t *out_h) {
-    if (!cli_banner || !out_conn) {
+                             md_client_banner_t *out_cli_banner,
+                             uint8_t *out_granted_perms) {
+    return md_mrdp_server_handshake_ex(sock, srv_banner, access_password,
+                                       default_perm_flags, init_w, init_h,
+                                       is_rate_limited, is_host_busy,
+                                       out_conn, out_cli_banner,
+                                       out_granted_perms, NULL);
+}
+
+int md_mrdp_client_handshake_ex(md_sock_t sock,
+                                const md_client_banner_t *cli_banner,
+                                const char *access_password,
+                                md_encconn_t *out_conn,
+                                md_server_banner_t *out_srv_banner,
+                                uint8_t *out_perms,
+                                uint16_t *out_w, uint16_t *out_h,
+                                uint8_t *out_wire_status,
+                                md_proto_err_t *out_err) {
+    md_sock_err_t serr = MD_SOCK_OK;
+    char peer[96];
+    char pw_tag[48];
+    char hex_buf[48];
+
+    if (out_wire_status) {
+        *out_wire_status = 0xFFU;
+    }
+    if (out_err) {
+        *out_err = MD_PROTO_OK;
+    }
+    if (!cli_banner || !out_conn || sock == MD_INVALID_SOCK) {
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_BAD_TARGET;
+        }
         return -1;
     }
 
-    /* Read magic(6) || srvPub(32) || srvSalt(32) || be16(sbLen) */
+    md_sock_get_peer_addr(sock, peer, sizeof(peer));
+    md_redact_secret_tag(access_password, pw_tag, sizeof(pw_tag));
+    md_log_diag(1, "mrdp-cli", "Awaiting MRDP v1 ServerHello from %s (client='%s', pw=%s)",
+                peer, cli_banner->client_name, pw_tag);
+
+    /* Read 6B magic first so foreign protocol banners (MRLY/SSH/VNC/HTTP/TLS)
+     * never stall waiting for 72 bytes. */
     uint8_t srv_hdr[MD_MAGIC_LEN + 32U + 32U + 2U];
-    if (md_sock_read_full(sock, srv_hdr, sizeof(srv_hdr)) != 0) {
+    if (md_sock_read_full_ex(sock, srv_hdr, MD_MAGIC_LEN, &serr) != 0) {
+        md_proto_err_t perr = md_map_sock_err_to_proto(serr, 0);
+        md_log_diag(1, "mrdp-cli", "[%s] Failed reading MRDP magic from %s: %s",
+                    md_proto_err_code(perr), peer, md_sock_err_name(serr));
+        if (out_err) {
+            *out_err = perr;
+        }
         return -1;
     }
     if (memcmp(srv_hdr, MD_MRDP_MAGIC, MD_MAGIC_LEN) != 0) {
+        const char *foreign = md_detect_foreign_wire_magic(srv_hdr, MD_MAGIC_LEN, 0);
+        md_hex_prefix(srv_hdr, MD_MAGIC_LEN, MD_MAGIC_LEN, hex_buf, sizeof(hex_buf));
+        md_log_diag(1, "mrdp-cli", "[MRDP-426] Invalid MRDP magic from %s: %s (bytes=%s)",
+                    peer, foreign ? foreign : "unrecognized wire greeting", hex_buf);
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_PROTOCOL_MISMATCH;
+        }
         return -1;
     }
+    if (md_sock_read_full_ex(sock, srv_hdr + MD_MAGIC_LEN, sizeof(srv_hdr) - MD_MAGIC_LEN, &serr) != 0) {
+        md_proto_err_t perr = md_map_sock_err_to_proto(serr, 0);
+        md_log_diag(1, "mrdp-cli", "[%s] Truncated ServerHello header from %s: %s",
+                    md_proto_err_code(perr), peer, md_sock_err_name(serr));
+        if (out_err) {
+            *out_err = perr;
+        }
+        return -1;
+    }
+
     const uint8_t *srv_pub = srv_hdr + MD_MAGIC_LEN;
     const uint8_t *srv_salt = srv_hdr + MD_MAGIC_LEN + 32U;
     uint16_t sb_len = md_be16_read(srv_hdr + MD_MAGIC_LEN + 64U);
     if (sb_len > 8192U) {
+        md_log_diag(1, "mrdp-cli", "[MRDP-426] ServerBanner length %u from %s exceeds 8192B limit",
+                    (unsigned)sb_len, peer);
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_PROTOCOL_MISMATCH;
+        }
         return -1;
     }
 
     char sb_raw[8193];
-    if (sb_len > 0 && md_sock_read_full(sock, (uint8_t *)sb_raw, (size_t)sb_len) != 0) {
+    if (sb_len > 0 && md_sock_read_full_ex(sock, (uint8_t *)sb_raw, (size_t)sb_len, &serr) != 0) {
+        md_proto_err_t perr = md_map_sock_err_to_proto(serr, 0);
+        md_log_diag(1, "mrdp-cli", "[%s] Failed reading ServerBanner (%uB) from %s: %s",
+                    md_proto_err_code(perr), (unsigned)sb_len, peer, md_sock_err_name(serr));
+        if (out_err) {
+            *out_err = perr;
+        }
         return -1;
     }
     sb_raw[sb_len] = '\0';
 
-    if (out_srv_banner) {
-        memset(out_srv_banner, 0, sizeof(*out_srv_banner));
-        if (sb_len > 0) {
-            int64_t tmp_i = 0;
-            (void)md_json_get_str(sb_raw, sb_len, "device_id", out_srv_banner->device_id, sizeof(out_srv_banner->device_id));
-            (void)md_json_get_str(sb_raw, sb_len, "hostname", out_srv_banner->hostname, sizeof(out_srv_banner->hostname));
-            (void)md_json_get_str(sb_raw, sb_len, "os", out_srv_banner->os_name, sizeof(out_srv_banner->os_name));
-            (void)md_json_get_str(sb_raw, sb_len, "arch", out_srv_banner->arch_name, sizeof(out_srv_banner->arch_name));
-            if (md_json_get_int64(sb_raw, sb_len, "proto_caps", &tmp_i) == 0 && tmp_i >= 0) {
-                out_srv_banner->proto_caps = (uint32_t)tmp_i;
-            }
+    md_server_banner_t parsed_sb;
+    memset(&parsed_sb, 0, sizeof(parsed_sb));
+    if (sb_len > 0) {
+        int64_t tmp_i = 0;
+        (void)md_json_get_str(sb_raw, sb_len, "device_id", parsed_sb.device_id, sizeof(parsed_sb.device_id));
+        (void)md_json_get_str(sb_raw, sb_len, "hostname", parsed_sb.hostname, sizeof(parsed_sb.hostname));
+        (void)md_json_get_str(sb_raw, sb_len, "os", parsed_sb.os_name, sizeof(parsed_sb.os_name));
+        (void)md_json_get_str(sb_raw, sb_len, "arch", parsed_sb.arch_name, sizeof(parsed_sb.arch_name));
+        if (md_json_get_int64(sb_raw, sb_len, "proto_caps", &tmp_i) == 0 && tmp_i >= 0) {
+            parsed_sb.proto_caps = (uint32_t)tmp_i;
         }
     }
+    if (out_srv_banner) {
+        *out_srv_banner = parsed_sb;
+    }
+
+    md_hex_prefix(srv_pub, 32U, 8U, hex_buf, sizeof(hex_buf));
+    md_log_diag(1, "mrdp-cli", "Received ServerHello from %s: id=%s host='%s' os=%s/%s caps=0x%x",
+                peer, parsed_sb.device_id, parsed_sb.hostname,
+                parsed_sb.os_name, parsed_sb.arch_name, (unsigned)parsed_sb.proto_caps);
+    md_log_diag(2, "mrdp-cli", "Peer X25519 pub=%s", hex_buf);
 
     uint8_t cli_priv[32], cli_pub[32], cli_salt[32];
     if (md_rand_bytes(cli_priv, 32U) != 0 || md_rand_bytes(cli_salt, 32U) != 0) {
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_NET_UNREACHABLE;
+        }
         return -1;
     }
     md_x25519_base(cli_pub, cli_priv);
@@ -1263,6 +1758,10 @@ int md_mrdp_client_handshake(md_sock_t sock,
     uint8_t shared[32];
     if (md_x25519(shared, cli_priv, srv_pub) != 0) {
         md_secure_zero(cli_priv, sizeof(cli_priv));
+        md_log_diag(1, "mrdp-cli", "[MRDP-401] Rejected low-order X25519 public key from %s", peer);
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_AUTH_FAILED;
+        }
         return -1;
     }
     md_secure_zero(cli_priv, sizeof(cli_priv));
@@ -1292,6 +1791,9 @@ int md_mrdp_client_handshake(md_sock_t sock,
         md_secure_zero(auth_key, sizeof(auth_key));
         md_secure_zero(s2c_key, sizeof(s2c_key));
         md_secure_zero(c2s_key, sizeof(c2s_key));
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_PROTOCOL_MISMATCH;
+        }
         return -1;
     }
 
@@ -1301,33 +1803,91 @@ int md_mrdp_client_handshake(md_sock_t sock,
     memcpy(cli_hdr + 64U, cli_mac, 32U);
     md_be16_write(cli_hdr + 96U, (uint16_t)cblen);
 
-    if (md_sock_write_full(sock, cli_hdr, sizeof(cli_hdr)) != 0 ||
-        md_sock_write_full(sock, (const uint8_t *)cb_json, (size_t)cblen) != 0) {
+    if (md_sock_write_full_ex(sock, cli_hdr, sizeof(cli_hdr), &serr) != 0 ||
+        md_sock_write_full_ex(sock, (const uint8_t *)cb_json, (size_t)cblen, &serr) != 0) {
+        md_proto_err_t perr = md_map_sock_err_to_proto(serr, 0);
+        md_log_diag(1, "mrdp-cli", "[%s] Failed writing ClientAuth to %s: %s",
+                    md_proto_err_code(perr), peer, md_sock_err_name(serr));
         md_secure_zero(auth_key, sizeof(auth_key));
         md_secure_zero(s2c_key, sizeof(s2c_key));
         md_secure_zero(c2s_key, sizeof(c2s_key));
+        if (out_err) {
+            *out_err = perr;
+        }
         return -1;
     }
 
-    uint8_t status = 0;
-    if (md_sock_read_full(sock, &status, 1) != 0) {
+    uint8_t status = 0U;
+    if (md_sock_read_full_ex(sock, &status, 1U, &serr) != 0) {
+        md_proto_err_t perr = md_map_sock_err_to_proto(serr, 0);
+        md_log_diag(1, "mrdp-cli", "[%s] Failed reading MRDP handshake status from %s: %s",
+                    md_proto_err_code(perr), peer, md_sock_err_name(serr));
         md_secure_zero(auth_key, sizeof(auth_key));
         md_secure_zero(s2c_key, sizeof(s2c_key));
         md_secure_zero(c2s_key, sizeof(c2s_key));
+        if (out_err) {
+            *out_err = perr;
+        }
         return -1;
     }
+
+    /* Handle ProtoCapStatusV2 intermediate APPROVAL_PENDING (0x10) state */
+    if (status == MD_HS_STATUS_APPROVAL_PENDING) {
+        md_log_diag(1, "mrdp-cli", "Handshake state -> APPROVAL_PENDING(0x10); waiting up to 35s for operator confirmation on %s",
+                    peer);
+        (void)md_sock_set_timeout(sock, 35000U);
+        if (md_sock_read_full_ex(sock, &status, 1U, &serr) != 0) {
+            md_proto_err_t perr = (serr == MD_SOCK_ERR_TIMEOUT || serr == MD_SOCK_ERR_EOF)
+                                  ? MD_PROTO_ERR_APPROVAL_TIMEOUT
+                                  : md_map_sock_err_to_proto(serr, 0);
+            md_log_diag(1, "mrdp-cli", "[%s] Waiting for interactive approval from %s failed: %s",
+                        md_proto_err_code(perr), peer, md_sock_err_name(serr));
+            md_secure_zero(auth_key, sizeof(auth_key));
+            md_secure_zero(s2c_key, sizeof(s2c_key));
+            md_secure_zero(c2s_key, sizeof(c2s_key));
+            if (out_err) {
+                *out_err = perr;
+            }
+            return -1;
+        }
+    }
+
+    if (out_wire_status) {
+        *out_wire_status = status;
+    }
+
     if (status != MD_HS_STATUS_OK) {
+        md_proto_err_t perr = md_map_mrdp_wire_status(status);
+        md_log_diag(1, "mrdp-cli", "[%s] MRDP handshake rejected by %s: wire_status=0x%02x (%s) - %s",
+                    md_proto_err_code(perr), peer, (unsigned)status,
+                    md_mrdp_status_name(status), md_proto_err_title(perr));
         md_secure_zero(auth_key, sizeof(auth_key));
         md_secure_zero(s2c_key, sizeof(s2c_key));
         md_secure_zero(c2s_key, sizeof(c2s_key));
-        return -2;
+        if (out_err) {
+            *out_err = perr;
+        }
+        switch (status) {
+            case MD_HS_STATUS_AUTH_FAIL:        return -2;
+            case MD_HS_STATUS_RATE_LIMITED:     return -4;
+            case MD_HS_STATUS_REJECTED:         return -5;
+            case MD_HS_STATUS_HOST_BUSY:        return -6;
+            case MD_HS_STATUS_APPROVAL_TIMEOUT: return -7;
+            default:                            return -8;
+        }
     }
 
     uint8_t rest[37];
-    if (md_sock_read_full(sock, rest, sizeof(rest)) != 0) {
+    if (md_sock_read_full_ex(sock, rest, sizeof(rest), &serr) != 0) {
+        md_proto_err_t perr = md_map_sock_err_to_proto(serr, 0);
+        md_log_diag(1, "mrdp-cli", "[%s] Truncated ServerFinish from %s: %s",
+                    md_proto_err_code(perr), peer, md_sock_err_name(serr));
         md_secure_zero(auth_key, sizeof(auth_key));
         md_secure_zero(s2c_key, sizeof(s2c_key));
         md_secure_zero(c2s_key, sizeof(c2s_key));
+        if (out_err) {
+            *out_err = perr;
+        }
         return -1;
     }
 
@@ -1338,9 +1898,13 @@ int md_mrdp_client_handshake(md_sock_t sock,
     md_secure_zero(auth_key, sizeof(auth_key));
 
     if (!md_ct_memeq(expected_srv_mac, rest, 32U)) {
+        md_log_diag(1, "mrdp-cli", "[MRDP-401] Server mutual authentication MAC mismatch from %s", peer);
         md_secure_zero(expected_srv_mac, sizeof(expected_srv_mac));
         md_secure_zero(s2c_key, sizeof(s2c_key));
         md_secure_zero(c2s_key, sizeof(c2s_key));
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_AUTH_FAILED;
+        }
         return -3;
     }
     md_secure_zero(expected_srv_mac, sizeof(expected_srv_mac));
@@ -1359,7 +1923,22 @@ int md_mrdp_client_handshake(md_sock_t sock,
     encconn_init(out_conn, sock, c2s_key, s2c_key, fp_hex);
     md_secure_zero(s2c_key, sizeof(s2c_key));
     md_secure_zero(c2s_key, sizeof(c2s_key));
+    md_log_diag(1, "mrdp-cli", "MRDP v1 E2EE session established with %s: id=%s perms=0x%02x screen=%ux%u fp=%s",
+                peer, parsed_sb.device_id, (unsigned)rest[32],
+                (unsigned)md_be16_read(rest + 33), (unsigned)md_be16_read(rest + 35), fp_hex);
     return 0;
+}
+
+int md_mrdp_client_handshake(md_sock_t sock,
+                             const md_client_banner_t *cli_banner,
+                             const char *access_password,
+                             md_encconn_t *out_conn,
+                             md_server_banner_t *out_srv_banner,
+                             uint8_t *out_perms,
+                             uint16_t *out_w, uint16_t *out_h) {
+    return md_mrdp_client_handshake_ex(sock, cli_banner, access_password,
+                                       out_conn, out_srv_banner,
+                                       out_perms, out_w, out_h, NULL, NULL);
 }
 
 int md_encconn_write_msg(md_encconn_t *c, uint8_t msg_type,
@@ -1383,10 +1962,12 @@ int md_encconn_write_msg(md_encconn_t *c, uint8_t msg_type,
 
     uint8_t tag[16];
     uint8_t nonce[12];
+    uint64_t seq_used;
     memset(nonce, 0, sizeof(nonce));
 
     md_mutex_lock(&c->write_mu);
-    md_be64_write(nonce + 4, c->send_seq++);
+    seq_used = c->send_seq++;
+    md_be64_write(nonce + 4, seq_used);
     md_chacha20_poly1305_seal(c->send_key, nonce, hdr, sizeof(hdr),
                               payload, (size_t)len, cipher, tag);
 
@@ -1401,12 +1982,28 @@ int md_encconn_write_msg(md_encconn_t *c, uint8_t msg_type,
     if (cipher != stack_buf) {
         free(cipher);
     }
+    if (rc == 0 && msg_type != MD_MSG_FRAME_PATCH && msg_type != MD_MSG_FRAME_ACK &&
+        msg_type != MD_MSG_POINTER && msg_type != MD_MSG_CURSOR_POS) {
+        int lvl = (msg_type == MD_MSG_PING || msg_type == MD_MSG_PONG) ? 3 : 2;
+        md_log_diag(lvl, "mrdp-aead", "TX %s len=%u seq=%lu",
+                    md_mrdp_msg_name(msg_type), (unsigned)len, (unsigned long)seq_used);
+    }
     return rc;
 }
 
-int md_encconn_read_msg(md_encconn_t *c, uint8_t *out_type,
-                        uint8_t **out_payload, uint32_t *out_len) {
+int md_encconn_read_msg_ex(md_encconn_t *c, uint8_t *out_type,
+                           uint8_t **out_payload, uint32_t *out_len,
+                           md_proto_err_t *out_err) {
+    md_sock_err_t serr = MD_SOCK_OK;
+    uint64_t seq_used;
+
+    if (out_err) {
+        *out_err = MD_PROTO_OK;
+    }
     if (!c || c->sock == MD_INVALID_SOCK || !out_type || !out_payload || !out_len) {
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_BAD_TARGET;
+        }
         return -1;
     }
     *out_payload = NULL;
@@ -1415,14 +2012,22 @@ int md_encconn_read_msg(md_encconn_t *c, uint8_t *out_type,
     md_mutex_lock(&c->read_mu);
 
     uint8_t hdr[5];
-    if (md_sock_read_full(c->sock, hdr, sizeof(hdr)) != 0) {
+    if (md_sock_read_full_ex(c->sock, hdr, sizeof(hdr), &serr) != 0) {
         md_mutex_unlock(&c->read_mu);
+        if (out_err) {
+            *out_err = md_map_sock_err_to_proto(serr, 0);
+        }
         return -1;
     }
     uint8_t msg_type = hdr[0];
     uint32_t len = md_be32_read(hdr + 1);
     if (len > MD_MAX_ENCRYPTED_PAYLOAD) {
         md_mutex_unlock(&c->read_mu);
+        md_log_diag(1, "mrdp-aead", "[MRDP-507] Oversized AEAD record length %u exceeds 32 MiB limit",
+                    (unsigned)len);
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_AEAD_INTEGRITY;
+        }
         return -1;
     }
 
@@ -1431,19 +2036,28 @@ int md_encconn_read_msg(md_encconn_t *c, uint8_t *out_type,
         cipher = (uint8_t *)malloc((size_t)len);
         if (!cipher) {
             md_mutex_unlock(&c->read_mu);
+            if (out_err) {
+                *out_err = MD_PROTO_ERR_NET_UNREACHABLE;
+            }
             return -1;
         }
-        if (md_sock_read_full(c->sock, cipher, (size_t)len) != 0) {
+        if (md_sock_read_full_ex(c->sock, cipher, (size_t)len, &serr) != 0) {
             free(cipher);
             md_mutex_unlock(&c->read_mu);
+            if (out_err) {
+                *out_err = md_map_sock_err_to_proto(serr, 0);
+            }
             return -1;
         }
     }
 
     uint8_t tag[16];
-    if (md_sock_read_full(c->sock, tag, sizeof(tag)) != 0) {
+    if (md_sock_read_full_ex(c->sock, tag, sizeof(tag), &serr) != 0) {
         free(cipher);
         md_mutex_unlock(&c->read_mu);
+        if (out_err) {
+            *out_err = md_map_sock_err_to_proto(serr, 0);
+        }
         return -1;
     }
 
@@ -1451,12 +2065,16 @@ int md_encconn_read_msg(md_encconn_t *c, uint8_t *out_type,
     if (!plain) {
         free(cipher);
         md_mutex_unlock(&c->read_mu);
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_NET_UNREACHABLE;
+        }
         return -1;
     }
 
     uint8_t nonce[12];
     memset(nonce, 0, sizeof(nonce));
-    md_be64_write(nonce + 4, c->recv_seq++);
+    seq_used = c->recv_seq++;
+    md_be64_write(nonce + 4, seq_used);
 
     int rc = md_chacha20_poly1305_open(c->recv_key, nonce, hdr, sizeof(hdr),
                                        cipher, (size_t)len, tag, plain);
@@ -1466,6 +2084,11 @@ int md_encconn_read_msg(md_encconn_t *c, uint8_t *out_type,
     if (rc != 0) {
         md_secure_zero(plain, (size_t)len + 1U);
         free(plain);
+        md_log_diag(1, "mrdp-aead", "[MRDP-507] ChaCha20-Poly1305 authentication tag mismatch on %s (seq=%lu, len=%u)",
+                    md_mrdp_msg_name(msg_type), (unsigned long)seq_used, (unsigned)len);
+        if (out_err) {
+            *out_err = MD_PROTO_ERR_AEAD_INTEGRITY;
+        }
         return -1;
     }
 
@@ -1473,7 +2096,18 @@ int md_encconn_read_msg(md_encconn_t *c, uint8_t *out_type,
     *out_type = msg_type;
     *out_payload = plain;
     *out_len = len;
+    if (msg_type != MD_MSG_FRAME_PATCH && msg_type != MD_MSG_FRAME_ACK &&
+        msg_type != MD_MSG_POINTER && msg_type != MD_MSG_CURSOR_POS) {
+        int lvl = (msg_type == MD_MSG_PING || msg_type == MD_MSG_PONG) ? 3 : 2;
+        md_log_diag(lvl, "mrdp-aead", "RX %s len=%u seq=%lu",
+                    md_mrdp_msg_name(msg_type), (unsigned)len, (unsigned long)seq_used);
+    }
     return 0;
+}
+
+int md_encconn_read_msg(md_encconn_t *c, uint8_t *out_type,
+                        uint8_t **out_payload, uint32_t *out_len) {
+    return md_encconn_read_msg_ex(c, out_type, out_payload, out_len, NULL);
 }
 
 void md_encconn_close(md_encconn_t *c) {

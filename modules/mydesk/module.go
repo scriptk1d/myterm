@@ -76,6 +76,7 @@ type Module struct {
 	// Headless CLI daemon flags registered exclusively when MyDesk is mounted.
 	relayAddr        string
 	relayToken       string
+	debugFlag        string
 	uacAgent         string
 	uacToken         string
 	uacTokenFile     string
@@ -115,6 +116,7 @@ func (m *Module) Register(k *wb.Kernel) error {
 		RegisterFlags: func(fs *flag.FlagSet) {
 			fs.StringVar(&m.relayAddr, "mydesk-relay", "", "Run headless zero-trust MyDesk Public NAT Relay Hub on bind address (e.g. 0.0.0.0:21118)")
 			fs.StringVar(&m.relayToken, "mydesk-relay-token", "", "Optional authentication token for --mydesk-relay (prefer MYDESK_RELAY_TOKEN env var)")
+			fs.StringVar(&m.debugFlag, "mydesk-debug", "", "Set ssh -v style MyDesk protocol debug verbosity (0..3, v, vv, vvv; or MYDESK_DEBUG env var)")
 			fs.StringVar(&m.uacAgent, "mydesk-uac-agent", "", "Internal elevated MyDesk input helper IPC endpoint (127.0.0.1:port)")
 			fs.StringVar(&m.uacToken, "mydesk-uac-token", "", "Internal 256-bit hex token for --mydesk-uac-agent")
 			fs.StringVar(&m.uacTokenFile, "mydesk-uac-token-file", "", "Internal one-time 0600 file containing 256-bit hex token for --mydesk-uac-agent")
@@ -222,6 +224,11 @@ func (m *Module) OpenURI(k *wb.Kernel, rawURI string) error {
 }
 
 func (m *Module) tryHandleCLI(ctx context.Context) (bool, int, error) {
+	if rawDbg := strings.TrimSpace(m.debugFlag); rawDbg != "" {
+		lvl := md.ParseDebugLevel(rawDbg)
+		md.SetGlobalDebugLevel(lvl)
+		md.SetCLIDebugStderrLogging(lvl > 0)
+	}
 	if strings.TrimSpace(m.userClip) != "" {
 		if err := md.RunUserClipboardHelperCLI(strings.TrimSpace(m.userClip)); err != nil {
 			return true, 1, nil

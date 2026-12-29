@@ -35,6 +35,7 @@
 #include "mydesk_crypto.h"
 
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -400,6 +401,275 @@ void md_thread_join(md_thread_t t) {
 }
 
 /* --------------------------------------------------------------------------
+ * Structured Socket Error Classification & OpenSSH-Style Debug Logger
+ * -------------------------------------------------------------------------- */
+
+const char *md_sock_err_name(md_sock_err_t err) {
+    switch (err) {
+        case MD_SOCK_OK:              return "OK";
+        case MD_SOCK_ERR_INVALID_ARG: return "INVALID_ARG";
+        case MD_SOCK_ERR_DNS:         return "DNS_LOOKUP_FAILED";
+        case MD_SOCK_ERR_REFUSED:     return "CONNECTION_REFUSED";
+        case MD_SOCK_ERR_UNREACHABLE: return "NETWORK_UNREACHABLE";
+        case MD_SOCK_ERR_TIMEOUT:     return "IO_TIMEOUT";
+        case MD_SOCK_ERR_RESET:       return "CONNECTION_RESET";
+        case MD_SOCK_ERR_EOF:         return "UNEXPECTED_EOF";
+        case MD_SOCK_ERR_IO:          return "SOCKET_IO_ERROR";
+        default:                      return "SOCKET_IO_ERROR";
+    }
+}
+
+static md_sock_err_t md_classify_os_sock_err(int code) {
+#ifdef _WIN32
+    switch (code) {
+        case 0:
+            return MD_SOCK_OK;
+        case WSAECONNREFUSED:
+            return MD_SOCK_ERR_REFUSED;
+        case WSAETIMEDOUT:
+        case WSAEWOULDBLOCK:
+            return MD_SOCK_ERR_TIMEOUT;
+        case WSAENETUNREACH:
+        case WSAEHOSTUNREACH:
+        case WSAENETDOWN:
+        case WSAEHOSTDOWN:
+        case WSAEADDRNOTAVAIL:
+            return MD_SOCK_ERR_UNREACHABLE;
+        case WSAECONNRESET:
+        case WSAECONNABORTED:
+        case WSAESHUTDOWN:
+            return MD_SOCK_ERR_RESET;
+        default:
+            return MD_SOCK_ERR_IO;
+    }
+#else
+    switch (code) {
+        case 0:
+            return MD_SOCK_OK;
+        case ECONNREFUSED:
+            return MD_SOCK_ERR_REFUSED;
+        case ETIMEDOUT:
+        case EAGAIN:
+#if defined(EWOULDBLOCK) && (EWOULDBLOCK != EAGAIN)
+        case EWOULDBLOCK:
+#endif
+            return MD_SOCK_ERR_TIMEOUT;
+        case ENETUNREACH:
+        case EHOSTUNREACH:
+#ifdef ENETDOWN
+        case ENETDOWN:
+#endif
+#ifdef EHOSTDOWN
+        case EHOSTDOWN:
+#endif
+        case EADDRNOTAVAIL:
+            return MD_SOCK_ERR_UNREACHABLE;
+        case ECONNRESET:
+        case ECONNABORTED:
+        case EPIPE:
+            return MD_SOCK_ERR_RESET;
+        default:
+            return MD_SOCK_ERR_IO;
+    }
+#endif
+}
+
+static md_sock_err_t md_capture_last_os_sock_err(void) {
+#ifdef _WIN32
+    int e = WSAGetLastError();
+#else
+    int e = errno;
+#endif
+    md_sock_err_t c = md_classify_os_sock_err(e);
+    return (c == MD_SOCK_OK) ? MD_SOCK_ERR_IO : c;
+}
+
+static volatile int g_md_debug_level = 0;
+static md_debug_log_cb_t g_md_debug_cb = NULL;
+static void *g_md_debug_ud = NULL;
+#ifdef _WIN32
+static INIT_ONCE g_md_log_once = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION g_md_log_mu;
+static BOOL CALLBACK md_init_log_mu_win(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+    InitializeCriticalSection(&g_md_log_mu);
+    return TRUE;
+}
+static void md_log_lock(void) {
+    InitOnceExecuteOnce(&g_md_log_once, md_init_log_mu_win, NULL, NULL);
+    EnterCriticalSection(&g_md_log_mu);
+}
+static void md_log_unlock(void) {
+    LeaveCriticalSection(&g_md_log_mu);
+}
+#else
+static pthread_mutex_t g_md_log_mu = PTHREAD_MUTEX_INITIALIZER;
+static void md_log_lock(void) { pthread_mutex_lock(&g_md_log_mu); }
+static void md_log_unlock(void) { pthread_mutex_unlock(&g_md_log_mu); }
+#endif
+
+void md_set_debug_level(int level) {
+    if (level < 0) {
+        level = 0;
+    } else if (level > 3) {
+        level = 3;
+    }
+    g_md_debug_level = level;
+}
+
+int md_get_debug_level(void) {
+    return g_md_debug_level;
+}
+
+void md_init_debug_from_env(void) {
+    const char *env = getenv("MYDESK_DEBUG");
+    if (!env || !env[0]) {
+        return;
+    }
+    if (strcmp(env, "debug3") == 0 || strcmp(env, "vvv") == 0 || strcmp(env, "3") == 0) {
+        md_set_debug_level(3);
+    } else if (strcmp(env, "debug2") == 0 || strcmp(env, "vv") == 0 || strcmp(env, "2") == 0) {
+        md_set_debug_level(2);
+    } else if (strcmp(env, "debug1") == 0 || strcmp(env, "v") == 0 ||
+               strcmp(env, "1") == 0 || strcmp(env, "true") == 0 || strcmp(env, "on") == 0) {
+        md_set_debug_level(1);
+    } else {
+        int v = atoi(env);
+        if (v > 0) {
+            md_set_debug_level(v);
+        }
+    }
+}
+
+void md_set_debug_callback(md_debug_log_cb_t cb, void *userdata) {
+    md_log_lock();
+    g_md_debug_cb = cb;
+    g_md_debug_ud = userdata;
+    md_log_unlock();
+}
+
+static void md_format_wall_hms_ms(char out[16]) {
+    uint64_t ns = md_now_unix_ns();
+    uint64_t total_ms = ns / 1000000ULL;
+    unsigned ms = (unsigned)(total_ms % 1000ULL);
+    uint64_t sec_day = (total_ms / 1000ULL) % 86400ULL;
+    unsigned hh = (unsigned)(sec_day / 3600ULL);
+    unsigned mm = (unsigned)((sec_day % 3600ULL) / 60ULL);
+    unsigned ss = (unsigned)(sec_day % 60ULL);
+    snprintf(out, 16, "%02u:%02u:%02u.%03u", hh, mm, ss, ms);
+}
+
+void md_log_diag(int level, const char *component, const char *fmt, ...) {
+    char msg[768];
+    char line[896];
+    char ts[16];
+    const char *comp;
+    const char *tag;
+    md_debug_log_cb_t cb;
+    void *ud;
+    va_list ap;
+
+    if (level > g_md_debug_level) {
+        return;
+    }
+    if (!fmt) {
+        return;
+    }
+
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    msg[sizeof(msg) - 1] = '\0';
+
+    md_format_wall_hms_ms(ts);
+    comp = (component && component[0]) ? component : "mydeskd";
+    if (level <= 0) {
+        tag = "mydeskd";
+    } else if (level == 1) {
+        tag = "debug1:";
+    } else if (level == 2) {
+        tag = "debug2:";
+    } else {
+        tag = "debug3:";
+    }
+
+    if (level <= 0) {
+        snprintf(line, sizeof(line), "[%s] [%s] [%s] %s", ts, tag, comp, msg);
+    } else {
+        snprintf(line, sizeof(line), "[%s] %s [%s] %s", ts, tag, comp, msg);
+    }
+    line[sizeof(line) - 1] = '\0';
+
+    md_log_lock();
+    cb = g_md_debug_cb;
+    ud = g_md_debug_ud;
+    if (cb != NULL) {
+        cb(level, line, ud);
+    } else {
+        fprintf(stderr, "%s\n", line);
+        fflush(stderr);
+    }
+    md_log_unlock();
+}
+
+void md_redact_secret_tag(const char *secret, char *out, size_t cap) {
+    size_t len;
+    size_t st = 0;
+    uint8_t digest[32];
+    if (!out || cap == 0) {
+        return;
+    }
+    if (!secret) {
+        snprintf(out, cap, "<none>");
+        return;
+    }
+    len = strlen(secret);
+    while (st < len && (secret[st] == ' ' || secret[st] == '\t' || secret[st] == '\r' || secret[st] == '\n')) {
+        st++;
+    }
+    while (len > st && (secret[len - 1] == ' ' || secret[len - 1] == '\t' || secret[len - 1] == '\r' || secret[len - 1] == '\n')) {
+        len--;
+    }
+    if (len == st) {
+        snprintf(out, cap, "<none>");
+        return;
+    }
+    md_sha256((const uint8_t *)(secret + st), len - st, digest);
+    snprintf(out, cap, "<set:len=%lu,fp=%02x%02x%02x%02x>",
+             (unsigned long)(len - st),
+             (unsigned)digest[0], (unsigned)digest[1],
+             (unsigned)digest[2], (unsigned)digest[3]);
+}
+
+void md_hex_prefix(const uint8_t *data, size_t len, size_t max_bytes, char *out, size_t cap) {
+    static const char hx[] = "0123456789abcdef";
+    size_t show;
+    size_t pos = 0;
+    size_t i;
+    if (!out || cap == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (!data || len == 0) {
+        snprintf(out, cap, "<empty>");
+        return;
+    }
+    show = (len < max_bytes) ? len : max_bytes;
+    for (i = 0; i < show && pos + 3 < cap; i++) {
+        out[pos++] = hx[(data[i] >> 4) & 0x0FU];
+        out[pos++] = hx[data[i] & 0x0FU];
+    }
+    if (len > show && pos + 4 < cap) {
+        out[pos++] = '.';
+        out[pos++] = '.';
+        out[pos++] = '.';
+    }
+    out[pos] = '\0';
+}
+
+/* --------------------------------------------------------------------------
  * Sockets
  * -------------------------------------------------------------------------- */
 
@@ -622,8 +892,15 @@ md_sock_t md_tcp_accept(md_sock_t ln_sock, char *peer_addr_buf, size_t peer_cap)
     return cs;
 }
 
-md_sock_t md_tcp_dial(const char *host, uint16_t port, uint32_t timeout_ms) {
-    if (!host || host[0] == '\0') {
+md_sock_t md_tcp_dial_ex(const char *host, uint16_t port, uint32_t timeout_ms, md_sock_err_t *out_err) {
+    md_sock_err_t last_err = MD_SOCK_ERR_IO;
+    if (out_err) {
+        *out_err = MD_SOCK_OK;
+    }
+    if (!host || host[0] == '\0' || port == 0U) {
+        if (out_err) {
+            *out_err = MD_SOCK_ERR_INVALID_ARG;
+        }
         return MD_INVALID_SOCK;
     }
     struct addrinfo hints;
@@ -634,27 +911,38 @@ md_sock_t md_tcp_dial(const char *host, uint16_t port, uint32_t timeout_ms) {
     hints.ai_socktype = SOCK_STREAM;
     snprintf(port_str, sizeof(port_str), "%u", (unsigned)port);
 
-    if (getaddrinfo(host, port_str, &hints, &res) != 0) {
+    int gai_rc = getaddrinfo(host, port_str, &hints, &res);
+    if (gai_rc != 0) {
+        if (out_err) {
+            *out_err = MD_SOCK_ERR_DNS;
+        }
+        md_log_diag(2, "net", "TCP DNS lookup failed for %s:%u (gai_rc=%d)", host, (unsigned)port, gai_rc);
         return MD_INVALID_SOCK;
     }
 
     md_sock_t s = MD_INVALID_SOCK;
     for (struct addrinfo *p = res; p != NULL; p = p->ai_next) {
+        char cand_ep[128];
+        md_format_sockaddr(p->ai_addr, cand_ep, sizeof(cand_ep));
         s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
         if (s == MD_INVALID_SOCK) {
+            last_err = md_capture_last_os_sock_err();
             continue;
         }
         if (timeout_ms == 0) {
             if (connect(s, p->ai_addr, (int)p->ai_addrlen) == 0) {
                 md_sock_tune_tcp(s);
+                last_err = MD_SOCK_OK;
                 break;
             }
+            last_err = md_capture_last_os_sock_err();
             md_sock_close(s);
             s = MD_INVALID_SOCK;
             continue;
         }
 
         if (md_set_nonblocking(s, 1) != 0) {
+            last_err = md_capture_last_os_sock_err();
             md_sock_close(s);
             s = MD_INVALID_SOCK;
             continue;
@@ -664,9 +952,12 @@ md_sock_t md_tcp_dial(const char *host, uint16_t port, uint32_t timeout_ms) {
         if (rc == 0) {
             md_set_nonblocking(s, 0);
             md_sock_tune_tcp(s);
+            last_err = MD_SOCK_OK;
             break;
         }
         if (!md_last_sock_err_inprogress()) {
+            last_err = md_capture_last_os_sock_err();
+            md_log_diag(2, "net", "TCP connect(%s) failed immediately: %s", cand_ep, md_sock_err_name(last_err));
             md_sock_close(s);
             s = MD_INVALID_SOCK;
             continue;
@@ -682,14 +973,24 @@ md_sock_t md_tcp_dial(const char *host, uint16_t port, uint32_t timeout_ms) {
         tv.tv_sec = (long)(timeout_ms / 1000U);
         tv.tv_usec = (long)((timeout_ms % 1000U) * 1000U);
         int sel = select(0, NULL, &wfds, &efds, &tv);
-        if (sel > 0 && FD_ISSET(s, &wfds) && !FD_ISSET(s, &efds)) {
+        if (sel == 0) {
+            last_err = MD_SOCK_ERR_TIMEOUT;
+        } else if (sel > 0) {
             int so_err = 0;
             socklen_t err_len = (socklen_t)sizeof(so_err);
-            if (getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&so_err, &err_len) == 0 && so_err == 0) {
-                md_set_nonblocking(s, 0);
-                md_sock_tune_tcp(s);
-                break;
+            if (getsockopt(s, SOL_SOCKET, SO_ERROR, (char *)&so_err, &err_len) == 0) {
+                if (so_err == 0 && FD_ISSET(s, &wfds) && !FD_ISSET(s, &efds)) {
+                    md_set_nonblocking(s, 0);
+                    md_sock_tune_tcp(s);
+                    last_err = MD_SOCK_OK;
+                    break;
+                }
+                last_err = (so_err != 0) ? md_classify_os_sock_err(so_err) : MD_SOCK_ERR_IO;
+            } else {
+                last_err = md_capture_last_os_sock_err();
             }
+        } else {
+            last_err = md_capture_last_os_sock_err();
         }
 #else
         struct pollfd pfd;
@@ -697,22 +998,41 @@ md_sock_t md_tcp_dial(const char *host, uint16_t port, uint32_t timeout_ms) {
         pfd.events = POLLOUT;
         pfd.revents = 0;
         int sel = poll(&pfd, 1, (int)timeout_ms);
-        if (sel > 0) {
+        if (sel == 0) {
+            last_err = MD_SOCK_ERR_TIMEOUT;
+        } else if (sel > 0) {
             int so_err = 0;
             socklen_t err_len = (socklen_t)sizeof(so_err);
-            if (getsockopt(s, SOL_SOCKET, SO_ERROR, &so_err, &err_len) == 0 && so_err == 0) {
-                md_set_nonblocking(s, 0);
-                md_sock_tune_tcp(s);
-                break;
+            if (getsockopt(s, SOL_SOCKET, SO_ERROR, &so_err, &err_len) == 0) {
+                if (so_err == 0) {
+                    md_set_nonblocking(s, 0);
+                    md_sock_tune_tcp(s);
+                    last_err = MD_SOCK_OK;
+                    break;
+                }
+                last_err = md_classify_os_sock_err(so_err);
+            } else {
+                last_err = md_capture_last_os_sock_err();
             }
+        } else {
+            last_err = md_capture_last_os_sock_err();
         }
 #endif
+        md_log_diag(2, "net", "TCP dial candidate %s failed: %s (timeout=%ums)",
+                    cand_ep, md_sock_err_name(last_err), (unsigned)timeout_ms);
         md_sock_close(s);
         s = MD_INVALID_SOCK;
     }
 
     freeaddrinfo(res);
+    if (s == MD_INVALID_SOCK && out_err) {
+        *out_err = (last_err == MD_SOCK_OK) ? MD_SOCK_ERR_IO : last_err;
+    }
     return s;
+}
+
+md_sock_t md_tcp_dial(const char *host, uint16_t port, uint32_t timeout_ms) {
+    return md_tcp_dial_ex(host, port, timeout_ms, NULL);
 }
 
 md_sock_t md_udp_bind(const char *bind_host, uint16_t port, int enable_broadcast, uint16_t *out_bound_port) {
@@ -892,11 +1212,17 @@ int md_sock_set_timeout(md_sock_t s, uint32_t rw_timeout_ms) {
 #endif
 }
 
-int md_sock_read_full(md_sock_t s, uint8_t *buf, size_t len) {
+int md_sock_read_full_ex(md_sock_t s, uint8_t *buf, size_t len, md_sock_err_t *out_err) {
+    if (out_err) {
+        *out_err = MD_SOCK_OK;
+    }
     if (len == 0) {
         return 0;
     }
     if (s == MD_INVALID_SOCK || !buf) {
+        if (out_err) {
+            *out_err = MD_SOCK_ERR_INVALID_ARG;
+        }
         return -1;
     }
     size_t done = 0;
@@ -909,18 +1235,34 @@ int md_sock_read_full(md_sock_t s, uint8_t *buf, size_t len) {
         int n = recv(s, (char *)(buf + done), (int)chunk, 0);
         if (n > 0) {
             done += (size_t)n;
-        } else if (n == SOCKET_ERROR && md_last_sock_err_interrupted()) {
+        } else if (n == 0) {
+            if (out_err) {
+                *out_err = MD_SOCK_ERR_EOF;
+            }
+            return -1;
+        } else if (md_last_sock_err_interrupted()) {
             continue;
         } else {
+            if (out_err) {
+                *out_err = md_capture_last_os_sock_err();
+            }
             return -1;
         }
 #else
         ssize_t n = recv(s, buf + done, chunk, 0);
         if (n > 0) {
             done += (size_t)n;
-        } else if (n < 0 && md_last_sock_err_interrupted()) {
+        } else if (n == 0) {
+            if (out_err) {
+                *out_err = MD_SOCK_ERR_EOF;
+            }
+            return -1;
+        } else if (md_last_sock_err_interrupted()) {
             continue;
         } else {
+            if (out_err) {
+                *out_err = md_capture_last_os_sock_err();
+            }
             return -1;
         }
 #endif
@@ -928,11 +1270,21 @@ int md_sock_read_full(md_sock_t s, uint8_t *buf, size_t len) {
     return 0;
 }
 
-int md_sock_write_full(md_sock_t s, const uint8_t *buf, size_t len) {
+int md_sock_read_full(md_sock_t s, uint8_t *buf, size_t len) {
+    return md_sock_read_full_ex(s, buf, len, NULL);
+}
+
+int md_sock_write_full_ex(md_sock_t s, const uint8_t *buf, size_t len, md_sock_err_t *out_err) {
+    if (out_err) {
+        *out_err = MD_SOCK_OK;
+    }
     if (len == 0) {
         return 0;
     }
     if (s == MD_INVALID_SOCK || !buf) {
+        if (out_err) {
+            *out_err = MD_SOCK_ERR_INVALID_ARG;
+        }
         return -1;
     }
     size_t done = 0;
@@ -948,6 +1300,9 @@ int md_sock_write_full(md_sock_t s, const uint8_t *buf, size_t len) {
         } else if (n == SOCKET_ERROR && md_last_sock_err_interrupted()) {
             continue;
         } else {
+            if (out_err) {
+                *out_err = (n == 0) ? MD_SOCK_ERR_EOF : md_capture_last_os_sock_err();
+            }
             return -1;
         }
 #else
@@ -961,11 +1316,33 @@ int md_sock_write_full(md_sock_t s, const uint8_t *buf, size_t len) {
         } else if (n < 0 && md_last_sock_err_interrupted()) {
             continue;
         } else {
+            if (out_err) {
+                *out_err = (n == 0) ? MD_SOCK_ERR_EOF : md_capture_last_os_sock_err();
+            }
             return -1;
         }
 #endif
     }
     return 0;
+}
+
+int md_sock_write_full(md_sock_t s, const uint8_t *buf, size_t len) {
+    return md_sock_write_full_ex(s, buf, len, NULL);
+}
+
+void md_sock_get_peer_addr(md_sock_t s, char *buf, size_t cap) {
+    struct sockaddr_storage ss;
+    socklen_t slen = (socklen_t)sizeof(ss);
+    if (!buf || cap == 0) {
+        return;
+    }
+    buf[0] = '\0';
+    if (s != MD_INVALID_SOCK && getpeername(s, (struct sockaddr *)&ss, &slen) == 0) {
+        md_format_sockaddr((const struct sockaddr *)&ss, buf, cap);
+    }
+    if (buf[0] == '\0') {
+        snprintf(buf, cap, "<peer>");
+    }
 }
 
 int md_sock_read_some(md_sock_t s, uint8_t *buf, size_t cap) {

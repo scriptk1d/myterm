@@ -168,10 +168,19 @@ type EncryptedConn struct {
 	raw     net.Conn
 	send    cipher.AEAD
 	recv    cipher.AEAD
+	tracer  *ProtoTracer
 	writeMu sync.Mutex
 	readMu  sync.Mutex
 	sendSeq uint64
 	recvSeq uint64
+}
+
+// SetTracer attaches a verbose `ProtoTracer` to emit `debug2:`/`debug3:` AEAD record traces.
+func (c *EncryptedConn) SetTracer(tr *ProtoTracer) {
+	if c == nil {
+		return
+	}
+	c.tracer = tr
 }
 
 // Close closes the underlying transport stream.
@@ -229,7 +238,16 @@ func (c *EncryptedConn) WriteMessage(msgType uint8, payload []byte) error {
 	copy(frame[0:5], hdr[:])
 	c.send.Seal(frame[5:5], nonce[:], payload, hdr[:])
 
-	return writeFull(c.raw, frame)
+	err := writeFull(c.raw, frame)
+	if err == nil && c.tracer != nil &&
+		msgType != MsgFramePatch && msgType != MsgFrameAck && msgType != MsgPointer && msgType != MsgCursorPos {
+		lvl := 2
+		if msgType == MsgPing || msgType == MsgPong {
+			lvl = 3
+		}
+		c.tracer.Debugf(lvl, "mrdp-aead", "TX %s len=%d seq=%d", MRDPMsgTypeName(msgType), len(payload), seq)
+	}
+	return err
 }
 
 // ReadMessage reads, verifies, and decrypts the next AEAD record from the stream.
@@ -244,7 +262,11 @@ func (c *EncryptedConn) ReadMessage() (uint8, []byte, error) {
 	msgType := hdr[0]
 	plainLen := int(binary.BigEndian.Uint32(hdr[1:5]))
 	if plainLen < 0 || plainLen > maxEncryptedPayload {
-		return 0, nil, fmt.Errorf("mydesk: invalid record length %d", plainLen)
+		detail := fmt.Sprintf("mydesk: invalid record length %d (opcode=0x%02x)", plainLen, msgType)
+		if c.tracer != nil {
+			c.tracer.Debugf(1, "mrdp-aead", "[%s] %s", StatusAEADIntegrity, detail)
+		}
+		return 0, nil, NewProtocolError(StatusAEADIntegrity, "stream", "", detail, ErrAEADIntegrity)
 	}
 
 	cipherBuf := make([]byte, plainLen+c.recv.Overhead())
@@ -260,7 +282,19 @@ func (c *EncryptedConn) ReadMessage() (uint8, []byte, error) {
 
 	plain, err := c.recv.Open(cipherBuf[:0], nonce[:], cipherBuf, hdr[:])
 	if err != nil {
-		return 0, nil, fmt.Errorf("mydesk: AEAD authentication failed: %w", err)
+		detail := fmt.Sprintf("mydesk: AEAD authentication failed on %s seq=%d len=%d: %v", MRDPMsgTypeName(msgType), seq, plainLen, err)
+		if c.tracer != nil {
+			c.tracer.Debugf(1, "mrdp-aead", "[%s] %s", StatusAEADIntegrity, detail)
+		}
+		return 0, nil, NewProtocolError(StatusAEADIntegrity, "stream", "", detail, ErrAEADIntegrity)
+	}
+	if c.tracer != nil &&
+		msgType != MsgFramePatch && msgType != MsgFrameAck && msgType != MsgPointer && msgType != MsgCursorPos {
+		lvl := 2
+		if msgType == MsgPing || msgType == MsgPong {
+			lvl = 3
+		}
+		c.tracer.Debugf(lvl, "mrdp-aead", "RX %s len=%d seq=%d", MRDPMsgTypeName(msgType), plainLen, seq)
 	}
 	return msgType, plain, nil
 }
@@ -548,6 +582,18 @@ func PerformClientHandshakeWithProgress(
 	accessPassword string,
 	onProgress func(code StatusCode, detail string),
 ) (*EncryptedConn, HandshakeOutcome, error) {
+	return PerformClientHandshakeWithTracer(conn, cliBanner, accessPassword, onProgress, TracerFromContext(nil))
+}
+
+// PerformClientHandshakeWithTracer executes the Viewer side of the MRDP v1 handshake while emitting
+// OpenSSH-style `debug1..3:` protocol diagnostics into `tracer` (when non-nil).
+func PerformClientHandshakeWithTracer(
+	conn net.Conn,
+	cliBanner ClientBanner,
+	accessPassword string,
+	onProgress func(code StatusCode, detail string),
+	tracer *ProtoTracer,
+) (*EncryptedConn, HandshakeOutcome, error) {
 	var out HandshakeOutcome
 	out.ClientBanner = cliBanner
 
@@ -558,13 +604,24 @@ func PerformClientHandshakeWithProgress(
 	if conn != nil && conn.RemoteAddr() != nil {
 		peerAddr = conn.RemoteAddr().String()
 	}
+	if tracer != nil {
+		tracer.Debugf(1, "mrdp", "Waiting for MRDP v1 ServerHello from %s (client_caps=%s, pw=%s)",
+			peerAddr, FormatProtoCaps(cliBanner.ProtoCaps), RedactSecretTag(accessPassword))
+	}
 	// 1. Read 6-byte ServerHello wire magic first so short non-MyDesk banners (SSH 21B, VNC 12B, HTTP) fail immediately with MRDP-426!
 	var srvFixed [6 + 32 + 32 + 2]byte
 	if _, err := io.ReadFull(conn, srvFixed[0:6]); err != nil {
-		return nil, out, ClassifyProtocolError(err, "handshake", peerAddr, false)
+		cErr := ClassifyProtocolError(err, "handshake", peerAddr, false)
+		if tracer != nil {
+			tracer.Debugf(1, "mrdp", "Reading ServerHello magic from %s failed: %v", peerAddr, cErr)
+		}
+		return nil, out, cErr
 	}
 	if string(srvFixed[0:6]) != mrdpWireMagic {
 		detail := describeUnexpectedWireMagic(srvFixed[0:6])
+		if tracer != nil {
+			tracer.Debugf(1, "mrdp", "[%s] %s (bytes=%s)", StatusProtocolMismatch, detail, HexPrefix(srvFixed[0:6], 6))
+		}
 		return nil, out, NewProtocolError(StatusProtocolMismatch, "handshake", peerAddr, detail, errors.New(detail))
 	}
 	if _, err := io.ReadFull(conn, srvFixed[6:]); err != nil {
@@ -589,6 +646,12 @@ func PerformClientHandshakeWithProgress(
 		out.ServerBanner.Arch = sysfallback.SanitizePeerDisplayString(out.ServerBanner.Arch, 24)
 	}
 	out.NegotiatedCap = out.ServerBanner.ProtoCaps & cliBanner.ProtoCaps
+	if tracer != nil {
+		tracer.Debugf(1, "mrdp", "Received ServerHello from %s: device_id=%q host=%q os=%s/%s server_caps=%s negotiated=%s",
+			peerAddr, out.ServerBanner.DeviceID, out.ServerBanner.Hostname, out.ServerBanner.OS, out.ServerBanner.Arch,
+			FormatProtoCaps(out.ServerBanner.ProtoCaps), FormatProtoCaps(out.NegotiatedCap))
+		tracer.Debugf(2, "mrdp", "Server ephemeral X25519 pub=%s salt=%s", HexPrefix(srvPubBytes, 8), HexPrefix(srvSalt, 8))
+	}
 
 	curve := ecdh.X25519()
 	srvPub, err := curve.NewPublicKey(srvPubBytes)
@@ -623,15 +686,22 @@ func PerformClientHandshakeWithProgress(
 	copy(msg[64:96], cliMAC)
 	binary.BigEndian.PutUint16(msg[96:98], uint16(len(cbJSON)))
 	copy(msg[98:], cbJSON)
+	if tracer != nil {
+		tracer.Debugf(2, "mrdp", "Sending ClientAuth (%dB): cli_pub=%s cli_mac=%s quality=%s fps=%d view_only=%v",
+			len(msg), HexPrefix(cliPub, 8), HexPrefix(cliMAC, 8), cliBanner.QualityMode, cliBanner.MaxFPS, cliBanner.ViewOnly)
+	}
 	if err := writeFull(conn, msg); err != nil {
-		return nil, out, ClassifyProtocolError(err, "handshake", "", false)
+		return nil, out, ClassifyProtocolError(err, "handshake", peerAddr, false)
 	}
 
 	// 3. Read ServerAuth verification (handle optional `0x10` MRDP-102 pending-approval progress heartbeat first)
 	_ = conn.SetDeadline(time.Now().Add(35 * time.Second))
 	var status [1]byte
 	if _, err := io.ReadFull(conn, status[:]); err != nil {
-		return nil, out, ClassifyProtocolError(err, "handshake", "", false)
+		return nil, out, ClassifyProtocolError(err, "handshake", peerAddr, false)
+	}
+	if tracer != nil {
+		tracer.Debugf(1, "mrdp", "Received MRDP handshake wire status: %s", MRDPWireStatusName(status[0]))
 	}
 	if status[0] == wireStatusApprovalPending {
 		if onProgress != nil {
@@ -639,23 +709,29 @@ func PerformClientHandshakeWithProgress(
 		}
 		_ = conn.SetDeadline(time.Now().Add(35 * time.Second))
 		if _, err := io.ReadFull(conn, status[:]); err != nil {
-			return nil, out, ClassifyProtocolError(err, "approval", "", false)
+			return nil, out, ClassifyProtocolError(err, "approval", peerAddr, false)
+		}
+		if tracer != nil {
+			tracer.Debugf(1, "mrdp", "Received post-approval wire status: %s", MRDPWireStatusName(status[0]))
 		}
 	}
 
 	switch status[0] {
 	case wireStatusOK:
 		// proceed to verify mutual server MAC
+	case wireStatusAuthFailed:
+		return nil, out, NewProtocolError(StatusAuthFailed, "auth", peerAddr, ErrAuthenticationFailed.Error(), ErrAuthenticationFailed)
 	case wireStatusRateLimited:
-		return nil, out, NewProtocolError(StatusRateLimited, "auth", "", ErrRateLimited.Error(), ErrRateLimited)
+		return nil, out, NewProtocolError(StatusRateLimited, "auth", peerAddr, ErrRateLimited.Error(), ErrRateLimited)
 	case wireStatusRejected:
-		return nil, out, NewProtocolError(StatusRejected, "approval", "", ErrConnectionRejected.Error(), ErrConnectionRejected)
+		return nil, out, NewProtocolError(StatusRejected, "approval", peerAddr, ErrConnectionRejected.Error(), ErrConnectionRejected)
 	case wireStatusHostBusy:
-		return nil, out, NewProtocolError(StatusHostBusy, "policy", "", ErrHostBusySingleSession.Error(), ErrHostBusySingleSession)
+		return nil, out, NewProtocolError(StatusHostBusy, "policy", peerAddr, ErrHostBusySingleSession.Error(), ErrHostBusySingleSession)
 	case wireStatusApprovalTimeout:
-		return nil, out, NewProtocolError(StatusApprovalTimeout, "approval", "", ErrApprovalTimeout.Error(), ErrApprovalTimeout)
+		return nil, out, NewProtocolError(StatusApprovalTimeout, "approval", peerAddr, ErrApprovalTimeout.Error(), ErrApprovalTimeout)
 	default:
-		return nil, out, NewProtocolError(StatusAuthFailed, "auth", "", ErrAuthenticationFailed.Error(), ErrAuthenticationFailed)
+		detail := fmt.Sprintf("mydesk: unexpected MRDP handshake status byte 0x%02x", status[0])
+		return nil, out, NewProtocolError(StatusProtocolMismatch, "handshake", peerAddr, detail, errors.New(detail))
 	}
 
 	var srvVerify [32 + 5]byte
@@ -682,18 +758,24 @@ func PerformClientHandshakeWithProgress(
 	if err != nil {
 		return nil, out, err
 	}
+	if tracer != nil {
+		tracer.Debugf(1, "mrdp", "[%s] Mutual E2EE verified: fingerprint=%s perms=0x%02x screen=%dx%d",
+			StatusOK, out.Fingerprint, out.InitPermFlags, out.InitWidth, out.InitHeight)
+	}
 	return &EncryptedConn{
-		raw:  conn,
-		send: sendAEAD,
-		recv: recvAEAD,
+		raw:    conn,
+		send:   sendAEAD,
+		recv:   recvAEAD,
+		tracer: tracer,
 	}, out, nil
 }
 
 func describeUnexpectedWireMagic(prefix []byte) string {
+	if desc, ok := DetectForeignWireBanner(prefix, false); ok {
+		return "mydesk: unrecognized protocol magic (" + desc + ")"
+	}
 	p := string(prefix)
 	switch {
-	case strings.HasPrefix(p, "MRLY"):
-		return "mydesk: unrecognized protocol magic (connected to Public Relay Hub port 21118 instead of Host Direct port 21119)"
 	case strings.HasPrefix(p, "SSH-"):
 		return "mydesk: unrecognized protocol magic (target port is running SSH instead of MyDesk port 21119)"
 	case strings.HasPrefix(p, "RFB "):
@@ -701,7 +783,7 @@ func describeUnexpectedWireMagic(prefix []byte) string {
 	case strings.HasPrefix(p, "HTTP"):
 		return "mydesk: unrecognized protocol magic (target port is running HTTP instead of MyDesk port 21119)"
 	default:
-		return "mydesk: unrecognized protocol magic (not an MRDP v1 endpoint; verify MyDesk Direct port 21119)"
+		return fmt.Sprintf("mydesk: unrecognized protocol magic 0x%s (not an MRDP v1 endpoint; verify MyDesk Direct port 21119)", HexPrefix(prefix, 6))
 	}
 }
 

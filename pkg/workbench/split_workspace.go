@@ -612,7 +612,7 @@ func RenderDisconnectedOverlay(app *AppState, tab *TabSession) {
 		if isConn && tab.DesktopView != nil {
 			connStageCode, connLatestLine = ExtractLatestMyDeskProgressStage(tab.DesktopView.LogText.Get())
 		}
-		diagCode, diagTitle, diagHint, cleanDetail := FormatMyDeskDiagnostic(app, reason)
+		diagCode, diagTitle, diagHint, cleanDetail := FormatMyDeskDiagnosticForScheme(app, reason, isMyDesk && !isConn)
 		hasStructuredDiag := !isConn && (isMyDesk || diagCode != "")
 
 		justifyMode := s.End
@@ -635,7 +635,11 @@ func RenderDisconnectedOverlay(app *AppState, tab *TabSession) {
 					borderCol = s.Palette.Accent
 				}
 			} else if isDisc {
-				borderCol = s.Palette.Danger
+				if diagCode == mydesk.StatusSessionClosed {
+					borderCol = s.Palette.Warning
+				} else {
+					borderCol = s.Palette.Danger
+				}
 			}
 			card := ui.Column().
 				PassThrough(false).
@@ -707,13 +711,17 @@ func RenderDisconnectedOverlay(app *AppState, tab *TabSession) {
 				}
 
 				if hasStructuredDiag {
+					diagAccent := s.Palette.Danger
+					if diagCode == mydesk.StatusSessionClosed {
+						diagAccent = s.Palette.Warning
+					}
 					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true)).Children(func() {
 						if diagCode != "" {
 							ui.Text("[" + string(diagCode) + "]").Style(
 								s.Font("monospace"),
 								s.FontSize(12),
 								s.FontWeight(s.Bold),
-								s.TextColor(s.Palette.Danger),
+								s.TextColor(diagAccent),
 							)
 						}
 						headTitle := diagTitle
@@ -723,7 +731,7 @@ func RenderDisconnectedOverlay(app *AppState, tab *TabSession) {
 						ui.Text(headTitle).Style(
 							s.FontSize(13),
 							s.FontWeight(s.Bold),
-							s.TextColor(s.Palette.Danger),
+							s.TextColor(diagAccent),
 						)
 					})
 					if diagHint != "" {
@@ -782,6 +790,16 @@ func RenderDisconnectedOverlay(app *AppState, tab *TabSession) {
 							}
 						}
 						if tab.Mode.Peek() == string(ViewModeDesktop) && tab.DesktopView != nil {
+							if isMyDesk {
+								dbgLvl := app.MyDeskDebugLevel()
+								GhostPillButton(app.T("mydesk.diag_retry_btn"), app.TP("mydesk.diag_retry_tip"), dbgLvl > 0, func() {
+									if mydesk.GlobalDebugLevel() < 2 {
+										app.SetMyDeskDebugLevel(2)
+									}
+									tab.DesktopView.LogBarOpen.Set(true)
+									app.ReconnectTab(tab)
+								})
+							}
 							GhostPillButton(app.T("desk.proto_log"), app.TP("desk.proto_log_title"), tab.DesktopView.LogBarOpen.Get(), func() {
 								tab.DesktopView.LogBarOpen.Update(func(v bool) bool { return !v })
 							})

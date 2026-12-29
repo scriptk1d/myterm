@@ -597,9 +597,6 @@ func (s *HostServer) Stop() {
 		_ = uacP.Close()
 	}
 
-	if cancel != nil {
-		cancel()
-	}
 	if lanResp != nil {
 		_ = lanResp.Close()
 	}
@@ -618,6 +615,19 @@ func (s *HostServer) Stop() {
 	s.viewers = make(map[uint64]*hostViewer)
 	s.viewersMu.Unlock()
 
+	// Deliver encrypted MsgDisconnect (MRDP-410) to all active viewers BEFORE cancelling server context
+	// so viewerReadLoop's defer does not race to close encConn with bare EOF first.
+	for _, v := range active {
+		if !v.closed.Swap(true) {
+			v.closeAllShells()
+			if v.encConn != nil {
+				_ = v.encConn.SetWriteDeadline(time.Now().Add(150 * time.Millisecond))
+				_ = v.encConn.WriteMessage(MsgDisconnect, []byte("remote host service stopped"))
+				_ = v.encConn.Close()
+			}
+		}
+	}
+
 	s.approvalsMu.Lock()
 	pend := s.approvals
 	s.approvals = make(map[uint64]*pendingApprovalSlot)
@@ -633,14 +643,8 @@ func (s *HostServer) Stop() {
 		go notifyApproval()
 	}
 
-	for _, v := range active {
-		v.closed.Store(true)
-		v.closeAllShells()
-		if v.encConn != nil {
-			_ = v.encConn.SetWriteDeadline(time.Now().Add(150 * time.Millisecond))
-			_ = v.encConn.WriteMessage(MsgDisconnect, []byte("remote host service stopped"))
-			_ = v.encConn.Close()
-		}
+	if cancel != nil {
+		cancel()
 	}
 	s.activeViewers.Store(0)
 	s.relayConnected.Store(false)
@@ -1891,13 +1895,17 @@ func (s *HostServer) serveConnWithTransport(ctx context.Context, rawConn net.Con
 	}()
 
 	defer func() {
-		viewer.closed.Store(true)
+		wasClosed := viewer.closed.Swap(true)
 		vCancel()
 		viewer.closeAllShells()
 		s.viewersMu.Lock()
 		delete(s.viewers, vid)
 		s.viewersMu.Unlock()
 		s.activeViewers.Add(-1)
+		if !wasClosed && ctx.Err() != nil {
+			_ = encConn.SetWriteDeadline(time.Now().Add(150 * time.Millisecond))
+			_ = encConn.WriteMessage(MsgDisconnect, []byte("remote host service stopped"))
+		}
 		_ = encConn.Close()
 		pipeWG.Wait()
 		if rem := viewer.latestRawFrame.Swap(nil); rem != nil {

@@ -69,9 +69,11 @@ static void print_usage(const char *prog)
     printf("  --single-viewer            Allow at most one active viewer session\n");
     printf("  --no-lan                   Disable UDP 21120 MYDESK-LAN-1 broadcast responder\n");
     printf("  --status-interval <sec>    Periodic telemetry log interval (0 = off, default: 30)\n\n");
-    printf("General:\n");
-    printf("  --version                  Print version, OS/arch, and license\n");
-    printf("  --help                     Print this help message\n");
+    printf("Diagnostics & General:\n");
+    printf("  -v, -vv, -vvv, --verbose   Increase ssh -v style protocol debug verbosity (debug1..debug3)\n");
+    printf("  --debug <0..3>             Set explicit protocol debug trace level (or MYDESK_DEBUG=1..3)\n");
+    printf("  -V, --version              Print version, OS/arch, and license\n");
+    printf("  -h, --help                 Print this help message\n");
 }
 
 int main(int argc, char **argv)
@@ -95,6 +97,7 @@ int main(int argc, char **argv)
     int i;
     int rc = 0;
 
+    md_init_debug_from_env();
     md_host_config_defaults(&hcfg);
 
     for (i = 1; i < argc; ++i) {
@@ -102,11 +105,21 @@ int main(int argc, char **argv)
         if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) {
             print_usage(argv[0]);
             return 0;
-        } else if (strcmp(arg, "--version") == 0 || strcmp(arg, "-v") == 0) {
+        } else if (strcmp(arg, "--version") == 0 || strcmp(arg, "-V") == 0) {
             printf("mydeskd v%s (%s/%s, C11 Zero-Dependency)\n",
                    MYDESKD_VERSION, md_host_os_name(), md_host_arch_name());
             printf("License: MIT & MITNC-1.0 (Copyright (c) 2026 scriptk1d)\n");
             return 0;
+        } else if (strcmp(arg, "-v") == 0 || strcmp(arg, "--verbose") == 0) {
+            md_set_debug_level(md_get_debug_level() + 1);
+        } else if (strcmp(arg, "-vv") == 0) {
+            md_set_debug_level(md_get_debug_level() < 2 ? 2 : md_get_debug_level() + 1);
+        } else if (strcmp(arg, "-vvv") == 0) {
+            md_set_debug_level(3);
+        } else if (strcmp(arg, "--debug") == 0 && i + 1 < argc) {
+            md_set_debug_level(atoi(argv[++i]));
+        } else if (strncmp(arg, "--debug=", 8) == 0) {
+            md_set_debug_level(atoi(arg + 8));
         } else if (strcmp(arg, "--relay") == 0) {
             mode = MD_MODE_RELAY;
         } else if (strcmp(arg, "--host") == 0) {
@@ -177,6 +190,13 @@ int main(int argc, char **argv)
     if (md_net_init() != 0) {
         fprintf(stderr, "error: failed to initialize networking\n");
         return 1;
+    }
+
+    if (md_get_debug_level() > 0) {
+        md_log_diag(1, "daemon", "mydeskd v%s starting on %s/%s (debug_level=%d, mode=%s)",
+                    MYDESKD_VERSION, md_host_os_name(), md_host_arch_name(),
+                    md_get_debug_level(),
+                    mode == MD_MODE_RELAY ? "relay" : (mode == MD_MODE_HOST ? "host" : "both"));
     }
 
     signal(SIGINT, on_signal);

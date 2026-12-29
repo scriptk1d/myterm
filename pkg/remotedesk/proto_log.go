@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file proto_log.go
- * @brief Thread-safe step-by-step VNC/RDP protocol diagnostic logger and pure-Go 5x7 pixel font canvas renderer.
+ * @brief Thread-safe step-by-step VNC/RDP/MyDesk protocol diagnostic logger and pure-Go 5x7 pixel font canvas renderer.
  * @ingroup remotedesk
  */
 package remotedesk
@@ -9,6 +11,8 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"net"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -40,28 +44,147 @@ func NewProtoLogBuffer(target string, onLog func(string)) *ProtoLogBuffer {
 	}
 }
 
+func defaultSchemePort(scheme string) string {
+	switch scheme {
+	case "mydesk":
+		return "21119"
+	case "vnc":
+		return "5900"
+	case "rdp":
+		return "3389"
+	default:
+		return ""
+	}
+}
+
+func extractNineDigitID(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", false
+	}
+	var b [9]byte
+	n := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			if n >= 9 {
+				return "", false
+			}
+			b[n] = c
+			n++
+		} else if c == '-' || c == ' ' {
+			continue
+		} else {
+			return "", false
+		}
+	}
+	if n != 9 {
+		return "", false
+	}
+	return string(b[:]), true
+}
+
 func normalizeLogKey(target string) string {
 	t := strings.TrimSpace(target)
-	if idx := strings.IndexByte(t, '?'); idx > 0 {
-		t = t[:idx]
+	schIdx := strings.Index(t, "://")
+	if schIdx <= 0 {
+		if qIdx := strings.IndexByte(t, '?'); qIdx > 0 {
+			t = t[:qIdx]
+		}
+		return strings.ToLower(t)
 	}
-	// Strip password from userinfo in key so redacted UI URIs match raw URIs!
-	if schIdx := strings.Index(t, "://"); schIdx > 0 {
-		rest := t[schIdx+3:]
-		if atIdx := strings.LastIndexByte(rest, '@'); atIdx >= 0 {
-			userinfo := rest[:atIdx]
-			hostPart := rest[atIdx+1:]
-			if colIdx := strings.IndexByte(userinfo, ':'); colIdx >= 0 {
-				userinfo = userinfo[:colIdx]
-			}
-			if userinfo != "" {
-				t = t[:schIdx+3] + userinfo + "@" + hostPart
+
+	scheme := strings.ToLower(t[:schIdx])
+	rest := t[schIdx+3:]
+
+	// Split userinfo@ BEFORE stripping '#' or '/' so unescaped '#' or '/' inside passwords never truncates host:port.
+	preQuery := rest
+	if qIdx := strings.IndexByte(rest, '?'); qIdx >= 0 {
+		preQuery = rest[:qIdx]
+	}
+	var userinfo string
+	afterAt := rest
+	if atIdx := strings.LastIndexByte(preQuery, '@'); atIdx >= 0 {
+		userinfo = preQuery[:atIdx]
+		afterAt = rest[atIdx+1:]
+		if colIdx := strings.IndexByte(userinfo, ':'); colIdx >= 0 {
+			userinfo = userinfo[:colIdx]
+		}
+	}
+
+	if hashIdx := strings.IndexByte(afterAt, '#'); hashIdx >= 0 {
+		afterAt = afterAt[:hashIdx]
+	}
+	var rawQuery string
+	if qIdx := strings.IndexByte(afterAt, '?'); qIdx >= 0 {
+		rawQuery = afterAt[qIdx+1:]
+		afterAt = afterAt[:qIdx]
+	}
+
+	hostPort := afterAt
+	var pathPart string
+	if slashIdx := strings.IndexByte(afterAt, '/'); slashIdx >= 0 {
+		hostPort = afterAt[:slashIdx]
+		pathPart = afterAt[slashIdx:]
+	}
+
+	defPort := defaultSchemePort(scheme)
+	hostOnly := hostPort
+	portOnly := ""
+	if h, p, err := net.SplitHostPort(hostPort); err == nil {
+		hostOnly = h
+		portOnly = p
+		if defPort != "" && p == defPort {
+			if strings.Contains(h, ":") {
+				hostPort = "[" + h + "]"
 			} else {
-				t = t[:schIdx+3] + hostPart
+				hostPort = h
+			}
+			portOnly = ""
+		} else {
+			hostPort = net.JoinHostPort(h, p)
+		}
+	}
+
+	if scheme == "mydesk" {
+		var queryDevID string
+		if rawQuery != "" {
+			if qv, err := url.ParseQuery(rawQuery); err == nil {
+				queryDevID = strings.TrimSpace(qv.Get("device_id"))
+			}
+		}
+		if hostOnly == "" || strings.EqualFold(hostOnly, "lan") {
+			cand := strings.Trim(strings.TrimSpace(pathPart), "/")
+			if cand == "" {
+				cand = queryDevID
+			}
+			if cand != "" {
+				hostOnly = cand
+				hostPort = cand
+				portOnly = ""
+				pathPart = ""
+			}
+		}
+		if portOnly == "" {
+			if digits, ok := extractNineDigitID(hostOnly); ok {
+				hostPort = digits
+				pathPart = ""
 			}
 		}
 	}
-	return strings.ToLower(t)
+
+	var out strings.Builder
+	out.WriteString(scheme)
+	out.WriteString("://")
+	if userinfo != "" {
+		out.WriteString(strings.ToLower(userinfo))
+		out.WriteByte('@')
+	}
+	out.WriteString(strings.ToLower(hostPort))
+	if pathPart != "" {
+		out.WriteString(strings.ToLower(pathPart))
+	}
+	return out.String()
 }
 
 // Logf appends a formatted, millisecond-timestamped diagnostic line.
@@ -106,7 +229,7 @@ func (l *ProtoLogBuffer) Lines() []string {
 }
 
 // RecentProtocolLogs retrieves the latest handshake/session logs for a connection URI or host:port,
-// even when DialRDP or DialVNC failed before returning a session object.
+// even when DialRDP, DialVNC, or DialClient failed before returning a session object.
 func RecentProtocolLogs(uriOrTarget string) []string {
 	key := normalizeLogKey(uriOrTarget)
 	recentLogsMu.RLock()

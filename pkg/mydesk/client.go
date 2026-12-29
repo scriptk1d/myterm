@@ -46,6 +46,7 @@ type ClientConfig struct {
 	LANBroadcastAddrs   []string // Optional explicit broadcast target addresses for LAN DeviceID probe
 	LocalBindIP         string   // Optional local NIC IPv4 for outbound LAN discovery broadcast
 	IsTunneled          bool     // True when dialing through a non-direct proxy/tunnel transport (disables raw UDP/LAN bypass)
+	DebugLevel          int      // OpenSSH-style verbose protocol trace level: 0=standard, 1=-v, 2=-vv, 3=-vvv
 	Dial                func(ctx context.Context, network, addr string) (net.Conn, error)
 	OnClipText          func(string)
 	OnClipFiles         func([]string)
@@ -111,6 +112,7 @@ type ClientSession struct {
 	allowShell atomic.Bool
 	viewOnly   bool
 	plog       *remotedesk.ProtoLogBuffer
+	tracer     *ProtoTracer
 
 	fbMu      sync.RWMutex
 	fb        *image.RGBA
@@ -201,11 +203,32 @@ var _ remotedesk.DesktopSession = (*ClientSession)(nil)
 
 // DialClient establishes a direct or Public-Relay-tunneled `MRDP v1` E2EE remote desktop session.
 func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
-	logTarget := cfg.URI
+	logTarget := strings.TrimSpace(cfg.URI)
 	if logTarget == "" {
-		logTarget = cfg.Host
+		h := strings.TrimSpace(cfg.Host)
+		d := strings.TrimSpace(cfg.DeviceID)
+		if (h == "" || strings.EqualFold(h, "lan")) && d != "" {
+			logTarget = "mydesk://" + d
+		} else if h != "" && cfg.Port > 0 {
+			if _, _, sErr := net.SplitHostPort(h); sErr == nil {
+				logTarget = "mydesk://" + h
+			} else {
+				logTarget = "mydesk://" + net.JoinHostPort(h, strconv.Itoa(cfg.Port))
+			}
+		} else if h != "" {
+			logTarget = "mydesk://" + h
+		} else if d != "" {
+			logTarget = "mydesk://" + d
+		}
 	}
 	plog := remotedesk.NewProtoLogBuffer(logTarget, cfg.OnLog)
+	tracer := NewProtoTracer(plog, cfg.DebugLevel)
+	ctx = WithDebugTracer(ctx, tracer)
+	if tracer.EffectiveLevel() > 0 {
+		tracer.Debugf(1, "client", "Starting MyDesk connection (debug_level=%d, target=%q, device_id=%q, relay=%q, transport=%q, pw=%s, relay_token=%s)",
+			tracer.EffectiveLevel(), cfg.Host, cfg.DeviceID, cfg.RelayAddr, cfg.Transport,
+			RedactSecretTag(cfg.Password), RedactSecretTag(cfg.RelayToken))
+	}
 	if strings.TrimSpace(cfg.Password) == "" {
 		pErr := NewProtocolError(StatusAuthFailed, "auth", logTarget, "mydesk: empty access password (enter the 10-character Host Access Password)", ErrAuthenticationFailed)
 		plog.Logf("%v", pErr)
@@ -400,9 +423,9 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 		ProtoCaps:   ProtoCapsCurrent,
 	}
 
-	encConn, outcome, hErr := PerformClientHandshakeWithProgress(rawConn, cliBanner, cfg.Password, func(code StatusCode, detail string) {
+	encConn, outcome, hErr := PerformClientHandshakeWithTracer(rawConn, cliBanner, cfg.Password, func(code StatusCode, detail string) {
 		plog.Logf("[%s] %s", code, detail)
-	})
+	}, tracer)
 	if hErr != nil {
 		_ = rawConn.Close()
 		cErr := ClassifyProtocolError(hErr, "handshake", logTarget, viaRelay)
@@ -451,6 +474,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 		ptrWakeCh:    make(chan struct{}, 1),
 		viewOnly:   cfg.ViewOnly,
 		plog:       plog,
+		tracer:     tracer,
 		fb:            image.NewRGBA(image.Rect(0, 0, initW, initH)),
 		fbScratch:     image.NewRGBA(image.Rect(0, 0, initW, initH)),
 		width:         initW,
@@ -1026,9 +1050,17 @@ func (c *ClientSession) failStream(err error) {
 	if err == nil {
 		err = errors.New("remote server closed connection")
 	}
-	c.plog.Logf("MyDesk stream disconnected: %v", err)
-	c.cleanupMultiplexedChannels(err)
-	c.setState(protocol.StateError, err)
+	target := c.uri
+	if target == "" {
+		target = c.remoteHost
+	}
+	classified := ClassifyProtocolError(err, "stream", target, c.viaRelay)
+	if c.tracer != nil {
+		c.tracer.Debugf(1, "session", "Stream terminated (transport=%s, via_relay=%v): %v", c.transportMode, c.viaRelay, classified)
+	}
+	c.plog.Logf("MyDesk stream disconnected: %v", classified)
+	c.cleanupMultiplexedChannels(classified)
+	c.setState(protocol.StateError, classified)
 	if c.encConn != nil {
 		_ = c.encConn.Close()
 	}
@@ -1046,14 +1078,17 @@ func (c *ClientSession) keepaliveLoop() {
 			return
 		case now := <-ticker.C:
 			lastRx := c.lastRxNano.Load()
-			if lastRx > 0 && time.Duration(now.UnixNano()-lastRx) > 4500*time.Millisecond {
-				c.failStream(errors.New("remote host heartbeat timeout (server disconnected)"))
+			idle := time.Duration(now.UnixNano() - lastRx)
+			if lastRx > 0 && idle > 4500*time.Millisecond {
+				detail := fmt.Sprintf("mydesk: remote host heartbeat timeout after %dms without incoming frames (transport=%s)",
+					idle.Milliseconds(), c.transportMode)
+				c.failStream(NewProtocolError(StatusHeartbeatTimeout, "keepalive", c.remoteHost, detail, ErrHeartbeatTimeout))
 				return
 			}
 			var ts [8]byte
 			binary.BigEndian.PutUint64(ts[:], uint64(now.UnixNano()))
 			if err := c.sendEncrypted(MsgPing, ts[:]); err != nil {
-				c.failStream(err)
+				c.failStream(ClassifyProtocolError(err, "stream", c.remoteHost, c.viaRelay))
 				return
 			}
 		}
@@ -1071,6 +1106,12 @@ func (c *ClientSession) readLoop() {
 		_ = c.encConn.SetReadDeadline(time.Now().Add(6 * time.Second))
 		msgType, payload, err := c.encConn.ReadMessage()
 		if err != nil {
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				detail := fmt.Sprintf("mydesk: remote host heartbeat timeout (6s read deadline exceeded on %s)", c.transportMode)
+				c.failStream(NewProtocolError(StatusHeartbeatTimeout, "keepalive", c.remoteHost, detail, ErrHeartbeatTimeout))
+				return
+			}
 			c.failStream(err)
 			return
 		}
@@ -1081,11 +1122,11 @@ func (c *ClientSession) readLoop() {
 
 		switch msgType {
 		case MsgDisconnect:
-			reason := strings.TrimSpace(string(payload))
+			reason := sysfallback.SanitizePeerDisplayString(strings.TrimSpace(string(payload)), 160)
 			if reason == "" {
 				reason = "remote server closed session"
 			}
-			c.failStream(errors.New(reason))
+			c.failStream(NewProtocolError(StatusSessionClosed, "session", c.remoteHost, "mydesk: "+reason, ErrSessionClosedByHost))
 			return
 		case MsgFramePatch:
 			if len(payload) < 16+7 {

@@ -1272,9 +1272,13 @@ func punchUDPP2PWithSubnets(
 	peerCandidates []string,
 	localSubnets []*net.IPNet,
 ) (*UDPStreamConn, error) {
+	tr := TracerFromContext(ctx)
 	targets := RankUDPCandidatesForPeer(peerCandidates, localSubnets)
 	if len(targets) == 0 {
 		return nil, errors.New("mydesk p2p: empty peer UDP candidate list")
+	}
+	if tr != nil {
+		tr.Debugf(2, "p2p", "Ranked %d peer UDP candidates (is_host=%v): top=%v", len(targets), isHost, targets[0])
 	}
 	hasOnLinkCandidate := isDirectOnLinkIP(targets[0].IP, localSubnets)
 
@@ -1307,6 +1311,9 @@ func punchUDPP2PWithSubnets(
 		mode := TransportUDPP2P
 		if chosen.IP != nil && chosen.IP.IsPrivate() {
 			mode = TransportLANDirectUDP
+		}
+		if tr != nil {
+			tr.Debugf(2, "p2p", "Committed verified UDP path -> %v (mode=%s, conn_id=0x%016x)", chosen, mode, connID)
 		}
 		st := newUDPStreamConn(localConn, true, chosen, connID, mode, true, nil, &udpPunchResponderConfig{nonce: sessionNonce, isHost: isHost, localSubnets: localSubnets})
 		return st, nil

@@ -62,12 +62,18 @@ extern "C" {
 #define MD_RELAY_CTRL_PONG                 0x11U
 #define MD_RELAY_CTRL_WAKE                 0x12U
 #define MD_RELAY_CTRL_WAKE_P2P             0x14U
+#define MD_RELAY_CTRL_WAKE_V2              0x16U
 
-/* MRLY statuses */
+/* MRLY wire statuses (0x01..0x09, exact match to Go pkg/mydesk/relay.go) */
 #define MD_RELAY_STATUS_OK                 0x01U
 #define MD_RELAY_STATUS_UNAUTHORIZED       0x02U
 #define MD_RELAY_STATUS_HOST_OFFLINE       0x03U
 #define MD_RELAY_STATUS_TIMEOUT            0x04U
+#define MD_RELAY_STATUS_BAD_REQUEST        0x05U
+#define MD_RELAY_STATUS_SESSION_LIMIT      0x06U
+#define MD_RELAY_STATUS_DEVICE_CONFLICT    0x07U
+#define MD_RELAY_STATUS_SESSION_GONE       0x08U
+#define MD_RELAY_STATUS_FEATURE_DISABLED   0x09U
 
 /* MRLY P2P commit bytes */
 #define MD_RELAY_P2P_COMMIT_USE_UDP        0x01U
@@ -111,6 +117,7 @@ extern "C" {
 #define MD_MSG_CLIP_FILES_OFFER            0x30U
 #define MD_MSG_CLIP_FILE_PULL_REQ          0x31U
 #define MD_MSG_CLIP_FILE_PULL_RESP         0x32U
+#define MD_MSG_CLIP_FILES_READY            0x33U
 #define MD_MSG_HOST_STATUS                 0x34U
 #define MD_MSG_ELEVATION_REQ               0x35U
 #define MD_MSG_DISCONNECT                  0x36U
@@ -133,6 +140,58 @@ extern "C" {
 #define MD_PROTO_CAP_COPYRECT   (1U << 0)
 #define MD_PROTO_CAP_OOB_CURSOR (1U << 1)
 #define MD_PROTO_CAP_STATUS_V2  (1U << 2)
+
+/* --------------------------------------------------------------------------
+ * Canonical MRDP / MRLY Protocol Error & State Registry
+ * -------------------------------------------------------------------------- */
+
+typedef enum md_proto_err {
+    MD_PROTO_OK = 0,
+
+    /* MRDP 4xx Client, Authentication, Policy & Target Errors */
+    MD_PROTO_ERR_BAD_TARGET = 1,             /* MRDP-400 */
+    MD_PROTO_ERR_AUTH_FAILED = 2,            /* MRDP-401 */
+    MD_PROTO_ERR_REJECTED = 3,               /* MRDP-403 */
+    MD_PROTO_ERR_LAN_NOT_FOUND = 4,          /* MRDP-404 */
+    MD_PROTO_ERR_APPROVAL_TIMEOUT = 5,       /* MRDP-408 */
+    MD_PROTO_ERR_HOST_BUSY = 6,              /* MRDP-409 */
+    MD_PROTO_ERR_SESSION_CLOSED = 7,         /* MRDP-410 */
+    MD_PROTO_ERR_DEVICE_ID_MISMATCH = 8,     /* MRDP-422 */
+    MD_PROTO_ERR_PROTOCOL_MISMATCH = 9,      /* MRDP-426 */
+    MD_PROTO_ERR_RATE_LIMITED = 10,          /* MRDP-429 */
+
+    /* MRDP 5xx Network, Transport & Record Integrity Errors */
+    MD_PROTO_ERR_DNS_FAILED = 11,            /* MRDP-501 */
+    MD_PROTO_ERR_CONN_REFUSED = 12,          /* MRDP-502 */
+    MD_PROTO_ERR_NET_UNREACHABLE = 13,       /* MRDP-503 */
+    MD_PROTO_ERR_TIMEOUT = 14,               /* MRDP-504 */
+    MD_PROTO_ERR_AEAD_INTEGRITY = 15,        /* MRDP-507 */
+    MD_PROTO_ERR_HEARTBEAT_TIMEOUT = 16,     /* MRDP-508 */
+
+    /* MRLY 4xx/5xx Public Relay Errors */
+    MD_PROTO_ERR_RELAY_BAD_REQUEST = 20,     /* MRLY-400 */
+    MD_PROTO_ERR_RELAY_UNAUTHORIZED = 21,    /* MRLY-401 */
+    MD_PROTO_ERR_RELAY_FEATURE_DISABLED = 22,/* MRLY-403 */
+    MD_PROTO_ERR_RELAY_HOST_OFFLINE = 23,    /* MRLY-404 */
+    MD_PROTO_ERR_RELAY_DEVICE_CONFLICT = 24, /* MRLY-409 */
+    MD_PROTO_ERR_RELAY_SESSION_GONE = 25,    /* MRLY-410 */
+    MD_PROTO_ERR_RELAY_PROTOCOL_MISMATCH = 26,/* MRLY-426 */
+    MD_PROTO_ERR_RELAY_DNS_FAILED = 27,      /* MRLY-501 */
+    MD_PROTO_ERR_RELAY_UNREACHABLE = 28,     /* MRLY-502 */
+    MD_PROTO_ERR_RELAY_SESSION_LIMIT = 29,   /* MRLY-503 */
+    MD_PROTO_ERR_RELAY_TIMEOUT = 30          /* MRLY-504 */
+} md_proto_err_t;
+
+const char *md_proto_err_code(md_proto_err_t err);
+const char *md_proto_err_title(md_proto_err_t err);
+const char *md_relay_role_name(uint8_t role);
+const char *md_relay_status_name(uint8_t status);
+const char *md_mrdp_status_name(uint8_t status);
+const char *md_mrdp_msg_name(uint8_t msg_type);
+const char *md_detect_foreign_wire_magic(const uint8_t *buf, size_t len, int expect_mrly);
+md_proto_err_t md_map_sock_err_to_proto(md_sock_err_t serr, int is_relay);
+md_proto_err_t md_map_relay_wire_status(uint8_t status);
+md_proto_err_t md_map_mrdp_wire_status(uint8_t status);
 
 /* --------------------------------------------------------------------------
  * Self-contained RFC cryptographic primitives
@@ -188,6 +247,11 @@ int md_relay_client_handshake(md_sock_t sock, const char *relay_token,
                               uint8_t role, const char *id_payload,
                               uint8_t *out_status);
 
+int md_relay_client_handshake_ex(md_sock_t sock, const char *relay_token,
+                                 uint8_t role, const char *id_payload,
+                                 uint8_t *out_status,
+                                 md_proto_err_t *out_err);
+
 typedef struct md_server_banner {
     char device_id[32];
     char hostname[64];
@@ -219,7 +283,7 @@ typedef struct md_encconn {
 /* Server-side MRDP v1 handshake.
  * Returns:
  *   0  on success (status 0x01)
- *  -1  on I/O or rate limit (0x02)
+ *  -1  on I/O, framing, or rate limit (0x02)
  *  -2  on auth MAC mismatch (0x00)
  *  -3  on host busy (0x04)
  */
@@ -233,6 +297,17 @@ int md_mrdp_server_handshake(md_sock_t sock,
                              md_client_banner_t *out_cli_banner,
                              uint8_t *out_granted_perms);
 
+int md_mrdp_server_handshake_ex(md_sock_t sock,
+                                const md_server_banner_t *srv_banner,
+                                const char *access_password,
+                                uint8_t default_perm_flags,
+                                uint16_t init_w, uint16_t init_h,
+                                int is_rate_limited, int is_host_busy,
+                                md_encconn_t *out_conn,
+                                md_client_banner_t *out_cli_banner,
+                                uint8_t *out_granted_perms,
+                                md_proto_err_t *out_err);
+
 /* Client-side MRDP v1 handshake counterpart.
  * Returns 0 on success, negative on error or non-OK status. */
 int md_mrdp_client_handshake(md_sock_t sock,
@@ -243,12 +318,26 @@ int md_mrdp_client_handshake(md_sock_t sock,
                              uint8_t *out_perms,
                              uint16_t *out_w, uint16_t *out_h);
 
+int md_mrdp_client_handshake_ex(md_sock_t sock,
+                                const md_client_banner_t *cli_banner,
+                                const char *access_password,
+                                md_encconn_t *out_conn,
+                                md_server_banner_t *out_srv_banner,
+                                uint8_t *out_perms,
+                                uint16_t *out_w, uint16_t *out_h,
+                                uint8_t *out_wire_status,
+                                md_proto_err_t *out_err);
+
 int md_encconn_write_msg(md_encconn_t *c, uint8_t msg_type,
                          const uint8_t *payload, uint32_t len);
 
 /* Allocates *out_payload (len + 1 bytes, NUL-terminated). Caller must free(). */
 int md_encconn_read_msg(md_encconn_t *c, uint8_t *out_type,
                         uint8_t **out_payload, uint32_t *out_len);
+
+int md_encconn_read_msg_ex(md_encconn_t *c, uint8_t *out_type,
+                           uint8_t **out_payload, uint32_t *out_len,
+                           md_proto_err_t *out_err);
 
 void md_encconn_close(md_encconn_t *c);
 

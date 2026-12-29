@@ -2752,7 +2752,12 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 					s.BorderWidth(0, 0, 1, 0),
 					s.BorderColor(s.Palette.Border),
 				).Children(func() {
-					ui.Text(func() string { return app.T("desk.proto_log_title") }).Style(
+					ui.Text(func() string {
+						if ExtractURIScheme(tab.RawURI) == "mydesk" {
+							return app.T("desk.mydesk_proto_log_title")
+						}
+						return app.T("desk.proto_log_title")
+					}).Style(
 						s.FontSize(10.5),
 						s.FontWeight(s.Bold),
 						s.TextColor(s.Palette.Accent),
@@ -2765,12 +2770,37 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 						s.Grow(1),
 						s.MinWidth(0),
 					)
+					if ExtractURIScheme(tab.RawURI) == "mydesk" {
+						ui.Dynamic(func() {
+							dbgLvl := app.MyDeskDebugLevel()
+							GhostPillButton(app.MyDeskDebugPillLabel(dbgLvl), app.TP("desk.debug_tip"), dbgLvl > 0, func() {
+								next := app.CycleMyDeskDebugLevel()
+								flagName := "OFF"
+								switch next {
+								case 1:
+									flagName = "-v (debug1)"
+								case 2:
+									flagName = "-vv (debug1..2)"
+								case 3:
+									flagName = "-vvv (debug1..3)"
+								}
+								app.StatusBanner.Set("MyDesk protocol trace verbosity: " + flagName)
+							})
+						})
+					}
 					GhostPillButton(app.T("desk.copy_log"), "Clipboard", false, func() {
 						body := dv.LogText.Peek()
+						hdr := "Target: " + app.DisplayURIPeek(tab.RawURI)
+						if ExtractURIScheme(tab.RawURI) == "mydesk" {
+							hdr += fmt.Sprintf(" (debug=%d)", mydesk.GlobalDebugLevel())
+						}
+						if reason := strings.TrimSpace(tab.DisconnectReason.Peek()); reason != "" {
+							hdr += "\nLastStatus: " + reason
+						}
 						if body == "" {
-							body = app.DisplayURIPeek(tab.RawURI)
+							body = hdr
 						} else {
-							body = "Target: " + app.DisplayURIPeek(tab.RawURI) + "\n" + body
+							body = hdr + "\n" + body
 						}
 						app.CopyTextToClipboard(body)
 						app.StatusBanner.Set("Copied protocol diagnostic logs to clipboard")
@@ -2804,12 +2834,18 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 							for _, ln := range strings.Split(rawText, "\n") {
 								col := s.Palette.Text
 								lower := strings.ToLower(ln)
-								if strings.Contains(ln, "[MRDP-4") || strings.Contains(ln, "[MRDP-5") || strings.Contains(ln, "[MRLY-4") || strings.Contains(ln, "[MRLY-5") {
+								if strings.Contains(ln, "[MRDP-410]") {
+									col = s.Palette.Warning
+								} else if strings.Contains(ln, "[MRDP-4") || strings.Contains(ln, "[MRDP-5") || strings.Contains(ln, "[MRLY-4") || strings.Contains(ln, "[MRLY-5") {
 									col = s.Palette.Danger
 								} else if strings.Contains(ln, "[MRDP-102]") || strings.Contains(lower, "error") || strings.Contains(lower, "failed") || strings.Contains(lower, "disconnected") {
 									col = s.Palette.Warning
-								} else if strings.Contains(ln, "[MRDP-200]") || strings.Contains(lower, "succeeded") || strings.Contains(lower, "first graphical frame") || strings.Contains(lower, "confirmactivepdu") || strings.Contains(lower, "mounted") || strings.Contains(lower, "ready") || strings.Contains(lower, "placed") {
+								} else if strings.Contains(ln, "[MRDP-200]") || strings.Contains(ln, "[MRLY-200]") || strings.Contains(lower, "mutual e2ee verified") || strings.Contains(lower, "succeeded") || strings.Contains(lower, "first graphical frame") || strings.Contains(lower, "confirmactivepdu") || strings.Contains(lower, "mounted") || strings.Contains(lower, "ready") || strings.Contains(lower, "placed") {
 									col = s.Palette.Success
+								} else if strings.Contains(ln, "debug1:") {
+									col = s.Palette.Accent
+								} else if strings.Contains(ln, "debug3:") {
+									col = s.Palette.TextMuted
 								}
 								ui.Text(ln).Style(
 									s.Font("monospace"),

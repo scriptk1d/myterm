@@ -1176,6 +1176,22 @@ static void *shell_reader_proc(void *arg)
     return NULL;
 }
 
+static void send_shell_open_error(md_viewer_session_t *sess, uint32_t chan_id, const char *reason)
+{
+    uint8_t pkt[256];
+    size_t rlen = reason ? strlen(reason) : 0U;
+    if (rlen > sizeof(pkt) - 4U) {
+        rlen = sizeof(pkt) - 4U;
+    }
+    md_be32_write(pkt, chan_id);
+    if (rlen > 0U) {
+        memcpy(pkt + 4U, reason, rlen);
+    }
+    md_log_diag(1, "host-shell", "Rejecting SHELL_OPEN chan=%u: %s",
+                (unsigned)chan_id, reason ? reason : "error");
+    sess_write_msg(sess, MD_MSG_SHELL_CLOSE, pkt, (uint32_t)(4U + rlen));
+}
+
 static void handle_shell_open(md_viewer_session_t *sess, const char *json)
 {
     int64_t chan_id64 = 1;
@@ -1188,15 +1204,17 @@ static void handle_shell_open(md_viewer_session_t *sess, const char *json)
     int join_old = 0;
     md_thread_t old_thr;
 
-    if ((sess->granted_perms & MD_PERM_SHELL) == 0U) {
-        return;
-    }
     host_json_i64(json, "chan_id", &chan_id64);
     host_json_i64(json, "cols", &cols64);
     host_json_i64(json, "rows", &rows64);
     if (cols64 < 1) cols64 = 80;
     if (rows64 < 1) rows64 = 24;
     chan_id = (uint32_t)chan_id64;
+
+    if ((sess->granted_perms & MD_PERM_SHELL) == 0U) {
+        send_shell_open_error(sess, chan_id, "remote shell permission disabled by host policy");
+        return;
+    }
 
     memset(&old_thr, 0, sizeof(old_thr));
     md_mutex_lock(&sess->shell_lock);
@@ -1215,6 +1233,7 @@ static void handle_shell_open(md_viewer_session_t *sess, const char *json)
     }
     if (slot < 0) {
         md_mutex_unlock(&sess->shell_lock);
+        send_shell_open_error(sess, chan_id, "maximum concurrent shell channels reached");
         return;
     }
     if (join_old) {
@@ -1679,6 +1698,7 @@ void md_host_serve_viewer_sock(md_host_t *host, md_sock_t sock)
     snprintf(srv_banner.arch_name, sizeof(srv_banner.arch_name), "%s", md_host_arch_name());
     snprintf(srv_banner.device_id, sizeof(srv_banner.device_id), "%s",
              host->cfg.device_id_pretty);
+    srv_banner.proto_caps = MD_PROTO_CAP_STATUS_V2;
 
     md_mutex_lock(&host->lock);
     if (host->cfg.single_viewer && host->active_viewers > 0) {
@@ -1688,24 +1708,35 @@ void md_host_serve_viewer_sock(md_host_t *host, md_sock_t sock)
     is_rl = host_is_rate_limited(host);
 
     memset(&sess, 0, sizeof(sess));
-    if (md_mrdp_server_handshake(sock, &srv_banner,
-                                 host->cfg.access_password,
-                                 host->cfg.default_perms,
-                                 (uint16_t)host->capturer.width,
-                                 (uint16_t)host->capturer.height,
-                                 is_rl, is_busy,
-                                 &sess.ec, &cli_banner, &granted) != 0) {
-        md_mutex_lock(&host->lock);
-        if (host->auth_fail_count < 16) {
-            host->auth_fail_ts[host->auth_fail_count++] = (uint64_t)md_now_mono_ms();
-        } else {
-            memmove(&host->auth_fail_ts[0], &host->auth_fail_ts[1],
-                    15U * sizeof(uint64_t));
-            host->auth_fail_ts[15] = (uint64_t)md_now_mono_ms();
+    {
+        md_proto_err_t hs_err = MD_PROTO_OK;
+        md_sock_set_timeout(sock, 12000U);
+        int hs_rc = md_mrdp_server_handshake_ex(sock, &srv_banner,
+                                                host->cfg.access_password,
+                                                host->cfg.default_perms,
+                                                (uint16_t)host->capturer.width,
+                                                (uint16_t)host->capturer.height,
+                                                is_rl, is_busy,
+                                                &sess.ec, &cli_banner, &granted,
+                                                &hs_err);
+        md_sock_set_timeout(sock, 0U);
+        if (hs_rc != 0) {
+            /* Record brute-force lockout timestamps strictly on password/MAC authentication failure,
+             * never on HOST_BUSY (0x04) or benign TCP disconnects/probes. */
+            if (hs_err == MD_PROTO_ERR_AUTH_FAILED) {
+                md_mutex_lock(&host->lock);
+                if (host->auth_fail_count < 16) {
+                    host->auth_fail_ts[host->auth_fail_count++] = (uint64_t)md_now_mono_ms();
+                } else {
+                    memmove(&host->auth_fail_ts[0], &host->auth_fail_ts[1],
+                            15U * sizeof(uint64_t));
+                    host->auth_fail_ts[15] = (uint64_t)md_now_mono_ms();
+                }
+                md_mutex_unlock(&host->lock);
+            }
+            md_sock_close(sock);
+            return;
         }
-        md_mutex_unlock(&host->lock);
-        md_sock_close(sock);
-        return;
     }
 
     md_viewer_sock_node_t vnode;
@@ -1906,7 +1937,15 @@ void md_host_serve_viewer_sock(md_host_t *host, md_sock_t sock)
             }
             break;
 
+        case MD_MSG_DISCONNECT:
+            md_log_diag(1, "host", "Viewer requested graceful disconnect (%s)",
+                        (payload && len > 0) ? (const char *)payload : "client closed");
+            sess.stop_flag = 1;
+            break;
+
         default:
+            md_log_diag(2, "host", "Ignoring unsupported MRDP message opcode 0x%02x (%s, len=%u)",
+                        (unsigned)msg_type, md_mrdp_msg_name(msg_type), (unsigned)len);
             break;
         }
 
@@ -2066,6 +2105,8 @@ static void *relay_data_thread(void *arg)
     char sid_hex[33];
     char rhost[128];
     uint16_t rport = 0;
+    md_sock_err_t serr = MD_SOCK_OK;
+    md_proto_err_t perr = MD_PROTO_OK;
     md_sock_t sock;
     uint8_t status = 0;
     uint8_t role = task->is_p2p ? MD_RELAY_ROLE_ACCEPT_P2P : MD_RELAY_ROLE_ACCEPT_SESSION;
@@ -2076,14 +2117,21 @@ static void *relay_data_thread(void *arg)
         return NULL;
     }
 
-    sock = md_tcp_dial(rhost, rport, 8000);
+    md_log_diag(1, "host-relay", "Accepting woke session sid=%s via %s:%u (role=%s)",
+                sid_hex, rhost, (unsigned)rport, md_relay_role_name(role));
+
+    sock = md_tcp_dial_ex(rhost, rport, 8000, &serr);
     if (sock == MD_INVALID_SOCK) {
+        perr = md_map_sock_err_to_proto(serr, 1);
+        md_log_diag(1, "host-relay", "[%s] Data tunnel dial to %s:%u failed for sid=%s: %s",
+                    md_proto_err_code(perr), rhost, (unsigned)rport, sid_hex, md_sock_err_name(serr));
         free(task);
         return NULL;
     }
+    md_sock_set_timeout(sock, 8000U);
 
-    if (md_relay_client_handshake(sock, host->cfg.relay_token, role,
-                                  sid_hex, &status) != 0 || status != MD_RELAY_STATUS_OK) {
+    if (md_relay_client_handshake_ex(sock, host->cfg.relay_token, role,
+                                     sid_hex, &status, &perr) != 0 || status != MD_RELAY_STATUS_OK) {
         md_sock_close(sock);
         free(task);
         return NULL;
@@ -2097,17 +2145,21 @@ static void *relay_data_thread(void *arg)
         if (md_sock_write_full(sock, hdr, 2U) != 0 ||
             md_sock_write_full(sock, (const uint8_t *)ans, strlen(ans)) != 0 ||
             md_sock_read_full(sock, &decision, 1U) != 0) {
+            md_log_diag(1, "host-relay", "P2P candidate exchange interrupted for sid=%s", sid_hex);
             md_sock_close(sock);
             free(task);
             return NULL;
         }
+        md_log_diag(2, "host-relay", "P2P client transport commit for sid=%s: decision=0x%02x",
+                    sid_hex, (unsigned)decision);
         /* decision == 0x02 means commit to relay-tunneled MRDP */
-        if (decision != 0x02U) {
+        if (decision != MD_RELAY_P2P_COMMIT_FALLBACK_TCP) {
             md_sock_close(sock);
             free(task);
             return NULL;
         }
     }
+    md_sock_set_timeout(sock, 0U);
 
     free(task);
     md_host_serve_viewer_sock(host, sock);
@@ -2120,31 +2172,63 @@ static void *relay_reg_proc(void *arg)
     char rhost[128];
     uint16_t rport = 0;
     uint32_t backoff_ms = 1000;
+    md_proto_err_t last_logged_err = MD_PROTO_OK;
 
     if (md_split_host_port(host->cfg.relay_addr, rhost, sizeof(rhost), &rport) != 0) {
+        fprintf(stderr, "[mydeskd] [MRLY-400] invalid --connect-relay endpoint '%s' (expected host:port)\n",
+                host->cfg.relay_addr);
+        fflush(stderr);
         return NULL;
     }
 
     while (!host->stop_flag) {
-        md_sock_t sock = md_tcp_dial(rhost, rport, 8000);
+        md_sock_err_t serr = MD_SOCK_OK;
+        md_proto_err_t perr = MD_PROTO_OK;
+        md_sock_t sock = md_tcp_dial_ex(rhost, rport, 8000, &serr);
         uint8_t status = 0;
         uint64_t last_ping;
 
         if (sock == MD_INVALID_SOCK) {
+            perr = md_map_sock_err_to_proto(serr, 1);
+            if (perr != last_logged_err || md_get_debug_level() >= 1) {
+                fprintf(stderr, "[mydeskd] [%s] relay registration dial to %s:%u failed (%s: %s); retrying in %ums\n",
+                        md_proto_err_code(perr), rhost, (unsigned)rport,
+                        md_sock_err_name(serr), md_proto_err_title(perr), (unsigned)backoff_ms);
+                fflush(stderr);
+                last_logged_err = perr;
+            }
             md_sleep_ms(backoff_ms);
             if (backoff_ms < 15000) backoff_ms *= 2;
             continue;
         }
+        md_sock_set_timeout(sock, 8000U);
 
-        if (md_relay_client_handshake(sock, host->cfg.relay_token,
-                                      MD_RELAY_ROLE_REGISTER_HOST,
-                                      host->cfg.device_id_norm, &status) != 0 ||
+        if (md_relay_client_handshake_ex(sock, host->cfg.relay_token,
+                                         MD_RELAY_ROLE_REGISTER_HOST,
+                                         host->cfg.device_id_norm, &status, &perr) != 0 ||
             status != MD_RELAY_STATUS_OK) {
+            if (perr != last_logged_err || md_get_debug_level() >= 1) {
+                fprintf(stderr, "[mydeskd] [%s] relay registration rejected by %s:%u (wire_status=0x%02x %s: %s); retrying in %ums\n",
+                        md_proto_err_code(perr), rhost, (unsigned)rport,
+                        (unsigned)status, md_relay_status_name(status),
+                        md_proto_err_title(perr), (unsigned)backoff_ms);
+                fflush(stderr);
+                last_logged_err = perr;
+            }
             md_sock_close(sock);
             md_sleep_ms(backoff_ms);
             if (backoff_ms < 15000) backoff_ms *= 2;
             continue;
         }
+
+        if (last_logged_err != MD_PROTO_OK) {
+            fprintf(stderr, "[mydeskd] relay registration recovered on %s:%u (device_id=%s)\n",
+                    rhost, (unsigned)rport, host->cfg.device_id_pretty);
+            fflush(stderr);
+            last_logged_err = MD_PROTO_OK;
+        }
+        md_log_diag(1, "host-relay", "Registered device_id=%s on relay %s:%u",
+                    host->cfg.device_id_pretty, rhost, (unsigned)rport);
 
         backoff_ms = 1000;
         md_mutex_lock(&host->lock);
@@ -2160,10 +2244,14 @@ static void *relay_reg_proc(void *arg)
                 uint8_t op = 0;
                 uint64_t now = (uint64_t)md_now_mono_ms();
                 if (now - last_rx >= 6500U) {
+                    md_log_diag(1, "host-relay", "[MRLY-504] Relay control heartbeat watchdog timed out (>6500ms) on %s:%u; reconnecting",
+                                rhost, (unsigned)rport);
                     break;
                 }
                 if (now - last_ping >= 2500U) {
                     uint8_t ping = MD_RELAY_CTRL_PING;
+                    md_log_diag(3, "host-relay", "Sending CTRL_PING(0x10) to relay %s:%u",
+                                rhost, (unsigned)rport);
                     if (md_sock_write_full(sock, &ping, 1U) != 0) {
                         break;
                     }
@@ -2173,10 +2261,12 @@ static void *relay_reg_proc(void *arg)
                     if (md_last_sock_err_timeout_or_intr()) {
                         continue;
                     }
+                    md_log_diag(1, "host-relay", "Relay control stream closed by %s:%u", rhost, (unsigned)rport);
                     break;
                 }
                 last_rx = (uint64_t)md_now_mono_ms();
                 if (op == MD_RELAY_CTRL_PONG) {
+                    md_log_diag(3, "host-relay", "Received CTRL_PONG(0x11) from relay");
                     continue;
                 }
                 if (op == MD_RELAY_CTRL_PING) {
@@ -2186,41 +2276,53 @@ static void *relay_reg_proc(void *arg)
                     }
                     continue;
                 }
-            if (op == MD_RELAY_CTRL_WAKE || op == MD_RELAY_CTRL_WAKE_P2P) {
-                uint8_t sid[16];
-                md_viewer_task_t *t;
-                if (md_sock_read_full(sock, sid, 16U) != 0) {
-                    break;
-                }
-                if (op == MD_RELAY_CTRL_WAKE_P2P) {
-                    uint8_t lb[2];
-                    uint16_t olen;
-                    if (md_sock_read_full(sock, lb, 2U) != 0) {
+                if (op == MD_RELAY_CTRL_WAKE || op == MD_RELAY_CTRL_WAKE_V2 || op == MD_RELAY_CTRL_WAKE_P2P) {
+                    uint8_t sid[16];
+                    char sid_hex[36];
+                    md_viewer_task_t *t;
+                    if (md_sock_read_full(sock, sid, 16U) != 0) {
                         break;
                     }
-                    olen = md_be16_read(lb);
-                    if (olen > 0) {
-                        uint8_t *offer = (uint8_t *)malloc(olen);
-                        if (!offer || md_sock_read_full(sock, offer, olen) != 0) {
-                            free(offer);
+                    if (op == MD_RELAY_CTRL_WAKE_V2) {
+                        uint8_t peer_tag[8];
+                        if (md_sock_read_full(sock, peer_tag, 8U) != 0) {
                             break;
                         }
-                        free(offer);
+                    } else if (op == MD_RELAY_CTRL_WAKE_P2P) {
+                        uint8_t lb[2];
+                        uint16_t olen;
+                        if (md_sock_read_full(sock, lb, 2U) != 0) {
+                            break;
+                        }
+                        olen = md_be16_read(lb);
+                        if (olen > 0) {
+                            uint8_t *offer = (uint8_t *)malloc(olen);
+                            if (!offer || md_sock_read_full(sock, offer, olen) != 0) {
+                                free(offer);
+                                break;
+                            }
+                            free(offer);
+                        }
                     }
-                }
-                t = (md_viewer_task_t *)calloc(1, sizeof(*t));
-                if (t) {
-                    t->host = host;
-                    t->sock = MD_INVALID_SOCK;
-                    memcpy(t->sid, sid, 16U);
-                    t->is_p2p = (op == MD_RELAY_CTRL_WAKE_P2P) ? 1 : 0;
-                    if (md_thread_create_detached(relay_data_thread, t) != 0) {
-                        free(t);
+                    md_hex_prefix(sid, sizeof(sid), 8U, sid_hex, sizeof(sid_hex));
+                    md_log_diag(1, "host-relay", "Received wake signal opcode=0x%02x sid=%s",
+                                (unsigned)op, sid_hex);
+                    t = (md_viewer_task_t *)calloc(1, sizeof(*t));
+                    if (t) {
+                        t->host = host;
+                        t->sock = MD_INVALID_SOCK;
+                        memcpy(t->sid, sid, 16U);
+                        t->is_p2p = (op == MD_RELAY_CTRL_WAKE_P2P) ? 1 : 0;
+                        if (md_thread_create_detached(relay_data_thread, t) != 0) {
+                            free(t);
+                        }
                     }
+                    continue;
                 }
+                md_log_diag(1, "host-relay", "[MRLY-426] Unknown relay control opcode 0x%02x; reconnecting",
+                            (unsigned)op);
+                break;
             }
-        }
-
         }
         md_mutex_lock(&host->lock);
         host->relay_ctrl_sock = MD_INVALID_SOCK;
