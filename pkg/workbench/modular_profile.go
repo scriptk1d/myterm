@@ -399,6 +399,28 @@ func (a *AppState) HasAnyEnabledPanels() bool {
 	return len(a.EffectivePanelIDs()) > 0
 }
 
+// HasEnabledPanelsInZones reports whether any module-enabled panel is assigned to any of zones
+// without subscribing to per-tab focus signals (preserving stable button identity across clicks).
+func (a *AppState) HasEnabledPanelsInZones(zones ...DockZone) bool {
+	if a == nil || !a.IsModularSubset() {
+		return true
+	}
+	eff := a.EffectivePanelIDs()
+	if len(eff) == 0 {
+		return false
+	}
+	pz := a.PanelZones.Get()
+	for _, pid := range eff {
+		z := pz[pid]
+		for _, target := range zones {
+			if z == target {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // LookupCustomPanel finds a CustomPanelExtension by PanelID if registered.
 func (a *AppState) LookupCustomPanel(pid PanelID) (CustomPanelExtension, bool) {
 	if a == nil || a.modularProfile == nil {

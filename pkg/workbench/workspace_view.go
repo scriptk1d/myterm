@@ -381,10 +381,8 @@ func renderTabStrip(app *AppState) {
 				RenderCompactAppMenuButton(app)
 			})
 
+			ui.Show(func() bool { return app.HasEnabledPanelsInZones(ZoneLeftTop, ZoneLeftBottom) }, func() {
 			ui.Dynamic(func() {
-				if !(app.ZoneHasPanels(ZoneLeftTop) || app.ZoneHasPanels(ZoneLeftBottom)) {
-					return
-				}
 				open := app.LeftDockOpen.Get() && !app.FocusMode.Get()
 				GhostIconButton(IconSidebarLeft, app.T("menu.left_dock")+" (Ctrl+Shift+B)", open, func() {
 					if app.FocusMode.Peek() {
@@ -395,6 +393,7 @@ func renderTabStrip(app *AppState) {
 					app.LeftDockOpen.Update(func(v bool) bool { return !v })
 					_ = app.SaveVault()
 				})
+			})
 			})
 
 			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(2)).Children(func() {
@@ -851,13 +850,12 @@ func renderTabStrip(app *AppState) {
 			})
 
 			// Symmetrical Right Sidebar Show/Hide Toggle Button (mirrors IconSidebarLeft on the left of Tab Strip!)
-			ui.Dynamic(func() {
-				if !(app.ZoneHasPanels(ZoneRightTop) || app.ZoneHasPanels(ZoneRightBottom)) {
-					return
-				}
-				open := app.RightDockOpen.Get() && !app.FocusMode.Get()
-				GhostIconButton(IconSidebarRight, app.T("menu.right_dock")+" (Ctrl+Alt+B)", open, func() {
-					app.ToggleRightSidebar()
+			ui.Show(func() bool { return app.HasEnabledPanelsInZones(ZoneRightTop, ZoneRightBottom) }, func() {
+				ui.Dynamic(func() {
+					open := app.RightDockOpen.Get() && !app.FocusMode.Get()
+					GhostIconButton(IconSidebarRight, app.T("menu.right_dock")+" (Ctrl+Alt+B)", open, func() {
+						app.ToggleRightSidebar()
+					})
 				})
 			})
 
