@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
 //go:build myterm_agent_standalone
 
 package main
@@ -7,8 +8,8 @@ import (
 	"strings"
 )
 
-// Zero-reflection RFC 8259 JSON serializer & flat-object parser so `myterm-agent` avoids importing
-// `encoding/json`, `reflect`, and `fmt` (shrinking every cross-compiled static ELF by >1.5 MB!).
+// Zero-reflection RFC 8259 JSON serializer and flat-object parser so myterm-agent avoids importing
+// encoding/json, reflect, and fmt (shrinking every cross-compiled static binary by >1.5 MB).
 
 func jsonEscape(s string) string {
 	var b strings.Builder
@@ -206,7 +207,7 @@ func encodeHostTelemetryJSON(r hostTelemetryRecord) []byte {
 	return []byte(b.String())
 }
 
-// parseFlatJSONTokens extracts top-level `"key": value` pairs (including nested `{...}` raw object slices) without `reflect`.
+// parseFlatJSONMap extracts top-level "key": value pairs (including nested {...} raw object slices) without reflect.
 func parseFlatJSONMap(raw string) map[string]string {
 	out := make(map[string]string)
 	s := strings.TrimSpace(raw)

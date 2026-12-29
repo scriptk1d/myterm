@@ -1,9 +1,9 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
 //go:build myterm_agent_standalone
 
 package main
 
 import (
-	"encoding/binary"
 	"errors"
 	"io"
 	"os"
@@ -16,11 +16,13 @@ import (
 )
 
 const (
-	wireMagic0      byte = 'M'
-	wireMagic1      byte = 'A'
-	protocolVersion      = 1
-	frameHeaderSize      = 9
-	maxFramePayload      = 1 << 20
+	agentVersion            = "2.4.0"
+	wireMagic0         byte = 'M'
+	wireMagic1         byte = 'A'
+	protocolVersion         = 1
+	frameHeaderSize         = 9
+	maxFramePayload         = 1 << 20
+	maxRetainedOutBuf       = 64 << 10
 
 	opHelloResp      uint8 = 0x01
 	opPing           uint8 = 0x02
@@ -135,8 +137,9 @@ type openUARTPort struct {
 }
 
 type agentServer struct {
-	outMu sync.Mutex
-	out   io.Writer
+	outMu    sync.Mutex
+	out      io.Writer
+	writeBuf []byte
 
 	portsMu sync.Mutex
 	ports   map[uint16]*openUARTPort
@@ -146,16 +149,22 @@ func (s *agentServer) sendFrame(op uint8, streamID uint16, payload []byte) error
 	if len(payload) > maxFramePayload {
 		payload = payload[:maxFramePayload]
 	}
-	buf := make([]byte, frameHeaderSize+len(payload))
-	buf[0] = wireMagic0
-	buf[1] = wireMagic1
-	buf[2] = op
-	binary.BigEndian.PutUint16(buf[3:5], streamID)
-	binary.BigEndian.PutUint32(buf[5:9], uint32(len(payload)))
-	copy(buf[frameHeaderSize:], payload)
+	need := frameHeaderSize + len(payload)
 
 	s.outMu.Lock()
 	defer s.outMu.Unlock()
+
+	if cap(s.writeBuf) < need {
+		s.writeBuf = make([]byte, need)
+	}
+	buf := s.writeBuf[:need]
+	buf[0] = wireMagic0
+	buf[1] = wireMagic1
+	buf[2] = op
+	putBE16(buf[3:5], streamID)
+	putBE32(buf[5:9], uint32(len(payload)))
+	copy(buf[frameHeaderSize:], payload)
+
 	written := 0
 	for written < len(buf) {
 		n, err := s.out.Write(buf[written:])
@@ -168,6 +177,9 @@ func (s *agentServer) sendFrame(op uint8, streamID uint16, payload []byte) error
 		if n == 0 {
 			return io.ErrShortWrite
 		}
+	}
+	if cap(s.writeBuf) > maxRetainedOutBuf {
+		s.writeBuf = make([]byte, 0, 8192)
 	}
 	return nil
 }
@@ -342,11 +354,14 @@ func (s *agentServer) handleSerialOpen(streamID uint16, payload []byte) {
 				if port.isClosed() {
 					break
 				}
-				if time.Since(t0) < 20*time.Millisecond {
+				// With VMIN=0, VTIME=1 (100ms), idle ports block ~100ms per zero-byte read.
+				// Immediate zero-byte returns (<10ms) repeated across backoff intervals indicate USB hangup / peer EOF.
+				if time.Since(t0) < 10*time.Millisecond {
 					fastZeroReads++
-					if fastZeroReads >= 5 {
+					if fastZeroReads >= 8 {
 						break
 					}
+					time.Sleep(5 * time.Millisecond)
 				} else {
 					fastZeroReads = 0
 				}
@@ -470,9 +485,16 @@ func (s *agentServer) handleSerialCtrl(streamID uint16, payload []byte) {
 			_ = s.sendError(streamID, "missing reconfig params")
 			return
 		}
+		rc := *req.Reconfig
+		if rc.Baud <= 0 {
+			rc.Baud = 115200
+		}
+		if rc.DataBits < 5 || rc.DataBits > 8 {
+			rc.DataBits = 8
+		}
 		var pins serialPinState
 		err := port.withFD(func(fd int) error {
-			if e := configureOpenUARTFD(fd, *req.Reconfig); e != nil {
+			if e := configureOpenUARTFD(fd, rc); e != nil {
 				return e
 			}
 			pins, _ = getUARTModemPins(fd)
@@ -508,12 +530,15 @@ func closeInheritedFDs() {
 }
 
 func main() {
+	selfUnlinked := false
 	for _, arg := range os.Args[1:] {
 		if arg == "--probe" {
 			os.Exit(0)
 		}
 		if arg == "--self-unlink" {
-			_ = os.Remove(os.Args[0])
+			if err := os.Remove(os.Args[0]); err == nil {
+				selfUnlinked = true
+			}
 			if d := os.Getenv("MYTERM_SELF_RMDIR"); d != "" {
 				_ = syscall.Rmdir(d)
 			}
@@ -524,6 +549,9 @@ func main() {
 	exePath, _ := os.Readlink("/proc/self/exe")
 	if exePath == "" {
 		exePath = os.Args[0]
+		if selfUnlinked && !strings.Contains(exePath, "(deleted)") {
+			exePath += " (deleted)"
+		}
 	}
 	mode := os.Getenv("MYTERM_EXEC_MODE")
 	if mode == "" {
@@ -536,14 +564,15 @@ func main() {
 	host, _ := os.Hostname()
 
 	srv := &agentServer{
-		out:   os.Stdout,
-		ports: make(map[uint16]*openUARTPort),
+		out:      os.Stdout,
+		writeBuf: make([]byte, 0, 8192),
+		ports:    make(map[uint16]*openUARTPort),
 	}
 	defer srv.closeAllPorts()
 
 	hello := helloInfo{
 		Protocol: protocolVersion,
-		Version:  "1.15.0",
+		Version:  agentVersion,
 		GOOS:     runtime.GOOS,
 		GOARCH:   runtime.GOARCH,
 		PID:      os.Getpid(),
@@ -566,8 +595,8 @@ func main() {
 			return
 		}
 		op := hdr[2]
-		streamID := binary.BigEndian.Uint16(hdr[3:5])
-		length := binary.BigEndian.Uint32(hdr[5:9])
+		streamID := getBE16(hdr[3:5])
+		length := getBE32(hdr[5:9])
 		if length > maxFramePayload {
 			return
 		}

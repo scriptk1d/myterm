@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file client.go
- * @brief Persistent fileless `memfd` MYAG v1 multiplexed RPC & full-duplex UART stream client over SSH.
+ * @brief Persistent fileless memfd MYAG v1 multiplexed RPC and full-duplex UART stream client over SSH.
  * @ingroup remoteagent
  */
 package remoteagent
@@ -17,7 +19,7 @@ import (
 	"time"
 )
 
-// ExecBridge matches `*protocol.SSHSession` and `protocol.RemoteSerialExecBridge` without cyclic imports.
+// ExecBridge matches *protocol.SSHSession and protocol.RemoteSerialExecBridge without cyclic imports.
 type ExecBridge interface {
 	ExecCommand(ctx context.Context, command string) (string, error)
 	ExecStream(ctx context.Context, command string, stdin io.Reader, stdout, stderr io.Writer) error
@@ -34,7 +36,7 @@ type rpcReply struct {
 	payload []byte
 }
 
-// Client manages a persistent, multiplexed in-memory `myterm-agent` running over a single SSH exec stream.
+// Client manages a persistent, multiplexed in-memory myterm-agent running over a single SSH exec stream.
 type Client struct {
 	hello        HelloInfo
 	probe        TargetProbeResult
@@ -58,9 +60,9 @@ type Client struct {
 	doneCh    chan struct{}
 }
 
-// Bootstrap fingerprints the remote SSH host, resolves the matching architecture's compressed static ELF,
-// injects it filelessly via `memfd_create` (with automatic fallback to RAM `tmpfs` `--self-unlink` if `memfd_create` is blocked by seccomp),
-// and completes the MYAG v1 `OpHelloResp` handshake.
+// Bootstrap fingerprints the remote SSH host, resolves the matching architecture's compressed static binary,
+// injects it filelessly via memfd_create (with automatic fallback to RAM tmpfs --self-unlink if memfd_create is blocked by seccomp),
+// and completes the MYAG v1 OpHelloResp handshake.
 func Bootstrap(ctx context.Context, bridge ExecBridge, opts BootstrapOptions) (*Client, error) {
 	if bridge == nil {
 		return nil, fmt.Errorf("remoteagent: nil SSH exec bridge")
@@ -118,7 +120,7 @@ func candidateLoaders(p TargetProbeResult) []LoaderKind {
 	if p.MemfdCapable && p.HasPython3 {
 		add(LoaderMemfdPython)
 	}
-	if p.HasGzip && p.HasHead {
+	if p.CanStageTmpfs() {
 		add(LoaderTmpfsSelfUnlink)
 	}
 	return out
@@ -166,7 +168,7 @@ func launchWithLoader(
 		_ = cli.Close()
 	}()
 
-	// Stream exact compressed ELF payload bytes into the remote fileless loader
+	// Stream exact compressed binary payload bytes into the remote fileless loader
 	writeDone := make(chan error, 1)
 	go func() {
 		written := 0
@@ -238,7 +240,7 @@ func launchWithLoader(
 	return cli, nil
 }
 
-// Hello returns the running in-memory agent's identity (including `/memfd:myterm (deleted)` ExePath and ExecMode).
+// Hello returns the running in-memory agent's identity (including /memfd:myterm (deleted) ExePath and ExecMode).
 func (c *Client) Hello() HelloInfo {
 	return c.hello
 }
@@ -253,7 +255,7 @@ func (c *Client) Alive() bool {
 	return c != nil && !c.closed.Load()
 }
 
-// SummaryBadge formats a compact status string (e.g. `memfd-perl · linux/arm64`).
+// SummaryBadge formats a compact status string (e.g. memfd-perl · linux/arm64).
 func (c *Client) SummaryBadge() string {
 	if c == nil {
 		return ""
@@ -339,6 +341,16 @@ func (c *Client) readLoop() {
 			if st != nil {
 				st.markRemoteClosed()
 			}
+			// Wake up any in-flight serial control RPC on this stream immediately instead of waiting for timeout.
+			c.pendMu.Lock()
+			ch := c.pending[f.StreamID]
+			c.pendMu.Unlock()
+			if ch != nil {
+				select {
+				case ch <- rpcReply{op: OpRespError, payload: []byte("serial stream closed")}:
+				default:
+				}
+			}
 		default:
 			c.pendMu.Lock()
 			ch := c.pending[f.StreamID]
@@ -359,7 +371,7 @@ func (c *Client) Ping(ctx context.Context) error {
 	return err
 }
 
-// EnumerateSerialPorts discovers physical & USB serial ports on the remote host in <1ms with zero shell forks.
+// EnumerateSerialPorts discovers physical and USB serial ports on the remote host in <1ms with zero shell forks.
 func (c *Client) EnumerateSerialPorts(ctx context.Context) ([]SerialPortRecord, error) {
 	rep, err := c.callRPC(ctx, OpEnumSerialReq, 0, nil)
 	if err != nil {
@@ -372,7 +384,7 @@ func (c *Client) EnumerateSerialPorts(ctx context.Context) ([]SerialPortRecord, 
 	return ports, nil
 }
 
-// CollectHostTelemetry fetches CPU, RAM, Disk Statfs, and NIC counters directly from `/proc` with zero shell forks.
+// CollectHostTelemetry fetches CPU, RAM, Disk Statfs/Getfsstat, and NIC counters via native syscalls with zero shell forks.
 func (c *Client) CollectHostTelemetry(ctx context.Context) (*HostTelemetryRecord, error) {
 	rep, err := c.callRPC(ctx, OpHostInfoReq, 0, nil)
 	if err != nil {
@@ -385,7 +397,7 @@ func (c *Client) CollectHostTelemetry(ctx context.Context) (*HostTelemetryRecord
 	return &rec, nil
 }
 
-// OpenSerialStream opens a physical/USB UART inside the in-memory agent with termios2 arbitrary baudrate support
+// OpenSerialStream opens a physical/USB UART inside the in-memory agent with arbitrary baudrate support
 // and returns a multiplexed full-duplex stream supporting live in-band DTR/RTS/CTS/DSR/Break ioctl operations.
 func (c *Client) OpenSerialStream(ctx context.Context, params SerialOpenParams) (*RemoteSerialStream, error) {
 	streamID := c.allocID()
@@ -446,7 +458,7 @@ func (c *Client) Close() error {
 	return nil
 }
 
-// RemoteSerialStream represents one open UART port multiplexed over a persistent `remoteagent.Client`.
+// RemoteSerialStream represents one open UART port multiplexed over a persistent remoteagent.Client.
 type RemoteSerialStream struct {
 	client   *Client
 	streamID uint16
@@ -537,7 +549,7 @@ func (s *RemoteSerialStream) Write(p []byte) (int, error) {
 	return sent, nil
 }
 
-// SetPins toggles DTR and/or RTS in-band via `TIOCMBIS`/`TIOCMBIC` on the ALREADY-OPEN UART fd (zero device re-open!).
+// SetPins toggles DTR and/or RTS in-band via TIOCMBIS/TIOCMBIC on the already-open UART fd (zero device re-open).
 func (s *RemoteSerialStream) SetPins(ctx context.Context, dtr, rts *bool) (SerialPinState, error) {
 	s.ctrlMu.Lock()
 	defer s.ctrlMu.Unlock()
@@ -546,8 +558,6 @@ func (s *RemoteSerialStream) SetPins(ctx context.Context, dtr, rts *bool) (Seria
 		DTR:    dtr,
 		RTS:    rts,
 	})
-	// Allocate a distinct correlation ID? Wait: handleSerialCtrl uses `streamID` to look up `s.ports[streamID]`!
-	// And `callRPC` registers `pending[streamID]`, while `OpSerialData` and `OpSerialClose` are handled BEFORE `default:` in `readLoop`!
 	rep, err := s.client.callRPC(ctx, OpSerialCtrlReq, s.streamID, raw)
 	if err != nil {
 		return SerialPinState{}, err
@@ -558,7 +568,7 @@ func (s *RemoteSerialStream) SetPins(ctx context.Context, dtr, rts *bool) (Seria
 	return pins, nil
 }
 
-// GetPins reads live hardware modem lines (`DTR`, `RTS`, `CTS`, `DSR`, `DCD`, `RI`) via `TIOCMGET` on the open fd.
+// GetPins reads live hardware modem lines (DTR, RTS, CTS, DSR, DCD, RI) via TIOCMGET on the open fd.
 func (s *RemoteSerialStream) GetPins(ctx context.Context) (SerialPinState, error) {
 	s.ctrlMu.Lock()
 	defer s.ctrlMu.Unlock()
@@ -576,7 +586,7 @@ func (s *RemoteSerialStream) GetPins(ctx context.Context) (SerialPinState, error
 	return pins, nil
 }
 
-// SendBreak transmits a true hardware UART Break (`TIOCSBRK`/`TCSBRKP`) on the open fd.
+// SendBreak transmits a true hardware UART Break (TIOCSBRK/TCSBRKP) on the open fd.
 func (s *RemoteSerialStream) SendBreak(ctx context.Context, dur time.Duration) error {
 	s.ctrlMu.Lock()
 	defer s.ctrlMu.Unlock()

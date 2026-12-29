@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
 //go:build myterm_agent_standalone && linux && (mips || mipsle || mips64 || mips64le)
 
 package main

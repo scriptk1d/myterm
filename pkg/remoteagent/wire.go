@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file wire.go
  * @brief MYAG v1 binary multiplexed wire framing and RPC payload schemas for the fileless in-memory remote agent.
@@ -19,14 +21,14 @@ const (
 	// ProtocolVersion identifies the MYAG binary framing revision.
 	ProtocolVersion = 1
 
-	// FrameHeaderSize is `[Magic0][Magic1][Op][StreamID u16][PayloadLen u32]`.
+	// FrameHeaderSize is [Magic0][Magic1][Op][StreamID u16][PayloadLen u32].
 	FrameHeaderSize = 9
 
 	// MaxFramePayload caps a single control or UART data frame at 1 MiB.
 	MaxFramePayload = 1 << 20
 )
 
-// Frame validation & opcode constants.
+// Frame validation and opcode constants.
 const (
 	OpHelloResp      uint8 = 0x01
 	OpPing           uint8 = 0x02
@@ -111,7 +113,7 @@ func ReadFrame(r io.Reader) (Frame, error) {
 	}, nil
 }
 
-// HelloInfo is emitted immediately by `myterm-agent` upon fileless startup (`OpHelloResp`, StreamID=0).
+// HelloInfo is emitted immediately by myterm-agent upon fileless startup (OpHelloResp, StreamID=0).
 type HelloInfo struct {
 	Protocol int    `json:"protocol"`
 	Version  string `json:"version"`
@@ -125,19 +127,19 @@ type HelloInfo struct {
 	Kernel   string `json:"kernel"`
 }
 
-// SerialOpenParams configures a physical or USB UART port opened inside `myterm-agent`.
+// SerialOpenParams configures a physical or USB UART port opened inside myterm-agent.
 type SerialOpenParams struct {
-	Path     string `json:"path"`
-	Baud     int    `json:"baud"`
-	DataBits int    `json:"data_bits"`
-	Parity   string `json:"parity"`    // "none", "even", "odd"
-	StopBits string `json:"stop_bits"` // "1", "1.5", "2"
-	DTR      bool   `json:"dtr"`
-	RTS      bool   `json:"rts"`
-	Exclusive bool  `json:"exclusive"`
+	Path      string `json:"path"`
+	Baud      int    `json:"baud"`
+	DataBits  int    `json:"data_bits"`
+	Parity    string `json:"parity"`    // "none", "even", "odd"
+	StopBits  string `json:"stop_bits"` // "1", "1.5", "2"
+	DTR       bool   `json:"dtr"`
+	RTS       bool   `json:"rts"`
+	Exclusive bool   `json:"exclusive"`
 }
 
-// SerialCtrlParams mutates or inspects an ALREADY-OPEN UART file descriptor in-band without re-opening the device.
+// SerialCtrlParams mutates or inspects an already-open UART file descriptor in-band without re-opening the device.
 type SerialCtrlParams struct {
 	Action     string            `json:"action"` // "set_pins", "get_pins", "break", "reconfig"
 	DTR        *bool             `json:"dtr,omitempty"`
@@ -146,7 +148,7 @@ type SerialCtrlParams struct {
 	Reconfig   *SerialOpenParams `json:"reconfig,omitempty"`
 }
 
-// SerialPinState reports hardware RS-232 / USB-UART modem control & status lines via `TIOCMGET`.
+// SerialPinState reports hardware RS-232 / USB-UART modem control and status lines via TIOCMGET.
 type SerialPinState struct {
 	DTR bool `json:"dtr"`
 	RTS bool `json:"rts"`
@@ -168,7 +170,7 @@ type SerialPortRecord struct {
 	ByIDPath     string `json:"by_id_path,omitempty"`
 }
 
-// HostDiskRecord reports filesystem capacity via direct `syscall.Statfs` (zero subprocess forks).
+// HostDiskRecord reports filesystem capacity via direct Statfs/Getfsstat syscalls (zero subprocess forks).
 type HostDiskRecord struct {
 	Filesystem string `json:"filesystem"`
 	Mount      string `json:"mount"`
@@ -177,7 +179,7 @@ type HostDiskRecord struct {
 	AvailBytes uint64 `json:"avail_bytes"`
 }
 
-// HostNetRecord reports NIC traffic counters and IP addresses directly from `/proc/net/dev` + `net.Interfaces()`.
+// HostNetRecord reports NIC traffic counters and CIDR IP addresses directly via Netlink/RouteRIB syscalls.
 type HostNetRecord struct {
 	Name    string   `json:"name"`
 	State   string   `json:"state"`
@@ -186,7 +188,7 @@ type HostNetRecord struct {
 	TXBytes uint64   `json:"tx_bytes"`
 }
 
-// HostTelemetryRecord captures a full zero-fork host OS telemetry snapshot from `myterm-agent`.
+// HostTelemetryRecord captures a full zero-fork host OS telemetry snapshot from myterm-agent.
 type HostTelemetryRecord struct {
 	Hostname       string           `json:"hostname"`
 	OSRelease      string           `json:"os_release"`

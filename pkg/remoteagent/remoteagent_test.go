@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 package remoteagent_test
 
 import (
@@ -58,42 +60,66 @@ func makeELF20(eiClass, eiData byte, eMachine uint16) string {
 	return strings.Join(parts, " ")
 }
 
+func TestEmbeddedPrebuiltSourceHashMatchesAgentSrc(t *testing.T) {
+	diskHash, err := remoteagent.ComputeSourceHashFromDir("agent_src")
+	if err != nil {
+		t.Fatalf("ComputeSourceHashFromDir(agent_src): %v", err)
+	}
+	embedSrcHash := remoteagent.DefaultSupplier().SourceHash()
+	if embedSrcHash == "" || embedSrcHash != diskHash {
+		t.Fatalf("embedded source hash %q != disk agent_src hash %q", embedSrcHash, diskHash)
+	}
+	prebuiltStamp := remoteagent.EmbeddedPrebuiltSourceHash()
+	if prebuiltStamp != embedSrcHash {
+		t.Fatalf("stale pkg/remoteagent/prebuilt artifacts: SOURCE_HASH.txt=%q != agent_src=%q (re-run scripts/build_agents.go)", prebuiltStamp, embedSrcHash)
+	}
+}
+
 func TestELFHeaderGroundTruthMultiArchFingerprinting(t *testing.T) {
 	cases := []struct {
 		name     string
 		sys      string
 		unameM   string
 		elf20    string
+		caps     string
 		wantOS   string
 		wantArch string
 		wantNR   int
+		wantLoad remoteagent.LoaderKind
 	}{
-		{"linux-amd64", "Linux", "x86_64", makeELF20(2, 1, 62), "linux", "amd64", 319},
-		{"linux-386-on-x86_64-kernel", "Linux", "x86_64", makeELF20(1, 1, 3), "linux", "386", 356},
-		{"linux-arm64", "Linux", "aarch64", makeELF20(2, 1, 183), "linux", "arm64", 279},
-		{"linux-arm32-on-aarch64-kernel", "Linux", "aarch64", makeELF20(1, 1, 40), "linux", "arm", 385},
-		{"linux-riscv64", "Linux", "riscv64", makeELF20(2, 1, 243), "linux", "riscv64", 279},
-		// Critical OpenWrt case: `uname -m` says `mips`, but ELF header EI_DATA=1 proves Little-Endian `mipsle`!
-		{"openwrt-mipsle-with-ambiguous-uname", "Linux", "mips", makeELF20(1, 1, 8), "linux", "mipsle", 4354},
-		{"openwrt-mips-big-endian", "Linux", "mips", makeELF20(1, 2, 8), "linux", "mips", 4354},
-		{"linux-mips64le", "Linux", "mips64", makeELF20(2, 1, 8), "linux", "mips64le", 5314},
-		{"linux-mips64-be", "Linux", "mips64", makeELF20(2, 2, 8), "linux", "mips64", 5314},
-		{"linux-loong64", "Linux", "loongarch64", makeELF20(2, 1, 258), "linux", "loong64", 279},
-		{"linux-ppc64le", "Linux", "ppc64le", makeELF20(2, 1, 21), "linux", "ppc64le", 360},
-		{"linux-ppc64-be", "Linux", "ppc64", makeELF20(2, 2, 21), "linux", "ppc64", 360},
-		{"linux-s390x", "Linux", "s390x", makeELF20(2, 2, 22), "linux", "s390x", 350},
-		{"darwin-arm64-macho-fallback", "Darwin", "arm64", "", "darwin", "arm64", 0},
-		{"freebsd-amd64", "FreeBSD", "amd64", makeELF20(2, 1, 62), "freebsd", "amd64", 0},
+		{"linux-amd64", "Linux", "x86_64", makeELF20(2, 1, 62), ",perl,gzip,head", "linux", "amd64", 319, remoteagent.LoaderMemfdPerl},
+		{"linux-386-on-x86_64-kernel", "Linux", "x86_64", makeELF20(1, 1, 3), ",perl,gzip,head", "linux", "386", 356, remoteagent.LoaderMemfdPerl},
+		{"linux-arm64", "Linux", "aarch64", makeELF20(2, 1, 183), ",perl,gzip,head", "linux", "arm64", 279, remoteagent.LoaderMemfdPerl},
+		{"linux-arm32-on-aarch64-kernel", "Linux", "aarch64", makeELF20(1, 1, 40), ",perl,gzip,head", "linux", "arm", 385, remoteagent.LoaderMemfdPerl},
+		{"linux-riscv64", "Linux", "riscv64", makeELF20(2, 1, 243), ",perl,gzip,head", "linux", "riscv64", 279, remoteagent.LoaderMemfdPerl},
+		{"openwrt-mipsle-with-ambiguous-uname", "Linux", "mips", makeELF20(1, 1, 8), ",gzip,dd", "linux", "mipsle", 4354, remoteagent.LoaderTmpfsSelfUnlink},
+		{"openwrt-mips-big-endian", "Linux", "mips", makeELF20(1, 2, 8), ",gzip,head", "linux", "mips", 4354, remoteagent.LoaderTmpfsSelfUnlink},
+		{"linux-mips64le", "Linux", "mips64", makeELF20(2, 1, 8), ",py3mfd", "linux", "mips64le", 5314, remoteagent.LoaderMemfdPython},
+		{"linux-mips64-be", "Linux", "mips64", makeELF20(2, 2, 8), ",perl,gzip,head", "linux", "mips64", 5314, remoteagent.LoaderMemfdPerl},
+		{"linux-loong64", "Linux", "loongarch64", makeELF20(2, 1, 258), ",perl,gzip,head", "linux", "loong64", 279, remoteagent.LoaderMemfdPerl},
+		{"linux-ppc64le", "Linux", "ppc64le", makeELF20(2, 1, 21), ",perl,gzip,head", "linux", "ppc64le", 360, remoteagent.LoaderMemfdPerl},
+		{"linux-ppc64-be", "Linux", "ppc64", makeELF20(2, 2, 21), ",perl,gzip,head", "linux", "ppc64", 360, remoteagent.LoaderMemfdPerl},
+		{"linux-s390x", "Linux", "s390x", makeELF20(2, 2, 22), ",perl,gzip,head", "linux", "s390x", 350, remoteagent.LoaderMemfdPerl},
+		{"darwin-arm64-macho-py3-only", "Darwin", "arm64", "", ",py3", "darwin", "arm64", 0, remoteagent.LoaderTmpfsSelfUnlink},
+		{"darwin-amd64-macho-head", "Darwin", "x86_64", "", ",gzip,head", "darwin", "amd64", 0, remoteagent.LoaderTmpfsSelfUnlink},
+		{"freebsd-amd64", "FreeBSD", "amd64", makeELF20(2, 1, 62), ",perl,gzip", "freebsd", "amd64", 0, remoteagent.LoaderTmpfsSelfUnlink},
+		{"freebsd-arm64", "FreeBSD", "arm64", makeELF20(2, 1, 183), ",gzip,dd", "freebsd", "arm64", 0, remoteagent.LoaderTmpfsSelfUnlink},
 	}
 
 	for _, tc := range cases {
-		raw := fmt.Sprintf("__MYAG_PROBE__|%s|%s|6.6.0|%s|,perl,gzip,head\n", tc.sys, tc.unameM, tc.elf20)
+		raw := fmt.Sprintf("__MYAG_PROBE__|%s|%s|6.6.0|%s|%s\n", tc.sys, tc.unameM, tc.elf20, tc.caps)
 		got, err := remoteagent.ParseTargetProbeOutput(raw)
 		if err != nil {
 			t.Fatalf("%s: ParseTargetProbeOutput failed: %v", tc.name, err)
 		}
 		if got.Target.GOOS != tc.wantOS || got.Target.GOARCH != tc.wantArch || got.Target.LinuxMemfdNR != tc.wantNR {
 			t.Fatalf("%s: got %+v, want %s/%s nr=%d", tc.name, got.Target, tc.wantOS, tc.wantArch, tc.wantNR)
+		}
+		if got.BestLoader != tc.wantLoad {
+			t.Fatalf("%s: got BestLoader=%q, want %q", tc.name, got.BestLoader, tc.wantLoad)
+		}
+		if _, err := remoteagent.BuildFilelessBootstrapCommand(got, 4096, false); err != nil {
+			t.Fatalf("%s: BuildFilelessBootstrapCommand failed: %v", tc.name, err)
 		}
 	}
 }
@@ -110,27 +136,32 @@ func TestAllThreeFilelessLoadersAndZeroForkTelemetry(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	// Verify Tier-3 synthesis -> Tier-2 persistent disk cache hit
 	tgt, ok := remoteagent.LookupTarget(runtime.GOOS, runtime.GOARCH)
 	if !ok {
 		t.Fatalf("unsupported host target %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
 	p1, err := supplier.Resolve(ctx, tgt)
 	if err != nil {
-		t.Fatalf("Supplier.Resolve initial synthesis failed: %v", err)
+		t.Fatalf("Supplier.Resolve initial resolve failed: %v", err)
 	}
-	if p1.Origin != "local-go-synth" && p1.Origin != "embedded" {
+	if p1.Origin != "embedded" && p1.Origin != "local-go-synth" {
 		t.Fatalf("unexpected initial origin %q", p1.Origin)
 	}
 
-	// Second fresh Supplier instance pointing at same cacheDir must hit Tier-2 disk-cache in <5ms
+	// Also test non-core target synthesis -> Tier-2 persistent disk cache hit
+	extTarget, ok := remoteagent.LookupTarget("freebsd", "amd64")
+	if !ok {
+		t.Fatal("missing freebsd/amd64 target")
+	}
+	ext1, err := supplier.Resolve(ctx, extTarget)
+	if err != nil || ext1.Origin != "local-go-synth" {
+		t.Fatalf("expected freebsd/amd64 local-go-synth, got origin=%q err=%v", ext1.Origin, err)
+	}
 	supplier2 := remoteagent.NewSupplier(cacheDir)
 	supplier2.SetDisableNetwork(true)
-	if p1.Origin == "local-go-synth" {
-		p2, err := supplier2.Resolve(ctx, tgt)
-		if err != nil || p2.Origin != "disk-cache" || p2.SHA256 != p1.SHA256 {
-			t.Fatalf("expected disk-cache hit with identical SHA256, got origin=%q err=%v", p2.Origin, err)
-		}
+	ext2, err := supplier2.Resolve(ctx, extTarget)
+	if err != nil || ext2.Origin != "disk-cache" || ext2.SHA256 != ext1.SHA256 {
+		t.Fatalf("expected freebsd/amd64 disk-cache hit, got origin=%q err=%v", ext2.Origin, err)
 	}
 
 	modes := []struct {
@@ -140,17 +171,18 @@ func TestAllThreeFilelessLoadersAndZeroForkTelemetry(t *testing.T) {
 		wantMemfd bool
 	}{
 		{"memfd-perl", ",perl,gzip,head", "memfd-perl", true},
-		{"memfd-python3", ",py3mfd,gzip,head", "memfd-python", true},
-		{"tmpfs-self-unlink", ",gzip,head", "tmpfs-unlinked", false},
+		{"memfd-python3", ",py3,py3mfd,gzip,head", "memfd-python", true},
+		{"tmpfs-self-unlink-head", ",gzip,head", "tmpfs-unlinked", false},
+		{"tmpfs-self-unlink-py3-no-head", ",py3", "tmpfs-unlinked", false},
 	}
 
 	for _, m := range modes {
-		if m.name == "memfd-perl" {
+		if strings.Contains(m.caps, "perl") {
 			if _, err := exec.LookPath("perl"); err != nil {
 				continue
 			}
 		}
-		if m.name == "memfd-python3" {
+		if strings.Contains(m.caps, "py3") {
 			if _, err := exec.LookPath("python3"); err != nil {
 				continue
 			}
@@ -162,6 +194,10 @@ func TestAllThreeFilelessLoadersAndZeroForkTelemetry(t *testing.T) {
 			t.Fatalf("%s: Bootstrap failed: %v", m.name, err)
 		}
 		hello := cli.Hello()
+		if hello.Version != "2.4.0" {
+			_ = cli.Close()
+			t.Fatalf("%s: expected agent Version=2.4.0, got %q", m.name, hello.Version)
+		}
 		if hello.ExecMode != m.wantMode {
 			_ = cli.Close()
 			t.Fatalf("%s: expected ExecMode=%q, got %+v", m.name, m.wantMode, hello)
@@ -180,12 +216,19 @@ func TestAllThreeFilelessLoadersAndZeroForkTelemetry(t *testing.T) {
 			t.Fatalf("%s: Ping failed: %v", m.name, err)
 		}
 		tele, err := cli.CollectHostTelemetry(ctx)
-		if err != nil || tele.CPUCores <= 0 || tele.MemTotalBytes == 0 {
+		if err != nil || tele.CPUCores <= 0 || tele.MemTotalBytes == 0 || tele.UptimeSec == 0 || tele.LoadAvg == "" {
 			_ = cli.Close()
-			t.Fatalf("%s: CollectHostTelemetry failed: %+v (err=%v)", m.name, tele, err)
+			t.Fatalf("%s: CollectHostTelemetry incomplete: %+v (err=%v)", m.name, tele, err)
 		}
-		_, err = cli.EnumerateSerialPorts(ctx)
-		if err != nil {
+		for _, nic := range tele.Nets {
+			for _, addr := range nic.Addrs {
+				if !strings.Contains(addr, "/") {
+					_ = cli.Close()
+					t.Fatalf("%s: expected Netlink CIDR address with /prefix on %s, got %q", m.name, nic.Name, addr)
+				}
+			}
+		}
+		if _, err := cli.EnumerateSerialPorts(ctx); err != nil {
 			_ = cli.Close()
 			t.Fatalf("%s: EnumerateSerialPorts failed: %v", m.name, err)
 		}
@@ -193,8 +236,7 @@ func TestAllThreeFilelessLoadersAndZeroForkTelemetry(t *testing.T) {
 	}
 }
 
-
-func TestFilelessTmpfsLoaderUsesUmaskAndMktempAndAgentRejectsUnsafePathsAndMalformedJSON(t *testing.T) {
+func TestFilelessTmpfsLoaderUsesUmaskAndMktempAndAgentRejectsUnsafePaths(t *testing.T) {
 	probe, err := remoteagent.ParseTargetProbeOutput("__MYAG_PROBE__|Linux|x86_64|6.6.0|" + makeELF20(2, 1, 62) + "|,gzip,head\n")
 	if err != nil {
 		t.Fatalf("ParseTargetProbeOutput: %v", err)
@@ -220,7 +262,6 @@ func TestFilelessTmpfsLoaderUsesUmaskAndMktempAndAgentRejectsUnsafePathsAndMalfo
 	}
 	defer func() { _ = cli.Close() }()
 
-	// Attempt to open /etc/hosts via serial RPC -> must be rejected by /dev allowlist without crashing agent
 	if _, err := cli.OpenSerialStream(ctx, remoteagent.SerialOpenParams{Path: "/etc/hosts", Baud: 115200}); err == nil {
 		t.Fatalf("expected /etc/hosts serial open to be rejected by device allowlist")
 	}

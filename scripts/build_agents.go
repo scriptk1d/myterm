@@ -1,9 +1,10 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
 //go:build ignore
 
 /**
  * @file build_agents.go
- * @brief Parallel zero-CGO multi-architecture builder for `myterm-agent` (`-tier core` embeds Top-5 targets
- *        into `pkg/remoteagent/prebuilt/`; `-tier all` builds all 17 OS/CPU targets + SHA256SUMS for GitHub Releases).
+ * @brief Parallel zero-CGO multi-architecture builder for myterm-agent (-tier core embeds Top-5 targets + SOURCE_HASH.txt
+ *        into pkg/remoteagent/prebuilt/; -tier all builds all 17 OS/CPU targets + SHA256SUMS for GitHub Releases).
  */
 package main
 
@@ -42,6 +43,12 @@ func main() {
 		os.Exit(1)
 	}
 
+	srcHash, err := remoteagent.ComputeSourceHashFromDir("pkg/remoteagent/agent_src")
+	if err != nil || srcHash == "" {
+		fmt.Fprintf(os.Stderr, "compute agent_src source hash: %v\n", err)
+		os.Exit(1)
+	}
+
 	if err := os.MkdirAll(*outDir, 0o755); err != nil {
 		fmt.Fprintf(os.Stderr, "mkdir %s: %v\n", *outDir, err)
 		os.Exit(1)
@@ -50,6 +57,8 @@ func main() {
 	goBin := "go"
 	if p, err := exec.LookPath("go"); err == nil {
 		goBin = p
+	} else if _, err := os.Stat("/usr/local/gosdk/go/bin/go"); err == nil {
+		goBin = "/usr/local/gosdk/go/bin/go"
 	} else if _, err := os.Stat("/tmp/gosdk/go/bin/go"); err == nil {
 		goBin = "/tmp/gosdk/go/bin/go"
 	}
@@ -97,6 +106,12 @@ func main() {
 		os.Exit(1)
 	}
 
+	hashFile := filepath.Join(*outDir, remoteagent.PrebuiltSourceHashFilename)
+	if err := os.WriteFile(hashFile, []byte(srcHash+"\n"), 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "write %s: %v\n", hashFile, err)
+		os.Exit(1)
+	}
+
 	sort.Slice(results, func(i, j int) bool { return results[i].name < results[j].name })
 	if *tier == "all" {
 		var sb strings.Builder
@@ -109,7 +124,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	fmt.Printf("Built %d/%d zero-CGO remote agent targets into %s\n", len(results), len(targets), *outDir)
+	fmt.Printf("Built %d/%d zero-CGO remote agent targets (srcHash=%s) into %s\n", len(results), len(targets), srcHash, *outDir)
 }
 
 func buildOneTarget(goBin, outDir string, t remoteagent.AgentTarget) (res struct {

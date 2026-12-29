@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file target_probe.go
- * @brief Ground-truth ELF header architecture fingerprinting (17 OS/Arch targets) and fileless `memfd_create` / RAM tmpfs bootstrap generator.
+ * @brief Ground-truth ELF header architecture fingerprinting (17 OS/Arch targets) and fileless memfd_create / RAM tmpfs bootstrap generator.
  * @ingroup remoteagent
  */
 package remoteagent
@@ -15,15 +17,15 @@ import (
 type LoaderKind string
 
 const (
-	// LoaderMemfdPerl uses `perl` `syscall(SYS_memfd_create)` + `gzip -dc >&$fd` + `execve("/proc/self/fd/$fd")` (100% fileless, zero disk/tmpfs dentry).
+	// LoaderMemfdPerl uses perl syscall(SYS_memfd_create) + gzip -dc >&$fd + execve("/proc/self/fd/$fd") (100% fileless, zero disk/tmpfs dentry).
 	LoaderMemfdPerl LoaderKind = "memfd-perl"
-	// LoaderMemfdPython uses `python3` `os.memfd_create` + `zlib.decompress` + `os.execv("/proc/self/fd/$fd")` as a <10ms syscall trampoline before Python vanishes.
+	// LoaderMemfdPython uses python3 os.memfd_create + zlib.decompress + os.execv("/proc/self/fd/$fd") as a <10ms syscall trampoline before Python vanishes.
 	LoaderMemfdPython LoaderKind = "memfd-python"
-	// LoaderTmpfsSelfUnlink streams `.gz` into RAM `tmpfs` (`/dev/shm`, `/run`, `/tmp`) with `noexec` fallback and immediate `unlink(argv[0])` on first instruction.
+	// LoaderTmpfsSelfUnlink streams .gz into RAM tmpfs (/dev/shm, /run, /tmp) with noexec fallback and immediate unlink(argv[0]) on first instruction.
 	LoaderTmpfsSelfUnlink LoaderKind = "tmpfs-self-unlink"
 )
 
-// AgentTarget specifies a supported zero-CGO Go cross-compilation target and its Linux `SYS_memfd_create` syscall number.
+// AgentTarget specifies a supported zero-CGO Go cross-compilation target and its Linux SYS_memfd_create syscall number.
 type AgentTarget struct {
 	GOOS         string
 	GOARCH       string
@@ -34,12 +36,12 @@ type AgentTarget struct {
 	TierCore     bool   // true for the 5 high-frequency embedded/server targets bundled into official desktop releases
 }
 
-// Key returns the canonical `<goos>-<goarch>` identifier (e.g. `linux-arm64`, `linux-mipsle`).
+// Key returns the canonical <goos>-<goarch> identifier (e.g. linux-arm64, linux-mipsle).
 func (t AgentTarget) Key() string {
 	return t.GOOS + "-" + t.GOARCH
 }
 
-// ArtifactName returns the release/cache filename (`myterm-agent-<goos>-<goarch>.gz`).
+// ArtifactName returns the release/cache filename (myterm-agent-<goos>-<goarch>.gz).
 func (t AgentTarget) ArtifactName() string {
 	return "myterm-agent-" + t.Key() + ".gz"
 }
@@ -70,7 +72,7 @@ func SupportedTargets() []AgentTarget {
 	}
 }
 
-// LookupTarget finds the canonical AgentTarget metadata for `(goos, goarch)`.
+// LookupTarget finds the canonical AgentTarget metadata for (goos, goarch).
 func LookupTarget(goos, goarch string) (AgentTarget, bool) {
 	for _, t := range SupportedTargets() {
 		if t.GOOS == goos && t.GOARCH == goarch {
@@ -82,36 +84,50 @@ func LookupTarget(goos, goarch string) (AgentTarget, bool) {
 
 // TargetProbeResult captures the remote host's exact ABI and available fileless execution primitives.
 type TargetProbeResult struct {
-	Target      AgentTarget
-	KernelRel   string
-	HasPerl     bool
-	HasPython3  bool
-	HasGzip     bool
-	HasHead     bool
-	MemfdCapable bool
-	BestLoader  LoaderKind
+	Target         AgentTarget
+	KernelRel      string
+	HasPerl        bool
+	HasPython3     bool // python3 with Linux os.memfd_create + zlib
+	HasPythonZlib  bool // python3 with zlib (available on macOS/FreeBSD/Linux even without memfd_create)
+	HasGzip        bool
+	HasHead        bool // head -c <bytes> supported
+	HasDD          bool // dd fallback when BusyBox head lacks -c
+	MemfdCapable   bool
+	BestLoader     LoaderKind
 }
 
-// BuildTargetProbeCommand returns a single-line, read-only POSIX probe (<180 chars) that inspects:
-//  1. `uname -s`, `uname -m`, `uname -r`,
-//  2. The first 20 bytes of `/proc/self/exe` or `/bin/sh` ELF header (`EI_CLASS`, `EI_DATA` endianness, `e_machine`),
-//     eliminating `uname -m` ambiguities (`mips` big vs little endian, 32-bit userland on 64-bit kernel, ARM variants),
-//  3. Presence of `perl`, `python3` (with `os.memfd_create`), `gzip`, and `head`.
+// BuildTargetProbeCommand returns a single-line, read-only POSIX probe that inspects:
+//  1. uname -s, uname -m, uname -r,
+//  2. The first 20 bytes of /proc/self/exe or /bin/sh ELF header via od (or hexdump fallback),
+//     eliminating uname -m ambiguities (mips big vs little endian, 32-bit userland on 64-bit kernel),
+//  3. Presence of perl, python3 (memfd_create and general zlib), gzip, head -c, and dd.
 func BuildTargetProbeCommand() string {
 	return strings.Join([]string{
 		`export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin:$PATH;`,
 		`printf '__MYAG_PROBE__|%s|%s|%s|' "$(uname -s 2>/dev/null)" "$(uname -m 2>/dev/null)" "$(uname -r 2>/dev/null)";`,
-		`E=""; for B in /proc/self/exe /bin/sh /usr/bin/env; do [ -r "$B" ] && E=$(od -An -tu1 -N20 "$B" 2>/dev/null | tr -s ' \n\t' ' ') && [ -n "$E" ] && break; done;`,
+		`E=""; for B in /proc/self/exe /bin/sh /usr/bin/env; do [ -r "$B" ] || continue;`,
+		`E=$(od -An -tu1 -N20 "$B" 2>/dev/null | tr -s ' \n\t' ' ');`,
+		`[ -z "$E" ] && E=$(hexdump -v -n 20 -e '20/1 "%u " "\n"' "$B" 2>/dev/null | tr -s ' \n\t' ' ');`,
+		`[ -n "$E" ] && break; done;`,
 		`CAPS="";`,
 		`command -v perl >/dev/null 2>&1 && CAPS="${CAPS},perl";`,
-		`command -v python3 >/dev/null 2>&1 && python3 -c 'import os,zlib;assert hasattr(os,"memfd_create")' >/dev/null 2>&1 && CAPS="${CAPS},py3mfd";`,
+		`if command -v python3 >/dev/null 2>&1; then`,
+		`python3 -c 'import os,zlib' >/dev/null 2>&1 && CAPS="${CAPS},py3";`,
+		`python3 -c 'import os,zlib;assert hasattr(os,"memfd_create")' >/dev/null 2>&1 && CAPS="${CAPS},py3mfd";`,
+		`fi;`,
 		`command -v gzip >/dev/null 2>&1 && CAPS="${CAPS},gzip";`,
-		`command -v head >/dev/null 2>&1 && CAPS="${CAPS},head";`,
+		`head -c 1 /dev/null >/dev/null 2>&1 && CAPS="${CAPS},head";`,
+		`command -v dd >/dev/null 2>&1 && CAPS="${CAPS},dd";`,
 		`printf '%s|%s\n' "$E" "$CAPS"`,
 	}, " ")
 }
 
-// ParseTargetProbeOutput decodes `__MYAG_PROBE__|sys|machine|rel|elf_bytes|caps` into a verified TargetProbeResult.
+// CanStageTmpfs reports whether the target has at least one exact-byte decompressor pipeline for RAM tmpfs self-unlink execution.
+func (r TargetProbeResult) CanStageTmpfs() bool {
+	return (r.HasGzip && (r.HasHead || r.HasDD || r.HasPerl)) || r.HasPythonZlib || r.HasPython3
+}
+
+// ParseTargetProbeOutput decodes __MYAG_PROBE__|sys|machine|rel|elf_bytes|caps into a verified TargetProbeResult.
 func ParseTargetProbeOutput(raw string) (TargetProbeResult, error) {
 	var line string
 	for _, l := range strings.Split(raw, "\n") {
@@ -148,10 +164,10 @@ func ParseTargetProbeOutput(raw string) (TargetProbeResult, error) {
 		return TargetProbeResult{}, fmt.Errorf("remoteagent: unsupported remote OS %q", parts[1])
 	}
 
-	// 1. Primary ground-truth architecture resolution from 20-byte ELF header (`0x7f 'E' 'L' 'F'`)
+	// 1. Primary ground-truth architecture resolution from 20-byte ELF header (0x7f 'E' 'L' 'F')
 	goarch := parseELFHeaderArch(elfFields)
 
-	// 2. Fallback to `uname -m` (used on macOS Mach-O or when `od` is stripped)
+	// 2. Fallback to uname -m (used on macOS Mach-O or when od/hexdump are stripped)
 	if goarch == "" {
 		goarch = mapUnameMachine(unameM)
 	}
@@ -164,13 +180,16 @@ func ParseTargetProbeOutput(raw string) (TargetProbeResult, error) {
 		return TargetProbeResult{}, fmt.Errorf("remoteagent: unsupported target %s/%s", goos, goarch)
 	}
 
+	hasPy3Mfd := strings.Contains(capsRaw, ",py3mfd,")
 	res := TargetProbeResult{
-		Target:     target,
-		KernelRel:  kernelRel,
-		HasPerl:    strings.Contains(capsRaw, ",perl,"),
-		HasPython3: strings.Contains(capsRaw, ",py3mfd,"),
-		HasGzip:    strings.Contains(capsRaw, ",gzip,"),
-		HasHead:    strings.Contains(capsRaw, ",head,"),
+		Target:        target,
+		KernelRel:     kernelRel,
+		HasPerl:       strings.Contains(capsRaw, ",perl,"),
+		HasPython3:    hasPy3Mfd,
+		HasPythonZlib: hasPy3Mfd || strings.Contains(capsRaw, ",py3,"),
+		HasGzip:       strings.Contains(capsRaw, ",gzip,"),
+		HasHead:       strings.Contains(capsRaw, ",head,"),
+		HasDD:         strings.Contains(capsRaw, ",dd,"),
 	}
 
 	if goos == "linux" && linuxKernelSupportsMemfd(kernelRel) && target.LinuxMemfdNR > 0 {
@@ -182,16 +201,16 @@ func ParseTargetProbeOutput(raw string) (TargetProbeResult, error) {
 		res.BestLoader = LoaderMemfdPerl
 	case res.MemfdCapable && res.HasPython3:
 		res.BestLoader = LoaderMemfdPython
-	case res.HasGzip && res.HasHead:
+	case res.CanStageTmpfs():
 		res.BestLoader = LoaderTmpfsSelfUnlink
 	default:
-		return TargetProbeResult{}, fmt.Errorf("remoteagent: target %s lacks perl/python3 memfd loader and gzip+head stager", target.Key())
+		return TargetProbeResult{}, fmt.Errorf("remoteagent: target %s lacks perl/python3 memfd loader and gzip/tmpfs stager", target.Key())
 	}
 
 	return res, nil
 }
 
-// parseELFHeaderArch decodes the 20-byte ELF header (`EI_CLASS`, `EI_DATA`, `e_machine`) into an exact Go `GOARCH`.
+// parseELFHeaderArch decodes the 20-byte ELF header (EI_CLASS, EI_DATA, e_machine) into an exact Go GOARCH.
 func parseELFHeaderArch(fields []string) string {
 	if len(fields) < 20 {
 		return ""
@@ -293,7 +312,7 @@ func mapUnameMachine(m string) string {
 	}
 }
 
-// linuxKernelSupportsMemfd returns true for Linux >= 3.17 (when `SYS_memfd_create` entered mainline).
+// linuxKernelSupportsMemfd returns true for Linux >= 3.17 (when SYS_memfd_create entered mainline).
 func linuxKernelSupportsMemfd(rel string) bool {
 	if rel == "" {
 		return true
@@ -317,9 +336,35 @@ func linuxKernelSupportsMemfd(rel string) bool {
 	return maj > 3 || (maj == 3 && minV >= 17)
 }
 
-// BuildFilelessBootstrapCommand constructs the remote `ExecStream` bootstrap command for `probe.BestLoader`.
-// It consumes EXACT `gzSize` compressed bytes from stdin, executes `myterm-agent` in memory (`memfd_create` or unlinked tmpfs),
-// and hands the remaining live stdin/stdout stream directly to `myterm-agent`.
+func buildTmpfsPayloadExtractSnippet(probe TargetProbeResult, gzSize int) (string, error) {
+	switch {
+	case probe.HasGzip && probe.HasHead:
+		return fmt.Sprintf(`head -c %d | gzip -dc > "$T" 2>/dev/null`, gzSize), nil
+	case probe.HasPythonZlib || probe.HasPython3:
+		return fmt.Sprintf(
+			`python3 -c 'import os,zlib,sys;r=%d;c=[]`+"\n"+
+				`while r>0:`+"\n"+
+				` b=os.read(0,min(65536,r))`+"\n"+
+				` if not b:sys.exit(2)`+"\n"+
+				` c.append(b);r-=len(b)`+"\n"+
+				`with open(sys.argv[1],"wb") as f:f.write(zlib.decompress(b"".join(c),47))' "$T" 2>/dev/null`,
+			gzSize,
+		), nil
+	case probe.HasGzip && probe.HasPerl:
+		return fmt.Sprintf(
+			`perl -e 'binmode STDIN;binmode STDOUT;$r=%d;while($r>0){$n=sysread(STDIN,$b,$r>32768?32768:$r);die unless $n;$r-=$n;syswrite(STDOUT,$b,$n)}' | gzip -dc > "$T" 2>/dev/null`,
+			gzSize,
+		), nil
+	case probe.HasGzip && probe.HasDD:
+		return fmt.Sprintf(`dd bs=1 count=%d 2>/dev/null | gzip -dc > "$T" 2>/dev/null`, gzSize), nil
+	default:
+		return "", fmt.Errorf("remoteagent: target %s lacks head/python3/perl/dd stager for tmpfs loader", probe.Target.Key())
+	}
+}
+
+// BuildFilelessBootstrapCommand constructs the remote ExecStream bootstrap command for probe.BestLoader.
+// It consumes exact gzSize compressed bytes from stdin, executes myterm-agent in memory (memfd_create or unlinked tmpfs),
+// and hands the remaining live stdin/stdout stream directly to myterm-agent.
 func BuildFilelessBootstrapCommand(probe TargetProbeResult, gzSize int, useSudo bool) (string, error) {
 	if gzSize <= 0 {
 		return "", fmt.Errorf("remoteagent: invalid compressed payload size %d", gzSize)
@@ -331,7 +376,7 @@ func BuildFilelessBootstrapCommand(probe TargetProbeResult, gzSize int, useSudo 
 
 	switch probe.BestLoader {
 	case LoaderMemfdPerl:
-		// Zero-disk Linux `SYS_memfd_create` via Perl scalar syscall + streaming `gzip -dc >&$f` + in-place `execve`.
+		// Zero-disk Linux SYS_memfd_create via Perl scalar syscall + streaming gzip -dc >&$f + in-place execve.
 		script := fmt.Sprintf(
 			`$nm="myterm";$f=syscall(%d,$nm,0);die "mfd:$!" if $f<0;`+
 				`open(G,"|-","gzip -dc >&$f")||die "gz:$!";binmode STDIN;binmode G;`+
@@ -342,7 +387,7 @@ func BuildFilelessBootstrapCommand(probe TargetProbeResult, gzSize int, useSudo 
 		return fmt.Sprintf(`exec %sperl -e '%s'`, sudoPfx, script), nil
 
 	case LoaderMemfdPython:
-		// Zero-disk Linux `os.memfd_create` + in-memory `zlib.decompress` trampoline; Python immediately vanishes via `os.execv`.
+		// Zero-disk Linux os.memfd_create + in-memory zlib.decompress trampoline; Python immediately vanishes via os.execv.
 		py := strings.Join([]string{
 			fmt.Sprintf(`import os,zlib;r=%d;c=[]`, gzSize),
 			`while r>0:`,
@@ -357,8 +402,12 @@ func BuildFilelessBootstrapCommand(probe TargetProbeResult, gzSize int, useSudo 
 		return fmt.Sprintf(`exec %spython3 -c %s`, sudoPfx, qPy), nil
 
 	case LoaderTmpfsSelfUnlink:
-		// Pure BusyBox / POSIX `/bin/sh` RAM-first `tmpfs` loader with `noexec` directory failover (without re-reading stdin!)
-		// and immediate `syscall.Unlink(argv[0])` on the agent's first instruction.
+		// Pure BusyBox / POSIX /bin/sh RAM-first tmpfs loader with noexec directory failover (without re-reading stdin)
+		// and immediate syscall.Unlink(argv[0]) on the agent's first instruction.
+		extractCmd, err := buildTmpfsPayloadExtractSnippet(probe, gzSize)
+		if err != nil {
+			return "", err
+		}
 		inner := fmt.Sprintf(
 			`umask 077; P=""; TD=""; `+
 				`for D in /dev/shm "/run/user/$(id -u 2>/dev/null)" /run /tmp "$HOME"; do `+
@@ -366,7 +415,7 @@ func BuildFilelessBootstrapCommand(probe TargetProbeResult, gzSize int, useSudo 
 				`ND=$(mktemp -d "$D/.myterm_ag.XXXXXX" 2>/dev/null) || continue; `+
 				`T="$ND/ag"; `+
 				`if [ -z "$P" ]; then `+
-				`head -c %d | gzip -dc > "$T" 2>/dev/null || { rm -rf "$ND" 2>/dev/null; exit 126; }; P="$T"; TD="$ND"; `+
+				`%s || { rm -rf "$ND" 2>/dev/null; exit 126; }; P="$T"; TD="$ND"; `+
 				`else `+
 				`mv -f "$P" "$T" 2>/dev/null || cp -f "$P" "$T" 2>/dev/null || { rmdir "$ND" 2>/dev/null; continue; }; `+
 				`[ "$TD" != "$ND" ] && rm -rf "$TD" 2>/dev/null; P="$T"; TD="$ND"; `+
@@ -375,7 +424,7 @@ func BuildFilelessBootstrapCommand(probe TargetProbeResult, gzSize int, useSudo 
 				`("$P" --probe) >/dev/null 2>&1 && MYTERM_EXEC_MODE="tmpfs-unlinked" MYTERM_SELF_RMDIR="$TD" exec "$P" --self-unlink; `+
 				`done; `+
 				`[ -n "$TD" ] && rm -rf "$TD" 2>/dev/null; exit 127`,
-			gzSize,
+			extractCmd,
 		)
 		if useSudo {
 			qInner := "'" + strings.ReplaceAll(inner, "'", `'\''`) + "'"

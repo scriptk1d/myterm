@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file supplier.go
  * @brief 4-Tier multi-architecture agent payload supplier (Embedded Core -> Content-Addressed Disk Cache ->
@@ -38,6 +40,9 @@ var embeddedAgentSrcFS embed.FS
 //go:embed prebuilt/*
 var embeddedPrebuiltFS embed.FS
 
+// PrebuiltSourceHashFilename stores the 16-hex-char SHA-256 source digest inside pkg/remoteagent/prebuilt/.
+const PrebuiltSourceHashFilename = "SOURCE_HASH.txt"
+
 // DefaultReleaseBaseURL is the fallback release download prefix for exotic architectures on machines without Go installed.
 const DefaultReleaseBaseURL = "https://github.com/scriptk1d/myterm/releases/latest/download"
 
@@ -68,7 +73,7 @@ func DefaultSupplier() *Supplier {
 	return defaultSupplier
 }
 
-// NewSupplier creates a multi-arch agent payload supplier rooted at cacheRoot (defaults to `<UserCacheDir>/myterm/agents`).
+// NewSupplier creates a multi-arch agent payload supplier rooted at cacheRoot (defaults to <UserCacheDir>/myterm/agents).
 func NewSupplier(cacheRoot string) *Supplier {
 	if strings.TrimSpace(cacheRoot) == "" {
 		if base, err := os.UserCacheDir(); err == nil && base != "" {
@@ -96,28 +101,62 @@ func (s *Supplier) SetDisableNetwork(disable bool) {
 	s.mu.Unlock()
 }
 
-// SourceHash computes a deterministic 16-hex-char SHA-256 fingerprint over all embedded `agent_src/*.go` files.
+// ComputeSourceHashFromFS computes a deterministic 16-hex-char SHA-256 fingerprint over all .go files in dir inside fsys.
+func ComputeSourceHashFromFS(fsys fs.FS, dir string) (string, error) {
+	entries, err := fs.ReadDir(fsys, dir)
+	if err != nil {
+		return "", err
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".go") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	h := sha256.New()
+	for _, name := range names {
+		_, _ = h.Write([]byte(name + "\x00"))
+		p := name
+		if dir != "." && dir != "" {
+			p = dir + "/" + name
+		}
+		b, rErr := fs.ReadFile(fsys, p)
+		if rErr != nil {
+			return "", rErr
+		}
+		_, _ = h.Write(b)
+		_, _ = h.Write([]byte{0})
+	}
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum[:8]), nil
+}
+
+// ComputeSourceHashFromDir computes the canonical 16-hex-char SHA-256 fingerprint over all .go files in dir on disk.
+func ComputeSourceHashFromDir(dir string) (string, error) {
+	return ComputeSourceHashFromFS(os.DirFS(dir), ".")
+}
+
+// EmbeddedPrebuiltSourceHash returns the source digest stamped into pkg/remoteagent/prebuilt/SOURCE_HASH.txt at build time.
+func EmbeddedPrebuiltSourceHash() string {
+	b, err := embeddedPrebuiltFS.ReadFile("prebuilt/" + PrebuiltSourceHashFilename)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// SourceHash computes a deterministic 16-hex-char SHA-256 fingerprint over all embedded agent_src/*.go files.
 func (s *Supplier) SourceHash() string {
 	s.srcHashOnce.Do(func() {
-		entries, _ := fs.ReadDir(embeddedAgentSrcFS, "agent_src")
-		names := make([]string, 0, len(entries))
-		for _, e := range entries {
-			if !e.IsDir() && strings.HasSuffix(e.Name(), ".go") {
-				names = append(names, e.Name())
-			}
-		}
-		sort.Strings(names)
-		h := sha256.New()
-		for _, name := range names {
-			_, _ = h.Write([]byte(name + "\x00"))
-			b, _ := embeddedAgentSrcFS.ReadFile("agent_src/" + name)
-			_, _ = h.Write(b)
-			_, _ = h.Write([]byte{0})
-		}
-		sum := h.Sum(nil)
-		s.srcHashVal = hex.EncodeToString(sum[:8])
+		s.srcHashVal, _ = ComputeSourceHashFromFS(embeddedAgentSrcFS, "agent_src")
 	})
 	return s.srcHashVal
+}
+
+func (s *Supplier) embeddedPrebuiltMatchesSource() bool {
+	stamp := EmbeddedPrebuiltSourceHash()
+	return stamp != "" && stamp == s.SourceHash()
 }
 
 func (s *Supplier) targetLock(key string) *sync.Mutex {
@@ -155,16 +194,18 @@ func (s *Supplier) Resolve(ctx context.Context, target AgentTarget) (PayloadResu
 	releaseURL := s.releaseBaseURL
 	s.mu.Unlock()
 
-	// Tier 1: Embedded prebuilt payload (`pkg/remoteagent/prebuilt/myterm-agent-<os>-<arch>.gz`)
-	if data, err := embeddedPrebuiltFS.ReadFile("prebuilt/" + target.ArtifactName()); err == nil && len(data) > 64 {
-		if verifyCompressedExecutable(data) == nil {
-			res := makePayloadResult(target, data, "embedded")
-			s.storeMem(key, res)
-			return res, nil
+	// Tier 1: Embedded prebuilt payload (verified against embedded agent_src/*.go SHA-256 digest)
+	if s.embeddedPrebuiltMatchesSource() {
+		if data, err := embeddedPrebuiltFS.ReadFile("prebuilt/" + target.ArtifactName()); err == nil && len(data) > 64 {
+			if verifyCompressedExecutable(data) == nil {
+				res := makePayloadResult(target, data, "embedded")
+				s.storeMem(key, res)
+				return res, nil
+			}
 		}
 	}
 
-	// Tier 2: Content-addressed persistent disk cache (`~/.cache/myterm/agents/<srcHash>/myterm-agent-<os>-<arch>.gz`)
+	// Tier 2: Content-addressed persistent disk cache (<UserCacheDir>/myterm/agents/v1-<srcHash>/myterm-agent-<os>-<arch>.gz)
 	cacheDir := filepath.Join(s.cacheRoot, "v1-"+s.SourceHash())
 	cacheFile := filepath.Join(cacheDir, target.ArtifactName())
 	if data, err := os.ReadFile(cacheFile); err == nil && len(data) > 64 {
@@ -175,7 +216,7 @@ func (s *Supplier) Resolve(ctx context.Context, target AgentTarget) (PayloadResu
 		}
 	}
 
-	// Tier 3: Offline On-Demand Zero-CGO Synthesis from embedded 100%-stdlib `agent_src/*.go`
+	// Tier 3: Offline On-Demand Zero-CGO Synthesis from embedded 100%-stdlib agent_src/*.go
 	var synthErr error
 	if goBin := locateGoToolchain(); goBin != "" {
 		gzData, err := s.synthesizeWithGo(ctx, goBin, target)
@@ -188,7 +229,7 @@ func (s *Supplier) Resolve(ctx context.Context, target AgentTarget) (PayloadResu
 		synthErr = err
 	}
 
-	// Tier 4: Remote Release / Intranet Mirror Fetch (`MYTERM_AGENT_MIRROR` or GitHub Releases)
+	// Tier 4: Remote Release / Intranet Mirror Fetch (MYTERM_AGENT_MIRROR or GitHub Releases)
 	if !disableNet && releaseURL != "" {
 		gzData, err := fetchRemoteAgentPayload(ctx, releaseURL, target.ArtifactName())
 		if err == nil {
@@ -255,7 +296,7 @@ func writeCacheFileAtomic(dir, targetPath string, data []byte) error {
 	return nil
 }
 
-// locateGoToolchain discovers a working `go` binary on developer, CI, or sandbox workstations.
+// locateGoToolchain discovers a working go binary on developer, CI, or sandbox workstations.
 func locateGoToolchain() string {
 	if envBin := strings.TrimSpace(os.Getenv("MYTERM_GO_BIN")); envBin != "" {
 		if st, err := os.Stat(envBin); err == nil && !st.IsDir() {
@@ -271,6 +312,7 @@ func locateGoToolchain() string {
 	}
 	candidates := []string{
 		filepath.Join("/usr/local/go/bin", exeName),
+		filepath.Join("/usr/local/gosdk/go/bin", exeName),
 		filepath.Join("/opt/homebrew/bin", exeName),
 		filepath.Join("/tmp/gosdk/go/bin", exeName),
 	}
@@ -288,7 +330,7 @@ func locateGoToolchain() string {
 	return ""
 }
 
-// synthesizeWithGo extracts embedded `agent_src/*.go` into an isolated temp workspace and cross-compiles a stripped static ELF/Mach-O.
+// synthesizeWithGo extracts embedded agent_src/*.go into an isolated temp workspace and cross-compiles a stripped static ELF/Mach-O.
 func (s *Supplier) synthesizeWithGo(ctx context.Context, goBin string, target AgentTarget) ([]byte, error) {
 	tmpDir, err := os.MkdirTemp("", "myterm-agent-synth-*")
 	if err != nil {
@@ -406,7 +448,7 @@ func fetchHTTPSBytes(ctx context.Context, rawURL string, maxBytes int64) ([]byte
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "myterm-AgentSupplier/2.1.0 (+https://github.com/scriptk1d)")
+	req.Header.Set("User-Agent", "myterm-AgentSupplier/2.4.0 (+https://github.com/scriptk1d)")
 
 	resp, err := remoteAgentHTTPClient.Do(req)
 	if err != nil {
@@ -490,7 +532,7 @@ func fetchRemoteAgentPayload(ctx context.Context, baseURL, artifactName string) 
 	return data, nil
 }
 
-// verifyCompressedExecutable ensures data is valid gzip containing an ELF (`\x7fELF`) or Mach-O (`\xcf\xfa\xed\xfe`) executable header.
+// verifyCompressedExecutable ensures data is valid gzip containing an ELF (\x7fELF) or Mach-O (\xcf\xfa\xed\xfe) executable header.
 func verifyCompressedExecutable(gzData []byte) error {
 	zr, err := gzip.NewReader(bytes.NewReader(gzData))
 	if err != nil {
