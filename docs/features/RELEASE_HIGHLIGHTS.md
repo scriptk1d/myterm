@@ -4,6 +4,18 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.4.0-beta.1 -- Composable Modular Workbench Architecture, 16 Zero-Coupled Feature Modules & Custom Native GPU Tool Presets
+
+- **3-Layer Composable Monorepo Architecture (`pkg/wb`, `pkg/workbench`, `modules/*`, `AGENTS.md`)**:
+  - Eliminated the legacy `internal/` monolith and introduced a declarative native GPU orchestration kernel (`pkg/wb.Run(wb.AppSpec{ ... })` + `pkg/workbench.ModularProfile`) sitting cleanly above 56 pure-Go domain packages (`pkg/*`) and 16 zero-coupled feature modules (`modules/*`), enforced via `TestModularArchitectureZeroCouplingASTContract` (zero sibling imports across `modules/*`, zero direct `pkg/workbench` imports in `main.go` or `cmd/*`).
+  - Mounting all 16 modules in root `main.go` delivers 100% of `myterm` (5-zone drag-dock, floating & detached native OS windows, N-ary `SplitTree`, Lockscreen, System Tray, least-privilege elevation, `--mydesk-*` / `--install-wintun` CLI daemons, and `~/.config/myterm/vault.json` compatibility), while mounting any 1..N subset assembles a focused standalone GPU desktop tool in ~25 lines of Go (`cmd/quickterm`, `cmd/remotedesk`, `cmd/mydesk-app`, `cmd/filer-app`, `cmd/ciphervault`, `cmd/nettopo-app`, `cmd/kvm-studio`, `cmd/serial-analyzer`).
+- **Strict Per-Module UI, Menu, Hotkey & Brand Isolation (`pkg/workbench/*`)**:
+  - Dynamically gates top menus, terminal & bookmark context-menu items, QuickBar batch actions, Filer cross-tool handoffs (including 1-click `Inspect in CryptoLab` for local files up to `8 MiB`), global keyboard shortcuts, tab-strip `+` / session dropdown / sidebar toggles, Settings tabs & groups, and Keyring SSH tabs based strictly on mounted module features, auto-collapsing unused dock zones to `0px`.
+  - Propagated custom `BrandTitle()` across window chrome, `About` modal (with live mounted-module pills), `LockScreen`, OS login auto-start, and System Tray tooltips, and decoupled sidebar toggle button mounting from `focusedTabID` to preserve pointer-click identity.
+- **Deterministic Shutdown Listener Teardown & Bilingual Composable Architecture Docs (`pkg/workbench/close_tray_guard.go`, `AGENTS.md`, `docs/**`)**:
+  - Fixed an exit race in `ShutdownAllRemoteServicesAndSessions()` by synchronously closing all in-process socket listeners (`mdHost`, `mdRelay`, `httpSrv`, `tftpSrv`, `webStreamer`, `vncSrv`, `tunnelMgr`, `relayMgr`) before backgrounding external daemon cleanup.
+  - Added root `AGENTS.md` AI assembly playbook and rewrote bilingual (`docs/en/` <-> `docs/zh-CN/`) architecture guides covering all 56 `pkg/*` and 16 `modules/*` packages with zero broken links.
+
 ## v2.3.6-beta.7 -- Smooth Terminal Cursor Animation & Proportional Network Topology Zoom Layout
 
 - **Smooth Animated Terminal Cursor (`pkg/workbench/cursor_anim.go`, `settings_view.go`, `pkg/vtterm/cursor_painter.go`, `pkg/vtterm/view.go`, `pkg/vault/vault.go`)**:

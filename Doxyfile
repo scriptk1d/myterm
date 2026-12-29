@@ -41,9 +41,13 @@ WARN_NO_PARAMDOC       = NO
 
 INPUT                  = docs \
                          main.go \
+                         platform_env_linux.go \
+                         platform_env_other.go \
                          square_corners_other.go \
                          square_corners_windows.go \
-                         internal/workbench \
+                         pkg/wb \
+                         pkg/workbench \
+                         modules \
                          pkg/sysfallback \
                          pkg/mydesk \
                          pkg/kvtree \

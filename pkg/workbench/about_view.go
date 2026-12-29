@@ -28,7 +28,7 @@ import (
 )
 
 // Build-time overridable version (`-ldflags "-X myterm/pkg/workbench.AppVersion=2.3.2"`).
-var AppVersion = "2.3.6-beta.7"
+var AppVersion = "2.4.0-beta.1"
 
 const (
 	AppName           = "myterm"

@@ -32,7 +32,7 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           SRC_VER="$(sed -n 's/^var AppVersion = "\(.*\)"/\1/p' pkg/workbench/about_view.go | head -n1)"
-          [ -n "$SRC_VER" ] || SRC_VER="2.3.5-beta.2"
+          [ -n "$SRC_VER" ] || SRC_VER="2.4.0-beta.1"
           if [ "$GH_EVENT_NAME" = "workflow_dispatch" ]; then
             RAW_TAG="$INPUT_TAG"
             [ -n "$RAW_TAG" ] || RAW_TAG="v${SRC_VER}"
@@ -68,9 +68,15 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           go vet ./...
-          PKGS="$(go list . ./pkg/... | grep -v '^myterm/pkg/depcontract')"
+          PKGS="$(go list . ./pkg/... ./modules/... | grep -Ev '^myterm/(pkg/depcontract|pkg/workbench|modules)$')"
           go test -count=1 -timeout 300s $PKGS
           go test -c -o /dev/null ./pkg/workbench
+          go test -c -o /dev/null ./modules
+          for c in ./cmd/*; do
+            if [ -d "$c" ]; then
+              go build -o /dev/null "$c"
+            fi
+          done
 
       - name: Stamp AppVersion & cross-compile all 17 zero-CGO fileless agents once
         env:
