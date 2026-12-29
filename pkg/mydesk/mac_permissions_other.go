@@ -8,20 +8,6 @@
  */
 package mydesk
 
-// DefaultMacAppBundleID is the canonical macOS bundle identifier declared in `mygo.json`.
-const DefaultMacAppBundleID = "io.github.scriptk1d.myterm"
-
-// MacPermissionStatus summarizes the live in-process macOS TCC authorization state of the running binary.
-type MacPermissionStatus struct {
-	Supported              bool
-	ScreenRecordingGranted bool
-	AccessibilityGranted   bool
-	HasRedactedPeerWindows bool
-	InAppBundle            bool
-	BundleID               string
-	AppBundlePath          string
-}
-
 // MacAccessibilityGranted reports true on non-macOS platforms.
 func MacAccessibilityGranted() bool { return true }
 

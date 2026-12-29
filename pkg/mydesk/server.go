@@ -2990,11 +2990,11 @@ func (s *HostServer) handleViewerElevationReq(v *hostViewer, payload []byte) {
 		return
 	}
 	act := strings.ToLower(strings.TrimSpace(req.Action))
-	if act != "mac_request_permissions" && act != "mac_reset_tcc" && !s.viewerCanInput(v) {
-		return
-	}
 	switch act {
-	case "mac_request_permissions", "mac_reset_tcc":
+	case "mac_request_permissions":
+		if !s.viewerCanInput(v) && !s.viewerCanShell(v) {
+			return
+		}
 		now := time.Now().Unix()
 		last := s.lastMacPermReqUnix.Load()
 		if now-last < 3 || !s.lastMacPermReqUnix.CompareAndSwap(last, now) {
@@ -3004,24 +3004,60 @@ func (s *HostServer) handleViewerElevationReq(v *hostViewer, payload []byte) {
 		customAct := s.cfg.CustomMacPermissionAction
 		s.mu.RUnlock()
 		go func() {
+			var err error
 			if customAct != nil {
-				_ = customAct(act)
+				err = customAct(act)
 			} else if runtime.GOOS == "darwin" {
 				st := QueryMacPermissionStatus()
-				if act == "mac_reset_tcc" {
-					_ = ResetMacTCCPermissions(!st.ScreenRecordingGranted, !st.AccessibilityGranted)
-				} else {
-					if !st.ScreenRecordingGranted {
-						_ = RequestMacScreenRecordingPermission()
-					}
-					if !st.AccessibilityGranted {
-						_ = RequestMacAccessibilityPermission()
-					}
+				if !st.ScreenRecordingGranted {
+					_ = RequestMacScreenRecordingPermission()
+				}
+				if !st.AccessibilityGranted {
+					_ = RequestMacAccessibilityPermission()
 				}
 			}
 			s.wakeCapture()
-			s.broadcastHostStatus("")
+			if err != nil {
+				s.broadcastHostStatus(err.Error())
+			} else {
+				s.broadcastHostStatus("")
+			}
 		}()
+		return
+	case "mac_reset_tcc":
+		s.mu.RLock()
+		allowAdmin := s.cfg.AllowRemoteAdminActions
+		customAct := s.cfg.CustomMacPermissionAction
+		s.mu.RUnlock()
+		if !allowAdmin && !s.viewerCanShell(v) {
+			return
+		}
+		now := time.Now().Unix()
+		last := s.lastMacPermReqUnix.Load()
+		if now-last < 3 || !s.lastMacPermReqUnix.CompareAndSwap(last, now) {
+			return
+		}
+		go func() {
+			var err error
+			if customAct != nil {
+				err = customAct(act)
+			} else if runtime.GOOS == "darwin" {
+				st := QueryMacPermissionStatus()
+				err = ResetMacTCCPermissions(!st.ScreenRecordingGranted, !st.AccessibilityGranted)
+			}
+			s.wakeCapture()
+			if err != nil {
+				s.broadcastHostStatus(err.Error())
+			} else {
+				s.broadcastHostStatus("")
+			}
+		}()
+		return
+	}
+	if !s.viewerCanInput(v) {
+		return
+	}
+	switch act {
 	case "release_modifiers":
 		if uacP := s.activeUACProxy(); uacP != nil {
 			_ = uacP.ReleaseModifiers()

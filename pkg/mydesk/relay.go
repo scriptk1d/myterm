@@ -873,6 +873,7 @@ func (rs *RelayServer) serveClientP2PRendezvous(clientConn net.Conn, targetDevic
 		rs.mu.Lock()
 		delete(rs.pendingSess, sid)
 		rs.mu.Unlock()
+		_ = writeFull(clientConn, []byte{relayStatusTimeout})
 		_ = clientConn.Close()
 		return
 	}
@@ -1240,10 +1241,14 @@ func DialSmartThroughRelayWithProgress(
 	// NOT Relay Server Unreachable (MRLY-502).
 	_ = ctrlConn.SetReadDeadline(time.Now().Add(9 * time.Second))
 	var sid [16]byte
-	if _, err := io.ReadFull(ctrlConn, sid[:]); err != nil {
+	if n, err := io.ReadFull(ctrlConn, sid[:]); err != nil {
 		_ = localUDP.Close()
 		_ = ctrlConn.Close()
-		detail := fmt.Sprintf("mydesk relay: timed out waiting for remote host %s tunnel on relay %s (%v)", prettyID, normAddr, err)
+		reason := err.Error()
+		if n == 1 && sid[0] == relayStatusTimeout {
+			reason = "wire status " + RelayWireStatusName(relayStatusTimeout)
+		}
+		detail := fmt.Sprintf("mydesk relay: timed out waiting for remote host %s tunnel on relay %s (%s)", prettyID, normAddr, reason)
 		if tr != nil {
 			tr.Debugf(1, "mrly", "[%s] %s", StatusRelayTimeout, detail)
 		}

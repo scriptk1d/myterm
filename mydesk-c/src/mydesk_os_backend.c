@@ -992,13 +992,15 @@ typedef void *(*fn_cg_src_create_t)(int32_t);
 typedef void *(*fn_cg_mouse_ev_t)(void *, uint32_t, md_cg_point_t, uint32_t);
 typedef void *(*fn_cg_scroll_ev2_t)(void *, uint32_t, uint32_t, int32_t, int32_t, int32_t);
 typedef void *(*fn_cg_key_ev_t)(void *, uint16_t, bool);
+typedef void (*fn_cg_key_set_unicode_t)(void *, size_t, const uint16_t *);
 typedef void (*fn_cg_set_int_t)(void *, uint32_t, int64_t);
 typedef void (*fn_cg_set_flags_t)(void *, uint64_t);
 typedef void (*fn_cg_post_t)(uint32_t, void *);
 typedef bool (*fn_ax_trusted_t)(void);
 
+static pthread_once_t g_darwin_cg_once = PTHREAD_ONCE_INIT;
+
 static struct {
-    int loaded;
     int ok;
     uint32_t main_id;
     void *ev_src;
@@ -1023,6 +1025,7 @@ static struct {
     fn_cg_mouse_ev_t mouse_ev;
     fn_cg_scroll_ev2_t scroll_ev2;
     fn_cg_key_ev_t key_ev;
+    fn_cg_key_set_unicode_t key_set_unicode;
     fn_cg_set_int_t set_int;
     fn_cg_set_flags_t set_flags;
     fn_cg_post_t post_ev;
@@ -1034,15 +1037,11 @@ static struct {
     if (sym_) { memcpy(&(dst), &sym_, sizeof(dst)); } \
 } while (0)
 
-static int darwin_cg_load(void)
+static void darwin_cg_load_once(void)
 {
     void *cg;
     void *cf;
     void *ax;
-    if (g_darwin_cg.loaded) {
-        return g_darwin_cg.ok ? 0 : -1;
-    }
-    g_darwin_cg.loaded = 1;
     cg = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY | RTLD_GLOBAL);
     if (!cg) {
         cg = dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", RTLD_LAZY | RTLD_GLOBAL);
@@ -1050,7 +1049,7 @@ static int darwin_cg_load(void)
     cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_LAZY | RTLD_GLOBAL);
     ax = dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", RTLD_LAZY | RTLD_GLOBAL);
     if (!cg || !cf) {
-        return -1;
+        return;
     }
 
     MD_DLSYM_BIND(cg, g_darwin_cg.main_disp, "CGMainDisplayID");
@@ -1071,6 +1070,7 @@ static int darwin_cg_load(void)
     MD_DLSYM_BIND(cg, g_darwin_cg.mouse_ev, "CGEventCreateMouseEvent");
     MD_DLSYM_BIND(cg, g_darwin_cg.scroll_ev2, "CGEventCreateScrollWheelEvent2");
     MD_DLSYM_BIND(cg, g_darwin_cg.key_ev, "CGEventCreateKeyboardEvent");
+    MD_DLSYM_BIND(cg, g_darwin_cg.key_set_unicode, "CGEventKeyboardSetUnicodeString");
     MD_DLSYM_BIND(cg, g_darwin_cg.set_int, "CGEventSetIntegerValueField");
     MD_DLSYM_BIND(cg, g_darwin_cg.set_flags, "CGEventSetFlags");
     MD_DLSYM_BIND(cg, g_darwin_cg.post_ev, "CGEventPost");
@@ -1087,13 +1087,18 @@ static int darwin_cg_load(void)
         !g_darwin_cg.img_bpp || !g_darwin_cg.img_binfo || !g_darwin_cg.img_prov ||
         !g_darwin_cg.prov_copy || !g_darwin_cg.data_ptr || !g_darwin_cg.data_len ||
         !g_darwin_cg.cf_rel) {
-        return -1;
+        return;
     }
     if (g_darwin_cg.src_create) {
         g_darwin_cg.ev_src = g_darwin_cg.src_create(-1 /* kCGEventSourceStatePrivate */);
     }
     g_darwin_cg.ok = 1;
-    return 0;
+}
+
+static int darwin_cg_load(void)
+{
+    pthread_once(&g_darwin_cg_once, darwin_cg_load_once);
+    return g_darwin_cg.ok ? 0 : -1;
 }
 
 static int darwin_try_init(md_capturer_t *cap)
@@ -1143,7 +1148,7 @@ static int darwin_try_init(md_capturer_t *cap)
     return 0;
 }
 
-static int darwin_grab_rgba(md_capturer_t *cap, uint8_t *dst, int dst_stride)
+static int darwin_grab_rgba(md_capturer_t *cap, uint8_t **out_rgba, size_t *out_cap, int *out_stride)
 {
     void *img;
     void *prov;
@@ -1151,6 +1156,8 @@ static int darwin_grab_rgba(md_capturer_t *cap, uint8_t *dst, int dst_stride)
     const uint8_t *src;
     long dlen;
     int iw, ih, bpr, bpp, y, x;
+    int dst_stride;
+    size_t need;
     uint32_t binfo, byte_order, alpha_info;
     int is_le32, alpha_first;
 
@@ -1163,9 +1170,35 @@ static int darwin_grab_rgba(md_capturer_t *cap, uint8_t *dst, int dst_stride)
     bpr = (int)g_darwin_cg.img_bpr(img);
     bpp = (int)g_darwin_cg.img_bpp(img);
     binfo = g_darwin_cg.img_binfo(img);
-    if (iw != cap->width || ih != cap->height || bpp != 32 || bpr < iw * 4) {
+    if (iw <= 0 || ih <= 0 || iw > 16384 || ih > 16384 || bpp != 32 || bpr < iw * 4) {
         g_darwin_cg.img_rel(img);
         return -1;
+    }
+    dst_stride = iw * 4;
+    need = (size_t)dst_stride * (size_t)ih;
+    if (*out_cap < need) {
+        uint8_t *nb = (uint8_t *)realloc(*out_rgba, need);
+        if (!nb) {
+            g_darwin_cg.img_rel(img);
+            return -1;
+        }
+        *out_rgba = nb;
+        *out_cap = need;
+    }
+    if (iw != cap->width || ih != cap->height) {
+        cap->width = iw;
+        cap->height = ih;
+        cap->darwin_logical_w = iw;
+        cap->darwin_logical_h = ih;
+        if (g_darwin_cg.disp_bounds) {
+            md_cg_rect_t b = g_darwin_cg.disp_bounds(g_darwin_cg.main_id);
+            if (b.size.w > 0.0 && b.size.h > 0.0) {
+                cap->darwin_origin_x = (int)b.origin.x;
+                cap->darwin_origin_y = (int)b.origin.y;
+                cap->darwin_logical_w = (int)b.size.w;
+                cap->darwin_logical_h = (int)b.size.h;
+            }
+        }
     }
     prov = g_darwin_cg.img_prov(img);
     cfdata = prov ? g_darwin_cg.prov_copy(prov) : NULL;
@@ -1188,7 +1221,7 @@ static int darwin_grab_rgba(md_capturer_t *cap, uint8_t *dst, int dst_stride)
 
     for (y = 0; y < ih; ++y) {
         const uint8_t *srow = src + (size_t)y * (size_t)bpr;
-        uint8_t *drow = dst + (size_t)y * (size_t)dst_stride;
+        uint8_t *drow = *out_rgba + (size_t)y * (size_t)dst_stride;
         if (is_le32 && alpha_first) {
             /* Standard macOS BGRA (kCGBitmapByteOrder32Little | PremultipliedFirst/NoneSkipFirst) */
             for (x = 0; x < iw; ++x) {
@@ -1207,90 +1240,10 @@ static int darwin_grab_rgba(md_capturer_t *cap, uint8_t *dst, int dst_stride)
         }
     }
 
+    *out_stride = dst_stride;
     g_darwin_cg.cf_rel(cfdata);
     g_darwin_cg.img_rel(img);
     return 0;
-}
-
-static int darwin_keysym_to_keycode(uint32_t ks, uint16_t *out_kc)
-{
-    uint32_t c = ks;
-    if (c >= 'A' && c <= 'Z') {
-        c += 'a' - 'A';
-    }
-    switch (c) {
-    case 'a': *out_kc = 0; return 1;
-    case 's': *out_kc = 1; return 1;
-    case 'd': *out_kc = 2; return 1;
-    case 'f': *out_kc = 3; return 1;
-    case 'h': *out_kc = 4; return 1;
-    case 'g': *out_kc = 5; return 1;
-    case 'z': *out_kc = 6; return 1;
-    case 'x': *out_kc = 7; return 1;
-    case 'c': *out_kc = 8; return 1;
-    case 'v': *out_kc = 9; return 1;
-    case 'b': *out_kc = 11; return 1;
-    case 'q': *out_kc = 12; return 1;
-    case 'w': *out_kc = 13; return 1;
-    case 'e': *out_kc = 14; return 1;
-    case 'r': *out_kc = 15; return 1;
-    case 'y': *out_kc = 16; return 1;
-    case 't': *out_kc = 17; return 1;
-    case '1': case '!': *out_kc = 18; return 1;
-    case '2': case '@': *out_kc = 19; return 1;
-    case '3': case '#': *out_kc = 20; return 1;
-    case '4': case '$': *out_kc = 21; return 1;
-    case '6': case '^': *out_kc = 22; return 1;
-    case '5': case '%': *out_kc = 23; return 1;
-    case '=': case '+': *out_kc = 24; return 1;
-    case '9': case '(': *out_kc = 25; return 1;
-    case '7': case '&': *out_kc = 26; return 1;
-    case '-': case '_': *out_kc = 27; return 1;
-    case '8': case '*': *out_kc = 28; return 1;
-    case '0': case ')': *out_kc = 29; return 1;
-    case ']': case '}': *out_kc = 30; return 1;
-    case 'o': *out_kc = 31; return 1;
-    case 'u': *out_kc = 32; return 1;
-    case '[': case '{': *out_kc = 33; return 1;
-    case 'i': *out_kc = 34; return 1;
-    case 'p': *out_kc = 35; return 1;
-    case 0xFF0D: *out_kc = 36; return 1; /* Return */
-    case 'l': *out_kc = 37; return 1;
-    case 'j': *out_kc = 38; return 1;
-    case '\'': case '"': *out_kc = 39; return 1;
-    case 'k': *out_kc = 40; return 1;
-    case ';': case ':': *out_kc = 41; return 1;
-    case '\\': case '|': *out_kc = 42; return 1;
-    case ',': case '<': *out_kc = 43; return 1;
-    case '/': case '?': *out_kc = 44; return 1;
-    case 'n': *out_kc = 45; return 1;
-    case 'm': *out_kc = 46; return 1;
-    case '.': case '>': *out_kc = 47; return 1;
-    case 0xFF09: *out_kc = 48; return 1; /* Tab */
-    case ' ': *out_kc = 49; return 1;
-    case '`': case '~': *out_kc = 50; return 1;
-    case 0xFF08: *out_kc = 51; return 1; /* BackSpace */
-    case 0xFF1B: *out_kc = 53; return 1; /* Escape */
-    case 0xFFEC: *out_kc = 54; return 1; /* Super_R */
-    case 0xFFEB: *out_kc = 55; return 1; /* Super_L */
-    case 0xFFE1: *out_kc = 56; return 1; /* Shift_L */
-    case 0xFFE5: *out_kc = 57; return 1; /* Caps_Lock */
-    case 0xFFE9: *out_kc = 58; return 1; /* Alt_L */
-    case 0xFFE3: *out_kc = 59; return 1; /* Control_L */
-    case 0xFFE2: *out_kc = 60; return 1; /* Shift_R */
-    case 0xFFEA: *out_kc = 61; return 1; /* Alt_R */
-    case 0xFFE4: *out_kc = 62; return 1; /* Control_R */
-    case 0xFF50: *out_kc = 115; return 1; /* Home */
-    case 0xFF55: *out_kc = 116; return 1; /* PageUp */
-    case 0xFFFF: *out_kc = 117; return 1; /* Delete */
-    case 0xFF57: *out_kc = 119; return 1; /* End */
-    case 0xFF56: *out_kc = 121; return 1; /* PageDown */
-    case 0xFF51: *out_kc = 123; return 1; /* Left */
-    case 0xFF53: *out_kc = 124; return 1; /* Right */
-    case 0xFF54: *out_kc = 125; return 1; /* Down */
-    case 0xFF52: *out_kc = 126; return 1; /* Up */
-    default: return 0;
-    }
 }
 
 #endif /* __APPLE__ */
@@ -1409,7 +1362,7 @@ int md_capturer_grab_rgba(md_capturer_t *cap,
         break;
 #elif defined(__APPLE__)
     case MD_CAP_DARWIN_CG:
-        rc = darwin_grab_rgba(cap, *out_rgba, stride);
+        rc = darwin_grab_rgba(cap, out_rgba, out_cap, &stride);
         break;
 #elif defined(__linux__)
     case MD_CAP_LINUX_X11:
@@ -1690,27 +1643,40 @@ int md_injector_pointer(md_injector_t *inj, int x, int y, uint8_t btn_mask)
             g_darwin_cg.cf_rel(ev);
         }
         if (changed & 0x01U) {
-            ev = g_darwin_cg.mouse_ev(g_darwin_cg.ev_src, (btn_mask & 0x01U) ? 1U : 2U, pt, 0U);
+            int is_down = (btn_mask & 0x01U) != 0U;
+            int64_t cs = is_down
+                ? md_darwin_click_tracker_next(&inj->darwin_click_tracker, 0, x, y, md_now_mono_ms())
+                : (inj->darwin_click_tracker.click_state >= 1 ? inj->darwin_click_tracker.click_state : 1);
+            ev = g_darwin_cg.mouse_ev(g_darwin_cg.ev_src, is_down ? 1U : 2U, pt, 0U);
             if (ev) {
                 if (g_darwin_cg.set_flags && inj->darwin_mod_flags) g_darwin_cg.set_flags(ev, inj->darwin_mod_flags);
-                if (g_darwin_cg.set_int) g_darwin_cg.set_int(ev, 1U, 1);
+                if (g_darwin_cg.set_int) g_darwin_cg.set_int(ev, 1U, cs);
                 g_darwin_cg.post_ev(0U, ev);
                 g_darwin_cg.cf_rel(ev);
             }
         }
         if (changed & 0x04U) {
-            ev = g_darwin_cg.mouse_ev(g_darwin_cg.ev_src, (btn_mask & 0x04U) ? 3U : 4U, pt, 1U);
+            int is_down = (btn_mask & 0x04U) != 0U;
+            int64_t cs = is_down
+                ? md_darwin_click_tracker_next(&inj->darwin_click_tracker, 1, x, y, md_now_mono_ms())
+                : (inj->darwin_click_tracker.click_state >= 1 ? inj->darwin_click_tracker.click_state : 1);
+            ev = g_darwin_cg.mouse_ev(g_darwin_cg.ev_src, is_down ? 3U : 4U, pt, 1U);
             if (ev) {
                 if (g_darwin_cg.set_flags && inj->darwin_mod_flags) g_darwin_cg.set_flags(ev, inj->darwin_mod_flags);
-                if (g_darwin_cg.set_int) g_darwin_cg.set_int(ev, 1U, 1);
+                if (g_darwin_cg.set_int) g_darwin_cg.set_int(ev, 1U, cs);
                 g_darwin_cg.post_ev(0U, ev);
                 g_darwin_cg.cf_rel(ev);
             }
         }
         if (changed & 0x02U) {
-            ev = g_darwin_cg.mouse_ev(g_darwin_cg.ev_src, (btn_mask & 0x02U) ? 25U : 26U, pt, 2U);
+            int is_down = (btn_mask & 0x02U) != 0U;
+            int64_t cs = is_down
+                ? md_darwin_click_tracker_next(&inj->darwin_click_tracker, 2, x, y, md_now_mono_ms())
+                : (inj->darwin_click_tracker.click_state >= 1 ? inj->darwin_click_tracker.click_state : 1);
+            ev = g_darwin_cg.mouse_ev(g_darwin_cg.ev_src, is_down ? 25U : 26U, pt, 2U);
             if (ev) {
                 if (g_darwin_cg.set_flags && inj->darwin_mod_flags) g_darwin_cg.set_flags(ev, inj->darwin_mod_flags);
+                if (g_darwin_cg.set_int) g_darwin_cg.set_int(ev, 1U, cs);
                 if (g_darwin_cg.set_int) g_darwin_cg.set_int(ev, 3U, 2);
                 g_darwin_cg.post_ev(0U, ev);
                 g_darwin_cg.cf_rel(ev);
@@ -1767,8 +1733,10 @@ int md_injector_key(md_injector_t *inj, uint32_t keysym, uint16_t scancode, int 
 #elif defined(__APPLE__)
     if (darwin_cg_load() == 0 && g_darwin_cg.key_ev && g_darwin_cg.post_ev) {
         uint16_t kc = 0;
-        if (darwin_keysym_to_keycode(keysym, &kc)) {
+        int needs_shift = 0;
+        if (md_darwin_keysym_to_vk(keysym, &kc, &needs_shift) == 0) {
             uint64_t mbit = 0ULL;
+            uint64_t eff_flags;
             void *kev;
             if (kc == 56U || kc == 60U) mbit = 0x00020000ULL;
             else if (kc == 59U || kc == 62U) mbit = 0x00040000ULL;
@@ -1779,11 +1747,44 @@ int md_injector_key(md_injector_t *inj, uint32_t keysym, uint16_t scancode, int 
                 if (down) inj->darwin_mod_flags |= mbit;
                 else inj->darwin_mod_flags &= ~mbit;
             }
+            eff_flags = inj->darwin_mod_flags;
+            if (down && needs_shift && (eff_flags & (0x00040000ULL | 0x00100000ULL)) == 0ULL) {
+                eff_flags |= 0x00020000ULL;
+            }
             kev = g_darwin_cg.key_ev(g_darwin_cg.ev_src, kc, down != 0);
             if (kev) {
-                if (g_darwin_cg.set_flags) g_darwin_cg.set_flags(kev, inj->darwin_mod_flags);
+                if (g_darwin_cg.set_flags) g_darwin_cg.set_flags(kev, eff_flags);
                 g_darwin_cg.post_ev(0U, kev);
                 g_darwin_cg.cf_rel(kev);
+            }
+        } else if (g_darwin_cg.key_set_unicode) {
+            uint32_t cp = 0U;
+            if (keysym >= 0x01000100U && keysym <= 0x0110FFFFU) {
+                cp = keysym - 0x01000000U;
+            } else if (keysym >= 0x0020U && keysym <= 0x00FFU) {
+                cp = keysym;
+            }
+            if (cp != 0U) {
+                uint16_t u16[2];
+                size_t u16_len = 0U;
+                if (cp <= 0xFFFFU) {
+                    u16[0] = (uint16_t)cp;
+                    u16_len = 1U;
+                } else {
+                    uint32_t v = cp - 0x10000U;
+                    u16[0] = (uint16_t)(0xD800U + (v >> 10));
+                    u16[1] = (uint16_t)(0xDC00U + (v & 0x3FFU));
+                    u16_len = 2U;
+                }
+                void *kev = g_darwin_cg.key_ev(g_darwin_cg.ev_src, 0U, down != 0);
+                if (kev) {
+                    g_darwin_cg.key_set_unicode(kev, u16_len, u16);
+                    if (g_darwin_cg.set_flags && inj->darwin_mod_flags) {
+                        g_darwin_cg.set_flags(kev, inj->darwin_mod_flags);
+                    }
+                    g_darwin_cg.post_ev(0U, kev);
+                    g_darwin_cg.cf_rel(kev);
+                }
             }
         }
     }

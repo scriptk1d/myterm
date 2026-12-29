@@ -18,6 +18,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/egoist/mygo/ui"
+
 	"myterm/pkg/vault"
 	"myterm/pkg/wb"
 )
@@ -311,4 +313,123 @@ func TestModularArchitectureZeroCouplingASTContract(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+
+type signalCaptureMod struct {
+	id         string
+	locale     *ui.Signal[string]
+	status     *ui.Signal[string]
+	activeTab  *ui.Signal[string]
+	leftOpen   *ui.Signal[bool]
+	rightOpen  *ui.Signal[bool]
+	bottomOpen *ui.Signal[bool]
+}
+
+func (m *signalCaptureMod) ID() string { return m.id }
+
+func (m *signalCaptureMod) Register(k *wb.Kernel) error {
+	m.locale = k.Locale
+	m.status = k.StatusBanner
+	m.activeTab = k.ActiveTabID
+	m.leftOpen = k.LeftOpen
+	m.rightOpen = k.RightOpen
+	m.bottomOpen = k.BottomOpen
+	k.RegisterPanel(wb.PanelSpec{
+		ID:            "cap_left",
+		ModuleID:      m.id,
+		FallbackTitle: "Left",
+		Slot:          wb.SlotLeft,
+		DefaultOpen:   true,
+	})
+	return nil
+}
+
+func TestKernelSignalPointerStabilityAndSlotDefaults(t *testing.T) {
+	mod := &signalCaptureMod{id: "sigcap"}
+	k, err := wb.NewKernel(wb.AppSpec{
+		ID:             "test-sigcap",
+		Title:          "Signal Stability",
+		EphemeralVault: true,
+		Modules:        []wb.Module{mod},
+	})
+	if err != nil {
+		t.Fatalf("NewKernel: %v", err)
+	}
+	defer k.Shutdown()
+
+	if mod.locale != k.Locale || k.Locale != k.App.Locale {
+		t.Fatal("Locale signal pointer mismatch after NewKernel")
+	}
+	if mod.status != k.StatusBanner || k.StatusBanner != k.App.StatusBanner {
+		t.Fatal("StatusBanner signal pointer mismatch after NewKernel")
+	}
+	if mod.activeTab != k.ActiveTabID || k.ActiveTabID != k.App.ActiveTabID {
+		t.Fatal("ActiveTabID signal pointer mismatch after NewKernel")
+	}
+	if mod.leftOpen != k.LeftOpen || k.LeftOpen != k.App.LeftDockOpen {
+		t.Fatal("LeftOpen signal pointer mismatch after NewKernel")
+	}
+	if mod.rightOpen != k.RightOpen || k.RightOpen != k.App.RightDockOpen {
+		t.Fatal("RightOpen signal pointer mismatch after NewKernel")
+	}
+	if mod.bottomOpen != k.BottomOpen || k.BottomOpen != k.App.BottomDockOpen {
+		t.Fatal("BottomOpen signal pointer mismatch after NewKernel")
+	}
+	if !k.App.LeftDockOpen.Peek() {
+		t.Fatal("expected finalizeSlotDefaults DefaultOpen=true to propagate to k.App.LeftDockOpen")
+	}
+
+	mod.status.Set("live-update")
+	if k.App.StatusBanner.Peek() != "live-update" {
+		t.Fatalf("expected live propagation via captured signal, got %q", k.App.StatusBanner.Peek())
+	}
+}
+
+func TestKernelOpenTabDedupAndSingleOnClose(t *testing.T) {
+	k, err := wb.NewKernel(wb.AppSpec{
+		ID:             "test-tab-lifecycle",
+		Title:          "Tab Lifecycle",
+		EphemeralVault: true,
+	})
+	if err != nil {
+		t.Fatalf("NewKernel: %v", err)
+	}
+
+	var closeCount int
+	id1 := k.OpenTab(&wb.TabSpec{
+		ID:       "studio-a",
+		Kind:     "demo.studio",
+		ModuleID: "demo",
+		Closable: true,
+		OnClose: func() bool {
+			closeCount++
+			return true
+		},
+	})
+	id2 := k.OpenTab(&wb.TabSpec{
+		ID:       "studio-b",
+		Kind:     "demo.studio",
+		ModuleID: "demo",
+		Closable: true,
+		OnClose: func() bool {
+			closeCount++
+			return true
+		},
+	})
+	if id1 != id2 {
+		t.Fatalf("expected deduplicated tab ID %q, got %q", id1, id2)
+	}
+	if got := len(k.Tabs.Peek()); got != 1 {
+		t.Fatalf("expected len(k.Tabs)==1 after duplicate OpenTab, got %d", got)
+	}
+
+	k.App.CloseTab(id1)
+	if got := len(k.Tabs.Peek()); got != 0 {
+		t.Fatalf("expected len(k.Tabs)==0 after GUI close, got %d", got)
+	}
+	k.Shutdown()
+	if closeCount != 1 {
+		t.Fatalf("expected OnClose to run strictly once, got %d", closeCount)
+	}
 }

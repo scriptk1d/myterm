@@ -267,6 +267,32 @@ int md_normalize_device_id(const char *in, char *out, size_t out_cap);
 void md_format_pretty_device_id(const char *norm, char *out, size_t out_cap);
 void md_derive_hardware_device_id(char *out, size_t out_cap);
 
+/* --------------------------------------------------------------------------
+ * Platform-independent macOS input mapping & multi-click tracker helpers
+ * -------------------------------------------------------------------------- */
+
+typedef struct md_darwin_click_tracker {
+    uint64_t last_ms;
+    int      last_button;
+    int      last_x;
+    int      last_y;
+    int64_t  click_state;
+} md_darwin_click_tracker_t;
+
+/*
+ * Translates an X11 keysym to a macOS virtual keycode (CGKeyCode).
+ * Sets *out_needs_shift to 1 for uppercase ASCII letters and shifted US ANSI
+ * symbols, 0 otherwise. Returns 0 on match, -1 if unmapped.
+ */
+int md_darwin_keysym_to_vk(uint32_t keysym, uint16_t *out_keycode, int *out_needs_shift);
+
+/*
+ * Advances click state for consecutive presses of the same mouse button within
+ * 450ms and |dx| <= 4, |dy| <= 4 (1 -> 2 -> 3 -> 1). Returns the new click state.
+ */
+int64_t md_darwin_click_tracker_next(md_darwin_click_tracker_t *tr,
+                                     int button, int x, int y, uint64_t now_ms);
+
 #ifdef __cplusplus
 }
 #endif

@@ -5,7 +5,7 @@
  * @file screencapturekit_darwin.go
  * @brief Zero-CGO (`CGO_ENABLED=0`) macOS 14.0+ / 15.0+ `ScreenCaptureKit.framework` (`SCShareableContent` +
  *        `SCScreenshotManager`) in-process display capturer via `ebitengine/purego` using heap-safe
- *        `__NSGlobalBlock__` Objective-C completion blocks (immune to `purego v0.11.3` `__NSMallocBlock__` stack escape).
+ *        `__NSGlobalBlock__` Objective-C completion blocks, in-flight callback barriers, and `NSAutoreleasePool`.
  * @ingroup webshare
  */
 package webshare
@@ -13,7 +13,6 @@ package webshare
 import (
 	"structs"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -42,13 +41,6 @@ type sckGlobalBlock struct {
 	descriptor *sckBlockDesc
 }
 
-type sckAsyncCall struct {
-	done    chan struct{}
-	claimed atomic.Bool
-	result  uintptr
-	isImage bool
-}
-
 var (
 	sckInitOnce  sync.Once
 	sckSupported bool
@@ -58,12 +50,14 @@ var (
 	clsSCStreamConfiguration objc.Class
 	clsSCScreenshotManager   objc.Class
 	clsNSArray               objc.Class
+	clsNSAutoreleasePool     objc.Class
 
 	selRespondsToSelector                  objc.SEL
 	selAlloc                               objc.SEL
 	selInit                                objc.SEL
 	selRetain                              objc.SEL
 	selRelease                             objc.SEL
+	selDrain                               objc.SEL
 	selArray                               objc.SEL
 	selCount                               objc.SEL
 	selObjectAtIndex                       objc.SEL
@@ -84,9 +78,17 @@ var (
 	sckCaptureDesc    sckBlockDesc
 	sckCaptureBlock   sckGlobalBlock
 
-	sckCallMu          sync.Mutex
-	sckActiveShareCall atomic.Pointer[sckAsyncCall]
-	sckActiveCapCall   atomic.Pointer[sckAsyncCall]
+	sckCallMu sync.Mutex
+	sckShareSlot = newSCKCallbackSlot(func(ptr uintptr) {
+		if ptr != 0 && selRelease != 0 {
+			objc.ID(ptr).Send(selRelease)
+		}
+	})
+	sckCapSlot = newSCKCallbackSlot(func(ptr uintptr) {
+		if ptr != 0 && cgImageRelease != nil {
+			cgImageRelease(ptr)
+		}
+	})
 
 	sckCacheDisplayID uint32
 	sckCacheW         int
@@ -96,42 +98,33 @@ var (
 )
 
 func onSCKShareableComplete(_ uintptr, content uintptr, errObj uintptr) {
-	call := sckActiveShareCall.Load()
-	if call == nil {
-		return
-	}
 	var retained uintptr
 	if content != 0 && errObj == 0 {
 		_ = objc.ID(content).Send(selRetain)
 		retained = content
 	}
-	if !call.claimed.CompareAndSwap(false, true) {
-		if retained != 0 {
-			objc.ID(retained).Send(selRelease)
-		}
-		return
-	}
-	call.result = retained
-	close(call.done)
+	sckShareSlot.Complete(retained)
 }
 
 func onSCKCaptureImageComplete(_ uintptr, cgImg uintptr, errObj uintptr) {
-	call := sckActiveCapCall.Load()
-	if call == nil {
-		return
-	}
 	var retained uintptr
 	if cgImg != 0 && errObj == 0 && cgImageRetain != nil {
 		retained = cgImageRetain(cgImg)
 	}
-	if !call.claimed.CompareAndSwap(false, true) {
-		if retained != 0 && cgImageRelease != nil {
-			cgImageRelease(retained)
-		}
-		return
+	sckCapSlot.Complete(retained)
+}
+
+func sckPushAutoreleasePool() objc.ID {
+	if clsNSAutoreleasePool == 0 || selAlloc == 0 || selInit == 0 || selDrain == 0 {
+		return 0
 	}
-	call.result = retained
-	close(call.done)
+	return objc.ID(clsNSAutoreleasePool).Send(selAlloc).Send(selInit)
+}
+
+func sckDrainAutoreleasePool(pool objc.ID) {
+	if pool != 0 && selDrain != 0 {
+		pool.Send(selDrain)
+	}
 }
 
 func ensureScreenCaptureKitLoaded() bool {
@@ -161,6 +154,7 @@ func ensureScreenCaptureKitLoaded() bool {
 		clsSCStreamConfiguration = objc.GetClass("SCStreamConfiguration")
 		clsSCScreenshotManager = objc.GetClass("SCScreenshotManager")
 		clsNSArray = objc.GetClass("NSArray")
+		clsNSAutoreleasePool = objc.GetClass("NSAutoreleasePool")
 		if clsSCShareableContent == 0 || clsSCContentFilter == 0 ||
 			clsSCStreamConfiguration == 0 || clsSCScreenshotManager == 0 || clsNSArray == 0 {
 			return
@@ -171,6 +165,7 @@ func ensureScreenCaptureKitLoaded() bool {
 		selInit = objc.RegisterName("init")
 		selRetain = objc.RegisterName("retain")
 		selRelease = objc.RegisterName("release")
+		selDrain = objc.RegisterName("drain")
 		selArray = objc.RegisterName("array")
 		selCount = objc.RegisterName("count")
 		selObjectAtIndex = objc.RegisterName("objectAtIndex:")
@@ -240,10 +235,15 @@ func sckEnsureFilterLocked(displayID uint32, pixW, pixH int) bool {
 	if sckCacheFilter != 0 && sckCacheCfg != 0 && sckCacheDisplayID == displayID && sckCacheW == pixW && sckCacheH == pixH {
 		return true
 	}
+	pool := sckPushAutoreleasePool()
+	defer sckDrainAutoreleasePool(pool)
+
 	sckReleaseCachedFilterLocked()
 
-	call := &sckAsyncCall{done: make(chan struct{})}
-	sckActiveShareCall.Store(call)
+	call, ok := sckShareSlot.TryBegin()
+	if !ok {
+		return false
+	}
 	objc.ID(clsSCShareableContent).Send(
 		selGetShareableContentExcludingDesktop,
 		false,
@@ -251,20 +251,11 @@ func sckEnsureFilterLocked(displayID uint32, pixW, pixH int) bool {
 		uintptr(unsafe.Pointer(&sckShareableBlock)),
 	)
 
-	timer := time.NewTimer(350 * time.Millisecond)
-	select {
-	case <-call.done:
-		timer.Stop()
-	case <-timer.C:
-		call.claimed.Store(true)
-		sckActiveShareCall.CompareAndSwap(call, nil)
+	res, ok := sckShareSlot.Wait(call, 350*time.Millisecond)
+	if !ok || res == 0 {
 		return false
 	}
-	sckActiveShareCall.CompareAndSwap(call, nil)
-	if call.result == 0 {
-		return false
-	}
-	content := objc.ID(call.result)
+	content := objc.ID(res)
 	defer content.Send(selRelease)
 
 	displays := content.Send(selDisplays)
@@ -330,12 +321,17 @@ func sckCaptureDisplayCGImage(displayID uint32, pixW, pixH int) (uintptr, bool) 
 	sckCallMu.Lock()
 	defer sckCallMu.Unlock()
 
+	pool := sckPushAutoreleasePool()
+	defer sckDrainAutoreleasePool(pool)
+
 	if !sckEnsureFilterLocked(displayID, pixW, pixH) {
 		return 0, false
 	}
 
-	call := &sckAsyncCall{done: make(chan struct{}), isImage: true}
-	sckActiveCapCall.Store(call)
+	call, ok := sckCapSlot.TryBegin()
+	if !ok {
+		return 0, false
+	}
 	objc.ID(clsSCScreenshotManager).Send(
 		selCaptureImageWithFilter,
 		sckCacheFilter,
@@ -343,21 +339,10 @@ func sckCaptureDisplayCGImage(displayID uint32, pixW, pixH int) (uintptr, bool) 
 		uintptr(unsafe.Pointer(&sckCaptureBlock)),
 	)
 
-	timer := time.NewTimer(280 * time.Millisecond)
-	select {
-	case <-call.done:
-		timer.Stop()
-	case <-timer.C:
-		call.claimed.Store(true)
-		sckActiveCapCall.CompareAndSwap(call, nil)
+	res, ok := sckCapSlot.Wait(call, 280*time.Millisecond)
+	if !ok || res == 0 {
 		sckReleaseCachedFilterLocked()
 		return 0, false
 	}
-	sckActiveCapCall.CompareAndSwap(call, nil)
-
-	if call.result == 0 {
-		sckReleaseCachedFilterLocked()
-		return 0, false
-	}
-	return call.result, true
+	return res, true
 }

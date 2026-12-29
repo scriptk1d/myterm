@@ -1467,7 +1467,7 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 						)
 						ui.Row().Style(s.Gap(4), s.Wrap(true), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
 							if !scOK {
-								GhostPillButton(app.T("mydesk.mac_btn_open_screen"), app.TP("mydesk.mac_btn_open_screen"), true, func() {
+								BorderedPillButton(app.T("mydesk.mac_btn_open_screen"), app.TP("mydesk.mac_btn_open_screen"), true, func() {
 									go func() {
 										if app.MacPermOps != nil {
 											_ = app.MacPermOps.OpenPrivacyPane("screen")
@@ -1479,7 +1479,7 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 								})
 							}
 							if !axOK {
-								GhostPillButton(app.T("mydesk.mac_btn_open_access"), app.TP("mydesk.mac_btn_open_access"), true, func() {
+								BorderedPillButton(app.T("mydesk.mac_btn_open_access"), app.TP("mydesk.mac_btn_open_access"), true, func() {
 									go func() {
 										if app.MacPermOps != nil {
 											_ = app.MacPermOps.OpenPrivacyPane("accessibility")
@@ -1490,7 +1490,7 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 									}()
 								})
 							}
-							GhostPillButton(app.T("mydesk.mac_btn_reset_tcc"), app.TP("mydesk.mac_perm_stale_hint"), false, func() {
+							BorderedPillButton(app.T("mydesk.mac_btn_reset_tcc"), app.TP("mydesk.mac_perm_stale_hint"), false, func() {
 								go func() {
 									var err error
 									if app.MacPermOps != nil {
@@ -1508,7 +1508,7 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 									})
 								}()
 							})
-							GhostPillButton(app.T("mydesk.mac_btn_relaunch"), app.TP("mydesk.mac_btn_relaunch"), false, func() {
+							BorderedPillButton(app.T("mydesk.mac_btn_relaunch"), app.TP("mydesk.mac_btn_relaunch"), false, func() {
 								go func() {
 									var err error
 									if app.MacPermOps != nil {

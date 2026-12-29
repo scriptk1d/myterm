@@ -139,6 +139,20 @@ type ModularProfile struct {
 	CustomLaunchers    []CustomLauncherExtension
 	CustomCommands     []CustomCommandExtension
 	CustomStatusItems  []CustomStatusExtension
+	SharedSignals      *SharedKernelSignals
+}
+
+// SharedKernelSignals allows pkg/wb.Kernel to inject its pre-allocated core UI signals
+// directly into AppState so pointers captured during module registration stay identical.
+type SharedKernelSignals struct {
+	Locale            *ui.Signal[string]
+	TerminalThemeName *ui.Signal[string]
+	UITheme           *ui.Signal[*ui.Theme]
+	StatusBanner      *ui.Signal[string]
+	LeftDockOpen      *ui.Signal[bool]
+	RightDockOpen     *ui.Signal[bool]
+	BottomDockOpen    *ui.Signal[bool]
+	ActiveTabID       *ui.Signal[string]
 }
 
 // HasAllBuiltinFeatures reports whether all 16 built-in FeatureIDs are enabled in prof.

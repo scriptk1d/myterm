@@ -671,15 +671,85 @@ func newAppStateWithProfile(prof *ModularProfile) *AppState {
 	leftOpen := true
 	rightOpen := true
 	bottomOpen := true
+	hasExplicitLeft := false
+	hasExplicitRight := false
+	hasExplicitBottom := false
 	if prof != nil && prof.InitialDockOpen != nil {
 		if v, ok := prof.InitialDockOpen["left"]; ok {
 			leftOpen = v
+			hasExplicitLeft = true
 		}
 		if v, ok := prof.InitialDockOpen["right"]; ok {
 			rightOpen = v
+			hasExplicitRight = true
 		}
 		if v, ok := prof.InitialDockOpen["bottom"]; ok {
 			bottomOpen = v
+			hasExplicitBottom = true
+		}
+	}
+
+	localeSig := ui.NewSignal(initLang)
+	themeNameSig := ui.NewSignal(defaultThemeName)
+	uiThemeSig := ui.NewSignalFunc(initUITheme, nil)
+	statusBannerSig := ui.NewSignal(LookupTranslation(initLang, "app.ready"))
+	leftDockSig := ui.NewSignal(leftOpen)
+	rightDockSig := ui.NewSignal(rightOpen)
+	bottomDockSig := ui.NewSignal(bottomOpen)
+	activeTabSig := ui.NewSignal("")
+
+	if prof != nil && prof.SharedSignals != nil {
+		ss := prof.SharedSignals
+		if ss.Locale != nil {
+			localeSig = ss.Locale
+			if strings.TrimSpace(localeSig.Peek()) == "" {
+				localeSig.Set(initLang)
+			}
+		}
+		if ss.TerminalThemeName != nil {
+			themeNameSig = ss.TerminalThemeName
+			if strings.TrimSpace(themeNameSig.Peek()) == "" {
+				themeNameSig.Set(defaultThemeName)
+			}
+		}
+		if ss.UITheme != nil {
+			uiThemeSig = ss.UITheme
+			if uiThemeSig.Peek() == nil {
+				uiThemeSig.Set(initUITheme)
+			}
+		}
+		if ss.StatusBanner != nil {
+			statusBannerSig = ss.StatusBanner
+			if strings.TrimSpace(statusBannerSig.Peek()) == "" {
+				statusBannerSig.Set(LookupTranslation(initLang, "app.ready"))
+			}
+		}
+		if ss.LeftDockOpen != nil {
+			leftDockSig = ss.LeftDockOpen
+			if hasExplicitLeft {
+				leftDockSig.Set(leftOpen)
+			} else if leftOpen {
+				leftDockSig.Set(true)
+			}
+		}
+		if ss.RightDockOpen != nil {
+			rightDockSig = ss.RightDockOpen
+			if hasExplicitRight {
+				rightDockSig.Set(rightOpen)
+			} else if rightOpen {
+				rightDockSig.Set(true)
+			}
+		}
+		if ss.BottomDockOpen != nil {
+			bottomDockSig = ss.BottomDockOpen
+			if hasExplicitBottom {
+				bottomDockSig.Set(bottomOpen)
+			} else if bottomOpen {
+				bottomDockSig.Set(true)
+			}
+		}
+		if ss.ActiveTabID != nil {
+			activeTabSig = ss.ActiveTabID
 		}
 	}
 
@@ -687,15 +757,15 @@ func newAppStateWithProfile(prof *ModularProfile) *AppState {
 		modularProfile:         prof,
 		Registry:               reg,
 		VaultPath:              resolveVaultPathForProfile(prof),
-		Locale:                 ui.NewSignal(initLang),
+		Locale:                 localeSig,
 		LeftSidebarWidth:       ui.NewSignal[float32](284),
 		LeftFilerSplitPct:      ui.NewSignal[float32](50),
 		RightSidebarWidth:      ui.NewSignal[float32](296),
 		RightVertSplitPct:      ui.NewSignal[float32](54),
 		BottomDockHeight:       ui.NewSignal[float32](205),
-		LeftDockOpen:           ui.NewSignal(leftOpen),
-		RightDockOpen:          ui.NewSignal(rightOpen),
-		BottomDockOpen:         ui.NewSignal(bottomOpen),
+		LeftDockOpen:           leftDockSig,
+		RightDockOpen:          rightDockSig,
+		BottomDockOpen:         bottomDockSig,
 		FocusMode:              ui.NewSignal(false),
 		PanelZones:             ui.NewSignalFunc(DefaultPanelZones(), nil),
 		ActiveZoneTab:          ui.NewSignalFunc(DefaultActiveZoneTabs(), nil),
@@ -710,8 +780,8 @@ func newAppStateWithProfile(prof *ModularProfile) *AppState {
 		FullscreenHudCollapsed: ui.NewSignal(false),
 		FilerLoading:           ui.NewSignal(false),
 
-		TerminalThemeName: ui.NewSignal(defaultThemeName),
-		UITheme:           ui.NewSignalFunc(initUITheme, nil),
+		TerminalThemeName: themeNameSig,
+		UITheme:           uiThemeSig,
 		TermTheme:         ui.NewSignalFunc(initTermTheme, nil),
 
 		Bookmarks:            ui.NewSignalFunc(defaultBookmarks(), nil),
@@ -762,7 +832,7 @@ func newAppStateWithProfile(prof *ModularProfile) *AppState {
 		TFTPLogs:       ui.NewSignalFunc([]string{}, nil),
 
 		Tabs:                    ui.NewSignalFunc([]*TabSession{}, nil),
-		ActiveTabID:             ui.NewSignal(""),
+		ActiveTabID:             activeTabSig,
 		FocusedTabID:            ui.NewSignal(""),
 		LastFocusedSessionTabID: ui.NewSignal(""),
 		SplitRoot:               ui.NewSignalFunc[*SplitNode](nil, nil),
@@ -787,7 +857,7 @@ func newAppStateWithProfile(prof *ModularProfile) *AppState {
 		FilerRemoteHome:        ui.NewSignal(""),
 		FilerTransferText:      ui.NewSignal(""),
 		FilerTransferPct:       ui.NewSignal(0),
-		StatusBanner:           ui.NewSignal(LookupTranslation(initLang, "app.ready")),
+		StatusBanner:           statusBannerSig,
 		CommandPalette:         pal,
 		FilePicker:             NewVisualFilePickerState(),
 		DataSync:               NewDataSyncUIState(),
@@ -851,6 +921,9 @@ func newAppStateWithProfile(prof *ModularProfile) *AppState {
 		FileConflictUI:         NewFileConflictModalState(),
 	}
 
+	mydesk.RegisterMacRelaunchShutdownHook(func() {
+		st.ShutdownAllRemoteServicesAndSessions()
+	})
 	registerPostAppDriversForProfile(st, reg, prof)
 	if prof != nil {
 		effZones := st.EffectiveDefaultPanelZones()

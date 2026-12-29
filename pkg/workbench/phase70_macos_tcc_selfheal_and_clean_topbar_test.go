@@ -179,6 +179,17 @@ func TestPhase70MacKeycodesFourLocaleTCCAndReal1440x900CleanTopBarGUI(t *testing
 	}
 	assertZeroRawCatalogKeysOnScreen(t, tt, "macOS Host TCC Self-Heal Card")
 	recordShot("02_macos_host_tcc_selfheal_card.png")
+	prevTheme := app.TerminalThemeName.Peek()
+	app.ApplyBuiltinTheme("Catppuccin Latte")
+	tt.Advance(60 * time.Millisecond)
+	if app.TerminalThemeName.Peek() != "Catppuccin Latte" {
+		t.Fatalf("expected light theme Catppuccin Latte active, got %q", app.TerminalThemeName.Peek())
+	}
+	recordShot("02b_macos_host_tcc_selfheal_card_light.png")
+	if prevTheme != "" {
+		app.ApplyBuiltinTheme(prevTheme)
+		tt.Advance(40 * time.Millisecond)
+	}
 
 	if err := tt.Click(app.TP("mydesk.mac_btn_open_screen")); err != nil {
 		t.Fatalf("click Open Screen Recording Settings: %v", err)

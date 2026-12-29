@@ -102,6 +102,7 @@ typedef struct md_injector {
     int logical_w;
     int logical_h;
     uint64_t darwin_mod_flags;
+    md_darwin_click_tracker_t darwin_click_tracker;
 
     /* Keyboard mapping cache (X11) */
     uint32_t *keysyms;

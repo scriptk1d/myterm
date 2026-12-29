@@ -532,6 +532,114 @@ static void test_protocol_states_and_verbose_diag(void) {
     md_set_debug_callback(NULL, NULL);
 }
 
+static void test_rfc8032_ed25519(void) {
+    /* RFC 8032 Section 7.1 TEST 1 (empty message) */
+    static const uint8_t seed1[32] = {
+        0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60,
+        0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c, 0xc4,
+        0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19,
+        0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae, 0x7f, 0x60
+    };
+    static const uint8_t pub1_exp[32] = {
+        0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7,
+        0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07, 0x3a,
+        0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25,
+        0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a
+    };
+    static const uint8_t sig1_exp[64] = {
+        0xe5, 0x56, 0x43, 0x00, 0xc3, 0x60, 0xac, 0x72,
+        0x90, 0x86, 0xe2, 0xcc, 0x80, 0x6e, 0x82, 0x8a,
+        0x84, 0x87, 0x7f, 0x1e, 0xb8, 0xe5, 0xd9, 0x74,
+        0xd8, 0x73, 0xe0, 0x65, 0x22, 0x49, 0x01, 0x55,
+        0x5f, 0xb8, 0x82, 0x15, 0x90, 0xa3, 0x3b, 0xac,
+        0xc6, 0x1e, 0x39, 0x70, 0x1c, 0xf9, 0xb4, 0x6b,
+        0xd2, 0x5b, 0xf5, 0xf0, 0x59, 0x5b, 0xbe, 0x24,
+        0x65, 0x51, 0x41, 0x43, 0x8e, 0x7a, 0x10, 0x0b
+    };
+
+    /* RFC 8032 Section 7.1 TEST 2 (1-byte message 0x72) */
+    static const uint8_t seed2[32] = {
+        0x4c, 0xcd, 0x08, 0x9b, 0x28, 0xff, 0x96, 0xda,
+        0x9d, 0xb6, 0xc3, 0x46, 0xec, 0x11, 0x4e, 0x0f,
+        0x5b, 0x8a, 0x31, 0x9f, 0x35, 0xab, 0xa6, 0x24,
+        0xda, 0x8c, 0xf6, 0xed, 0x4f, 0xb8, 0xa6, 0xfb
+    };
+    static const uint8_t pub2_exp[32] = {
+        0x3d, 0x40, 0x17, 0xc3, 0xe8, 0x43, 0x89, 0x5a,
+        0x92, 0xb7, 0x0a, 0xa7, 0x4d, 0x1b, 0x7e, 0xbc,
+        0x9c, 0x98, 0x2c, 0xcf, 0x2e, 0xc4, 0x96, 0x8c,
+        0xc0, 0xcd, 0x55, 0xf1, 0x2a, 0xf4, 0x66, 0x0c
+    };
+    static const uint8_t msg2[1] = { 0x72 };
+    static const uint8_t sig2_exp[64] = {
+        0x92, 0xa0, 0x09, 0xa9, 0xf0, 0xd4, 0xca, 0xb8,
+        0x72, 0x0e, 0x82, 0x0b, 0x5f, 0x64, 0x25, 0x40,
+        0xa2, 0xb2, 0x7b, 0x54, 0x16, 0x50, 0x3f, 0x8f,
+        0xb3, 0x76, 0x22, 0x23, 0xeb, 0xdb, 0x69, 0xda,
+        0x08, 0x5a, 0xc1, 0xe4, 0x3e, 0x15, 0x99, 0x6e,
+        0x45, 0x8f, 0x36, 0x13, 0xd0, 0xf1, 0x1d, 0x8c,
+        0x38, 0x7b, 0x2e, 0xae, 0xb4, 0x30, 0x2a, 0xee,
+        0xb0, 0x0d, 0x29, 0x16, 0x12, 0xbb, 0x0c, 0x00
+    };
+
+    uint8_t pub1[32], sig1[64], pub2[32], sig2[64], bad_sig[64];
+    md_ed25519_public_from_seed(pub1, seed1);
+    check_bytes("RFC 8032 Ed25519 pub1", pub1, pub1_exp, 32);
+    md_ed25519_sign(sig1, NULL, 0, seed1, pub1);
+    check_bytes("RFC 8032 Ed25519 sig1", sig1, sig1_exp, 64);
+    check_true("RFC 8032 Ed25519 verify1", md_ed25519_verify(pub1, NULL, 0, sig1) == 0);
+
+    md_ed25519_public_from_seed(pub2, seed2);
+    check_bytes("RFC 8032 Ed25519 pub2", pub2, pub2_exp, 32);
+    md_ed25519_sign(sig2, msg2, 1, seed2, pub2);
+    check_bytes("RFC 8032 Ed25519 sig2", sig2, sig2_exp, 64);
+    check_true("RFC 8032 Ed25519 verify2", md_ed25519_verify(pub2, msg2, 1, sig2) == 0);
+
+    memcpy(bad_sig, sig2, 64);
+    bad_sig[0] ^= 0x01U;
+    check_true("RFC 8032 Ed25519 reject tampered sig", md_ed25519_verify(pub2, msg2, 1, bad_sig) == -1);
+    check_true("RFC 8032 Ed25519 reject wrong pubkey", md_ed25519_verify(pub1, msg2, 1, sig2) == -1);
+    check_true("RFC 8032 Ed25519 reject wrong message", md_ed25519_verify(pub2, (const uint8_t *)"x", 1, sig2) == -1);
+}
+
+static void test_darwin_key_and_click_helpers(void) {
+    uint16_t kc = 0;
+    int shift = -1;
+    uint32_t shifted[] = { 'A', 'Z', '!', '@', '~', '_', '+', '{', '}', '|', ':', '"', '<', '>', '?' };
+    uint32_t unshifted[] = { 'a', 'z', '1', '0', '`', '-', '=', '[', ']', '\\', ';', '\'', ',', '.', '/' };
+    uint16_t fkey_exp[12] = { 122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111 };
+    size_t i;
+
+    for (i = 0; i < sizeof(shifted) / sizeof(shifted[0]); i++) {
+        check_true("darwin shifted keysym needs_shift==1",
+                   md_darwin_keysym_to_vk(shifted[i], &kc, &shift) == 0 && shift == 1);
+    }
+    for (i = 0; i < sizeof(unshifted) / sizeof(unshifted[0]); i++) {
+        check_true("darwin unshifted keysym needs_shift==0",
+                   md_darwin_keysym_to_vk(unshifted[i], &kc, &shift) == 0 && shift == 0);
+    }
+    for (i = 0; i < 12; i++) {
+        check_true("darwin F1..F12 keycode & no shift",
+                   md_darwin_keysym_to_vk(0xFFBEU + (uint32_t)i, &kc, &shift) == 0 &&
+                   kc == fkey_exp[i] && shift == 0);
+    }
+    check_true("darwin unmapped Unicode returns -1",
+               md_darwin_keysym_to_vk(0x01004E2DU, &kc, &shift) == -1);
+
+    /* Multi-click tracker */
+    {
+        md_darwin_click_tracker_t tr;
+        memset(&tr, 0, sizeof(tr));
+        check_true("click 1 -> state 1", md_darwin_click_tracker_next(&tr, 0, 100, 200, 1000) == 1);
+        check_true("click 2 within 450ms/4px -> state 2", md_darwin_click_tracker_next(&tr, 0, 104, 196, 1450) == 2);
+        check_true("click 3 within 450ms/4px -> state 3", md_darwin_click_tracker_next(&tr, 0, 102, 198, 1700) == 3);
+        check_true("click 4 wraps -> state 1", md_darwin_click_tracker_next(&tr, 0, 102, 198, 1800) == 1);
+        check_true("distant click resets -> state 1", md_darwin_click_tracker_next(&tr, 0, 107, 198, 1900) == 1);
+        check_true("slow click (>450ms) resets -> state 1", md_darwin_click_tracker_next(&tr, 0, 107, 198, 2351) == 1);
+        check_true("different button resets -> state 1", md_darwin_click_tracker_next(&tr, 1, 107, 198, 2400) == 1);
+    }
+}
+
 int main(void) {
     if (md_net_init() != 0) {
         fprintf(stderr, "md_net_init failed\n");
@@ -540,10 +648,12 @@ int main(void) {
 
     printf("Platform: %s/%s\n", md_host_os_name(), md_host_arch_name());
     test_rfc7748_x25519();
+    test_rfc8032_ed25519();
     test_rfc8439_chacha20_poly1305();
     test_rfc5869_hkdf_case1();
     test_mrdp_loopback();
     test_misc_helpers();
+    test_darwin_key_and_click_helpers();
     test_protocol_states_and_verbose_diag();
 
     md_net_cleanup();

@@ -1584,3 +1584,156 @@ void md_derive_hardware_device_id(char *out, size_t out_cap) {
     snprintf(digits, sizeof(digits), "%09llu", (unsigned long long)nine);
     md_format_pretty_device_id(digits, out, out_cap);
 }
+
+/* --------------------------------------------------------------------------
+ * Platform-independent macOS input mapping & multi-click tracker helpers
+ * -------------------------------------------------------------------------- */
+
+int md_darwin_keysym_to_vk(uint32_t keysym, uint16_t *out_keycode, int *out_needs_shift)
+{
+    uint32_t c = keysym;
+    uint16_t kc = 0;
+    int needs_shift = 0;
+
+    if (c >= 'A' && c <= 'Z') {
+        c += 'a' - 'A';
+        needs_shift = 1;
+    } else {
+        switch (c) {
+        case '!': case '@': case '#': case '$': case '%': case '^': case '&':
+        case '*': case '(': case ')': case '_': case '+': case '{': case '}':
+        case '|': case ':': case '"': case '<': case '>': case '?': case '~':
+            needs_shift = 1;
+            break;
+        default:
+            break;
+        }
+    }
+
+    switch (c) {
+    case 'a': kc = 0; break;
+    case 's': kc = 1; break;
+    case 'd': kc = 2; break;
+    case 'f': kc = 3; break;
+    case 'h': kc = 4; break;
+    case 'g': kc = 5; break;
+    case 'z': kc = 6; break;
+    case 'x': kc = 7; break;
+    case 'c': kc = 8; break;
+    case 'v': kc = 9; break;
+    case 'b': kc = 11; break;
+    case 'q': kc = 12; break;
+    case 'w': kc = 13; break;
+    case 'e': kc = 14; break;
+    case 'r': kc = 15; break;
+    case 'y': kc = 16; break;
+    case 't': kc = 17; break;
+    case '1': case '!': kc = 18; break;
+    case '2': case '@': kc = 19; break;
+    case '3': case '#': kc = 20; break;
+    case '4': case '$': kc = 21; break;
+    case '6': case '^': kc = 22; break;
+    case '5': case '%': kc = 23; break;
+    case '=': case '+': kc = 24; break;
+    case '9': case '(': kc = 25; break;
+    case '7': case '&': kc = 26; break;
+    case '-': case '_': kc = 27; break;
+    case '8': case '*': kc = 28; break;
+    case '0': case ')': kc = 29; break;
+    case ']': case '}': kc = 30; break;
+    case 'o': kc = 31; break;
+    case 'u': kc = 32; break;
+    case '[': case '{': kc = 33; break;
+    case 'i': kc = 34; break;
+    case 'p': kc = 35; break;
+    case 0xFF0D: kc = 36; break;  /* Return */
+    case 'l': kc = 37; break;
+    case 'j': kc = 38; break;
+    case '\'': case '"': kc = 39; break;
+    case 'k': kc = 40; break;
+    case ';': case ':': kc = 41; break;
+    case '\\': case '|': kc = 42; break;
+    case ',': case '<': kc = 43; break;
+    case '/': case '?': kc = 44; break;
+    case 'n': kc = 45; break;
+    case 'm': kc = 46; break;
+    case '.': case '>': kc = 47; break;
+    case 0xFF09: kc = 48; break;  /* Tab */
+    case ' ': kc = 49; break;
+    case '`': case '~': kc = 50; break;
+    case 0xFF08: kc = 51; break;  /* BackSpace */
+    case 0xFF1B: kc = 53; break;  /* Escape */
+    case 0xFFEC: kc = 54; break;  /* Super_R */
+    case 0xFFEB: kc = 55; break;  /* Super_L */
+    case 0xFFE1: kc = 56; break;  /* Shift_L */
+    case 0xFFE5: kc = 57; break;  /* Caps_Lock */
+    case 0xFFE9: kc = 58; break;  /* Alt_L */
+    case 0xFFE3: kc = 59; break;  /* Control_L */
+    case 0xFFE2: kc = 60; break;  /* Shift_R */
+    case 0xFFEA: kc = 61; break;  /* Alt_R */
+    case 0xFFE4: kc = 62; break;  /* Control_R */
+    case 0xFFBE: kc = 122; break; /* F1 */
+    case 0xFFBF: kc = 120; break; /* F2 */
+    case 0xFFC0: kc = 99; break;  /* F3 */
+    case 0xFFC1: kc = 118; break; /* F4 */
+    case 0xFFC2: kc = 96; break;  /* F5 */
+    case 0xFFC3: kc = 97; break;  /* F6 */
+    case 0xFFC4: kc = 98; break;  /* F7 */
+    case 0xFFC5: kc = 100; break; /* F8 */
+    case 0xFFC6: kc = 101; break; /* F9 */
+    case 0xFFC7: kc = 109; break; /* F10 */
+    case 0xFFC8: kc = 103; break; /* F11 */
+    case 0xFFC9: kc = 111; break; /* F12 */
+    case 0xFF50: kc = 115; break; /* Home */
+    case 0xFF55: kc = 116; break; /* PageUp */
+    case 0xFFFF: kc = 117; break; /* Delete */
+    case 0xFF57: kc = 119; break; /* End */
+    case 0xFF56: kc = 121; break; /* PageDown */
+    case 0xFF51: kc = 123; break; /* Left */
+    case 0xFF53: kc = 124; break; /* Right */
+    case 0xFF54: kc = 125; break; /* Down */
+    case 0xFF52: kc = 126; break; /* Up */
+    default:
+        return -1;
+    }
+
+    if (out_keycode) {
+        *out_keycode = kc;
+    }
+    if (out_needs_shift) {
+        *out_needs_shift = needs_shift;
+    }
+    return 0;
+}
+
+int64_t md_darwin_click_tracker_next(md_darwin_click_tracker_t *tr,
+                                     int button, int x, int y, uint64_t now_ms)
+{
+    int dx, dy;
+    if (!tr) {
+        return 1;
+    }
+    dx = x - tr->last_x;
+    dy = y - tr->last_y;
+    if (dx < 0) dx = -dx;
+    if (dy < 0) dy = -dy;
+
+    if (tr->click_state >= 1 &&
+        tr->last_button == button &&
+        now_ms >= tr->last_ms &&
+        (now_ms - tr->last_ms) <= 450ULL &&
+        dx <= 4 && dy <= 4) {
+        tr->click_state++;
+        if (tr->click_state > 3) {
+            tr->click_state = 1;
+        }
+    } else {
+        tr->click_state = 1;
+    }
+
+    tr->last_ms = now_ms;
+    tr->last_button = button;
+    tr->last_x = x;
+    tr->last_y = y;
+    return tr->click_state;
+}

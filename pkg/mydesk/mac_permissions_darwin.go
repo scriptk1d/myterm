@@ -5,7 +5,7 @@
  * @file mac_permissions_darwin.go
  * @brief In-process macOS TCC (`Screen Recording` + `Accessibility` / `PostEvent`) live authorization
  *        diagnostics, `System Settings` deep-linking, non-root `tccutil reset` stale-CDHash self-healing,
- *        and `.app` bundle relaunch helpers for `pkg/mydesk`.
+ *        and graceful `.app` bundle relaunch helpers for `pkg/mydesk`.
  * @ingroup mydesk
  */
 package mydesk
@@ -27,23 +27,9 @@ import (
 )
 
 const (
-	// DefaultMacAppBundleID is the canonical macOS bundle identifier declared in `mygo.json`.
-	DefaultMacAppBundleID = "io.github.scriptk1d.myterm"
-
 	macPrivacyScreenCaptureURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
 	macPrivacyAccessibilityURL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 )
-
-// MacPermissionStatus summarizes the live in-process macOS TCC authorization state of the running binary.
-type MacPermissionStatus struct {
-	Supported              bool
-	ScreenRecordingGranted bool
-	AccessibilityGranted   bool
-	HasRedactedPeerWindows bool
-	InAppBundle            bool
-	BundleID               string
-	AppBundlePath          string
-}
 
 var (
 	macAXInitOnce sync.Once
@@ -212,23 +198,27 @@ func RequestMacAccessibilityPermission() bool {
 }
 
 // ResetMacTCCPermissions clears stale ad-hoc CDHash rows in the macOS TCC database (non-root via `tccutil reset`)
-// and immediately re-registers the running binary so System Settings binds to the active executable.
+// when running inside a `.app` bundle, and immediately re-registers the active binary.
 func ResetMacTCCPermissions(resetScreen, resetAccess bool) error {
+	_, inBundle := resolveCurrentMacAppBundlePath()
 	bundleID := DefaultMacAppBundleID
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	var firstErr error
-	if resetScreen {
-		if out, err := exec.CommandContext(ctx, "tccutil", "reset", "ScreenCapture", bundleID).CombinedOutput(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("tccutil reset ScreenCapture: %w (%s)", err, strings.TrimSpace(string(out)))
+	err := validateAndResetMacTCC(inBundle, resetScreen, resetAccess, bundleID, func(service, id string) error {
+		out, cmdErr := exec.CommandContext(ctx, "tccutil", "reset", service, id).CombinedOutput()
+		if cmdErr != nil {
+			return fmt.Errorf("tccutil reset %s: %w (%s)", service, cmdErr, strings.TrimSpace(string(out)))
 		}
+		return nil
+	})
+	if !inBundle {
+		return err
+	}
+	if resetScreen {
 		_ = webshare.RequestMacScreenRecordingAccess()
 	}
 	if resetAccess {
-		if out, err := exec.CommandContext(ctx, "tccutil", "reset", "Accessibility", bundleID).CombinedOutput(); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("tccutil reset Accessibility: %w (%s)", err, strings.TrimSpace(string(out)))
-		}
 		_ = PromptMacAccessibilityDialog()
 	}
 	if resetScreen {
@@ -236,27 +226,22 @@ func ResetMacTCCPermissions(resetScreen, resetAccess bool) error {
 	} else if resetAccess {
 		_ = OpenMacPrivacySettings("accessibility")
 	}
-	return firstErr
+	return err
 }
 
-// RelaunchMacAppBundle spawns a detached `open -n <myterm.app>` helper (or direct executable fallback) and exits
-// the current process so newly granted macOS TCC Screen Recording / Accessibility tokens take effect immediately.
+// RelaunchMacAppBundle spawns a detached `open -n <myterm.app>` helper (or direct executable fallback),
+// runs registered graceful shutdown hooks, and exits the current process so newly granted TCC tokens apply.
 func RelaunchMacAppBundle() error {
-	if bundlePath, ok := resolveCurrentMacAppBundlePath(); ok && bundlePath != "" {
-		cmd := exec.Command("/bin/sh", "-c", `sleep 0.45; open -n "$1"`, "_", bundlePath)
-		if err := cmd.Start(); err != nil {
+	return runMacRelaunchSequence(func() error {
+		if bundlePath, ok := resolveCurrentMacAppBundlePath(); ok && bundlePath != "" {
+			cmd := exec.Command("/bin/sh", "-c", `sleep 0.45; open -n "$1"`, "_", bundlePath)
+			return cmd.Start()
+		}
+		exe, err := os.Executable()
+		if err != nil {
 			return err
 		}
-		os.Exit(0)
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	cmd := exec.Command("/bin/sh", "-c", `sleep 0.45; "$1" >/dev/null 2>&1 &`, "_", exe)
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	os.Exit(0)
-	return nil
+		cmd := exec.Command("/bin/sh", "-c", `sleep 0.45; "$1" >/dev/null 2>&1 &`, "_", exe)
+		return cmd.Start()
+	}, getMacRelaunchShutdownHook(), os.Exit)
 }

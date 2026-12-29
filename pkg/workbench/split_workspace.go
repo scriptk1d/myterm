@@ -699,7 +699,7 @@ func RenderDisconnectedOverlay(app *AppState, tab *TabSession) {
 					}
 					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Justify(s.End), s.Width(s.Fill)).Children(func() {
 						if tab.Mode.Peek() == string(ViewModeDesktop) && tab.DesktopView != nil {
-							GhostPillButton(app.T("desk.proto_log"), app.TP("desk.proto_log_title"), tab.DesktopView.LogBarOpen.Get(), func() {
+							BorderedSecondaryButton(app.T("desk.proto_log"), app.TP("desk.proto_log_title"), tab.DesktopView.LogBarOpen.Get(), func() {
 								tab.DesktopView.LogBarOpen.Update(func(v bool) bool { return !v })
 							})
 						}
@@ -784,7 +784,7 @@ func RenderDisconnectedOverlay(app *AppState, tab *TabSession) {
 								if paused {
 									pLbl = app.T("session.auto_reconn_resume")
 								}
-								GhostPillButton(pLbl, pLbl, !paused, func() {
+								BorderedSecondaryButton(pLbl, pLbl, !paused, func() {
 									app.ToggleTabAutoReconnectPause(tab)
 								})
 							}
@@ -792,15 +792,16 @@ func RenderDisconnectedOverlay(app *AppState, tab *TabSession) {
 						if tab.Mode.Peek() == string(ViewModeDesktop) && tab.DesktopView != nil {
 							if isMyDesk {
 								dbgLvl := app.MyDeskDebugLevel()
-								GhostPillButton(app.T("mydesk.diag_retry_btn"), app.TP("mydesk.diag_retry_tip"), dbgLvl > 0, func() {
+								BorderedSecondaryButton(app.T("mydesk.diag_retry_btn"), app.TP("mydesk.diag_retry_tip"), dbgLvl > 0, func() {
 									if mydesk.GlobalDebugLevel() < 2 {
 										app.SetMyDeskDebugLevel(2)
 									}
+									tab.DesktopView.LogFollowBottom = true
 									tab.DesktopView.LogBarOpen.Set(true)
 									app.ReconnectTab(tab)
 								})
 							}
-							GhostPillButton(app.T("desk.proto_log"), app.TP("desk.proto_log_title"), tab.DesktopView.LogBarOpen.Get(), func() {
+							BorderedSecondaryButton(app.T("desk.proto_log"), app.TP("desk.proto_log_title"), tab.DesktopView.LogBarOpen.Get(), func() {
 								tab.DesktopView.LogBarOpen.Update(func(v bool) bool { return !v })
 							})
 						}

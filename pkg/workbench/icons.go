@@ -300,6 +300,65 @@ func GhostPillButton(text string, tip string, active bool, onClick func()) ui.El
 	})
 }
 
+// BorderedSecondaryButton renders a standard bordered secondary action button aligned with
+// ui.Button on disconnected/diagnostic overlay cards, highlighting with Accent border/text when active.
+func BorderedSecondaryButton(text string, tip string, active bool, onClick func()) ui.Element {
+	btn := ui.Button(text).Tooltip(tip).Style(s.Shrink(0))
+	if active {
+		btn = btn.Style(
+			s.BorderColor(s.Palette.Accent),
+			s.TextColor(s.Palette.Accent),
+			s.Background(s.Palette.SurfaceHover),
+		)
+	}
+	if onClick != nil {
+		btn = btn.OnClick(onClick)
+	}
+	return btn
+}
+
+// BorderedPillButton renders a compact bordered pill button for dense sidebar/HUD diagnostic cards
+// with legible border and text contrast across both dark and light themes.
+func BorderedPillButton(text string, tip string, active bool, onClick func()) ui.Element {
+	fg := s.Palette.Text
+	bg := s.Palette.Surface
+	border := s.Palette.Border
+	weight := s.Medium
+	if active {
+		fg = s.Palette.Accent
+		bg = s.Palette.SurfaceHover
+		border = s.Palette.Accent
+		weight = s.Semibold
+	}
+	btn := ui.ButtonBase().
+		Label(text).
+		Tooltip(tip).
+		Style(
+			s.Height(23),
+			s.Padding(0, 8),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Radius(4),
+			s.BorderWidth(1),
+			s.BorderColor(border),
+			s.Background(bg),
+			s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.Accent)),
+			s.Cursor(s.CursorPointer),
+			s.Shrink(0),
+		)
+	if onClick != nil {
+		btn = btn.OnClick(onClick)
+	}
+	return btn.Children(func() {
+		ui.Text(text).Style(
+			s.FontSize(11),
+			s.FontWeight(weight),
+			s.TextColor(fg),
+			s.SingleLine(true),
+		)
+	})
+}
+
 func mustDecodeAppBrandBitmap() *ui.Bitmap {
 	img, err := png.Decode(bytes.NewReader(appicon.PNG256()))
 	if err != nil {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"myterm/pkg/mydesk"
 	terminal "myterm/pkg/vtterm"
 	"myterm/pkg/workbench"
 )
@@ -136,7 +137,7 @@ func NewKernel(spec AppSpec) (*Kernel, error) {
 		Store:              NewScopedStore(storeDir, spec.MasterPassword),
 		Locale:             ui.NewSignal(initLocale),
 		ThemeName:          ui.NewSignal(spec.DefaultTheme),
-		UITheme:            ui.NewSignal(uiTheme),
+		UITheme:            ui.NewSignalFunc(uiTheme, nil),
 		ZoomPct:            ui.NewSignal(spec.InitialZoomPct),
 		Tabs:               ui.NewSignalFunc([]*TabSpec{}, slices.Equal[[]*TabSpec]),
 		ActiveTabID:        ui.NewSignal(""),
@@ -153,7 +154,7 @@ func NewKernel(spec AppSpec) (*Kernel, error) {
 		ActiveSettingsTab:  ui.NewSignal("general"),
 		CloseGuardOpen:     ui.NewSignal(false),
 		CloseGuardReason:   ui.NewSignal(""),
-		StatusBanner:       ui.NewSignal("Ready"),
+		StatusBanner:       ui.NewSignal(workbench.LookupTranslation(initLocale, "app.ready")),
 		Tasks:              ui.NewSignalFunc([]TaskInfo{}, slices.Equal[[]TaskInfo]),
 		CapabilityRevision: ui.NewSignal(0),
 		termTheme:          termTheme,
@@ -365,21 +366,24 @@ func (k *Kernel) initProductionWorkbenchApp(vaultPath string) {
 		CustomLaunchers:    customLaunchers,
 		CustomCommands:     customCommands,
 		CustomStatusItems:  customStatus,
+		SharedSignals: &workbench.SharedKernelSignals{
+			Locale:            k.Locale,
+			TerminalThemeName: k.ThemeName,
+			UITheme:           k.UITheme,
+			StatusBanner:      k.StatusBanner,
+			LeftDockOpen:      k.LeftOpen,
+			RightDockOpen:     k.RightOpen,
+			BottomDockOpen:    k.BottomOpen,
+			ActiveTabID:       k.ActiveTabID,
+		},
 	}
 
 	app := workbench.NewModularAppState(prof)
 	k.App = app
-
-	// Share core reactive signals directly with AppState so external callers reading
-	// either k.StatusBanner / k.Locale / k.ActiveTabID or k.App.* observe unified state.
-	k.Locale = app.Locale
-	k.ThemeName = app.TerminalThemeName
-	k.UITheme = app.UITheme
-	k.StatusBanner = app.StatusBanner
-	k.LeftOpen = app.LeftDockOpen
-	k.RightOpen = app.RightDockOpen
-	k.BottomOpen = app.BottomDockOpen
-	k.ActiveTabID = app.ActiveTabID
+	mydesk.RegisterMacRelaunchShutdownHook(func() {
+		k.ConfirmForceClose()
+		k.Shutdown()
+	})
 
 	for _, fn := range postInits {
 		fn(app)
@@ -694,6 +698,45 @@ func (k *Kernel) NextID(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, n)
 }
 
+type tabCloseTracker struct {
+	mu     sync.Mutex
+	closed bool
+	fn     func() bool
+}
+
+func (g *tabCloseTracker) run() bool {
+	if g == nil || g.fn == nil {
+		return true
+	}
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return true
+	}
+	ok := g.fn()
+	if ok {
+		g.closed = true
+	}
+	g.mu.Unlock()
+	return ok
+}
+
+func (k *Kernel) removeTabSpec(tabID string) {
+	cur := k.Tabs.Peek()
+	next := make([]*TabSpec, 0, len(cur))
+	changed := false
+	for _, t := range cur {
+		if t.ID == tabID {
+			changed = true
+			continue
+		}
+		next = append(next, t)
+	}
+	if changed {
+		k.Tabs.Set(next)
+	}
+}
+
 // OpenTab mounts tab into the production center workspace (and N-ary SplitTree) and focuses it.
 func (k *Kernel) OpenTab(tab *TabSpec) string {
 	if tab == nil {
@@ -708,18 +751,27 @@ func (k *Kernel) OpenTab(tab *TabSpec) string {
 	if !tab.Closable {
 		tab.Closable = true
 	}
+
 	cur := append([]*TabSpec(nil), k.Tabs.Peek()...)
 	for _, existing := range cur {
-		if existing.ID == tab.ID {
-			k.FocusTab(tab.ID)
-			return tab.ID
+		if existing.ID == tab.ID || (tab.Kind != "" && existing.Kind == tab.Kind) {
+			k.FocusTab(existing.ID)
+			return existing.ID
 		}
 	}
-	cur = append(cur, tab)
-	k.Tabs.Set(cur)
+
+	tracker := &tabCloseTracker{fn: tab.OnClose}
+	ts := tab
+	wrappedOnClose := func() bool {
+		if !tracker.run() {
+			return false
+		}
+		k.removeTabSpec(ts.ID)
+		return true
+	}
+	ts.OnClose = wrappedOnClose
 
 	if k.App != nil {
-		ts := tab
 		mounted := k.App.OpenCustomStudioTab(
 			ts.ID,
 			ts.Kind,
@@ -733,15 +785,25 @@ func (k *Kernel) OpenTab(tab *TabSpec) string {
 				}
 			},
 			ts.OnActivate,
-			ts.OnClose,
+			wrappedOnClose,
 		)
 		if mounted != nil {
 			ts.ID = mounted.ID
+			for _, existing := range k.Tabs.Peek() {
+				if existing.ID == mounted.ID {
+					k.FocusTab(mounted.ID)
+					return mounted.ID
+				}
+			}
 		}
-	} else {
-		k.FocusTab(tab.ID)
 	}
-	return tab.ID
+
+	next := append(append([]*TabSpec(nil), k.Tabs.Peek()...), ts)
+	k.Tabs.Set(next)
+	if k.App == nil {
+		k.FocusTab(ts.ID)
+	}
+	return ts.ID
 }
 
 // FocusTab activates tabID in the primary workspace pane.

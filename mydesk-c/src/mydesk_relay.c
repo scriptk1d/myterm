@@ -36,8 +36,17 @@ typedef struct md_relay_host {
     md_mutex_t            write_mu;
     uint32_t              refs;
     int                   removed;
+    uint64_t              last_seen_ms;
+    int                   has_key_bind;
+    uint8_t               pub_key[32];
     struct md_relay_host *next;
 } md_relay_host_t;
+
+typedef struct md_relay_owner {
+    char                   device_id[MD_RELAY_MAX_ID_LEN + 1];
+    uint8_t                pub_key[32];
+    struct md_relay_owner *next;
+} md_relay_owner_t;
 
 typedef struct md_relay_pending {
     uint8_t                  sid[MD_RELAY_SID_LEN];
@@ -89,6 +98,8 @@ struct md_relay_server {
     uint32_t             active_port_tunnels;
 
     md_relay_host_t     *hosts;
+    md_relay_owner_t    *owners;
+    uint32_t             owner_count;
     md_relay_pending_t  *pending;
     md_relay_port_tun_t *tunnels;
     struct md_relay_splice_node *splices;
@@ -237,10 +248,19 @@ static void md_relay_host_ref(md_relay_host_t *h) {
 
 static md_relay_host_t *md_relay_host_register(md_relay_server_t *rs,
                                                const char *device_id,
-                                               md_sock_t sock) {
+                                               md_sock_t sock,
+                                               int has_key_bind,
+                                               const uint8_t host_pub[32],
+                                               int *out_conflict) {
     md_relay_host_t *entry;
     md_relay_host_t **pp;
-    md_relay_host_t *stale = NULL;
+    md_relay_host_t *old = NULL;
+    md_relay_owner_t *owner = NULL;
+    uint64_t now_ms = md_now_mono_ms();
+
+    if (out_conflict != NULL) {
+        *out_conflict = 0;
+    }
 
     entry = (md_relay_host_t *)calloc(1, sizeof(*entry));
     if (entry == NULL) {
@@ -252,30 +272,107 @@ static md_relay_host_t *md_relay_host_register(md_relay_server_t *rs,
     /* One ref for rs->hosts table, one ref for the register_host loop. */
     entry->refs = 2;
     entry->removed = 0;
+    entry->last_seen_ms = now_ms;
+    entry->has_key_bind = has_key_bind;
+    if (has_key_bind && host_pub != NULL) {
+        memcpy(entry->pub_key, host_pub, 32U);
+    }
 
     md_mutex_lock(&rs->mu);
+    for (owner = rs->owners; owner != NULL; owner = owner->next) {
+        if (strcmp(owner->device_id, device_id) == 0) {
+            break;
+        }
+    }
     pp = &rs->hosts;
     while (*pp != NULL) {
         if (strcmp((*pp)->device_id, device_id) == 0) {
-            stale = *pp;
-            *pp = stale->next;
-            stale->next = NULL;
-            stale->removed = 1;
-            if (rs->online_hosts > 0) {
-                rs->online_hosts--;
-            }
+            old = *pp;
             break;
         }
         pp = &(*pp)->next;
     }
+
+    if (owner != NULL) {
+        if (!has_key_bind || host_pub == NULL || !md_ct_memeq(owner->pub_key, host_pub, 32U)) {
+            md_mutex_unlock(&rs->mu);
+            md_mutex_destroy(&entry->write_mu);
+            free(entry);
+            if (out_conflict != NULL) {
+                *out_conflict = 1;
+            }
+            return NULL;
+        }
+    } else if (old != NULL && !old->removed) {
+        /* Reject conflicting registration while existing unpinned host is active/recent (<10s). */
+        if (now_ms >= old->last_seen_ms && (now_ms - old->last_seen_ms) < 10000ULL) {
+            md_mutex_unlock(&rs->mu);
+            md_mutex_destroy(&entry->write_mu);
+            free(entry);
+            if (out_conflict != NULL) {
+                *out_conflict = 1;
+            }
+            return NULL;
+        }
+    }
+
+    if (has_key_bind && owner == NULL && host_pub != NULL) {
+        if (rs->owner_count >= 16384U) {
+            /* Evict an offline pinned entry near tail so rs->owners stays bounded in memory. */
+            md_relay_owner_t **opp = &rs->owners;
+            md_relay_owner_t **victim = NULL;
+            while (*opp != NULL) {
+                int online = 0;
+                md_relay_host_t *hc;
+                for (hc = rs->hosts; hc != NULL; hc = hc->next) {
+                    if (!hc->removed && strcmp(hc->device_id, (*opp)->device_id) == 0) {
+                        online = 1;
+                        break;
+                    }
+                }
+                if (!online) {
+                    victim = opp;
+                }
+                opp = &(*opp)->next;
+            }
+            if (victim != NULL) {
+                md_relay_owner_t *ev = *victim;
+                *victim = ev->next;
+                free(ev);
+                rs->owner_count--;
+            }
+        }
+        md_relay_owner_t *no = (md_relay_owner_t *)calloc(1, sizeof(*no));
+        if (no == NULL) {
+            md_mutex_unlock(&rs->mu);
+            md_mutex_destroy(&entry->write_mu);
+            free(entry);
+            return NULL;
+        }
+        snprintf(no->device_id, sizeof(no->device_id), "%s", device_id);
+        memcpy(no->pub_key, host_pub, 32U);
+        no->next = rs->owners;
+        rs->owners = no;
+        rs->owner_count++;
+    }
+
+    if (old != NULL) {
+        *pp = old->next;
+        old->next = NULL;
+        old->removed = 1;
+        if (rs->online_hosts > 0) {
+            rs->online_hosts--;
+        }
+    }
+
     entry->next = rs->hosts;
     rs->hosts = entry;
     rs->online_hosts++;
     md_mutex_unlock(&rs->mu);
 
-    if (stale != NULL) {
-        md_sock_shutdown(stale->sock);
-        md_relay_host_release(stale);
+    if (old != NULL) {
+        md_sock_shutdown(old->sock);
+        md_relay_host_release(old);
     }
     return entry;
 }
@@ -749,11 +846,32 @@ static void md_relay_port_tun_send_err(md_sock_t sock, const char *err_msg) {
 
 /* ---------- Role handlers ---------- */
 
+static size_t md_relay_build_host_key_bind_msg(const uint8_t chal[MD_RELAY_CHAL_LEN],
+                                               const char *norm_id,
+                                               uint8_t *out, size_t out_cap) {
+    static const char prefix[] = "MRLY-HOST-BIND:";
+    const size_t plen = sizeof(prefix) - 1u; /* 15 bytes */
+    const size_t ilen = strlen(norm_id);
+    const size_t total = plen + MD_RELAY_CHAL_LEN + ilen;
+    if (total > out_cap) {
+        return 0;
+    }
+    memcpy(out, prefix, plen);
+    memcpy(out + plen, chal, MD_RELAY_CHAL_LEN);
+    memcpy(out + plen + MD_RELAY_CHAL_LEN, norm_id, ilen);
+    return total;
+}
+
 static void md_relay_handle_register_host(md_relay_server_t *rs,
                                           md_sock_t sock,
-                                          const char *id_raw) {
+                                          const uint8_t chal[MD_RELAY_CHAL_LEN],
+                                          const char *id_raw,
+                                          int has_key_bind,
+                                          const uint8_t key_bind_ext[96]) {
     char norm_id[MD_RELAY_MAX_ID_LEN + 1];
     char peer[96];
+    const uint8_t *host_pub = NULL;
+    int conflict = 0;
     md_relay_host_t *entry;
 
     md_sock_get_peer_addr(sock, peer, sizeof(peer));
@@ -765,8 +883,27 @@ static void md_relay_handle_register_host(md_relay_server_t *rs,
         return;
     }
 
-    entry = md_relay_host_register(rs, norm_id, sock);
+    if (has_key_bind) {
+        uint8_t bind_msg[15 + MD_RELAY_CHAL_LEN + MD_RELAY_MAX_ID_LEN];
+        size_t bind_len = md_relay_build_host_key_bind_msg(chal, norm_id, bind_msg, sizeof(bind_msg));
+        if (bind_len == 0 ||
+            md_ed25519_verify(key_bind_ext, bind_msg, bind_len, key_bind_ext + 32) != 0) {
+            md_log_diag(1, "relay", "[MRLY-401] Host %s Ed25519 key-bind signature verification failed for device_id=%s",
+                        peer, norm_id);
+            (void)md_relay_send_status(sock, MD_RELAY_STATUS_UNAUTHORIZED);
+            md_sock_close(sock);
+            return;
+        }
+        host_pub = key_bind_ext;
+    }
+
+    entry = md_relay_host_register(rs, norm_id, sock, has_key_bind, host_pub, &conflict);
     if (entry == NULL) {
+        if (conflict) {
+            md_log_diag(1, "relay", "[MRLY-409] Host registration from %s rejected: device_id=%s conflict",
+                        peer, norm_id);
+            (void)md_relay_send_status(sock, MD_RELAY_STATUS_DEVICE_CONFLICT);
+        }
         md_sock_close(sock);
         return;
     }
@@ -784,6 +921,9 @@ static void md_relay_handle_register_host(md_relay_server_t *rs,
         if (md_sock_read_full(sock, &cmd, 1) != 0) {
             break;
         }
+        md_mutex_lock(&rs->mu);
+        entry->last_seen_ms = md_now_mono_ms();
+        md_mutex_unlock(&rs->mu);
         if (cmd == MD_RELAY_CTRL_PING) {
             uint8_t pong = MD_RELAY_CTRL_PONG;
             md_log_diag(3, "relay", "Heartbeat PING/PONG for host %s", norm_id);
@@ -1064,6 +1204,7 @@ static void md_relay_handle_connect_p2p(md_relay_server_t *rs,
     if (host_data_conn == MD_INVALID_SOCK) {
         md_log_diag(1, "relay", "[MRLY-504] CONNECT_P2P wake timed out (8000ms) waiting for host %s (sid=%s)",
                     target_id, sid_hex);
+        (void)md_relay_send_status(client_conn, MD_RELAY_STATUS_TIMEOUT);
         md_sock_close(client_conn);
         return;
     }
@@ -1426,8 +1567,10 @@ static void *md_relay_handle_conn(void *arg) {
     int has_host_key_bind = 0;
     char id_raw[MD_RELAY_MAX_ID_LEN + 1];
     uint8_t got_mac[MD_RELAY_MAC_LEN];
+    uint8_t key_bind_ext[96];
 
     free(ca);
+    memset(key_bind_ext, 0, sizeof(key_bind_ext));
 
     md_sock_get_peer_addr(sock, peer, sizeof(peer));
     md_sock_set_timeout(sock, MD_RELAY_HANDSHAKE_TIMEOUT_MS);
@@ -1494,7 +1637,6 @@ static void *md_relay_handle_conn(void *arg) {
         return NULL;
     }
     if (has_host_key_bind) {
-        uint8_t key_bind_ext[96];
         if (md_sock_read_full_ex(sock, key_bind_ext, sizeof(key_bind_ext), &serr) != 0) {
             md_sock_close(sock);
             md_relay_worker_leave(rs);
@@ -1521,7 +1663,7 @@ static void *md_relay_handle_conn(void *arg) {
 
     switch (role) {
         case MD_RELAY_ROLE_REGISTER_HOST:
-            md_relay_handle_register_host(rs, sock, id_raw);
+            md_relay_handle_register_host(rs, sock, chal, id_raw, has_host_key_bind, key_bind_ext);
             break;
         case MD_RELAY_ROLE_ACCEPT_SESSION:
         case MD_RELAY_ROLE_ACCEPT_P2P:
@@ -1788,10 +1930,18 @@ void md_relay_stop(md_relay_server_t *rs) {
 }
 
 void md_relay_destroy(md_relay_server_t *rs) {
+    md_relay_owner_t *ow;
     if (rs == NULL) {
         return;
     }
     md_relay_stop(rs);
+    ow = rs->owners;
+    while (ow != NULL) {
+        md_relay_owner_t *next = ow->next;
+        free(ow);
+        ow = next;
+    }
+    rs->owners = NULL;
     md_cond_destroy(&rs->workers_cv);
     md_mutex_destroy(&rs->mu);
     free(rs);

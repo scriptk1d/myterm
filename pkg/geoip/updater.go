@@ -91,12 +91,14 @@ func (m *Manager) UpdateOnline(ctx context.Context, opts UpdateOptions) (UpdateR
 		return UpdateResult{}, errors.New("geoip: empty download URL")
 	}
 
-	// Best-effort fetch of expected SHA-256 checksum when available (e.g. Country.mmdb.sha256sum).
+	// Enforce SHA-256 verification whenever a checksum URL is advertised or configured.
 	expectedSHA := ""
 	if checksumURL != "" {
-		if sha, err := fetchSHA256Sum(ctx, client, checksumURL); err == nil {
-			expectedSHA = sha
+		sha, err := fetchSHA256Sum(ctx, client, checksumURL)
+		if err != nil {
+			return UpdateResult{}, fmt.Errorf("geoip: fetch checksum from %s: %w", checksumURL, err)
 		}
+		expectedSHA = sha
 	}
 
 	// Stream MMDB payload to a temporary file beside dbPath so os.Rename is atomic on the same filesystem.

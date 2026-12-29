@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"image/png"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -51,6 +52,8 @@ type RemoteDesktopViewState struct {
 	LogBarOpen              *ui.Signal[bool]
 	LogText                 *ui.Signal[string]
 	LogCount                *ui.Signal[int]
+	LogScroll               *ui.ScrollState
+	LogFollowBottom         bool
 	ResolutionStr           *ui.Signal[string]
 	TelemetryStr            *ui.Signal[string]
 	MyDeskDisplay           *ui.Signal[string]
@@ -109,9 +112,11 @@ func NewRemoteDesktopViewState() *RemoteDesktopViewState {
 		ExecCmdInput:  ui.NewSignal(""),
 		ExecRunning:   ui.NewSignal(false),
 		ExecOutput:    ui.NewSignal(""),
-		LogBarOpen:    ui.NewSignal(false),
-		LogText:       ui.NewSignal(""),
-		LogCount:       ui.NewSignal(0),
+		LogBarOpen:      ui.NewSignal(false),
+		LogText:         ui.NewSignal(""),
+		LogCount:        ui.NewSignal(0),
+		LogScroll:       ui.NewScrollState(),
+		LogFollowBottom: true,
 		ResolutionStr:  ui.NewSignal(fmt.Sprintf("%d×%d", initImg.Bounds().Dx(), initImg.Bounds().Dy())),
 		TelemetryStr:   ui.NewSignal(""),
 		MyDeskDisplay:  ui.NewSignal("screen:primary"),
@@ -2197,13 +2202,13 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 						ui.Icon(IconShield).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Warning), s.Shrink(0))
 						ui.Text(macWarn).
 							Style(s.FontSize(10.5), s.TextColor(s.Palette.Warning), s.Grow(1), s.MinWidth(200))
-						GhostPillButton(app.T("desk.mac_btn_remote_prompt"), app.TP("desk.mac_btn_remote_prompt"), true, func() {
+						BorderedPillButton(app.T("desk.mac_btn_remote_prompt"), app.TP("desk.mac_btn_remote_prompt"), true, func() {
 							if mdSess, ok := tab.Session().(*mydesk.ClientSession); ok && mdSess != nil {
 								_ = mdSess.RequestRemoteMacPermissions()
 								app.StatusBanner.Set(app.TP("desk.mac_remote_req_sent"))
 							}
 						})
-						GhostPillButton(app.T("desk.mac_btn_remote_reset_tcc"), app.TP("mydesk.mac_perm_stale_hint"), false, func() {
+						BorderedPillButton(app.T("desk.mac_btn_remote_reset_tcc"), app.TP("mydesk.mac_perm_stale_hint"), false, func() {
 							if mdSess, ok := tab.Session().(*mydesk.ClientSession); ok && mdSess != nil {
 								_ = mdSess.RequestRemoteMacTCCReset()
 								app.StatusBanner.Set(app.TP("desk.mac_remote_req_sent"))
@@ -2835,6 +2840,10 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 									flagName = "-vvv (debug1..3)"
 								}
 								app.StatusBanner.Set("MyDesk protocol trace verbosity: " + flagName)
+								if next > 0 && dv.LogScroll != nil {
+									dv.LogFollowBottom = true
+									dv.LogScroll.ScrollTo(0, math.MaxFloat32)
+								}
 							})
 						})
 					}
@@ -2865,10 +2874,31 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 					})
 				})
 
-				ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1)).Children(func() {
+				if dv.LogScroll != nil {
+					ui.Effect(func() {
+						y := dv.LogScroll.Y()
+						maxY := dv.LogScroll.MaxY()
+						_, _, targeting := dv.LogScroll.Target()
+						if !targeting && maxY > 0 {
+							dv.LogFollowBottom = (maxY - y) <= 28
+						}
+					})
+					ui.Effect(func() {
+						open := dv.LogBarOpen.Get()
+						count := dv.LogCount.Get()
+						if open && count > 0 && dv.LogFollowBottom {
+							dv.LogScroll.ScrollTo(0, math.MaxFloat32)
+						}
+					})
+				}
+
+				ui.ScrollView().
+					TrackScroll(dv.LogScroll).
+					Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).
+					Children(func() {
 					ui.Column().Style(
 						s.Width(s.Fill),
-						s.Padding(6, 10),
+						s.Padding(6, 10, 14, 10),
 						s.Gap(2),
 					).Children(func() {
 						ui.Dynamic(func() {
@@ -2904,6 +2934,7 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 								)
 							}
 						})
+						ui.Box().Style(s.Height(8), s.Shrink(0))
 					})
 				})
 			})

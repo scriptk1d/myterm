@@ -218,6 +218,15 @@ void md_x25519_base(uint8_t pub_out[32], const uint8_t priv_in[32]);
 int md_x25519(uint8_t shared_out[32], const uint8_t priv_in[32],
               const uint8_t peer_pub[32]);
 
+/* RFC 8032 SHA-512 and Ed25519 */
+void md_sha512(const uint8_t *data, size_t len, uint8_t out[64]);
+void md_ed25519_public_from_seed(uint8_t pub_out[32], const uint8_t seed[32]);
+void md_ed25519_sign(uint8_t sig_out[64], const uint8_t *msg, size_t msg_len,
+                     const uint8_t seed[32], const uint8_t pub[32]);
+/* Returns 0 on valid signature, -1 on invalid signature or malformed encoding. */
+int md_ed25519_verify(const uint8_t pub[32], const uint8_t *msg, size_t msg_len,
+                      const uint8_t sig[64]);
+
 /* RFC 8439 ChaCha20-Poly1305 AEAD */
 void md_chacha20_poly1305_seal(const uint8_t key[32], const uint8_t nonce[12],
                                const uint8_t *aad, size_t aad_len,

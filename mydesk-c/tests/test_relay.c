@@ -575,29 +575,133 @@ int main(void) {
         assert(st == MD_RELAY_STATUS_SESSION_GONE && perr == MD_PROTO_ERR_RELAY_SESSION_GONE);
         md_sock_close(s);
 
-        /* Go Host 0x80 Ed25519 key-bind 96B extension accepted cleanly */
+        /* Go Host 0x80 Ed25519 key-bind 96B extension: invalid sig rejected with 0x02, valid sig pinned, hijack rejected with 0x07, matching reconnect accepted with 0x01 */
         {
-            md_sock_t gs = md_tcp_dial("127.0.0.1", port, 3000);
-            uint8_t ghdr[7] = { 'M', 'R', 'L', 'Y', 0x00, 0x01, MD_RELAY_ROLE_REGISTER_HOST };
-            uint8_t gchal[16];
+            static const uint8_t seed_a[32] = {
+                0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+                0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00,
+                0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+                0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10
+            };
+            static const uint8_t seed_b[32] = {
+                0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8,
+                0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8,
+                0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8,
+                0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8
+            };
+            uint8_t pub_a[32], pub_b[32];
             const char *gid = "777666555";
+            uint8_t ghdr[7] = { 'M', 'R', 'L', 'Y', 0x00, 0x01, MD_RELAY_ROLE_REGISTER_HOST };
             uint8_t raw_len = (uint8_t)(strlen(gid) | 0x80u);
-            uint8_t gmac[32];
-            uint8_t key_ext[96];
-            uint8_t gst = 0;
+            uint8_t gchal[16], gmac[32], key_ext[96], msg[15 + 16 + 9], gst = 0;
+            md_sock_t gs_bad, gs_a, gs_b, gs_unpin, gs_a2;
+
+            md_ed25519_public_from_seed(pub_a, seed_a);
+            md_ed25519_public_from_seed(pub_b, seed_b);
+
+            /* 1) Invalid Ed25519 signature -> 0x02 UNAUTHORIZED */
+            gs_bad = md_tcp_dial("127.0.0.1", port, 3000);
+            assert(gs_bad != MD_INVALID_SOCK);
             memset(key_ext, 0x42, sizeof(key_ext));
-            assert(gs != MD_INVALID_SOCK);
-            assert(md_sock_write_full(gs, ghdr, sizeof(ghdr)) == 0);
-            assert(md_sock_read_full(gs, gchal, sizeof(gchal)) == 0);
+            assert(md_sock_write_full(gs_bad, ghdr, sizeof(ghdr)) == 0);
+            assert(md_sock_read_full(gs_bad, gchal, sizeof(gchal)) == 0);
             md_compute_relay_token_mac(token, gchal, MD_RELAY_ROLE_REGISTER_HOST, gid, gmac);
-            assert(md_sock_write_full(gs, &raw_len, 1) == 0);
-            assert(md_sock_write_full(gs, (const uint8_t *)gid, strlen(gid)) == 0);
-            assert(md_sock_write_full(gs, gmac, sizeof(gmac)) == 0);
-            assert(md_sock_write_full(gs, key_ext, sizeof(key_ext)) == 0);
-            assert(md_sock_read_full(gs, &gst, 1) == 0);
+            assert(md_sock_write_full(gs_bad, &raw_len, 1) == 0);
+            assert(md_sock_write_full(gs_bad, (const uint8_t *)gid, strlen(gid)) == 0);
+            assert(md_sock_write_full(gs_bad, gmac, sizeof(gmac)) == 0);
+            assert(md_sock_write_full(gs_bad, key_ext, sizeof(key_ext)) == 0);
+            assert(md_sock_read_full(gs_bad, &gst, 1) == 0);
+            assert(gst == MD_RELAY_STATUS_UNAUTHORIZED);
+            md_sock_close(gs_bad);
+
+            /* 2) Valid Ed25519 signature from Host A -> 0x01 OK (pins device_id) */
+            gs_a = md_tcp_dial("127.0.0.1", port, 3000);
+            assert(gs_a != MD_INVALID_SOCK);
+            assert(md_sock_write_full(gs_a, ghdr, sizeof(ghdr)) == 0);
+            assert(md_sock_read_full(gs_a, gchal, sizeof(gchal)) == 0);
+            md_compute_relay_token_mac(token, gchal, MD_RELAY_ROLE_REGISTER_HOST, gid, gmac);
+            memcpy(msg, "MRLY-HOST-BIND:", 15);
+            memcpy(msg + 15, gchal, 16);
+            memcpy(msg + 31, gid, 9);
+            memcpy(key_ext, pub_a, 32);
+            md_ed25519_sign(key_ext + 32, msg, sizeof(msg), seed_a, pub_a);
+            assert(md_sock_write_full(gs_a, &raw_len, 1) == 0);
+            assert(md_sock_write_full(gs_a, (const uint8_t *)gid, strlen(gid)) == 0);
+            assert(md_sock_write_full(gs_a, gmac, sizeof(gmac)) == 0);
+            assert(md_sock_write_full(gs_a, key_ext, sizeof(key_ext)) == 0);
+            assert(md_sock_read_full(gs_a, &gst, 1) == 0);
             assert(gst == MD_RELAY_STATUS_OK);
-            md_sock_close(gs);
+
+            /* 3) Hijack from Host B with different Ed25519 key -> 0x07 DEVICE_CONFLICT */
+            gs_b = md_tcp_dial("127.0.0.1", port, 3000);
+            assert(gs_b != MD_INVALID_SOCK);
+            assert(md_sock_write_full(gs_b, ghdr, sizeof(ghdr)) == 0);
+            assert(md_sock_read_full(gs_b, gchal, sizeof(gchal)) == 0);
+            md_compute_relay_token_mac(token, gchal, MD_RELAY_ROLE_REGISTER_HOST, gid, gmac);
+            memcpy(msg, "MRLY-HOST-BIND:", 15);
+            memcpy(msg + 15, gchal, 16);
+            memcpy(msg + 31, gid, 9);
+            memcpy(key_ext, pub_b, 32);
+            md_ed25519_sign(key_ext + 32, msg, sizeof(msg), seed_b, pub_b);
+            assert(md_sock_write_full(gs_b, &raw_len, 1) == 0);
+            assert(md_sock_write_full(gs_b, (const uint8_t *)gid, strlen(gid)) == 0);
+            assert(md_sock_write_full(gs_b, gmac, sizeof(gmac)) == 0);
+            assert(md_sock_write_full(gs_b, key_ext, sizeof(key_ext)) == 0);
+            assert(md_sock_read_full(gs_b, &gst, 1) == 0);
+            assert(gst == MD_RELAY_STATUS_DEVICE_CONFLICT);
+            md_sock_close(gs_b);
+
+            /* 4) Hijack attempt without 0x80 key-bind on pinned device -> 0x07 DEVICE_CONFLICT */
+            gs_unpin = relay_handshake(port, MD_RELAY_ROLE_REGISTER_HOST, gid, token, &gst);
+            assert(gst == MD_RELAY_STATUS_DEVICE_CONFLICT);
+            md_sock_close(gs_unpin);
+
+            /* Verify Host A control socket is still alive (PING/PONG) */
+            {
+                uint8_t ping = MD_RELAY_CTRL_PING, pong = 0;
+                assert(md_sock_write_full(gs_a, &ping, 1) == 0);
+                assert(md_sock_read_full(gs_a, &pong, 1) == 0);
+                assert(pong == MD_RELAY_CTRL_PONG);
+            }
+
+            /* 5) Legitimate reconnect from Host A with matching Ed25519 key -> 0x01 OK */
+            gs_a2 = md_tcp_dial("127.0.0.1", port, 3000);
+            assert(gs_a2 != MD_INVALID_SOCK);
+            assert(md_sock_write_full(gs_a2, ghdr, sizeof(ghdr)) == 0);
+            assert(md_sock_read_full(gs_a2, gchal, sizeof(gchal)) == 0);
+            md_compute_relay_token_mac(token, gchal, MD_RELAY_ROLE_REGISTER_HOST, gid, gmac);
+            memcpy(msg, "MRLY-HOST-BIND:", 15);
+            memcpy(msg + 15, gchal, 16);
+            memcpy(msg + 31, gid, 9);
+            memcpy(key_ext, pub_a, 32);
+            md_ed25519_sign(key_ext + 32, msg, sizeof(msg), seed_a, pub_a);
+            assert(md_sock_write_full(gs_a2, &raw_len, 1) == 0);
+            assert(md_sock_write_full(gs_a2, (const uint8_t *)gid, strlen(gid)) == 0);
+            assert(md_sock_write_full(gs_a2, gmac, sizeof(gmac)) == 0);
+            assert(md_sock_write_full(gs_a2, key_ext, sizeof(key_ext)) == 0);
+            assert(md_sock_read_full(gs_a2, &gst, 1) == 0);
+            assert(gst == MD_RELAY_STATUS_OK);
+
+            md_sock_close(gs_a);
+            md_sock_close(gs_a2);
             md_sleep_ms(40);
+
+            /* 6) Live unpinned host hijack rejection -> 0x07 DEVICE_CONFLICT while Host A is online */
+            {
+                md_sock_t ua, ub;
+                uint8_t ust = 0;
+                uint8_t ping = MD_RELAY_CTRL_PING, pong = 0;
+                ua = relay_handshake(port, MD_RELAY_ROLE_REGISTER_HOST, "444333222", token, &ust);
+                assert(ust == MD_RELAY_STATUS_OK);
+                ub = relay_handshake(port, MD_RELAY_ROLE_REGISTER_HOST, "444333222", token, &ust);
+                assert(ust == MD_RELAY_STATUS_DEVICE_CONFLICT);
+                md_sock_close(ub);
+                assert(md_sock_write_full(ua, &ping, 1) == 0);
+                assert(md_sock_read_full(ua, &pong, 1) == 0);
+                assert(pong == MD_RELAY_CTRL_PONG);
+                md_sock_close(ua);
+                md_sleep_ms(40);
+            }
         }
 
         /* 0x06 SESSION_LIMIT when max_sessions=1 is saturated -> MRLY-503 */
@@ -654,6 +758,37 @@ int main(void) {
             md_relay_destroy(rs_lim);
         }
         printf("[PASS] Test 6b: Exhaustive MRLY status codes (0x03/0x05/0x06/0x08) & Go 0x80 key-bind\n");
+    }
+
+    /* Test 6c: CONNECT_P2P wake timeout sends wire status 0x04 (MD_RELAY_STATUS_TIMEOUT) instead of EOF */
+    {
+        uint8_t st = 0;
+        md_sock_t pcli = relay_handshake(port, MD_RELAY_ROLE_CONNECT_P2P, "abc123456", token, &st);
+        const char *offer = "{\"cands\":[\"127.0.0.1:49999\"]}";
+        uint16_t olen = (uint16_t)strlen(offer);
+        uint8_t ohdr[2];
+        uint8_t resp = 0;
+        int n;
+        assert(st == MD_RELAY_STATUS_OK);
+        md_sock_set_timeout(pcli, 12000U);
+        md_be16_write(ohdr, olen);
+        assert(md_sock_write_full(pcli, ohdr, 2) == 0);
+        assert(md_sock_write_full(pcli, (const uint8_t *)offer, olen) == 0);
+        /* host_ctrl receives and intentionally ignores MD_RELAY_CTRL_WAKE_P2P; drain it so Test 7 observes EOF. */
+        {
+            uint8_t wake_op = 0, wake_sid[16], wlen_hdr[2], woffer[64];
+            uint16_t wlen;
+            assert(md_sock_read_full(host_ctrl, &wake_op, 1U) == 0 && wake_op == MD_RELAY_CTRL_WAKE_P2P);
+            assert(md_sock_read_full(host_ctrl, wake_sid, sizeof(wake_sid)) == 0);
+            assert(md_sock_read_full(host_ctrl, wlen_hdr, 2U) == 0);
+            wlen = md_be16_read(wlen_hdr);
+            assert(wlen == olen && wlen <= sizeof(woffer));
+            assert(md_sock_read_full(host_ctrl, woffer, wlen) == 0);
+        }
+        n = md_sock_read_some(pcli, &resp, 1U);
+        assert(n == 1 && resp == MD_RELAY_STATUS_TIMEOUT);
+        md_sock_close(pcli);
+        printf("[PASS] Test 6c: CONNECT_P2P wake timeout returned 0x04 (MD_RELAY_STATUS_TIMEOUT)\n");
     }
 
     /* Test 7: md_relay_stop() delivers immediate EOF (<= 100 ms) to parked role 0x01 host */
