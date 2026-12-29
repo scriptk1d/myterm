@@ -82,11 +82,14 @@ const (
 
 // DisplayOption describes a physical or virtual monitor available on the MyDesk Host.
 type DisplayOption struct {
-	ID      string `json:"id"` // e.g. "screen:primary", "screen:all", "screen:0"
-	Label   string `json:"label"`
-	Width   int    `json:"width"`
-	Height  int    `json:"height"`
-	Primary bool   `json:"primary"`
+	ID            string  `json:"id"` // e.g. "screen:primary", "screen:all", "screen:0"
+	Label         string  `json:"label"`
+	Width         int     `json:"width"`
+	Height        int     `json:"height"`
+	LogicalWidth  int     `json:"logical_width,omitempty"`
+	LogicalHeight int     `json:"logical_height,omitempty"`
+	ScaleFactor   float64 `json:"scale_factor,omitempty"`
+	Primary       bool    `json:"primary"`
 }
 
 // DisplayListPayload advertises available Host monitors, supported OS resolution modes, and active encoder parameters over E2EE.
@@ -98,6 +101,9 @@ type DisplayListPayload struct {
 	StreamResolution string           `json:"stream_resolution,omitempty"`
 	PhysicalWidth    int              `json:"physical_width,omitempty"`
 	PhysicalHeight   int              `json:"physical_height,omitempty"`
+	LogicalWidth     int              `json:"logical_width,omitempty"`
+	LogicalHeight    int              `json:"logical_height,omitempty"`
+	ScaleFactor      float64          `json:"scale_factor,omitempty"`
 	CaptureBackend   string           `json:"capture_backend,omitempty"`
 	HostModes        []ResolutionMode `json:"host_modes,omitempty"`
 	LastModeError    string           `json:"last_mode_error,omitempty"`

@@ -1684,7 +1684,7 @@ void md_host_serve_viewer_sock(md_host_t *host, md_sock_t sock)
     int is_busy = 0;
     int is_rl = 0;
     uint8_t srv_info[5];
-    char disp_json[512];
+    char disp_json[1024];
     int i;
 
     if (!host || sock == MD_INVALID_SOCK) {
@@ -1776,20 +1776,31 @@ void md_host_serve_viewer_sock(md_host_t *host, md_sock_t sock)
     sess_write_msg(&sess, MD_MSG_SERVER_INFO, srv_info, sizeof(srv_info));
 
     /* 2. Send MsgDisplayList (0x0B) */
-    snprintf(disp_json, sizeof(disp_json),
-             "{\"displays\":[{\"id\":\"screen:primary\",\"label\":\"Primary Display\","
-             "\"width\":%d,\"height\":%d,\"primary\":true}],"
-             "\"active_display\":\"screen:primary\","
-             "\"quality_mode\":\"%s\","
-             "\"target_fps\":%d,"
-             "\"physical_width\":%d,"
-             "\"physical_height\":%d,"
-             "\"capture_backend\":\"%s\"}",
-             host->capturer.width, host->capturer.height,
-             md_quality_to_str(sess.quality_mode),
-             sess.target_fps,
-             host->capturer.width, host->capturer.height,
-             md_capturer_backend_name(&host->capturer));
+    {
+        int lw = host->capturer.darwin_logical_w > 0 ? host->capturer.darwin_logical_w : host->capturer.width;
+        int lh = host->capturer.darwin_logical_h > 0 ? host->capturer.darwin_logical_h : host->capturer.height;
+        double sfac = (lw > 0 && host->capturer.width > 0) ? ((double)host->capturer.width / (double)lw) : 1.0;
+        if (sfac < 1.0) { sfac = 1.0; }
+        snprintf(disp_json, sizeof(disp_json),
+                 "{\"displays\":[{\"id\":\"screen:primary\",\"label\":\"Primary Display\","
+                 "\"width\":%d,\"height\":%d,\"logical_width\":%d,\"logical_height\":%d,"
+                 "\"scale_factor\":%.2f,\"primary\":true}],"
+                 "\"active_display\":\"screen:primary\","
+                 "\"quality_mode\":\"%s\","
+                 "\"target_fps\":%d,"
+                 "\"physical_width\":%d,"
+                 "\"physical_height\":%d,"
+                 "\"logical_width\":%d,"
+                 "\"logical_height\":%d,"
+                 "\"scale_factor\":%.2f,"
+                 "\"capture_backend\":\"%s\"}",
+                 host->capturer.width, host->capturer.height, lw, lh, sfac,
+                 md_quality_to_str(sess.quality_mode),
+                 sess.target_fps,
+                 host->capturer.width, host->capturer.height,
+                 lw, lh, sfac,
+                 md_capturer_backend_name(&host->capturer));
+    }
     sess_write_json(&sess, MD_MSG_DISPLAY_LIST, disp_json);
 
     /* 3. Start dedicated video capture/encode/send thread */

@@ -4,6 +4,12 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.4.0-beta.3 -- macOS Retina HiDPI 2x Backing-Pixel Remote Desktop, HiDPI Viewer DPR & Composable Audit Hardening
+
+- **macOS Retina / HiDPI 2x Physical Backing Capture (`pkg/webshare`, `pkg/mydesk`)**: Resolved `CGDisplayPixelsWide` 1x logical-point downsampling on macOS 14+/15+ by combining `CGDisplayCopyDisplayMode` (`CGDisplayModeGetPixelWidth`/`Height`) with `SCContentFilter.pointPixelScale`, capturing full 2x Retina backing framebuffers (`3024x1964`, `2880x1800`, `3840x2160`) with live out-of-band cursor backing-pixel mapping and zero-CGO macOS HiDPI OS display mode switching (`CGDisplayCopyAllDisplayModes` + `CGConfigureDisplayWithDisplayMode`).
+- **HiDPI-Aware Viewer GPU Canvas (`pkg/workbench`)**: Adapted `[1:1]` (`ComputeDesktopDrawAndSourceRectWithScale`) to map `1` remote backing pixel to `1` local physical screen pixel (`1 / p.Scale()` DIPs), upgraded `Fit Viewer Window` to negotiate `r.W * p.Scale()` physical pixels on Retina/HiDPI monitors, and added live `HiDPI 2x` HUD telemetry plus a 1-click `1x Logical` bandwidth-saver stream preset.
+- **Audit Hardening (`#1`--`#13`)**: Added `sckCallbackSlot` timeout aliasing barrier and `NSAutoreleasePool` drain, graceful shutdown hooks before macOS `.app` relaunch, view-only viewer elevation gating, `Kernel` signal pointer stability & single-`OnClose` tab lifecycle, mandatory GeoIP `.sha256sum` verification, and pure-C11 RFC 8032 Ed25519 `MRLY v1` host key-bind pinning (`0x07 DEVICE_CONFLICT` & `0x04 TIMEOUT`).
+
 ## v2.4.0-beta.2 -- In-Process macOS ScreenCaptureKit & CGEventPost Remote Control, TCC Self-Healing, Exhaustive MRDP/MRLY Diagnostics (`ssh -v`) & Clean Top Bar
 
 - **In-Process macOS `ScreenCaptureKit` & Quartz `CGEventPost` Remote Control (`pkg/webshare/screencapturekit_darwin.go`, `coregraphics_darwin.go`, `pkg/mydesk/input_darwin.go`, `mac_permissions_darwin.go`, `mydesk-c/src/mydesk_os_backend.c`)**:

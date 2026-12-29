@@ -1,4 +1,5 @@
-//go:build !windows && !linux
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+//go:build !windows && !linux && !(darwin && (amd64 || arm64))
 
 /**
  * @file display_modes_other.go

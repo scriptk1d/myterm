@@ -24,9 +24,12 @@ const (
 
 // ResolutionMode describes one supported display or stream resolution (`Width x Height`).
 type ResolutionMode struct {
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
-	Label  string `json:"label,omitempty"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	PixelWidth  int    `json:"pixel_width,omitempty"`
+	PixelHeight int    `json:"pixel_height,omitempty"`
+	HiDPI       bool   `json:"hidpi,omitempty"`
+	Label       string `json:"label,omitempty"`
 }
 
 // String formats a ResolutionMode as `"WIDTHxHEIGHT"`.

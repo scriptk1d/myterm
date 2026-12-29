@@ -4,8 +4,9 @@
 /**
  * @file coregraphics_darwin.go
  * @brief Zero-CGO (`CGO_ENABLED=0`) in-process macOS `CoreGraphics.framework` + `CoreFoundation.framework`
- *        TCC Screen Recording preflight (`CGPreflightScreenCaptureAccess`), multi-monitor discovery, and
- *        30-60 FPS screen capturer via `ebitengine/purego` (paired with `ScreenCaptureKit` on macOS 14+/15+).
+ *        TCC Screen Recording preflight (`CGPreflightScreenCaptureAccess`), Retina HiDPI backing-pixel monitor
+ *        discovery (`CGDisplayCopyDisplayMode` + `CGDisplayModeGetPixelWidth`/`Height`), out-of-band hardware
+ *        cursor location mapping, and 30-60 FPS screen capturer via `ebitengine/purego`.
  * @ingroup webshare
  */
 package webshare
@@ -40,9 +41,9 @@ type cgRect struct {
 }
 
 const (
-	kCGWindowListOptionOnScreenOnly           uint32 = 1 << 0
-	kCGWindowListExcludeDesktopElements       uint32 = 1 << 4
-	kCFNumberSInt32Type                       int32  = 3
+	kCGWindowListOptionOnScreenOnly     uint32 = 1 << 0
+	kCGWindowListExcludeDesktopElements uint32 = 1 << 4
+	kCFNumberSInt32Type                 int32  = 3
 )
 
 var (
@@ -54,6 +55,10 @@ var (
 	cgDisplayBounds                func(display uint32) cgRect
 	cgDisplayPixelsWide            func(display uint32) uintptr
 	cgDisplayPixelsHigh            func(display uint32) uintptr
+	cgDisplayCopyDisplayMode       func(display uint32) uintptr
+	cgDisplayModeGetPixelWidth     func(mode uintptr) uintptr
+	cgDisplayModeGetPixelHeight    func(mode uintptr) uintptr
+	cgDisplayModeRelease           func(mode uintptr)
 	cgDisplayCreateImage           func(displayID uint32) uintptr
 	cgImageRetain                  func(image uintptr) uintptr
 	cgImageRelease                 func(image uintptr)
@@ -67,6 +72,8 @@ var (
 	cgPreflightScreenCaptureAccess func() bool
 	cgRequestScreenCaptureAccess   func() bool
 	cgWindowListCopyWindowInfo     func(option uint32, relativeToWindow uint32) uintptr
+	cgEventCreate                  func(source uintptr) uintptr
+	cgEventGetLocation             func(event uintptr) cgPoint
 
 	cfDataGetBytePtr       func(theData uintptr) *byte
 	cfDataGetLength        func(theData uintptr) int
@@ -127,6 +134,24 @@ func ensureCoreGraphicsLoaded() error {
 		purego.RegisterLibFunc(&cgImageGetDataProvider, cgLib, "CGImageGetDataProvider")
 		purego.RegisterLibFunc(&cgDataProviderCopyData, cgLib, "CGDataProviderCopyData")
 
+		if addr, sErr := purego.Dlsym(cgLib, "CGDisplayCopyDisplayMode"); sErr == nil && addr != 0 {
+			purego.RegisterFunc(&cgDisplayCopyDisplayMode, addr)
+		}
+		if addr, sErr := purego.Dlsym(cgLib, "CGDisplayModeGetPixelWidth"); sErr == nil && addr != 0 {
+			purego.RegisterFunc(&cgDisplayModeGetPixelWidth, addr)
+		}
+		if addr, sErr := purego.Dlsym(cgLib, "CGDisplayModeGetPixelHeight"); sErr == nil && addr != 0 {
+			purego.RegisterFunc(&cgDisplayModeGetPixelHeight, addr)
+		}
+		if addr, sErr := purego.Dlsym(cgLib, "CGDisplayModeRelease"); sErr == nil && addr != 0 {
+			purego.RegisterFunc(&cgDisplayModeRelease, addr)
+		}
+		if addr, sErr := purego.Dlsym(cgLib, "CGEventCreate"); sErr == nil && addr != 0 {
+			purego.RegisterFunc(&cgEventCreate, addr)
+		}
+		if addr, sErr := purego.Dlsym(cgLib, "CGEventGetLocation"); sErr == nil && addr != 0 {
+			purego.RegisterFunc(&cgEventGetLocation, addr)
+		}
 		if addr, sErr := purego.Dlsym(cgLib, "CGPreflightScreenCaptureAccess"); sErr == nil && addr != 0 {
 			purego.RegisterFunc(&cgPreflightScreenCaptureAccess, addr)
 		}
@@ -262,6 +287,56 @@ func macDisplayLogicalBounds(dID uint32) image.Rectangle {
 	return image.Rectangle{}
 }
 
+// macDisplayBackingPixelSize resolves the true Retina physical backing-pixel dimensions (`pixW x pixH`)
+// via `CGDisplayCopyDisplayMode` -> `CGDisplayModeGetPixelWidth`/`Height` (rather than `CGDisplayPixelsWide`,
+// which returns 1x logical points on macOS Retina displays).
+func macDisplayBackingPixelSize(dID uint32, logicalBounds image.Rectangle) (pixW, pixH int, scale float64) {
+	if cgDisplayCopyDisplayMode != nil && cgDisplayModeGetPixelWidth != nil &&
+		cgDisplayModeGetPixelHeight != nil && cgDisplayModeRelease != nil {
+		if mode := cgDisplayCopyDisplayMode(dID); mode != 0 {
+			pixW = int(cgDisplayModeGetPixelWidth(mode))
+			pixH = int(cgDisplayModeGetPixelHeight(mode))
+			cgDisplayModeRelease(mode)
+		}
+	}
+	if pixW <= 0 || pixH <= 0 {
+		pixW = int(cgDisplayPixelsWide(dID))
+		pixH = int(cgDisplayPixelsHigh(dID))
+	}
+	if pixW <= 0 || pixH <= 0 {
+		pixW, pixH = logicalBounds.Dx(), logicalBounds.Dy()
+	}
+	scale = ComputeDisplayBackingScale(pixW, pixH, logicalBounds.Dx(), logicalBounds.Dy())
+	return pixW, pixH, scale
+}
+
+func captureMacHardwareCursor(logicalBounds image.Rectangle, backingW, backingH int) *HardwareCursorFrame {
+	if cgEventCreate == nil || cgEventGetLocation == nil || cfRelease == nil {
+		return nil
+	}
+	ev := cgEventCreate(0)
+	if ev == 0 {
+		return nil
+	}
+	pt := cgEventGetLocation(ev)
+	cfRelease(ev)
+
+	px, py, inside := MapLogicalPointToBackingPixel(pt.X, pt.Y, logicalBounds, backingW, backingH)
+	if !inside {
+		return &HardwareCursorFrame{Visible: false}
+	}
+	arrowRGBA, arrowID := DefaultArrowCursorRGBA()
+	return &HardwareCursorFrame{
+		Visible: true,
+		X:       px,
+		Y:       py,
+		HotX:    1,
+		HotY:    1,
+		ShapeID: arrowID,
+		RGBA:    arrowRGBA,
+	}
+}
+
 func discoverNativePlatformMonitors() []HostDisplay {
 	ids, mainID, err := activeMacDisplayIDs()
 	if err != nil || len(ids) == 0 {
@@ -274,16 +349,20 @@ func discoverNativePlatformMonitors() []HostDisplay {
 		if bounds.Dx() <= 0 || bounds.Dy() <= 0 {
 			continue
 		}
+		pixW, pixH, scale := macDisplayBackingPixelSize(dID, bounds)
 		isPrimary := dID == mainID
 		if isPrimary {
 			hasPrimary = true
 		}
 		out = append(out, HostDisplay{
-			ID:      fmt.Sprintf("screen:%d", idx),
-			Index:   idx,
-			Name:    fmt.Sprintf("Display-%d", idx+1),
-			Bounds:  bounds,
-			Primary: isPrimary,
+			ID:             fmt.Sprintf("screen:%d", idx),
+			Index:          idx,
+			Name:           fmt.Sprintf("Display-%d", idx+1),
+			Bounds:         bounds,
+			PhysicalWidth:  pixW,
+			PhysicalHeight: pixH,
+			ScaleFactor:    scale,
+			Primary:        isPrimary,
 		})
 	}
 	if len(out) > 0 && !hasPrimary {
@@ -366,14 +445,11 @@ func (g *nativePlatformGrabber) captureDisplay(targetKey string) (*image.RGBA, i
 	tccGranted := MacScreenRecordingGranted()
 
 	// Tier 1 (macOS 14.0+ / 15.0+ Sequoia modern ScreenCaptureKit engine when TCC is granted):
-	// Uses `SCScreenshotManager` with cached `SCContentFilter` + `SCStreamConfiguration` so macOS 15+
-	// never drops third-party windows or triggers `CGDisplayCreateImage` deprecation prompts.
+	// Uses `SCScreenshotManager` configured with full Retina physical backing-pixel dimensions
+	// (`CGDisplayModeGetPixelWidth`/`Height` + `SCContentFilter.pointPixelScale`) so Retina displays
+	// capture at native 2x sharpness instead of 1x logical points.
 	if tccGranted && !strings.EqualFold(strings.TrimSpace(os.Getenv("MYDESK_MAC_SCK")), "0") {
-		pixW := int(cgDisplayPixelsWide(chosenID))
-		pixH := int(cgDisplayPixelsHigh(chosenID))
-		if pixW <= 0 || pixH <= 0 {
-			pixW, pixH = logicalBounds.Dx(), logicalBounds.Dy()
-		}
+		pixW, pixH, _ := macDisplayBackingPixelSize(chosenID, logicalBounds)
 		if sckImg, ok := sckCaptureDisplayCGImage(chosenID, pixW, pixH); ok && sckImg != 0 {
 			rgba, convOK := g.cgImageToPooledRGBA(sckImg)
 			cgImageRelease(sckImg)
@@ -383,7 +459,8 @@ func (g *nativePlatformGrabber) captureDisplay(targetKey string) (*image.RGBA, i
 		}
 	}
 
-	// Tier 2 (macOS 13 Ventura primary & universal high-speed CoreGraphics fallback):
+	// Tier 2 (macOS 13 Ventura primary & universal high-speed CoreGraphics fallback;
+	// `CGDisplayCreateImage` natively returns the full 2x Retina backing-pixel `CGImageRef`):
 	cgImg := cgDisplayCreateImage(chosenID)
 	if cgImg == 0 {
 		return nil, logicalBounds, "", false, nil
@@ -406,18 +483,25 @@ func (g *nativePlatformGrabber) CaptureRGBA(targetKey string, _ image.Rectangle)
 	return rgba, logicalBounds.Min, ok, err
 }
 
-func (g *nativePlatformGrabber) CaptureEx(targetKey string, _ image.Rectangle, _ bool) (DesktopCaptureResult, bool, error) {
+func (g *nativePlatformGrabber) CaptureEx(targetKey string, _ image.Rectangle, separateCursor bool) (DesktopCaptureResult, bool, error) {
 	rgba, logicalBounds, backend, ok, err := g.captureDisplay(targetKey)
 	if !ok || err != nil || rgba == nil {
 		return DesktopCaptureResult{Origin: logicalBounds.Min, LogicalBounds: logicalBounds}, ok, err
 	}
 	b := rgba.Bounds()
+	scale := ComputeDisplayBackingScale(b.Dx(), b.Dy(), logicalBounds.Dx(), logicalBounds.Dy())
+	var cur *HardwareCursorFrame
+	if separateCursor {
+		cur = captureMacHardwareCursor(logicalBounds, b.Dx(), b.Dy())
+	}
 	return DesktopCaptureResult{
 		RGBA:          rgba,
 		Width:         b.Dx(),
 		Height:        b.Dy(),
 		Origin:        logicalBounds.Min,
 		LogicalBounds: logicalBounds,
+		ScaleFactor:   scale,
 		Backend:       backend,
+		Cursor:        cur,
 	}, true, nil
 }

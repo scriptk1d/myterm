@@ -29,16 +29,30 @@ import (
 
 // HostDisplay describes a physical monitor or full virtual desktop on the local computer.
 type HostDisplay struct {
-	ID      string          `json:"id"`      // e.g. "screen:primary", "screen:all", "screen:0", "screen:1"
-	Index   int             `json:"index"`   // 0-based OS monitor index (-1 for virtual all-monitors)
-	Name    string          `json:"name"`    // e.g. "DP-1", "HDMI-1", "DISPLAY1"
-	Bounds  image.Rectangle `json:"bounds"`
-	Primary bool            `json:"primary"`
+	ID             string          `json:"id"`      // e.g. "screen:primary", "screen:all", "screen:0", "screen:1"
+	Index          int             `json:"index"`   // 0-based OS monitor index (-1 for virtual all-monitors)
+	Name           string          `json:"name"`    // e.g. "DP-1", "HDMI-1", "DISPLAY1"
+	Bounds         image.Rectangle `json:"bounds"`
+	PhysicalWidth  int             `json:"physical_width,omitempty"`
+	PhysicalHeight int             `json:"physical_height,omitempty"`
+	ScaleFactor    float64         `json:"scale_factor,omitempty"`
+	Primary        bool            `json:"primary"`
 }
 
 // Label returns a human-friendly monitor description with resolution (e.g. "Display 1 - DP-1 (1920x1080)").
 func (d HostDisplay) Label() string {
 	w, h := d.Bounds.Dx(), d.Bounds.Dy()
+	tag := FormatHiDPIScaleTag(d.ScaleFactor)
+	if tag != "" && d.PhysicalWidth > 0 && d.PhysicalHeight > 0 && (d.PhysicalWidth != w || d.PhysicalHeight != h) {
+		name := d.Name
+		if name == "" {
+			name = fmt.Sprintf("Display %d", d.Index+1)
+		}
+		if w > 0 && h > 0 {
+			return fmt.Sprintf("%s (%d×%d · HiDPI %s / %d×%d pt)", name, d.PhysicalWidth, d.PhysicalHeight, tag, w, h)
+		}
+		return fmt.Sprintf("%s (%d×%d · HiDPI %s)", name, d.PhysicalWidth, d.PhysicalHeight, tag)
+	}
 	if w > 0 && h > 0 {
 		if d.Name != "" {
 			return fmt.Sprintf("%s (%d×%d)", d.Name, w, h)

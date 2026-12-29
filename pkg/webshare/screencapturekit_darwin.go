@@ -5,7 +5,8 @@
  * @file screencapturekit_darwin.go
  * @brief Zero-CGO (`CGO_ENABLED=0`) macOS 14.0+ / 15.0+ `ScreenCaptureKit.framework` (`SCShareableContent` +
  *        `SCScreenshotManager`) in-process display capturer via `ebitengine/purego` using heap-safe
- *        `__NSGlobalBlock__` Objective-C completion blocks, in-flight callback barriers, and `NSAutoreleasePool`.
+ *        `__NSGlobalBlock__` Objective-C completion blocks, in-flight callback barriers, `NSAutoreleasePool`,
+ *        and full Retina HiDPI `pointPixelScale` backing-pixel capture.
  * @ingroup webshare
  */
 package webshare
@@ -63,6 +64,9 @@ var (
 	selObjectAtIndex                       objc.SEL
 	selDisplays                            objc.SEL
 	selDisplayID                           objc.SEL
+	selWidth                               objc.SEL
+	selHeight                              objc.SEL
+	selPointPixelScale                     objc.SEL
 	selInitWithDisplayExcludingWindows     objc.SEL
 	selSetWidth                            objc.SEL
 	selSetHeight                           objc.SEL
@@ -78,7 +82,7 @@ var (
 	sckCaptureDesc    sckBlockDesc
 	sckCaptureBlock   sckGlobalBlock
 
-	sckCallMu sync.Mutex
+	sckCallMu    sync.Mutex
 	sckShareSlot = newSCKCallbackSlot(func(ptr uintptr) {
 		if ptr != 0 && selRelease != 0 {
 			objc.ID(ptr).Send(selRelease)
@@ -91,8 +95,8 @@ var (
 	})
 
 	sckCacheDisplayID uint32
-	sckCacheW         int
-	sckCacheH         int
+	sckCacheReqW      int
+	sckCacheReqH      int
 	sckCacheFilter    objc.ID
 	sckCacheCfg       objc.ID
 )
@@ -171,6 +175,9 @@ func ensureScreenCaptureKitLoaded() bool {
 		selObjectAtIndex = objc.RegisterName("objectAtIndex:")
 		selDisplays = objc.RegisterName("displays")
 		selDisplayID = objc.RegisterName("displayID")
+		selWidth = objc.RegisterName("width")
+		selHeight = objc.RegisterName("height")
+		selPointPixelScale = objc.RegisterName("pointPixelScale")
 		selInitWithDisplayExcludingWindows = objc.RegisterName("initWithDisplay:excludingWindows:")
 		selSetWidth = objc.RegisterName("setWidth:")
 		selSetHeight = objc.RegisterName("setHeight:")
@@ -221,8 +228,8 @@ func sckReleaseCachedFilterLocked() {
 		sckCacheCfg = 0
 	}
 	sckCacheDisplayID = 0
-	sckCacheW = 0
-	sckCacheH = 0
+	sckCacheReqW = 0
+	sckCacheReqH = 0
 }
 
 func sckInvalidateDisplayCache() {
@@ -231,8 +238,8 @@ func sckInvalidateDisplayCache() {
 	sckCallMu.Unlock()
 }
 
-func sckEnsureFilterLocked(displayID uint32, pixW, pixH int) bool {
-	if sckCacheFilter != 0 && sckCacheCfg != 0 && sckCacheDisplayID == displayID && sckCacheW == pixW && sckCacheH == pixH {
+func sckEnsureFilterLocked(displayID uint32, reqPixW, reqPixH int) bool {
+	if sckCacheFilter != 0 && sckCacheCfg != 0 && sckCacheDisplayID == displayID && sckCacheReqW == reqPixW && sckCacheReqH == reqPixH {
 		return true
 	}
 	pool := sckPushAutoreleasePool()
@@ -284,19 +291,37 @@ func sckEnsureFilterLocked(displayID uint32, pixW, pixH int) bool {
 		return false
 	}
 
+	var sckDispW, sckDispH int
+	if selWidth != 0 && selHeight != 0 && objc.Send[bool](targetDisp, selRespondsToSelector, selWidth) {
+		sckDispW = int(objc.Send[uintptr](targetDisp, selWidth))
+		sckDispH = int(objc.Send[uintptr](targetDisp, selHeight))
+	}
+
 	emptyArr := objc.ID(clsNSArray).Send(selArray)
 	filter := objc.ID(clsSCContentFilter).Send(selAlloc).Send(selInitWithDisplayExcludingWindows, targetDisp, emptyArr)
 	if filter == 0 {
 		return false
 	}
+
+	// Note: In Apple's `ScreenCaptureKit/SCStream.h`, `@property (nonatomic, readonly) float pointPixelScale;`
+	// returns a 32-bit IEEE-754 `float` (`float32` in Go `objc.Send[float32]`), e.g. `2.0f` on Retina displays.
+	ptScale := 1.0
+	if selPointPixelScale != 0 && objc.Send[bool](filter, selRespondsToSelector, selPointPixelScale) {
+		if s := float64(objc.Send[float32](filter, selPointPixelScale)); s >= 1.0 && s <= 8.0 {
+			ptScale = s
+		}
+	}
+
+	effW, effH := ResolveSCKBackingDimensions(reqPixW, reqPixH, sckDispW, sckDispH, ptScale)
+
 	cfg := objc.ID(clsSCStreamConfiguration).Send(selAlloc).Send(selInit)
 	if cfg == 0 {
 		filter.Send(selRelease)
 		return false
 	}
-	if pixW > 0 && pixH > 0 {
-		cfg.Send(selSetWidth, uintptr(pixW))
-		cfg.Send(selSetHeight, uintptr(pixH))
+	if effW > 0 && effH > 0 {
+		cfg.Send(selSetWidth, uintptr(effW))
+		cfg.Send(selSetHeight, uintptr(effH))
 	}
 	cfg.Send(selSetShowsCursor, false) // Out-of-band cursor channel handles cursor shape & hotspot cleanly
 	if objc.Send[bool](cfg, selRespondsToSelector, selSetScalesToFit) {
@@ -304,14 +329,14 @@ func sckEnsureFilterLocked(displayID uint32, pixW, pixH int) bool {
 	}
 
 	sckCacheDisplayID = displayID
-	sckCacheW = pixW
-	sckCacheH = pixH
+	sckCacheReqW = reqPixW
+	sckCacheReqH = reqPixH
 	sckCacheFilter = filter
 	sckCacheCfg = cfg
 	return true
 }
 
-// sckCaptureDisplayCGImage captures a full-display `CGImageRef` (with +1 retain count owned by caller)
+// sckCaptureDisplayCGImage captures a full-display Retina backing-pixel `CGImageRef` (with +1 retain count owned by caller)
 // using macOS 14.0+ `ScreenCaptureKit` (`SCScreenshotManager`).
 func sckCaptureDisplayCGImage(displayID uint32, pixW, pixH int) (uintptr, bool) {
 	if !ensureScreenCaptureKitLoaded() {

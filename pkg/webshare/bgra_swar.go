@@ -50,6 +50,7 @@ type DesktopCaptureResult struct {
 	Height        int
 	Origin        image.Point
 	LogicalBounds image.Rectangle // Optional global logical-point display bounds (e.g. macOS Retina 2x Quartz displays)
+	ScaleFactor   float64         // Physical-to-logical backing scale factor (e.g. 2.0 on macOS Retina displays)
 	Title         string
 	Backend       string // "dxgi", "gdi", "x11", "coregraphics", "wayland"
 	Unchanged     bool   // true when DXGI reports 0 desktop pixel updates since the previous frame

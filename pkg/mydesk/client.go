@@ -68,6 +68,9 @@ type ClientTelemetry struct {
 	StreamResolution string
 	PhysicalWidth    int
 	PhysicalHeight   int
+	LogicalWidth     int
+	LogicalHeight    int
+	ScaleFactor      float64
 	CaptureBackend   string
 	AllowInput       bool
 	AllowFiles       bool
@@ -135,6 +138,9 @@ type ClientSession struct {
 	lastResReqAt     time.Time
 	physicalW        int
 	physicalH        int
+	logicalW         int
+	logicalH         int
+	scaleFactor      float64
 	captureBackend   string
 	lastModeErr      string
 	maxFPS           int
@@ -733,6 +739,8 @@ func (c *ClientSession) LiveTelemetry() ClientTelemetry {
 	qm := c.qualityMode
 	sRes := c.streamResolution
 	physW, physH := c.physicalW, c.physicalH
+	logW, logH := c.logicalW, c.logicalH
+	scaleFac := c.scaleFactor
 	capBack := c.captureBackend
 	mErr := c.lastModeErr
 	mfps := c.maxFPS
@@ -752,6 +760,9 @@ func (c *ClientSession) LiveTelemetry() ClientTelemetry {
 		StreamResolution: sRes,
 		PhysicalWidth:    physW,
 		PhysicalHeight:   physH,
+		LogicalWidth:     logW,
+		LogicalHeight:    logH,
+		ScaleFactor:      scaleFac,
 		CaptureBackend:   capBack,
 		MaxFPS:           mfps,
 		AllowInput:       c.AllowInput(),
@@ -1233,6 +1244,13 @@ func (c *ClientSession) readLoop() {
 				if dl.PhysicalWidth > 0 && dl.PhysicalHeight > 0 {
 					c.physicalW = dl.PhysicalWidth
 					c.physicalH = dl.PhysicalHeight
+				}
+				if dl.LogicalWidth > 0 && dl.LogicalHeight > 0 {
+					c.logicalW = dl.LogicalWidth
+					c.logicalH = dl.LogicalHeight
+				}
+				if dl.ScaleFactor > 0 {
+					c.scaleFactor = dl.ScaleFactor
 				}
 				if dl.CaptureBackend != "" {
 					c.captureBackend = dl.CaptureBackend

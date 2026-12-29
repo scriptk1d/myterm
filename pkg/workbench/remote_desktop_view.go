@@ -30,6 +30,7 @@ import (
 	"context"
 
 	"myterm/pkg/mydesk"
+	"myterm/pkg/webshare"
 	"myterm/pkg/protocol"
 	"myterm/pkg/remotedesk"
 )
@@ -79,6 +80,7 @@ type RemoteDesktopViewState struct {
 	ToolbarMenuOpen         *ui.Signal[bool]
 	PanX                    float32
 	PanY                    float32
+	CanvasDeviceScale       float32
 	LastModeError           string
 	LastLocalResChangeAt    time.Time
 	LastFitPushW            int
@@ -139,6 +141,7 @@ func NewRemoteDesktopViewState() *RemoteDesktopViewState {
 		InteractiveAllowed:  ui.NewSignal(true),
 		CanvasMouseCaptured: ui.NewSignal(false),
 		ToolbarMenuOpen:     ui.NewSignal(false),
+		CanvasDeviceScale:   1.0,
 	}
 }
 
@@ -259,6 +262,12 @@ func syncRemoteDesktopDiagnosticLogs(app *AppState, tab *TabSession, dv *RemoteD
 		tLine := fmt.Sprintf("[%s] %sRTT %.1fms · %.0f FPS · %s/s", trMode, backTag, tel.RTTMillis, tel.FPS, formatCompactBytes(tel.BitrateBps))
 		if dv.TelemetryStr.Peek() != tLine {
 			dv.TelemetryStr.Set(tLine)
+		}
+		if rw, rh := mdSess.Resolution(); rw > 0 && rh > 0 && dv.LastSyncedSeq > 0 {
+			rLine := FormatMyDeskHUDResolutionString(mdSess.DesktopProtocol(), rw, rh, tel)
+			if dv.ResolutionStr.Peek() != rLine {
+				dv.ResolutionStr.Set(rLine)
+			}
 		}
 		if len(tel.Displays) > 0 {
 			ids := normalizeMyDeskToolbarDisplayIDs(tel.Displays, dv.MyDeskDisplay.Peek())
@@ -1259,10 +1268,7 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 					w, h := ds.Resolution()
 					resLine := fmt.Sprintf("%s · %d×%d", ds.DesktopProtocol(), w, h)
 					if mdSess, isMD := ds.(*mydesk.ClientSession); isMD && mdSess != nil {
-						tel := mdSess.LiveTelemetry()
-						if tel.PhysicalWidth > 0 && tel.PhysicalHeight > 0 && (tel.PhysicalWidth != w || tel.PhysicalHeight != h) {
-							resLine = fmt.Sprintf("%s · %d×%d (Host %d×%d)", ds.DesktopProtocol(), w, h, tel.PhysicalWidth, tel.PhysicalHeight)
-						}
+						resLine = FormatMyDeskHUDResolutionString(ds.DesktopProtocol(), w, h, mdSess.LiveTelemetry())
 					}
 					dv.ResolutionStr.Set(resLine)
 					needRepaint = true
@@ -1799,8 +1805,15 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 										for _, hmItem := range modes {
 											hm := hmItem
 											modeText := fmt.Sprintf("%d × %d", hm.Width, hm.Height)
+											if strings.TrimSpace(hm.Label) != "" {
+												modeText = strings.TrimSpace(hm.Label)
+											}
 											hostMark := "  "
-											if (curRes == "" || curRes == "native") && tel.PhysicalWidth == hm.Width && tel.PhysicalHeight == hm.Height {
+											isActiveHostMode := (hm.PixelWidth > 0 && hm.PixelHeight > 0 &&
+												tel.PhysicalWidth == hm.PixelWidth && tel.PhysicalHeight == hm.PixelHeight &&
+												(tel.LogicalWidth == 0 || (tel.LogicalWidth == hm.Width && tel.LogicalHeight == hm.Height))) ||
+												(hm.PixelWidth == 0 && tel.PhysicalWidth == hm.Width && tel.PhysicalHeight == hm.Height)
+											if (curRes == "" || curRes == "native") && isActiveHostMode {
 												hostMark = "* "
 											}
 											m.Item(hostMark + modeText + " (OS)").OnClick(func() {
@@ -1815,12 +1828,25 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 										m.Separator()
 									}
 									m.Item(app.TP("desk.mydesk_res_stream_header")).Disabled(true)
-									m.Item(mark("native") + app.TP("desk.mydesk_res_native")).OnClick(func() { applyStreamRes("native") })
-									m.Item(mark("fit") + app.TP("desk.mydesk_res_fit")).OnClick(func() { applyStreamRes("fit") })
-									var hostPhysW, hostPhysH int
+									var hostPhysW, hostPhysH, hostLogW, hostLogH int
+									var hostScale float64
 									if mdSess, ok := tab.Session().(*mydesk.ClientSession); ok && mdSess != nil {
 										tel := mdSess.LiveTelemetry()
 										hostPhysW, hostPhysH = tel.PhysicalWidth, tel.PhysicalHeight
+										hostLogW, hostLogH = tel.LogicalWidth, tel.LogicalHeight
+										hostScale = tel.ScaleFactor
+									}
+									nativeLbl := app.TP("desk.mydesk_res_native")
+									if sTag := webshare.FormatHiDPIScaleTag(hostScale); sTag != "" && hostPhysW > 0 && hostPhysH > 0 {
+										nativeLbl = fmt.Sprintf("%s · %d×%d HiDPI %s", nativeLbl, hostPhysW, hostPhysH, sTag)
+									}
+									m.Item(mark("native") + nativeLbl).OnClick(func() { applyStreamRes("native") })
+									m.Item(mark("fit") + app.TP("desk.mydesk_res_fit")).OnClick(func() { applyStreamRes("fit") })
+									if webshare.FormatHiDPIScaleTag(hostScale) != "" && hostLogW >= 320 && hostLogH >= 200 &&
+										(hostLogW != hostPhysW || hostLogH != hostPhysH) {
+										logSpec := fmt.Sprintf("%dx%d", hostLogW, hostLogH)
+										logDesc := fmt.Sprintf(app.TP("desk.mydesk_res_logical_1x_fmt"), hostLogW, hostLogH)
+										m.Item(mark(logSpec) + logDesc).OnClick(func() { applyStreamRes(logSpec) })
 									}
 									for _, presetItem := range []struct {
 										key, desc string
@@ -2408,12 +2434,13 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 				if dv.LastSyncedSeq > 0 {
 					bw, bh = dv.Bitmap.Size()
 				}
-				rx, ry, nextPanX, nextPanY, valid := MapDesktopCanvasPointer(
+				rx, ry, nextPanX, nextPanY, valid := MapDesktopCanvasPointerWithScale(
 					lx, ly,
 					viewportRect.W, viewportRect.H,
 					bw, bh, fbW, fbH,
 					dv.ScaleToFit.Peek(),
 					dv.PanX, dv.PanY,
+					dv.CanvasDeviceScale,
 					allowAutoPan,
 				)
 				if valid && (nextPanX != dv.PanX || nextPanY != dv.PanY) {
@@ -2433,8 +2460,14 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 				}).
 				Draw(func(p *ui.Painter, r ui.Rect) {
 					viewportRect = r
+					dpr := p.Scale()
+					if dpr < 1 {
+						dpr = 1
+					}
+					dv.CanvasDeviceScale = dpr
 					if dv.MyDeskResolution.Peek() == "fit" && r.W >= 320 && r.H >= 200 {
-						vw, vh := int(r.W), int(r.H)
+						vw := int(math.Round(float64(r.W * dpr)))
+						vh := int(math.Round(float64(r.H * dpr)))
 						dw := vw - dv.LastFitPushW
 						if dw < 0 {
 							dw = -dw
@@ -2457,7 +2490,7 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 						return
 					}
 					fit := dv.ScaleToFit.Peek()
-					srcRect, dstRect, cPanX, cPanY := ComputeDesktopDrawAndSourceRect(r, float32(bw), float32(bh), fit, dv.PanX, dv.PanY)
+					srcRect, dstRect, cPanX, cPanY := ComputeDesktopDrawAndSourceRectWithScale(r, float32(bw), float32(bh), fit, dv.PanX, dv.PanY, dpr)
 					dv.PanX, dv.PanY = cPanX, cPanY
 					if fit {
 						p.Image(dv.Bitmap, dstRect, ui.FillBox)
@@ -2467,19 +2500,28 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 					if mdSess, isMD := tab.Session().(*mydesk.ClientSession); isMD && mdSess != nil && dv.CursorBitmap != nil {
 						cur := mdSess.RemoteCursor()
 						if cur.Visible && cur.Width > 0 && cur.Height > 0 {
+							tel := mdSess.LiveTelemetry()
+							curScale := float32(1)
+							if tel.ScaleFactor > 1.05 && cur.Width <= 28 {
+								curScale = float32(tel.ScaleFactor)
+							}
+							hotX := float32(cur.HotX) * curScale
+							hotY := float32(cur.HotY) * curScale
+							curW := float32(cur.Width) * curScale
+							curH := float32(cur.Height) * curScale
 							var cx, cy, cw, ch float32
 							if fit {
 								scaleX := dstRect.W / float32(bw)
 								scaleY := dstRect.H / float32(bh)
-								cx = dstRect.X + float32(cur.X-cur.HotX)*scaleX
-								cy = dstRect.Y + float32(cur.Y-cur.HotY)*scaleY
-								cw = max(10, float32(cur.Width)*scaleX)
-								ch = max(10, float32(cur.Height)*scaleY)
+								cx = dstRect.X + (float32(cur.X)-hotX)*scaleX
+								cy = dstRect.Y + (float32(cur.Y)-hotY)*scaleY
+								cw = max(10, curW*scaleX)
+								ch = max(10, curH*scaleY)
 							} else {
-								cx = dstRect.X + (float32(cur.X-cur.HotX) - srcRect.X)
-								cy = dstRect.Y + (float32(cur.Y-cur.HotY) - srcRect.Y)
-								cw = float32(cur.Width)
-								ch = float32(cur.Height)
+								cx = dstRect.X + ((float32(cur.X)-hotX)-srcRect.X)/dpr
+								cy = dstRect.Y + ((float32(cur.Y)-hotY)-srcRect.Y)/dpr
+								cw = max(10, curW/dpr)
+								ch = max(10, curH/dpr)
 							}
 							p.Clip(dstRect, 0, func() {
 								p.Image(dv.CursorBitmap, ui.Rect{X: cx, Y: cy, W: cw, H: ch}, ui.FillBox)
@@ -2587,15 +2629,16 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 					}
 					if !dv.ScaleToFit.Peek() && (se.DX != 0 || (se.Mods&ui.Shift != 0 && se.DY != 0)) {
 						bw, bh := dv.Bitmap.Size()
-						if float32(bw) > viewportRect.W || float32(bh) > viewportRect.H {
-							dx := se.DX
+						dpr := max(float32(1), dv.CanvasDeviceScale)
+						if float32(bw)/dpr > viewportRect.W || float32(bh)/dpr > viewportRect.H {
+							dx := se.DX * dpr
 							dy := float32(0)
 							if se.Mods&ui.Shift != 0 && dx == 0 {
-								dx = se.DY
+								dx = se.DY * dpr
 							} else {
-								dy = se.DY
+								dy = se.DY * dpr
 							}
-							_, _, cpx, cpy := ComputeDesktopDrawAndSourceRect(viewportRect, float32(bw), float32(bh), false, dv.PanX+dx, dv.PanY+dy)
+							_, _, cpx, cpy := ComputeDesktopDrawAndSourceRectWithScale(viewportRect, float32(bw), float32(bh), false, dv.PanX+dx, dv.PanY+dy, dpr)
 							if cpx != dv.PanX || cpy != dv.PanY {
 								dv.PanX, dv.PanY = cpx, cpy
 								if canvasReady {
@@ -2945,21 +2988,55 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 // ComputeDesktopDrawAndSourceRect computes both the source bitmap region `srcRect` and destination canvas box `dstRect`
 // for remote desktop rendering. In `ScaleToFit` mode it preserves exact aspect ratio; in `1:1` (`!scaleToFit`) mode it
 // renders true 1:1 unscaled pixels via `ImageRegion` with clamped `(panX, panY)` instead of squashing `fbW x fbH` into `outer`.
+// FormatMyDeskHUDResolutionString formats the active stream resolution and Host Retina HiDPI backing metadata
+// for Zone 1 of the Remote Desktop HUD.
+func FormatMyDeskHUDResolutionString(proto string, streamW, streamH int, tel mydesk.ClientTelemetry) string {
+	scaleTag := webshare.FormatHiDPIScaleTag(tel.ScaleFactor)
+	if scaleTag != "" {
+		if tel.PhysicalWidth > 0 && tel.PhysicalHeight > 0 && (tel.PhysicalWidth != streamW || tel.PhysicalHeight != streamH) {
+			return fmt.Sprintf("%s · %d×%d (Host %d×%d · HiDPI %s)", proto, streamW, streamH, tel.PhysicalWidth, tel.PhysicalHeight, scaleTag)
+		}
+		if tel.LogicalWidth > 0 && tel.LogicalHeight > 0 && (tel.LogicalWidth != streamW || tel.LogicalHeight != streamH) {
+			return fmt.Sprintf("%s · %d×%d (HiDPI %s · %d×%d pt)", proto, streamW, streamH, scaleTag, tel.LogicalWidth, tel.LogicalHeight)
+		}
+		return fmt.Sprintf("%s · %d×%d (HiDPI %s)", proto, streamW, streamH, scaleTag)
+	}
+	if tel.PhysicalWidth > 0 && tel.PhysicalHeight > 0 && (tel.PhysicalWidth != streamW || tel.PhysicalHeight != streamH) {
+		return fmt.Sprintf("%s · %d×%d (Host %d×%d)", proto, streamW, streamH, tel.PhysicalWidth, tel.PhysicalHeight)
+	}
+	return fmt.Sprintf("%s · %d×%d", proto, streamW, streamH)
+}
+
 func ComputeDesktopDrawAndSourceRect(outer ui.Rect, fbW, fbH float32, scaleToFit bool, panX, panY float32) (srcRect, dstRect ui.Rect, clampedPanX, clampedPanY float32) {
+	return ComputeDesktopDrawAndSourceRectWithScale(outer, fbW, fbH, scaleToFit, panX, panY, 1.0)
+}
+
+// ComputeDesktopDrawAndSourceRectWithScale computes the source framebuffer region `srcRect` (in remote backing pixels)
+// and destination canvas box `dstRect` (in local logical DIPs) given the viewer window's HiDPI `deviceScale` (`p.Scale()`).
+// In `1:1` (`!scaleToFit`) mode, `1` remote backing pixel maps 1-to-1 onto `1` physical viewer screen pixel (`1/deviceScale` DIPs),
+// so Retina/HiDPI streams render razor-sharp without 200% zoom blow-up or resampling blur.
+func ComputeDesktopDrawAndSourceRectWithScale(outer ui.Rect, fbW, fbH float32, scaleToFit bool, panX, panY, deviceScale float32) (srcRect, dstRect ui.Rect, clampedPanX, clampedPanY float32) {
 	if fbW <= 0 || fbH <= 0 || outer.W <= 0 || outer.H <= 0 {
 		return ui.Rect{}, ui.Rect{}, 0, 0
 	}
+	if deviceScale < 1 {
+		deviceScale = 1
+	}
 	if !scaleToFit {
-		visW := min(outer.W, fbW)
-		visH := min(outer.H, fbH)
-		maxPanX := max(float32(0), fbW-visW)
-		maxPanY := max(float32(0), fbH-visH)
+		fbDipW := fbW / deviceScale
+		fbDipH := fbH / deviceScale
+		visDipW := min(outer.W, fbDipW)
+		visDipH := min(outer.H, fbDipH)
+		visSrcW := min(fbW, visDipW*deviceScale)
+		visSrcH := min(fbH, visDipH*deviceScale)
+		maxPanX := max(float32(0), fbW-visSrcW)
+		maxPanY := max(float32(0), fbH-visSrcH)
 		clampedPanX = max(float32(0), min(maxPanX, panX))
 		clampedPanY = max(float32(0), min(maxPanY, panY))
-		dx := outer.X + max(float32(0), (outer.W-fbW)*0.5)
-		dy := outer.Y + max(float32(0), (outer.H-fbH)*0.5)
-		srcRect = ui.Rect{X: clampedPanX, Y: clampedPanY, W: visW, H: visH}
-		dstRect = ui.Rect{X: dx, Y: dy, W: visW, H: visH}
+		dx := outer.X + max(float32(0), (outer.W-fbDipW)*0.5)
+		dy := outer.Y + max(float32(0), (outer.H-fbDipH)*0.5)
+		srcRect = ui.Rect{X: clampedPanX, Y: clampedPanY, W: visSrcW, H: visSrcH}
+		dstRect = ui.Rect{X: dx, Y: dy, W: visDipW, H: visDipH}
 		return srcRect, dstRect, clampedPanX, clampedPanY
 	}
 	pad := float32(2)
@@ -2986,9 +3063,7 @@ func computeDesktopViewportRect(outer ui.Rect, fbW, fbH float32, scaleToFit bool
 	return dst
 }
 
-// MapDesktopCanvasPointer maps an element-local pointer `(lx, ly)` inside a canvas of size `(canvasW, canvasH)`
-// onto the exact remote framebuffer pixel `[0..sessionW-1, 0..sessionH-1]`, accounting for letterbox/pillarbox
-// centering in `ScaleToFit` mode, unscaled `ImageRegion` viewport panning in `1:1` mode, and any transient bitmap-to-session resize.
+// MapDesktopCanvasPointer maps an element-local pointer `(lx, ly)` inside a 1x DIP canvas onto `[0..sessionW-1, 0..sessionH-1]`.
 func MapDesktopCanvasPointer(
 	lx, ly float32,
 	canvasW, canvasH float32,
@@ -2998,8 +3073,26 @@ func MapDesktopCanvasPointer(
 	panX, panY float32,
 	allowAutoPan bool,
 ) (rx, ry int, nextPanX, nextPanY float32, ok bool) {
+	return MapDesktopCanvasPointerWithScale(lx, ly, canvasW, canvasH, bitmapW, bitmapH, sessionW, sessionH, scaleToFit, panX, panY, 1.0, allowAutoPan)
+}
+
+// MapDesktopCanvasPointerWithScale maps an element-local pointer `(lx, ly)` (in logical DIPs) inside a canvas of size `(canvasW, canvasH)`
+// onto the exact remote framebuffer pixel `[0..sessionW-1, 0..sessionH-1]`, accounting for `deviceScale` (`p.Scale()`) in `1:1` mode.
+func MapDesktopCanvasPointerWithScale(
+	lx, ly float32,
+	canvasW, canvasH float32,
+	bitmapW, bitmapH int,
+	sessionW, sessionH int,
+	scaleToFit bool,
+	panX, panY float32,
+	deviceScale float32,
+	allowAutoPan bool,
+) (rx, ry int, nextPanX, nextPanY float32, ok bool) {
 	if sessionW <= 0 || sessionH <= 0 || canvasW <= 0 || canvasH <= 0 {
 		return 0, 0, panX, panY, false
+	}
+	if deviceScale < 1 {
+		deviceScale = 1
 	}
 	bw, bh := bitmapW, bitmapH
 	if bw <= 0 || bh <= 0 {
@@ -3008,24 +3101,24 @@ func MapDesktopCanvasPointer(
 	localBox := ui.Rect{X: 0, Y: 0, W: canvasW, H: canvasH}
 	if !scaleToFit && allowAutoPan {
 		const edgeZone = float32(28)
-		maxPanX := max(float32(0), float32(bw)-canvasW)
-		maxPanY := max(float32(0), float32(bh)-canvasH)
+		maxPanX := max(float32(0), float32(bw)-canvasW*deviceScale)
+		maxPanY := max(float32(0), float32(bh)-canvasH*deviceScale)
 		if maxPanX > 0 {
 			if lx < edgeZone {
-				panX = max(0, panX-(edgeZone-max(0, lx))*0.65)
+				panX = max(0, panX-(edgeZone-max(0, lx))*0.65*deviceScale)
 			} else if lx > canvasW-edgeZone {
-				panX = min(maxPanX, panX+(min(canvasW, lx)-(canvasW-edgeZone))*0.65)
+				panX = min(maxPanX, panX+(min(canvasW, lx)-(canvasW-edgeZone))*0.65*deviceScale)
 			}
 		}
 		if maxPanY > 0 {
 			if ly < edgeZone {
-				panY = max(0, panY-(edgeZone-max(0, ly))*0.65)
+				panY = max(0, panY-(edgeZone-max(0, ly))*0.65*deviceScale)
 			} else if ly > canvasH-edgeZone {
-				panY = min(maxPanY, panY+(min(canvasH, ly)-(canvasH-edgeZone))*0.65)
+				panY = min(maxPanY, panY+(min(canvasH, ly)-(canvasH-edgeZone))*0.65*deviceScale)
 			}
 		}
 	}
-	srcRect, dstRect, cPanX, cPanY := ComputeDesktopDrawAndSourceRect(localBox, float32(bw), float32(bh), scaleToFit, panX, panY)
+	srcRect, dstRect, cPanX, cPanY := ComputeDesktopDrawAndSourceRectWithScale(localBox, float32(bw), float32(bh), scaleToFit, panX, panY, deviceScale)
 	if dstRect.W <= 0 || dstRect.H <= 0 {
 		return 0, 0, cPanX, cPanY, false
 	}

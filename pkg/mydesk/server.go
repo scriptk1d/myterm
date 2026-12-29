@@ -105,6 +105,7 @@ type HostConfig struct {
 
 	// Optional dependency overrides for headless unit/integration tests.
 	CustomCapturer            func() (rgba *image.RGBA, jpegBytes []byte, width, height int, err error)
+	CustomLogicalSize         func() (logicalWidth, logicalHeight int)
 	CustomCursorCapturer      func() (cursor *HardwareCursor, desktopUnchanged bool)
 	CustomMoveHints           func() []MotionHint
 	CustomInput               InputInjector
@@ -319,6 +320,8 @@ type HostServer struct {
 	totalTXBytes  atomic.Uint64
 	lastW         atomic.Int32
 	lastH         atomic.Int32
+	lastLogicalW  atomic.Int32
+	lastLogicalH  atomic.Int32
 	targetFPS     atomic.Int32
 }
 
@@ -800,20 +803,37 @@ func (s *HostServer) pushDisplayListToViewer(v *hostViewer) {
 	}
 	for idx, d := range s.Displays() {
 		id := fmt.Sprintf("screen:%d", idx)
-		lbl := d.Name
-		if strings.TrimSpace(lbl) == "" {
-			lbl = fmt.Sprintf("Display %d", idx)
+		lw, lh := d.Bounds.Dx(), d.Bounds.Dy()
+		pw, ph := d.PhysicalWidth, d.PhysicalHeight
+		if pw <= 0 || ph <= 0 {
+			pw, ph = lw, lh
 		}
-		if d.Bounds.Dx() > 0 && d.Bounds.Dy() > 0 {
-			lbl = fmt.Sprintf("%s (%dx%d)", lbl, d.Bounds.Dx(), d.Bounds.Dy())
+		sc := d.ScaleFactor
+		if sc <= 0 {
+			sc = webshare.ComputeDisplayBackingScale(pw, ph, lw, lh)
+		}
+		lbl := d.Label()
+		if strings.TrimSpace(lbl) == "" {
+			lbl = fmt.Sprintf("Display %d", idx+1)
 		}
 		opts = append(opts, DisplayOption{
-			ID:      id,
-			Label:   lbl,
-			Width:   d.Bounds.Dx(),
-			Height:  d.Bounds.Dy(),
-			Primary: d.Primary,
+			ID:            id,
+			Label:         lbl,
+			Width:         pw,
+			Height:        ph,
+			LogicalWidth:  lw,
+			LogicalHeight: lh,
+			ScaleFactor:   sc,
+			Primary:       d.Primary,
 		})
+	}
+	physW := int(s.lastW.Load())
+	physH := int(s.lastH.Load())
+	logW := int(s.lastLogicalW.Load())
+	logH := int(s.lastLogicalH.Load())
+	var scaleFac float64
+	if physW > 0 && physH > 0 && logW > 0 && logH > 0 {
+		scaleFac = webshare.ComputeDisplayBackingScale(physW, physH, logW, logH)
 	}
 	raw, err := json.Marshal(DisplayListPayload{
 		Displays:         opts,
@@ -821,8 +841,11 @@ func (s *HostServer) pushDisplayListToViewer(v *hostViewer) {
 		QualityMode:      qMode,
 		TargetFPS:        tFPS,
 		StreamResolution: streamSpec,
-		PhysicalWidth:    int(s.lastW.Load()),
-		PhysicalHeight:   int(s.lastH.Load()),
+		PhysicalWidth:    physW,
+		PhysicalHeight:   physH,
+		LogicalWidth:     logW,
+		LogicalHeight:    logH,
+		ScaleFactor:      scaleFac,
 		CaptureBackend:   s.activeCaptureBackend(),
 		HostModes:        s.availableHostModes(),
 		LastModeError:    modeErr,
@@ -864,8 +887,17 @@ func (s *HostServer) SwitchHostOSResolution(width, height int) error {
 	if err != nil {
 		return err
 	}
-	s.lastW.Store(int32(width))
-	s.lastH.Store(int32(height))
+	newPhysW, newPhysH := width, height
+	for _, hm := range s.availableHostModes() {
+		if hm.Width == width && hm.Height == height && hm.PixelWidth > 0 && hm.PixelHeight > 0 {
+			newPhysW, newPhysH = hm.PixelWidth, hm.PixelHeight
+			s.lastLogicalW.Store(int32(width))
+			s.lastLogicalH.Store(int32(height))
+			break
+		}
+	}
+	s.lastW.Store(int32(newPhysW))
+	s.lastH.Store(int32(newPhysH))
 	if s.capturer != nil {
 		s.capturer.RefreshDisplays()
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -879,14 +911,26 @@ func (s *HostServer) SwitchHostOSResolution(width, height int) error {
 	}
 	s.viewersMu.RUnlock()
 	for _, v := range list {
-		v.streamW.Store(int32(width))
-		v.streamH.Store(int32(height))
+		v.streamW.Store(int32(newPhysW))
+		v.streamH.Store(int32(newPhysH))
 		v.forceKey.Store(true)
 		s.pushServerInfoToViewer(v)
 		s.pushDisplayListToViewer(v)
 	}
 	s.wakeCapture()
 	return nil
+}
+
+func (s *HostServer) broadcastDisplayList() {
+	s.viewersMu.RLock()
+	list := make([]*hostViewer, 0, len(s.viewers))
+	for _, v := range s.viewers {
+		list = append(list, v)
+	}
+	s.viewersMu.RUnlock()
+	for _, v := range list {
+		s.pushDisplayListToViewer(v)
+	}
 }
 
 func (s *HostServer) broadcastPermissions() {
@@ -2262,8 +2306,11 @@ func (s *HostServer) captureBroadcastLoop(ctx context.Context) {
 			}
 		}
 		if w > 0 && h > 0 {
-			s.lastW.Store(int32(w))
-			s.lastH.Store(int32(h))
+			prevW := s.lastW.Swap(int32(w))
+			prevH := s.lastH.Swap(int32(h))
+			if prevW != int32(w) || prevH != int32(h) {
+				s.broadcastDisplayList()
+			}
 		}
 		if curFrame != nil {
 			s.broadcastCursorToViewers(curFrame, w, h)
@@ -2671,6 +2718,23 @@ func (s *HostServer) grabSingleFrameEx() (
 		}
 		if custom != nil {
 			rgba, jpegBytes, width, height, err = custom()
+			s.mu.RLock()
+			customLogFn := s.cfg.CustomLogicalSize
+			inp := s.input
+			s.mu.RUnlock()
+			if customLogFn != nil {
+				lw, lh := customLogFn()
+				if lw > 0 && lh > 0 {
+					prevLW := s.lastLogicalW.Swap(int32(lw))
+					prevLH := s.lastLogicalH.Swap(int32(lh))
+					if ga, ok := inp.(CaptureGeometryAwareInjector); ok && ga != nil && width > 0 && height > 0 {
+						ga.SetCaptureGeometry(0, 0, lw, lh, width, height)
+					}
+					if prevLW != int32(lw) || prevLH != int32(lh) {
+						s.broadcastDisplayList()
+					}
+				}
+			}
 			return rgba, jpegBytes, width, height, cursor, moveHints, false, err
 		}
 	}
@@ -2685,17 +2749,20 @@ func (s *HostServer) grabSingleFrameEx() (
 	}
 	res, cErr := s.capturer.CaptureDesktopEx(srcMode, qual, true)
 	if cErr == nil {
+		needPushDL := false
+		if res.LogicalBounds.Dx() > 0 && res.LogicalBounds.Dy() > 0 {
+			prevLW := s.lastLogicalW.Swap(int32(res.LogicalBounds.Dx()))
+			prevLH := s.lastLogicalH.Swap(int32(res.LogicalBounds.Dy()))
+			if prevLW != int32(res.LogicalBounds.Dx()) || prevLH != int32(res.LogicalBounds.Dy()) {
+				needPushDL = true
+			}
+		}
 		if res.Backend != "" && res.Backend != s.activeCaptureBackend() {
 			s.captureBackend.Store(res.Backend)
-			s.viewersMu.RLock()
-			list := make([]*hostViewer, 0, len(s.viewers))
-			for _, v := range s.viewers {
-				list = append(list, v)
-			}
-			s.viewersMu.RUnlock()
-			for _, v := range list {
-				s.pushDisplayListToViewer(v)
-			}
+			needPushDL = true
+		}
+		if needPushDL {
+			s.broadcastDisplayList()
 		}
 		s.mu.RLock()
 		inp := s.input
