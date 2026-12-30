@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -23,23 +24,28 @@ import (
 const kCGConfigureForSession uint32 = 1
 
 var (
-	macModesOnce sync.Once
-	macModesOK   bool
+	macModesOnce   sync.Once
+	macModesOK     bool
+	macModesCallMu sync.Mutex
 
-	dmCGMainDisplayID                  func() uint32
-	dmCGGetActiveDisplayList           func(maxDisplays uint32, activeDisplays *uint32, displayCount *uint32) int32
-	dmCGDisplayCopyAllDisplayModes     func(display uint32, options uintptr) uintptr
-	dmCGDisplayModeGetWidth            func(mode uintptr) uintptr
-	dmCGDisplayModeGetHeight           func(mode uintptr) uintptr
-	dmCGDisplayModeGetPixelWidth       func(mode uintptr) uintptr
-	dmCGDisplayModeGetPixelHeight      func(mode uintptr) uintptr
-	dmCGDisplayModeGetRefreshRate      func(mode uintptr) float64
-	dmCGDisplayModeGetIOFlags          func(mode uintptr) uint32
-	dmCGDisplayModeIsUsableForDesktop  func(mode uintptr) bool
-	dmCGBeginDisplayConfiguration      func(config *uintptr) int32
-	dmCGConfigureDisplayWithMode       func(config uintptr, display uint32, mode uintptr, options uintptr) int32
-	dmCGCompleteDisplayConfiguration   func(config uintptr, option uint32) int32
-	dmCGCancelDisplayConfiguration     func(config uintptr) int32
+	macCachedModesDispID uint32
+	macCachedModesAt     time.Time
+	macCachedModesList   []ResolutionMode
+
+	dmCGMainDisplayID                 func() uint32
+	dmCGGetActiveDisplayList          func(maxDisplays uint32, activeDisplays *uint32, displayCount *uint32) int32
+	dmCGDisplayCopyAllDisplayModes    func(display uint32, options uintptr) uintptr
+	dmCGDisplayModeGetWidth           func(mode uintptr) uintptr
+	dmCGDisplayModeGetHeight          func(mode uintptr) uintptr
+	dmCGDisplayModeGetPixelWidth      func(mode uintptr) uintptr
+	dmCGDisplayModeGetPixelHeight     func(mode uintptr) uintptr
+	dmCGDisplayModeGetRefreshRate     func(mode uintptr) float64
+	dmCGDisplayModeGetIOFlags         func(mode uintptr) uint32
+	dmCGDisplayModeIsUsableForDesktop func(mode uintptr) bool
+	dmCGBeginDisplayConfiguration     func(config *uintptr) int32
+	dmCGConfigureDisplayWithMode      func(config uintptr, display uint32, mode uintptr, options uintptr) int32
+	dmCGCompleteDisplayConfiguration  func(config uintptr, option uint32) int32
+	dmCGCancelDisplayConfiguration    func(config uintptr) int32
 
 	dmCFArrayGetCount        func(arr uintptr) int
 	dmCFArrayGetValueAtIndex func(arr uintptr, idx int) uintptr
@@ -127,12 +133,13 @@ func resolveMacTargetDisplayID(sourceDisplay string) uint32 {
 
 func copyMacDisplayModesArray(displayID uint32) uintptr {
 	var opts uintptr
-	if dmKeyShowDuplicateLowRes != 0 && dmCFBooleanTrue != 0 && dmCFDictionaryCreate != nil {
+	if dmKeyShowDuplicateLowRes != 0 && dmCFBooleanTrue != 0 &&
+		dmKeyTypeDictCallBacks != 0 && dmValTypeDictCallBacks != 0 && dmCFDictionaryCreate != nil {
 		k := dmKeyShowDuplicateLowRes
 		v := dmCFBooleanTrue
 		opts = dmCFDictionaryCreate(0, &k, &v, 1, dmKeyTypeDictCallBacks, dmValTypeDictCallBacks)
 	}
-	if opts != 0 {
+	if opts != 0 && dmCFRelease != nil {
 		defer dmCFRelease(opts)
 	}
 	return dmCGDisplayCopyAllDisplayModes(displayID, opts)
@@ -167,29 +174,59 @@ func enumerateRawMacDisplayModes(arr uintptr) []RawMacDisplayMode {
 	return out
 }
 
-// ListHostDisplayModes enumerates macOS Quartz display modes (including Retina 2x HiDPI scaled modes).
-func ListHostDisplayModes(sourceDisplay, _ string) []ResolutionMode {
+// ListHostDisplayModes enumerates macOS Quartz display modes (including Retina 2x HiDPI scaled modes),
+// serialized and cached briefly to avoid concurrent SkyLight queries during initial viewer handshake.
+func ListHostDisplayModes(sourceDisplay, _ string) (modes []ResolutionMode) {
 	if !ensureMacDisplayModesLoaded() {
 		return nil
 	}
+	defer func() {
+		if recover() != nil {
+			modes = nil
+		}
+	}()
+
+	macModesCallMu.Lock()
+	defer macModesCallMu.Unlock()
+
 	dID := resolveMacTargetDisplayID(sourceDisplay)
 	if dID == 0 {
 		return nil
+	}
+	if dID == macCachedModesDispID && len(macCachedModesList) > 0 && time.Since(macCachedModesAt) < 2*time.Second {
+		cp := make([]ResolutionMode, len(macCachedModesList))
+		copy(cp, macCachedModesList)
+		return cp
 	}
 	arr := copyMacDisplayModesArray(dID)
 	if arr == 0 {
 		return nil
 	}
 	defer dmCFRelease(arr)
-	return NormalizeAndRankMacDisplayModes(enumerateRawMacDisplayModes(arr))
+
+	ranked := NormalizeAndRankMacDisplayModes(enumerateRawMacDisplayModes(arr))
+	macCachedModesDispID = dID
+	macCachedModesAt = time.Now()
+	macCachedModesList = make([]ResolutionMode, len(ranked))
+	copy(macCachedModesList, ranked)
+	return ranked
 }
 
 // SwitchHostDisplayResolution switches the active macOS display mode for the current user session,
 // preferring Retina 2x HiDPI backing modes whenever available for the requested dimensions.
-func SwitchHostDisplayResolution(sourceDisplay, _ string, width, height int) error {
+func SwitchHostDisplayResolution(sourceDisplay, _ string, width, height int) (err error) {
 	if !ensureMacDisplayModesLoaded() {
 		return fmt.Errorf("mydesk darwin display: CoreGraphics display configuration unavailable")
 	}
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("mydesk darwin display: mode switch recovered panic: %v", r)
+		}
+	}()
+
+	macModesCallMu.Lock()
+	defer macModesCallMu.Unlock()
+
 	dID := resolveMacTargetDisplayID(sourceDisplay)
 	if dID == 0 {
 		return fmt.Errorf("mydesk darwin display: no active display found")
@@ -221,5 +258,7 @@ func SwitchHostDisplayResolution(sourceDisplay, _ string, width, height int) err
 	if rc := dmCGCompleteDisplayConfiguration(cfg, kCGConfigureForSession); rc != 0 {
 		return fmt.Errorf("mydesk darwin display: CGCompleteDisplayConfiguration failed (CGError=%d)", rc)
 	}
+	macCachedModesAt = time.Time{}
+	macCachedModesList = nil
 	return nil
 }

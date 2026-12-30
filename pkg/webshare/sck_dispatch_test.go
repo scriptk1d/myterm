@@ -111,3 +111,168 @@ func TestSCKCallbackSlotConcurrentRaceSafety(t *testing.T) {
 		t.Fatal("expected slot to be idle after both Wait and Complete finished")
 	}
 }
+
+// TestSCKExecutePhasedCaptureNeverHoldsAutoreleasePoolAcrossChannelWaits verifies the exact fix
+// for the macOS `libobjc.A.dylib` `AutoreleasePoolPage::pop` (`page->thread != pthread_self()`)
+// fatal process abort when Go parks a goroutine on `sckShareSlot.Wait` / `sckCapSlot.Wait` and
+// resumes it on a different OS pthread.
+func TestSCKExecutePhasedCaptureNeverHoldsAutoreleasePoolAcrossChannelWaits(t *testing.T) {
+	var mu sync.Mutex
+	var currentThreadID uint64 = 100
+	var lockedThreadID uint64
+	var lockDepth int
+	var openPools = map[uintptr]uint64{} // poolToken -> threadID that pushed it
+	var nextToken uintptr = 0x7000
+
+	hooks := sckObjCPoolHooks{
+		LockThread: func() {
+			mu.Lock()
+			defer mu.Unlock()
+			lockDepth++
+			if lockDepth == 1 {
+				currentThreadID++
+				lockedThreadID = currentThreadID
+			}
+		},
+		UnlockThread: func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if lockDepth <= 0 {
+				t.Errorf("UnlockThread called without matching LockThread")
+				return
+			}
+			for tok, tid := range openPools {
+				if tid == lockedThreadID {
+					t.Errorf("UnlockThread while autorelease pool 0x%x still open on thread %d", tok, tid)
+				}
+			}
+			lockDepth--
+			if lockDepth == 0 {
+				// Simulate Go scheduler migrating the unpinned goroutine to a different OS pthread!
+				lockedThreadID = 0
+				currentThreadID += 17
+			}
+		},
+		PushPool: func() uintptr {
+			mu.Lock()
+			defer mu.Unlock()
+			if lockDepth <= 0 || lockedThreadID == 0 {
+				t.Errorf("objc_autoreleasePoolPush called without runtime.LockOSThread()")
+			}
+			nextToken++
+			tok := nextToken
+			openPools[tok] = lockedThreadID
+			return tok
+		},
+		PopPool: func(tok uintptr) {
+			mu.Lock()
+			defer mu.Unlock()
+			if lockDepth <= 0 || lockedThreadID == 0 {
+				t.Errorf("objc_autoreleasePoolPop(0x%x) called after UnlockOSThread", tok)
+			}
+			ownerTID, exists := openPools[tok]
+			if !exists {
+				t.Errorf("double or unknown objc_autoreleasePoolPop(0x%x)", tok)
+				return
+			}
+			if ownerTID != lockedThreadID {
+				t.Errorf("FATAL libobjc AutoreleasePoolPage crash simulation: pool 0x%x pushed on pthread %d but popped on pthread %d", tok, ownerTID, lockedThreadID)
+			}
+			delete(openPools, tok)
+		},
+	}
+
+	assertZeroOpenPoolsInFlight := func(stage string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(openPools) != 0 {
+			t.Errorf("%s: expected 0 open autorelease pools during async wait, found %v", stage, openPools)
+		}
+		if lockDepth != 0 {
+			t.Errorf("%s: expected 0 OS thread locks held during async channel wait, got %d", stage, lockDepth)
+		}
+	}
+
+	shareSlot := newSCKCallbackSlot(nil)
+	capSlot := newSCKCallbackSlot(nil)
+	cached := false
+	builtContent := uintptr(0)
+
+	shareDispatched := make(chan struct{})
+	capDispatched := make(chan struct{})
+
+	go func() {
+		<-shareDispatched
+		time.Sleep(5 * time.Millisecond)
+		assertZeroOpenPoolsInFlight("during SCShareableContent GCD callback")
+		shareSlot.Complete(0xABCD)
+
+		<-capDispatched
+		time.Sleep(5 * time.Millisecond)
+		assertZeroOpenPoolsInFlight("during SCScreenshotManager GCD callback")
+		capSlot.Complete(0xCAFE)
+	}()
+
+	img, ok := sckExecutePhasedCapture(sckPhasedCaptureOps{
+		Hooks:        hooks,
+		ShareSlot:    shareSlot,
+		CapSlot:      capSlot,
+		ShareTimeout: 250 * time.Millisecond,
+		CapTimeout:   250 * time.Millisecond,
+		FilterCached: func() bool { return cached },
+		ReleaseFilter: func() {
+			cached = false
+		},
+		DispatchShareable: func() bool {
+			close(shareDispatched)
+			return true
+		},
+		BuildFilter: func(shareableContent uintptr) bool {
+			builtContent = shareableContent
+			cached = true
+			return true
+		},
+		DispatchCapture: func() bool {
+			close(capDispatched)
+			return true
+		},
+	})
+
+	if !ok || img != 0xCAFE {
+		t.Fatalf("expected sckExecutePhasedCapture to succeed with 0xCAFE, got ok=%v img=0x%x", ok, img)
+	}
+	if builtContent != 0xABCD || !cached {
+		t.Fatalf("expected BuildFilter to receive 0xABCD and cache filter, got content=0x%x cached=%v", builtContent, cached)
+	}
+	assertZeroOpenPoolsInFlight("after sckExecutePhasedCapture return")
+}
+
+func TestSCKExecutePhasedCaptureRecoversPanicAndBalancesPoolAndLock(t *testing.T) {
+	var locks, unlocks, pushes, pops int
+	hooks := sckObjCPoolHooks{
+		LockThread:   func() { locks++ },
+		UnlockThread: func() { unlocks++ },
+		PushPool:     func() uintptr { pushes++; return 0x99 },
+		PopPool:      func(tok uintptr) { if tok == 0x99 { pops++ } },
+	}
+	shareSlot := newSCKCallbackSlot(nil)
+	capSlot := newSCKCallbackSlot(nil)
+
+	img, ok := sckExecutePhasedCapture(sckPhasedCaptureOps{
+		Hooks:     hooks,
+		ShareSlot: shareSlot,
+		CapSlot:   capSlot,
+		FilterCached: func() bool {
+			return true
+		},
+		DispatchCapture: func() bool {
+			panic("simulated purego/objc pointPixelScale exception")
+		},
+	})
+	if ok || img != 0 {
+		t.Fatalf("expected clean fallback (0, false) on panic, got (0x%x, %v)", img, ok)
+	}
+	if locks != 1 || unlocks != 1 || pushes != 1 || pops != 1 {
+		t.Fatalf("expected balanced lock/unlock/push/pop (1/1/1/1), got %d/%d/%d/%d", locks, unlocks, pushes, pops)
+	}
+}

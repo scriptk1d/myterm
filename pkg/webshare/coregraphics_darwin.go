@@ -19,6 +19,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"structs"
 	"sync"
 	"unsafe"
 
@@ -26,16 +27,19 @@ import (
 )
 
 type cgPoint struct {
+	_ structs.HostLayout
 	X float64
 	Y float64
 }
 
 type cgSize struct {
+	_      structs.HostLayout
 	Width  float64
 	Height float64
 }
 
 type cgRect struct {
+	_      structs.HostLayout
 	Origin cgPoint
 	Size   cgSize
 }
@@ -187,12 +191,15 @@ func ensureCoreGraphicsLoaded() error {
 
 // MacScreenRecordingGranted queries `CGPreflightScreenCaptureAccess()` in-process to verify whether macOS TCC
 // (`kTCCServiceScreenCapture`) actively authorizes the running binary's code-signing identity.
-// Note: When `CGPreflightScreenCaptureAccess()` is false, `CGDisplayCreateImage` still returns a non-NULL image
-// containing ONLY the desktop wallpaper and `myterm`'s own windows while redacting all other apps' windows!
-func MacScreenRecordingGranted() bool {
+func MacScreenRecordingGranted() (granted bool) {
 	if err := ensureCoreGraphicsLoaded(); err != nil {
 		return false
 	}
+	defer func() {
+		if recover() != nil {
+			granted = false
+		}
+	}()
 	if cgPreflightScreenCaptureAccess == nil {
 		return true
 	}
@@ -201,10 +208,15 @@ func MacScreenRecordingGranted() bool {
 
 // RequestMacScreenRecordingAccess invokes `CGRequestScreenCaptureAccess()` to register `myterm` in
 // `System Settings -> Privacy & Security -> Screen Recording` and trigger the macOS authorization prompt once per session.
-func RequestMacScreenRecordingAccess() bool {
+func RequestMacScreenRecordingAccess() (granted bool) {
 	if err := ensureCoreGraphicsLoaded(); err != nil {
 		return false
 	}
+	defer func() {
+		if recover() != nil {
+			granted = false
+		}
+	}()
 	if cgRequestScreenCaptureAccess == nil {
 		return true
 	}
@@ -213,12 +225,17 @@ func RequestMacScreenRecordingAccess() bool {
 
 // MacHasRedactedPeerWindows inspects on-screen normal-layer windows via `CGWindowListCopyWindowInfo` and reports true
 // when non-self application windows exist on screen while TCC Screen Recording is not granted to this process.
-func MacHasRedactedPeerWindows() bool {
+func MacHasRedactedPeerWindows() (redacted bool) {
 	if MacScreenRecordingGranted() {
 		return false
 	}
+	defer func() {
+		if recover() != nil {
+			redacted = true
+		}
+	}()
 	if cgWindowListCopyWindowInfo == nil || cfArrayGetCount == nil || cfArrayGetValueAtIndex == nil ||
-		cfDictionaryGetValue == nil || cfNumberGetValue == nil || cfKeyWindowOwnerPID == 0 {
+		cfDictionaryGetValue == nil || cfNumberGetValue == nil || cfKeyWindowOwnerPID == 0 || cfRelease == nil {
 		return true
 	}
 	arr := cgWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements, 0)
@@ -310,10 +327,15 @@ func macDisplayBackingPixelSize(dID uint32, logicalBounds image.Rectangle) (pixW
 	return pixW, pixH, scale
 }
 
-func captureMacHardwareCursor(logicalBounds image.Rectangle, backingW, backingH int) *HardwareCursorFrame {
+func captureMacHardwareCursor(logicalBounds image.Rectangle, backingW, backingH int) (cur *HardwareCursorFrame) {
 	if cgEventCreate == nil || cgEventGetLocation == nil || cfRelease == nil {
 		return nil
 	}
+	defer func() {
+		if recover() != nil {
+			cur = nil
+		}
+	}()
 	ev := cgEventCreate(0)
 	if ev == 0 {
 		return nil
@@ -337,12 +359,17 @@ func captureMacHardwareCursor(logicalBounds image.Rectangle, backingW, backingH 
 	}
 }
 
-func discoverNativePlatformMonitors() []HostDisplay {
+func discoverNativePlatformMonitors() (out []HostDisplay) {
+	defer func() {
+		if recover() != nil {
+			out = nil
+		}
+	}()
 	ids, mainID, err := activeMacDisplayIDs()
 	if err != nil || len(ids) == 0 {
 		return nil
 	}
-	out := make([]HostDisplay, 0, len(ids))
+	out = make([]HostDisplay, 0, len(ids))
 	hasPrimary := false
 	for idx, dID := range ids {
 		bounds := macDisplayLogicalBounds(dID)
@@ -425,9 +452,16 @@ func (g *nativePlatformGrabber) cgImageToPooledRGBA(cgImg uintptr) (*image.RGBA,
 	return rgba, true
 }
 
-func (g *nativePlatformGrabber) captureDisplay(targetKey string) (*image.RGBA, image.Rectangle, string, bool, error) {
-	ids, mainID, err := activeMacDisplayIDs()
-	if err != nil || len(ids) == 0 {
+func (g *nativePlatformGrabber) captureDisplay(targetKey string) (rgba *image.RGBA, logicalBounds image.Rectangle, backend string, ok bool, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			rgba = nil
+			ok = false
+			err = fmt.Errorf("coregraphics capture panic recovered: %v", r)
+		}
+	}()
+	ids, mainID, dErr := activeMacDisplayIDs()
+	if dErr != nil || len(ids) == 0 {
 		return nil, image.Rectangle{}, "", false, nil
 	}
 
@@ -441,7 +475,7 @@ func (g *nativePlatformGrabber) captureDisplay(targetKey string) (*image.RGBA, i
 	if chosenID == 0 {
 		chosenID = ids[0]
 	}
-	logicalBounds := macDisplayLogicalBounds(chosenID)
+	logicalBounds = macDisplayLogicalBounds(chosenID)
 	tccGranted := MacScreenRecordingGranted()
 
 	// Tier 1 (macOS 14.0+ / 15.0+ Sequoia modern ScreenCaptureKit engine when TCC is granted):
@@ -450,11 +484,11 @@ func (g *nativePlatformGrabber) captureDisplay(targetKey string) (*image.RGBA, i
 	// capture at native 2x sharpness instead of 1x logical points.
 	if tccGranted && !strings.EqualFold(strings.TrimSpace(os.Getenv("MYDESK_MAC_SCK")), "0") {
 		pixW, pixH, _ := macDisplayBackingPixelSize(chosenID, logicalBounds)
-		if sckImg, ok := sckCaptureDisplayCGImage(chosenID, pixW, pixH); ok && sckImg != 0 {
-			rgba, convOK := g.cgImageToPooledRGBA(sckImg)
+		if sckImg, sckOK := sckCaptureDisplayCGImage(chosenID, pixW, pixH); sckOK && sckImg != 0 {
+			convImg, convOK := g.cgImageToPooledRGBA(sckImg)
 			cgImageRelease(sckImg)
-			if convOK && rgba != nil {
-				return rgba, logicalBounds, "screencapturekit", true, nil
+			if convOK && convImg != nil {
+				return convImg, logicalBounds, "screencapturekit", true, nil
 			}
 		}
 	}
@@ -467,15 +501,15 @@ func (g *nativePlatformGrabber) captureDisplay(targetKey string) (*image.RGBA, i
 	}
 	defer cgImageRelease(cgImg)
 
-	rgba, convOK := g.cgImageToPooledRGBA(cgImg)
-	if !convOK || rgba == nil {
+	convImg, convOK := g.cgImageToPooledRGBA(cgImg)
+	if !convOK || convImg == nil {
 		return nil, logicalBounds, "", false, nil
 	}
-	backend := "coregraphics"
+	backend = "coregraphics"
 	if !tccGranted {
 		backend = "coregraphics-tcc-redacted"
 	}
-	return rgba, logicalBounds, backend, true, nil
+	return convImg, logicalBounds, backend, true, nil
 }
 
 func (g *nativePlatformGrabber) CaptureRGBA(targetKey string, _ image.Rectangle) (*image.RGBA, image.Point, bool, error) {

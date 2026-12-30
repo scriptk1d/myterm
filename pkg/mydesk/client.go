@@ -343,10 +343,15 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 				dPort = DefaultDirectPort
 			}
 			directTarget := net.JoinHostPort(hostTrim, strconv.Itoa(dPort))
-			if c, tr, dErr := tryProbeDirectMRDPEndpoint(ctx, dialFn, !cfg.IsTunneled && cfg.Dial == nil, transportReq, directTarget, plog); dErr == nil && c != nil {
+			c, tr, dErr := tryProbeDirectMRDPEndpoint(ctx, dialFn, !cfg.IsTunneled && cfg.Dial == nil, transportReq, directTarget, plog)
+			if dErr == nil && c != nil {
 				rawConn = c
 				selectedTransport = tr
 				viaRelay = false
+			} else if dErr != nil && relayAddr == "" && dPort == DefaultDirectPort {
+				cErr := ClassifyProtocolError(dErr, "dial", directTarget, false)
+				plog.Logf("Direct dial failed: %v", cErr)
+				return nil, cErr
 			}
 		}
 

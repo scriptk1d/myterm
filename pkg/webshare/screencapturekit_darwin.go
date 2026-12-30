@@ -5,8 +5,9 @@
  * @file screencapturekit_darwin.go
  * @brief Zero-CGO (`CGO_ENABLED=0`) macOS 14.0+ / 15.0+ `ScreenCaptureKit.framework` (`SCShareableContent` +
  *        `SCScreenshotManager`) in-process display capturer via `ebitengine/purego` using heap-safe
- *        `__NSGlobalBlock__` Objective-C completion blocks, in-flight callback barriers, `NSAutoreleasePool`,
- *        and full Retina HiDPI `pointPixelScale` backing-pixel capture.
+ *        `__NSGlobalBlock__` Objective-C completion blocks, thread-pinned `objc_autoreleasePoolPush`/`Pop`
+ *        synchronous scopes (never spanning Go channel waits), pre-registered typed `objc_msgSend` trampolines,
+ *        32-bit BGRA pixel format enforcement, and full Retina HiDPI `pointPixelScale` backing-pixel capture.
  * @ingroup webshare
  */
 package webshare
@@ -22,8 +23,9 @@ import (
 )
 
 const (
-	sckBlockIsGlobal     int32 = 1 << 28
-	sckBlockHasSignature int32 = 1 << 30
+	sckBlockIsGlobal     int32  = 1 << 28
+	sckBlockHasSignature int32  = 1 << 30
+	sckPixelFormat32BGRA uint32 = 0x42475241 // kCVPixelFormatType_32BGRA ('BGRA')
 )
 
 type sckBlockDesc struct {
@@ -46,19 +48,35 @@ var (
 	sckInitOnce  sync.Once
 	sckSupported bool
 
+	sckAutoreleasePoolPush func() uintptr
+	sckAutoreleasePoolPop  func(pool uintptr)
+
+	// Pre-registered typed objc_msgSend trampolines (zero per-frame reflect.MakeFunc overhead and strict C ABI matching).
+	sckMsgSendID         func(id objc.ID, sel objc.SEL) objc.ID
+	sckMsgSendVoid       func(id objc.ID, sel objc.SEL)
+	sckMsgSend1Uintptr   func(id objc.ID, sel objc.SEL, a0 uintptr) objc.ID
+	sckMsgSend2ID        func(id objc.ID, sel objc.SEL, a0, a1 objc.ID) objc.ID
+	sckMsgSendSetUintptr func(id objc.ID, sel objc.SEL, v uintptr)
+	sckMsgSendSetUint32  func(id objc.ID, sel objc.SEL, v uint32)
+	sckMsgSendSetBool    func(id objc.ID, sel objc.SEL, v bool)
+	sckMsgSendResponds   func(id objc.ID, sel objc.SEL, target objc.SEL) bool
+	sckMsgSendUintptr    func(id objc.ID, sel objc.SEL) uintptr
+	sckMsgSendUint32     func(id objc.ID, sel objc.SEL) uint32
+	sckMsgSendFloat32    func(id objc.ID, sel objc.SEL) float32
+	sckMsgSendShareable  func(id objc.ID, sel objc.SEL, exclDesktop bool, onScreenOnly bool, handler uintptr)
+	sckMsgSendCapImage   func(id objc.ID, sel objc.SEL, filter objc.ID, cfg objc.ID, handler uintptr)
+
 	clsSCShareableContent    objc.Class
 	clsSCContentFilter       objc.Class
 	clsSCStreamConfiguration objc.Class
 	clsSCScreenshotManager   objc.Class
 	clsNSArray               objc.Class
-	clsNSAutoreleasePool     objc.Class
 
 	selRespondsToSelector                  objc.SEL
 	selAlloc                               objc.SEL
 	selInit                                objc.SEL
 	selRetain                              objc.SEL
 	selRelease                             objc.SEL
-	selDrain                               objc.SEL
 	selArray                               objc.SEL
 	selCount                               objc.SEL
 	selObjectAtIndex                       objc.SEL
@@ -70,6 +88,7 @@ var (
 	selInitWithDisplayExcludingWindows     objc.SEL
 	selSetWidth                            objc.SEL
 	selSetHeight                           objc.SEL
+	selSetPixelFormat                      objc.SEL
 	selSetShowsCursor                      objc.SEL
 	selSetScalesToFit                      objc.SEL
 	selGetShareableContentExcludingDesktop objc.SEL
@@ -84,12 +103,14 @@ var (
 
 	sckCallMu    sync.Mutex
 	sckShareSlot = newSCKCallbackSlot(func(ptr uintptr) {
-		if ptr != 0 && selRelease != 0 {
-			objc.ID(ptr).Send(selRelease)
+		if ptr != 0 && selRelease != 0 && sckMsgSendVoid != nil {
+			defer func() { _ = recover() }()
+			sckMsgSendVoid(objc.ID(ptr), selRelease)
 		}
 	})
 	sckCapSlot = newSCKCallbackSlot(func(ptr uintptr) {
 		if ptr != 0 && cgImageRelease != nil {
+			defer func() { _ = recover() }()
 			cgImageRelease(ptr)
 		}
 	})
@@ -102,15 +123,17 @@ var (
 )
 
 func onSCKShareableComplete(_ uintptr, content uintptr, errObj uintptr) {
+	defer func() { _ = recover() }()
 	var retained uintptr
-	if content != 0 && errObj == 0 {
-		_ = objc.ID(content).Send(selRetain)
+	if content != 0 && errObj == 0 && sckMsgSendID != nil && selRetain != 0 {
+		_ = sckMsgSendID(objc.ID(content), selRetain)
 		retained = content
 	}
 	sckShareSlot.Complete(retained)
 }
 
 func onSCKCaptureImageComplete(_ uintptr, cgImg uintptr, errObj uintptr) {
+	defer func() { _ = recover() }()
 	var retained uintptr
 	if cgImg != 0 && errObj == 0 && cgImageRetain != nil {
 		retained = cgImageRetain(cgImg)
@@ -118,25 +141,16 @@ func onSCKCaptureImageComplete(_ uintptr, cgImg uintptr, errObj uintptr) {
 	sckCapSlot.Complete(retained)
 }
 
-func sckPushAutoreleasePool() objc.ID {
-	if clsNSAutoreleasePool == 0 || selAlloc == 0 || selInit == 0 || selDrain == 0 {
-		return 0
-	}
-	return objc.ID(clsNSAutoreleasePool).Send(selAlloc).Send(selInit)
-}
-
-func sckDrainAutoreleasePool(pool objc.ID) {
-	if pool != 0 && selDrain != 0 {
-		pool.Send(selDrain)
-	}
-}
-
 func ensureScreenCaptureKitLoaded() bool {
 	sckInitOnce.Do(func() {
 		if ensureCoreGraphicsLoaded() != nil {
 			return
 		}
-		_, err := purego.Dlopen("/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+		objcLib, err := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+		if err != nil {
+			return
+		}
+		_, err = purego.Dlopen("/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
 		if err != nil {
 			return
 		}
@@ -148,6 +162,31 @@ func ensureScreenCaptureKitLoaded() bool {
 			}
 		}()
 
+		msgSendAddr, err := purego.Dlsym(objcLib, "objc_msgSend")
+		if err != nil || msgSendAddr == 0 {
+			return
+		}
+		purego.RegisterFunc(&sckMsgSendID, msgSendAddr)
+		purego.RegisterFunc(&sckMsgSendVoid, msgSendAddr)
+		purego.RegisterFunc(&sckMsgSend1Uintptr, msgSendAddr)
+		purego.RegisterFunc(&sckMsgSend2ID, msgSendAddr)
+		purego.RegisterFunc(&sckMsgSendSetUintptr, msgSendAddr)
+		purego.RegisterFunc(&sckMsgSendSetUint32, msgSendAddr)
+		purego.RegisterFunc(&sckMsgSendSetBool, msgSendAddr)
+		purego.RegisterFunc(&sckMsgSendResponds, msgSendAddr)
+		purego.RegisterFunc(&sckMsgSendUintptr, msgSendAddr)
+		purego.RegisterFunc(&sckMsgSendUint32, msgSendAddr)
+		purego.RegisterFunc(&sckMsgSendFloat32, msgSendAddr)
+		purego.RegisterFunc(&sckMsgSendShareable, msgSendAddr)
+		purego.RegisterFunc(&sckMsgSendCapImage, msgSendAddr)
+
+		if pushAddr, pErr := purego.Dlsym(objcLib, "objc_autoreleasePoolPush"); pErr == nil && pushAddr != 0 {
+			purego.RegisterFunc(&sckAutoreleasePoolPush, pushAddr)
+		}
+		if popAddr, pErr := purego.Dlsym(objcLib, "objc_autoreleasePoolPop"); pErr == nil && popAddr != 0 {
+			purego.RegisterFunc(&sckAutoreleasePoolPop, popAddr)
+		}
+
 		globalBlockClass := uintptr(objc.GetClass("__NSGlobalBlock__"))
 		if globalBlockClass == 0 {
 			return
@@ -158,7 +197,6 @@ func ensureScreenCaptureKitLoaded() bool {
 		clsSCStreamConfiguration = objc.GetClass("SCStreamConfiguration")
 		clsSCScreenshotManager = objc.GetClass("SCScreenshotManager")
 		clsNSArray = objc.GetClass("NSArray")
-		clsNSAutoreleasePool = objc.GetClass("NSAutoreleasePool")
 		if clsSCShareableContent == 0 || clsSCContentFilter == 0 ||
 			clsSCStreamConfiguration == 0 || clsSCScreenshotManager == 0 || clsNSArray == 0 {
 			return
@@ -169,7 +207,6 @@ func ensureScreenCaptureKitLoaded() bool {
 		selInit = objc.RegisterName("init")
 		selRetain = objc.RegisterName("retain")
 		selRelease = objc.RegisterName("release")
-		selDrain = objc.RegisterName("drain")
 		selArray = objc.RegisterName("array")
 		selCount = objc.RegisterName("count")
 		selObjectAtIndex = objc.RegisterName("objectAtIndex:")
@@ -181,13 +218,18 @@ func ensureScreenCaptureKitLoaded() bool {
 		selInitWithDisplayExcludingWindows = objc.RegisterName("initWithDisplay:excludingWindows:")
 		selSetWidth = objc.RegisterName("setWidth:")
 		selSetHeight = objc.RegisterName("setHeight:")
+		selSetPixelFormat = objc.RegisterName("setPixelFormat:")
 		selSetShowsCursor = objc.RegisterName("setShowsCursor:")
 		selSetScalesToFit = objc.RegisterName("setScalesToFit:")
 		selGetShareableContentExcludingDesktop = objc.RegisterName("getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:")
 		selCaptureImageWithFilter = objc.RegisterName("captureImageWithFilter:configuration:completionHandler:")
 
-		// SCScreenshotManager.captureImageWithFilter:configuration:completionHandler: requires macOS 14.0+
-		if objc.Send[bool](objc.ID(clsSCScreenshotManager), selRespondsToSelector, selCaptureImageWithFilter) == false {
+		var ok bool
+		_ = runThreadPinnedObjCScope(defaultSCKObjCPoolHooks(sckAutoreleasePoolPush, sckAutoreleasePoolPop), func() {
+			// SCScreenshotManager.captureImageWithFilter:configuration:completionHandler: requires macOS 14.0+
+			ok = sckMsgSendResponds(objc.ID(clsSCScreenshotManager), selRespondsToSelector, selCaptureImageWithFilter)
+		})
+		if !ok {
 			return
 		}
 
@@ -219,12 +261,12 @@ func ensureScreenCaptureKitLoaded() bool {
 }
 
 func sckReleaseCachedFilterLocked() {
-	if sckCacheFilter != 0 {
-		sckCacheFilter.Send(selRelease)
+	if sckCacheFilter != 0 && sckMsgSendVoid != nil && selRelease != 0 {
+		sckMsgSendVoid(sckCacheFilter, selRelease)
 		sckCacheFilter = 0
 	}
-	if sckCacheCfg != 0 {
-		sckCacheCfg.Send(selRelease)
+	if sckCacheCfg != 0 && sckMsgSendVoid != nil && selRelease != 0 {
+		sckMsgSendVoid(sckCacheCfg, selRelease)
 		sckCacheCfg = 0
 	}
 	sckCacheDisplayID = 0
@@ -234,52 +276,34 @@ func sckReleaseCachedFilterLocked() {
 
 func sckInvalidateDisplayCache() {
 	sckCallMu.Lock()
-	sckReleaseCachedFilterLocked()
+	if sckSupported {
+		_ = runThreadPinnedObjCScope(defaultSCKObjCPoolHooks(sckAutoreleasePoolPush, sckAutoreleasePoolPop), sckReleaseCachedFilterLocked)
+	}
 	sckCallMu.Unlock()
 }
 
-func sckEnsureFilterLocked(displayID uint32, reqPixW, reqPixH int) bool {
-	if sckCacheFilter != 0 && sckCacheCfg != 0 && sckCacheDisplayID == displayID && sckCacheReqW == reqPixW && sckCacheReqH == reqPixH {
-		return true
-	}
-	pool := sckPushAutoreleasePool()
-	defer sckDrainAutoreleasePool(pool)
-
-	sckReleaseCachedFilterLocked()
-
-	call, ok := sckShareSlot.TryBegin()
-	if !ok {
+func sckBuildFilterFromContentLocked(contentPtr uintptr, displayID uint32, reqPixW, reqPixH int) bool {
+	content := objc.ID(contentPtr)
+	if content == 0 {
 		return false
 	}
-	objc.ID(clsSCShareableContent).Send(
-		selGetShareableContentExcludingDesktop,
-		false,
-		true,
-		uintptr(unsafe.Pointer(&sckShareableBlock)),
-	)
+	defer sckMsgSendVoid(content, selRelease)
 
-	res, ok := sckShareSlot.Wait(call, 350*time.Millisecond)
-	if !ok || res == 0 {
-		return false
-	}
-	content := objc.ID(res)
-	defer content.Send(selRelease)
-
-	displays := content.Send(selDisplays)
+	displays := sckMsgSendID(content, selDisplays)
 	if displays == 0 {
 		return false
 	}
-	cnt := int(objc.Send[uintptr](displays, selCount))
+	cnt := int(sckMsgSendUintptr(displays, selCount))
 	if cnt <= 0 {
 		return false
 	}
 	var targetDisp objc.ID
 	for i := 0; i < cnt; i++ {
-		d := displays.Send(selObjectAtIndex, uintptr(i))
+		d := sckMsgSend1Uintptr(displays, selObjectAtIndex, uintptr(i))
 		if d == 0 {
 			continue
 		}
-		dID := objc.Send[uint32](d, selDisplayID)
+		dID := sckMsgSendUint32(d, selDisplayID)
 		if dID == displayID || targetDisp == 0 {
 			targetDisp = d
 			if dID == displayID {
@@ -292,40 +316,52 @@ func sckEnsureFilterLocked(displayID uint32, reqPixW, reqPixH int) bool {
 	}
 
 	var sckDispW, sckDispH int
-	if selWidth != 0 && selHeight != 0 && objc.Send[bool](targetDisp, selRespondsToSelector, selWidth) {
-		sckDispW = int(objc.Send[uintptr](targetDisp, selWidth))
-		sckDispH = int(objc.Send[uintptr](targetDisp, selHeight))
+	if selWidth != 0 && selHeight != 0 && sckMsgSendResponds(targetDisp, selRespondsToSelector, selWidth) {
+		sckDispW = int(sckMsgSendUintptr(targetDisp, selWidth))
+		sckDispH = int(sckMsgSendUintptr(targetDisp, selHeight))
 	}
 
-	emptyArr := objc.ID(clsNSArray).Send(selArray)
-	filter := objc.ID(clsSCContentFilter).Send(selAlloc).Send(selInitWithDisplayExcludingWindows, targetDisp, emptyArr)
+	emptyArr := sckMsgSendID(objc.ID(clsNSArray), selArray)
+	filterAlloc := sckMsgSendID(objc.ID(clsSCContentFilter), selAlloc)
+	if filterAlloc == 0 {
+		return false
+	}
+	filter := sckMsgSend2ID(filterAlloc, selInitWithDisplayExcludingWindows, targetDisp, emptyArr)
 	if filter == 0 {
 		return false
 	}
 
-	// Note: In Apple's `ScreenCaptureKit/SCStream.h`, `@property (nonatomic, readonly) float pointPixelScale;`
-	// returns a 32-bit IEEE-754 `float` (`float32` in Go `objc.Send[float32]`), e.g. `2.0f` on Retina displays.
+	// In Apple's `ScreenCaptureKit/SCStream.h`, `@property (nonatomic, readonly) float pointPixelScale;`
+	// returns a 32-bit IEEE-754 `float` (`float32`), e.g. `2.0f` on Retina displays.
 	ptScale := 1.0
-	if selPointPixelScale != 0 && objc.Send[bool](filter, selRespondsToSelector, selPointPixelScale) {
-		if s := float64(objc.Send[float32](filter, selPointPixelScale)); s >= 1.0 && s <= 8.0 {
+	if selPointPixelScale != 0 && sckMsgSendResponds(filter, selRespondsToSelector, selPointPixelScale) {
+		if s := float64(sckMsgSendFloat32(filter, selPointPixelScale)); s >= 1.0 && s <= 8.0 {
 			ptScale = s
 		}
 	}
 
 	effW, effH := ResolveSCKBackingDimensions(reqPixW, reqPixH, sckDispW, sckDispH, ptScale)
 
-	cfg := objc.ID(clsSCStreamConfiguration).Send(selAlloc).Send(selInit)
+	cfgAlloc := sckMsgSendID(objc.ID(clsSCStreamConfiguration), selAlloc)
+	if cfgAlloc == 0 {
+		sckMsgSendVoid(filter, selRelease)
+		return false
+	}
+	cfg := sckMsgSendID(cfgAlloc, selInit)
 	if cfg == 0 {
-		filter.Send(selRelease)
+		sckMsgSendVoid(filter, selRelease)
 		return false
 	}
 	if effW > 0 && effH > 0 {
-		cfg.Send(selSetWidth, uintptr(effW))
-		cfg.Send(selSetHeight, uintptr(effH))
+		sckMsgSendSetUintptr(cfg, selSetWidth, uintptr(effW))
+		sckMsgSendSetUintptr(cfg, selSetHeight, uintptr(effH))
 	}
-	cfg.Send(selSetShowsCursor, false) // Out-of-band cursor channel handles cursor shape & hotspot cleanly
-	if objc.Send[bool](cfg, selRespondsToSelector, selSetScalesToFit) {
-		cfg.Send(selSetScalesToFit, false)
+	if selSetPixelFormat != 0 && sckMsgSendResponds(cfg, selRespondsToSelector, selSetPixelFormat) {
+		sckMsgSendSetUint32(cfg, selSetPixelFormat, sckPixelFormat32BGRA)
+	}
+	sckMsgSendSetBool(cfg, selSetShowsCursor, false)
+	if sckMsgSendResponds(cfg, selRespondsToSelector, selSetScalesToFit) {
+		sckMsgSendSetBool(cfg, selSetScalesToFit, false)
 	}
 
 	sckCacheDisplayID = displayID
@@ -337,37 +373,59 @@ func sckEnsureFilterLocked(displayID uint32, reqPixW, reqPixH int) bool {
 }
 
 // sckCaptureDisplayCGImage captures a full-display Retina backing-pixel `CGImageRef` (with +1 retain count owned by caller)
-// using macOS 14.0+ `ScreenCaptureKit` (`SCScreenshotManager`).
-func sckCaptureDisplayCGImage(displayID uint32, pixW, pixH int) (uintptr, bool) {
+// using macOS 14.0+ `ScreenCaptureKit` (`SCScreenshotManager`), strictly isolating thread-pinned autorelease pools
+// from Go channel waits so `libobjc` `AutoreleasePoolPage` thread invariants are never violated.
+func sckCaptureDisplayCGImage(displayID uint32, pixW, pixH int) (cgImg uintptr, ok bool) {
 	if !ensureScreenCaptureKitLoaded() {
 		return 0, false
 	}
+	defer func() {
+		if recover() != nil {
+			cgImg = 0
+			ok = false
+		}
+	}()
 
 	sckCallMu.Lock()
 	defer sckCallMu.Unlock()
 
-	pool := sckPushAutoreleasePool()
-	defer sckDrainAutoreleasePool(pool)
-
-	if !sckEnsureFilterLocked(displayID, pixW, pixH) {
-		return 0, false
-	}
-
-	call, ok := sckCapSlot.TryBegin()
-	if !ok {
-		return 0, false
-	}
-	objc.ID(clsSCScreenshotManager).Send(
-		selCaptureImageWithFilter,
-		sckCacheFilter,
-		sckCacheCfg,
-		uintptr(unsafe.Pointer(&sckCaptureBlock)),
-	)
-
-	res, ok := sckCapSlot.Wait(call, 280*time.Millisecond)
-	if !ok || res == 0 {
-		sckReleaseCachedFilterLocked()
-		return 0, false
-	}
-	return res, true
+	hooks := defaultSCKObjCPoolHooks(sckAutoreleasePoolPush, sckAutoreleasePoolPop)
+	return sckExecutePhasedCapture(sckPhasedCaptureOps{
+		Hooks:        hooks,
+		ShareSlot:    sckShareSlot,
+		CapSlot:      sckCapSlot,
+		ShareTimeout: 350 * time.Millisecond,
+		CapTimeout:   280 * time.Millisecond,
+		FilterCached: func() bool {
+			return sckCacheFilter != 0 && sckCacheCfg != 0 &&
+				sckCacheDisplayID == displayID && sckCacheReqW == pixW && sckCacheReqH == pixH
+		},
+		ReleaseFilter: sckReleaseCachedFilterLocked,
+		DispatchShareable: func() bool {
+			sckMsgSendShareable(
+				objc.ID(clsSCShareableContent),
+				selGetShareableContentExcludingDesktop,
+				false,
+				true,
+				uintptr(unsafe.Pointer(&sckShareableBlock)),
+			)
+			return true
+		},
+		BuildFilter: func(shareableContent uintptr) bool {
+			return sckBuildFilterFromContentLocked(shareableContent, displayID, pixW, pixH)
+		},
+		DispatchCapture: func() bool {
+			if sckCacheFilter == 0 || sckCacheCfg == 0 {
+				return false
+			}
+			sckMsgSendCapImage(
+				objc.ID(clsSCScreenshotManager),
+				selCaptureImageWithFilter,
+				sckCacheFilter,
+				sckCacheCfg,
+				uintptr(unsafe.Pointer(&sckCaptureBlock)),
+			)
+			return true
+		},
+	})
 }

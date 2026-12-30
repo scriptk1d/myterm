@@ -3,7 +3,7 @@
 # Copyright (c) 2026 scriptk1d
 set -eu
 
-EXPECTED_VERSION="2.4.0-beta.3"
+EXPECTED_VERSION="2.4.0-beta.4"
 
 if [ ! -f "go.mod" ]; then
     echo "ERROR: go.mod not found in $(pwd). Run this script from the myterm root directory." >&2

@@ -267,7 +267,12 @@ func (inj *darwinInputInjector) postMouseEventLocked(evType uint32, gx, gy float
 	hidCFRelease(ev)
 }
 
-func (inj *darwinInputInjector) MoveAndButton(x, y int, buttonMask uint8) error {
+func (inj *darwinInputInjector) MoveAndButton(x, y int, buttonMask uint8) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("mydesk darwin pointer panic recovered: %v", r)
+		}
+	}()
 	inj.mu.Lock()
 	defer inj.mu.Unlock()
 	if err := inj.ensureSourceLocked(); err != nil {
@@ -372,7 +377,12 @@ func keysymToUnicodeRune(keysym uint32) (rune, bool) {
 	return 0, false
 }
 
-func (inj *darwinInputInjector) Key(keysym uint32, _ uint16, down bool) error {
+func (inj *darwinInputInjector) Key(keysym uint32, _ uint16, down bool) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("mydesk darwin key panic recovered: %v", r)
+		}
+	}()
 	inj.mu.Lock()
 	defer inj.mu.Unlock()
 	if err := inj.ensureSourceLocked(); err != nil {

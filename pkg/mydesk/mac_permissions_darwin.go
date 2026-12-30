@@ -103,8 +103,13 @@ func resolveCurrentMacAppBundlePath() (string, bool) {
 
 // MacAccessibilityGranted checks live in-process Accessibility / CGEventPost TCC permission via
 // `AXIsProcessTrusted()` (with `CGPreflightPostEventAccess()` fallback).
-func MacAccessibilityGranted() bool {
+func MacAccessibilityGranted() (granted bool) {
 	ensureMacAXLoaded()
+	defer func() {
+		if recover() != nil {
+			granted = false
+		}
+	}()
 	if axIsTrusted != nil {
 		return axIsTrusted()
 	}
@@ -116,9 +121,15 @@ func MacAccessibilityGranted() bool {
 
 // PromptMacAccessibilityDialog invokes `AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: kCFBooleanTrue})`
 // so macOS registers the running binary in `System Settings -> Privacy & Security -> Accessibility` and prompts the user.
-func PromptMacAccessibilityDialog() bool {
+func PromptMacAccessibilityDialog() (trustedOut bool) {
 	ensureMacAXLoaded()
-	if axIsTrustedEx != nil && cfDictCreate != nil && axCFRelease != nil && axPromptKey != 0 && cfBoolTrue != 0 {
+	defer func() {
+		if recover() != nil {
+			trustedOut = false
+		}
+	}()
+	if axIsTrustedEx != nil && cfDictCreate != nil && axCFRelease != nil &&
+		axPromptKey != 0 && cfBoolTrue != 0 && cfTypeDictKeyCB != 0 && cfTypeDictValCB != 0 {
 		k := axPromptKey
 		v := cfBoolTrue
 		dict := cfDictCreate(0, &k, &v, 1, cfTypeDictKeyCB, cfTypeDictValCB)

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file about_view.go
  * @brief Application version, author (`scriptk1d`), GitHub repository (`scriptk1d/myterm`) & X links,
@@ -28,7 +30,7 @@ import (
 )
 
 // Build-time overridable version (`-ldflags "-X myterm/pkg/workbench.AppVersion=2.3.2"`).
-var AppVersion = "2.4.0-beta.3"
+var AppVersion = "2.4.0-beta.4"
 
 const (
 	AppName           = "myterm"

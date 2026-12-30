@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file file_clipboard.go
  * @brief Seamless RDP-like bidirectional E2EE File Copy & Paste (`remotedesk.DesktopFileClipboardSession`)
@@ -1009,67 +1011,73 @@ func (s *HostServer) hostClipboardWatchLoop(ctx context.Context) {
 		if s.activeViewers.Load() <= 0 {
 			continue
 		}
-		s.mu.RLock()
-		customGetter := s.cfg.CustomFileClipboardGetter
-		hasCustomInput := s.cfg.CustomInput != nil
-		s.mu.RUnlock()
+		s.pollHostClipboardOnce(&lastSeqNum, &lastFallbackPoll)
+	}
+}
 
-		// In headless unit tests using CustomInput without CustomFileClipboardGetter, do not touch the real desktop OS clipboard.
-		if hasCustomInput && customGetter == nil {
-			continue
-		}
+func (s *HostServer) pollHostClipboardOnce(lastSeqNum *uint32, lastFallbackPoll *time.Time) {
+	defer func() { _ = recover() }()
 
-		var files []string
-		if customGetter != nil {
-			files, _ = customGetter()
-		} else {
-			if seq, supported := hostOSClipboardSequenceNumber(); supported {
-				if seq == lastSeqNum {
-					continue
-				}
-				lastSeqNum = seq
-			} else if runtime.GOOS == "windows" {
-				if !lastFallbackPoll.IsZero() && time.Since(lastFallbackPoll) < 5*time.Second {
-					continue
-				}
-				lastFallbackPoll = time.Now()
+	s.mu.RLock()
+	customGetter := s.cfg.CustomFileClipboardGetter
+	hasCustomInput := s.cfg.CustomInput != nil
+	s.mu.RUnlock()
+
+	// In headless unit tests using CustomInput without CustomFileClipboardGetter, do not touch the real desktop OS clipboard.
+	if hasCustomInput && customGetter == nil {
+		return
+	}
+
+	var files []string
+	if customGetter != nil {
+		files, _ = customGetter()
+	} else {
+		if seq, supported := hostOSClipboardSequenceNumber(); supported {
+			if seq == *lastSeqNum {
+				return
 			}
-			files, _ = ReadHostOSClipboardFiles()
-		}
-
-		if len(files) > 0 {
-			sig := canonicalHostClipPathsSig(files)
-			if sig == "" {
-				continue
+			*lastSeqNum = seq
+		} else if runtime.GOOS == "windows" {
+			if !lastFallbackPoll.IsZero() && time.Since(*lastFallbackPoll) < 5*time.Second {
+				return
 			}
+			*lastFallbackPoll = time.Now()
+		}
+		files, _ = ReadHostOSClipboardFiles()
+	}
+
+	if len(files) > 0 {
+		sig := canonicalHostClipPathsSig(files)
+		if sig == "" {
+			return
+		}
+		s.hostClipMu.Lock()
+		already := (sig == s.lastObservedClipSig || sig == s.lastWrittenClipSig)
+		if !already {
+			s.lastObservedClipSig = sig
+		}
+		s.hostClipMu.Unlock()
+		if !already {
+			_, _ = s.OfferHostFilesToViewers(files)
+		}
+		return
+	}
+
+	// Also auto-sync Host -> Viewer plain text clipboard when changed on the Host!
+	s.mu.RLock()
+	inp := s.input
+	s.mu.RUnlock()
+	if inp != nil && !hasCustomInput {
+		if txt, err := inp.GetClipboard(); err == nil && txt != "" && len(txt) <= 2*1024*1024 {
+			cleanTxt := sysfallback.StripTerminalControlAndANSI(txt)
 			s.hostClipMu.Lock()
-			already := (sig == s.lastObservedClipSig || sig == s.lastWrittenClipSig)
-			if !already {
-				s.lastObservedClipSig = sig
+			sameTxt := (cleanTxt == s.lastObservedClipText || cleanTxt == s.lastWrittenClipText)
+			if !sameTxt {
+				s.lastObservedClipText = cleanTxt
 			}
 			s.hostClipMu.Unlock()
-			if !already {
-				_, _ = s.OfferHostFilesToViewers(files)
-			}
-			continue
-		}
-
-		// Also auto-sync Host -> Viewer plain text clipboard when changed on the Host!
-		s.mu.RLock()
-		inp := s.input
-		s.mu.RUnlock()
-		if inp != nil && !hasCustomInput {
-			if txt, err := inp.GetClipboard(); err == nil && txt != "" && len(txt) <= 2*1024*1024 {
-				cleanTxt := sysfallback.StripTerminalControlAndANSI(txt)
-				s.hostClipMu.Lock()
-				sameTxt := (cleanTxt == s.lastObservedClipText || cleanTxt == s.lastWrittenClipText)
-				if !sameTxt {
-					s.lastObservedClipText = cleanTxt
-				}
-				s.hostClipMu.Unlock()
-				if !sameTxt && cleanTxt != "" {
-					s.BroadcastClipboard(cleanTxt)
-				}
+			if !sameTxt && cleanTxt != "" {
+				s.BroadcastClipboard(cleanTxt)
 			}
 		}
 	}

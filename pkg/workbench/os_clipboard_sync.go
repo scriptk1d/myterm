@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file os_clipboard_sync.go
  * @brief Native Bidirectional Host OS File & Text Clipboard Synchronization (`CF_HDROP` / `NSPasteboard` /
@@ -234,7 +236,7 @@ func (a *AppState) ReadFilesFromHostOSClipboard() []string {
 			}
 		}
 	}
-	if len(rawPaths) == 0 && mygo.App.IsReady() {
+	if len(rawPaths) == 0 && mygo.App.IsReady() && runtime.GOOS != "darwin" {
 		if files, err := mydesk.ReadHostOSClipboardFiles(); err == nil && len(files) > 0 {
 			rawPaths = files
 		}

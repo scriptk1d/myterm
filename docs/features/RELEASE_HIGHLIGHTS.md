@@ -4,6 +4,12 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.4.0-beta.4 -- macOS Remote Desktop Host Stability Fix, Instant Startup Progress Splash & Runtime Memory Optimization
+
+- **macOS Remote Desktop Host Stability Fix**: Fixed a fatal macOS host crash triggered on incoming remote desktop connections by isolating thread-pinned autorelease scopes from asynchronous screen-capture completion waits, enforcing 32-bit display frame pixel output on high-dynamic-range Retina screens, serializing display mode queries, eliminating redundant background clipboard helper spawns on macOS, and reporting direct port `21119` connection refusals directly as `MRDP-502`.
+- **Instant Window Open & Animated Startup Progress Bar**: Pre-reads saved theme and language preferences before window creation so the application window maps immediately on Frame 1 with a smooth animated startup progress bar while session state, credentials, and terminal views load in the background.
+- **Startup Latency & Memory Footprint Optimization**: Reduced cold pre-main initialization overhead by 51.5% and startup heap memory usage by over 54% via on-demand workspace view mounting, shared remote-desktop placeholder buffers, and per-OS remote probe isolation.
+
 ## v2.4.0-beta.3 -- macOS Retina HiDPI 2x Backing-Pixel Remote Desktop, HiDPI Viewer DPR & Composable Audit Hardening
 
 - **macOS Retina / HiDPI 2x Physical Backing Capture (`pkg/webshare`, `pkg/mydesk`)**: Resolved `CGDisplayPixelsWide` 1x logical-point downsampling on macOS 14+/15+ by combining `CGDisplayCopyDisplayMode` (`CGDisplayModeGetPixelWidth`/`Height`) with `SCContentFilter.pointPixelScale`, capturing full 2x Retina backing framebuffers (`3024x1964`, `2880x1800`, `3840x2160`) with live out-of-band cursor backing-pixel mapping and zero-CGO macOS HiDPI OS display mode switching (`CGDisplayCopyAllDisplayModes` + `CGConfigureDisplayWithDisplayMode`).

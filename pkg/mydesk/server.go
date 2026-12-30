@@ -1699,6 +1699,11 @@ func (s *HostServer) serveConn(ctx context.Context, rawConn net.Conn, viaRelay b
 }
 
 func (s *HostServer) serveConnWithTransport(ctx context.Context, rawConn net.Conn, viaRelay bool, transportMode string) {
+	defer func() {
+		if recover() != nil && rawConn != nil {
+			_ = rawConn.Close()
+		}
+	}()
 	if transportMode == "" {
 		if viaRelay {
 			transportMode = TransportTCPRelay
@@ -2696,6 +2701,14 @@ func (s *HostServer) grabSingleFrameEx() (
 	unchanged bool,
 	err error,
 ) {
+	defer func() {
+		if r := recover(); r != nil {
+			rgba = nil
+			jpegBytes = nil
+			unchanged = false
+			err = fmt.Errorf("mydesk capture panic recovered: %v", r)
+		}
+	}()
 	s.mu.RLock()
 	custom := s.cfg.CustomCapturer
 	customCur := s.cfg.CustomCursorCapturer
