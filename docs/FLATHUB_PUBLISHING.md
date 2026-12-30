@@ -69,7 +69,7 @@ flatpak run io.github.scriptk1d.myterm
 5. Export a single-file `.flatpak` bundle:
 
 ```bash
-flatpak build-bundle flatpak-repo myterm-linux-x86_64.flatpak io.github.scriptk1d.myterm
+flatpak build-bundle flatpak-repo myterm-v<version>-linux-amd64.flatpak io.github.scriptk1d.myterm
 ```
 
 ## Submitting to Flathub

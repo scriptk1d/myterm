@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -658,5 +659,85 @@ func TestCheckLatest_PrereleaseChannelAndBidirectionalSwitch(t *testing.T) {
 	})
 	if resHTML.Status != StatusUpdateAvailable || resHTML.LatestVersion != "2.3.4-beta.2" || !resHTML.Prerelease {
 		t.Fatalf("expected HTML fallback on Pre-release channel to find 2.3.4-beta.2, got %+v", resHTML)
+	}
+}
+
+
+func TestCanonicalPackvectorReleaseArtifactNaming(t *testing.T) {
+	canonRe := regexp.MustCompile(`^[a-z0-9]+-v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?-(linux|macos|windows)-(amd64|arm64|universal|386|riscv64|loong64)(-(setup|portable|cli|PKGBUILD))?(\.(deb|rpm|dmg|exe|zip|app\.zip|tar\.gz|tar\.zst|flatpak))?$`)
+
+	canonicalNames := []string{
+		"mydeskd-v2.4.1-beta.1-linux-amd64",
+		"mydeskd-v2.4.1-beta.1-linux-arm64",
+		"mydeskd-v2.4.1-beta.1-linux-riscv64",
+		"mydeskd-v2.4.1-beta.1-macos-amd64",
+		"mydeskd-v2.4.1-beta.1-macos-arm64",
+		"mydeskd-v2.4.1-beta.1-macos-universal",
+		"mydeskd-v2.4.1-beta.1-windows-amd64.exe",
+		"myterm-v2.4.1-beta.1-linux-386-portable.tar.gz",
+		"myterm-v2.4.1-beta.1-linux-amd64-PKGBUILD",
+		"myterm-v2.4.1-beta.1-linux-amd64-portable.tar.gz",
+		"myterm-v2.4.1-beta.1-linux-amd64.deb",
+		"myterm-v2.4.1-beta.1-linux-amd64.flatpak",
+		"myterm-v2.4.1-beta.1-linux-amd64.rpm",
+		"myterm-v2.4.1-beta.1-linux-amd64.tar.gz",
+		"myterm-v2.4.1-beta.1-linux-arm64-PKGBUILD",
+		"myterm-v2.4.1-beta.1-linux-arm64-portable.tar.gz",
+		"myterm-v2.4.1-beta.1-linux-arm64.deb",
+		"myterm-v2.4.1-beta.1-linux-arm64.rpm",
+		"myterm-v2.4.1-beta.1-linux-arm64.tar.gz",
+		"myterm-v2.4.1-beta.1-linux-loong64-portable.tar.gz",
+		"myterm-v2.4.1-beta.1-linux-riscv64-portable.tar.gz",
+		"myterm-v2.4.1-beta.1-macos-amd64.app.zip",
+		"myterm-v2.4.1-beta.1-macos-amd64.dmg",
+		"myterm-v2.4.1-beta.1-macos-arm64.app.zip",
+		"myterm-v2.4.1-beta.1-macos-arm64.dmg",
+		"myterm-v2.4.1-beta.1-macos-universal.app.zip",
+		"myterm-v2.4.1-beta.1-macos-universal.dmg",
+		"myterm-v2.4.1-beta.1-windows-386-portable.zip",
+		"myterm-v2.4.1-beta.1-windows-amd64-portable.zip",
+		"myterm-v2.4.1-beta.1-windows-amd64-setup.exe",
+		"myterm-v2.4.1-beta.1-windows-arm64-portable.zip",
+		"myterm-v2.4.1-beta.1-windows-arm64-setup.exe",
+	}
+
+	assets := make([]ReleaseAsset, 0, len(canonicalNames))
+	for _, n := range canonicalNames {
+		if !canonRe.MatchString(n) {
+			t.Fatalf("filename failed canonical naming regex: %q", n)
+		}
+		assets = append(assets, ReleaseAsset{Name: n, DownloadURL: "https://example.invalid/" + n})
+	}
+
+	// Ensure canonical -PKGBUILD and mydeskd assets are excluded from desktop updater candidates
+	for _, skip := range []string{
+		"myterm-v2.4.1-beta.1-linux-amd64-PKGBUILD",
+		"myterm-v2.4.1-beta.1-linux-amd64.flatpak",
+		"mydeskd-v2.4.1-beta.1-macos-universal",
+	} {
+		if _, _, ok := ClassifyAssetFormat(skip); ok {
+			t.Fatalf("expected non-app asset %q to be excluded from ClassifyAssetFormat", skip)
+		}
+	}
+
+	// Strict arch matching including loong64, riscv64, 386
+	if got := SelectBestAssetForPlatform(assets, "linux", "loong64"); got == nil || got.Name != "myterm-v2.4.1-beta.1-linux-loong64-portable.tar.gz" {
+		t.Fatalf("linux/loong64 mismatch: %+v", got)
+	}
+	if got := SelectBestAssetForPlatform(assets, "linux", "riscv64"); got == nil || got.Name != "myterm-v2.4.1-beta.1-linux-riscv64-portable.tar.gz" {
+		t.Fatalf("linux/riscv64 mismatch: %+v", got)
+	}
+	if got := SelectBestAssetForPlatform(assets, "windows", "386"); got == nil || got.Name != "myterm-v2.4.1-beta.1-windows-386-portable.zip" {
+		t.Fatalf("windows/386 mismatch: %+v", got)
+	}
+	if got := SelectBestAssetForPlatform(assets, "windows", "amd64"); got == nil || got.Name != "myterm-v2.4.1-beta.1-windows-amd64-setup.exe" {
+		t.Fatalf("windows/amd64 mismatch: %+v", got)
+	}
+	if got := SelectBestAssetForPlatform(assets, "darwin", "arm64"); got == nil || got.Name != "myterm-v2.4.1-beta.1-macos-arm64.dmg" {
+		t.Fatalf("darwin/arm64 mismatch: %+v", got)
+	}
+	// Unknown arch must NOT match amd64/arm64/loong64/riscv64/386
+	if got := SelectBestAssetForPlatform(assets, "linux", "mips64"); got != nil {
+		t.Fatalf("expected nil for unsupported arch linux/mips64, got %+v", got)
 	}
 }

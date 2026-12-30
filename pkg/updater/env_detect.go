@@ -410,7 +410,7 @@ func ClassifyAssetFormat(name string) (assetOS string, format PackageFormat, ok 
 	if strings.Contains(low, "sha256") || strings.Contains(low, "checksum") ||
 		strings.HasSuffix(low, ".sig") || strings.HasSuffix(low, ".asc") ||
 		strings.HasPrefix(low, "mydeskd") || strings.HasPrefix(low, "myterm-agent") ||
-		strings.HasPrefix(low, "pkgbuild") || strings.HasSuffix(low, ".flatpak") {
+		strings.HasPrefix(low, "pkgbuild") || strings.HasSuffix(low, "-pkgbuild") || strings.HasSuffix(low, ".flatpak") {
 		return "", FormatUnknown, false
 	}
 

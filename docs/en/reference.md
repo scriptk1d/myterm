@@ -81,7 +81,7 @@ Prebuilt binaries and installers are published automatically via GitHub Actions 
 | Platform | Architectures | Artifacts |
 | :--- | :--- | :--- |
 | **Linux** | `amd64`, `arm64`, `riscv64`, `loong64`, `386` | `.deb`, `.rpm`, `.tar.gz`, `PKGBUILD`, standalone zero-CGO archives |
-| **Windows** | `amd64`, `arm64`, `386` | `myterm-setup-*.exe` (NSIS), `*-portable.zip`, standalone zero-CGO archives |
+| **Windows** | `amd64`, `arm64`, `386` | `myterm-v<version>-windows-<arch>-setup.exe` (NSIS), `myterm-v<version>-windows-<arch>-portable.zip` |
 | **macOS** | `arm64` (Apple Silicon), `amd64` (Intel), `universal` | `.dmg`, `.app.zip` |
 | **`mydeskd` (C11)** | `linux-{amd64,arm64,riscv64}`, `windows-amd64`, `darwin-{arm64,amd64,universal}` | Zero-dependency standalone relay & host daemons |
 | **Remote Agent** | 17 OS/CPU targets | `myterm-agent-<os>-<arch>.gz` + `SHA256SUMS.txt` |

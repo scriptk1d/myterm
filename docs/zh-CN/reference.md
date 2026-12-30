@@ -81,7 +81,7 @@
 | 平台 | 架构 | 发布产物 |
 | :--- | :--- | :--- |
 | **Linux** | `amd64`、`arm64`、`riscv64`、`loong64`、`386` | `.deb`、`.rpm`、`.tar.gz`、`PKGBUILD`、独立零 CGO 压缩包 |
-| **Windows** | `amd64`、`arm64`、`386` | `myterm-setup-*.exe`（NSIS）、`*-portable.zip`、独立零 CGO 压缩包 |
+| **Windows** | `amd64`、`arm64`、`386` | `myterm-v<version>-windows-<arch>-setup.exe`（NSIS）、`myterm-v<version>-windows-<arch>-portable.zip` |
 | **macOS** | `arm64`（Apple Silicon）、`amd64`（Intel）、`universal` | `.dmg`、`.app.zip` |
 | **`mydeskd`（C11）** | `linux-{amd64,arm64,riscv64}`、`windows-amd64`、`darwin-{arm64,amd64,universal}` | 零外部依赖独立中继与被控端守护进程 |
 | **Remote Agent** | 17 种 OS/CPU 目标 | `myterm-agent-<os>-<arch>.gz` + `SHA256SUMS.txt` |

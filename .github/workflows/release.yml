@@ -153,10 +153,21 @@ jobs:
             -o dist
 
           mkdir -p release-assets
-          cp "dist/linux-${MATRIX_ARCH}"/*.deb release-assets/
-          cp "dist/linux-${MATRIX_ARCH}"/*.rpm release-assets/
-          cp "dist/linux-${MATRIX_ARCH}"/*.tar.gz release-assets/
-          cp "dist/linux-${MATRIX_ARCH}/PKGBUILD" "release-assets/PKGBUILD-linux-${MATRIX_ARCH}"
+          for f in "dist/linux-${MATRIX_ARCH}"/*.deb; do
+            [ -e "$f" ] || continue
+            cp "$f" "release-assets/myterm-v${PREP_VERSION}-linux-${MATRIX_ARCH}.deb"
+          done
+          for f in "dist/linux-${MATRIX_ARCH}"/*.rpm; do
+            [ -e "$f" ] || continue
+            cp "$f" "release-assets/myterm-v${PREP_VERSION}-linux-${MATRIX_ARCH}.rpm"
+          done
+          for f in "dist/linux-${MATRIX_ARCH}"/*.tar.gz; do
+            [ -e "$f" ] || continue
+            cp "$f" "release-assets/myterm-v${PREP_VERSION}-linux-${MATRIX_ARCH}.tar.gz"
+          done
+          if [ -f "dist/linux-${MATRIX_ARCH}/PKGBUILD" ]; then
+            cp "dist/linux-${MATRIX_ARCH}/PKGBUILD" "release-assets/myterm-v${PREP_VERSION}-linux-${MATRIX_ARCH}-PKGBUILD"
+          fi
           ls -lh release-assets/
 
       - name: Upload Linux release assets
@@ -203,7 +214,7 @@ jobs:
           go run ./scripts/gen_flatpak_sources.go -out packaging/flatpak/go-modules.json
           flatpak-builder --user --force-clean --disable-rofiles-fuse             --repo=flatpak-repo             flatpak-build-dir             packaging/flatpak/io.github.scriptk1d.myterm.local.yml
           mkdir -p release-assets
-          flatpak build-bundle flatpak-repo             "release-assets/myterm-${PREP_VERSION}-linux-x86_64.flatpak"             io.github.scriptk1d.myterm
+          flatpak build-bundle flatpak-repo             "release-assets/myterm-v${PREP_VERSION}-linux-amd64.flatpak"             io.github.scriptk1d.myterm
           ls -lh release-assets/
 
       - name: Upload Flatpak release bundle
@@ -266,9 +277,9 @@ jobs:
               .
             cp LICENSE README.md "$STAGE/"
             if [ "$ARCHIVE" = "zip" ]; then
-              (cd stage && zip -r "../release-assets/myterm-${PREP_TAG}-${GOOS_T}-${GOARCH_T}-standalone.zip" "myterm-${PREP_TAG}-${GOOS_T}-${GOARCH_T}")
+              (cd stage && zip -r "../release-assets/myterm-${PREP_TAG}-${GOOS_T}-${GOARCH_T}-portable.zip" "myterm-${PREP_TAG}-${GOOS_T}-${GOARCH_T}")
             else
-              tar -C stage -czf "release-assets/myterm-${PREP_TAG}-${GOOS_T}-${GOARCH_T}-standalone.tar.gz" "myterm-${PREP_TAG}-${GOOS_T}-${GOARCH_T}"
+              tar -C stage -czf "release-assets/myterm-${PREP_TAG}-${GOOS_T}-${GOARCH_T}-portable.tar.gz" "myterm-${PREP_TAG}-${GOOS_T}-${GOARCH_T}"
             fi
           done
           ls -lh release-assets/
@@ -317,16 +328,16 @@ jobs:
 
             $outDir = "dist/windows-$arch"
             Get-ChildItem -Path $outDir -Filter "*setup*.exe" | ForEach-Object {
-              Copy-Item $_.FullName -Destination "release-assets/$($_.Name)"
+              Copy-Item $_.FullName -Destination "release-assets/myterm-v$ver-windows-$arch-setup.exe"
             }
 
-            $stageDir = "portable-stage/myterm-$ver-windows-$arch"
+            $stageDir = "portable-stage/myterm-v$ver-windows-$arch"
             New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
             Get-ChildItem -Path $outDir | Where-Object { $_.Name -notlike "*setup*.exe" } | ForEach-Object {
               Copy-Item $_.FullName -Destination $stageDir -Recurse -Force
             }
             Copy-Item LICENSE, README.md -Destination $stageDir -Force
-            Compress-Archive -Path "$stageDir/*" -DestinationPath "release-assets/myterm-$ver-windows-$arch-portable.zip" -Force
+            Compress-Archive -Path "$stageDir" -DestinationPath "release-assets/myterm-v$ver-windows-$arch-portable.zip" -Force
           }
           Get-ChildItem release-assets
 
@@ -377,12 +388,7 @@ jobs:
             OUT_DIR="dist/darwin-${ARCH}"
             for dmg in "${OUT_DIR}"/*.dmg; do
               [ -e "$dmg" ] || continue
-              base="$(basename "$dmg")"
-              if [ "$ARCH" = "universal" ] && [[ "$base" != *universal* ]]; then
-                cp "$dmg" "release-assets/myterm-${PREP_VERSION}-macos-universal.dmg"
-              else
-                cp "$dmg" "release-assets/$base"
-              fi
+              cp "$dmg" "release-assets/myterm-v${PREP_VERSION}-macos-${ARCH}.dmg"
             done
 
             if [ -d "${OUT_DIR}/myterm.app" ]; then
@@ -397,7 +403,7 @@ jobs:
               fi
               ditto -c -k --sequesterRsrc --keepParent \
                 "${OUT_DIR}/myterm.app" \
-                "release-assets/myterm-${PREP_VERSION}-macos-${ARCH}.app.zip"
+                "release-assets/myterm-v${PREP_VERSION}-macos-${ARCH}.app.zip"
             fi
           done
           ls -lh release-assets/
@@ -407,12 +413,12 @@ jobs:
           PREP_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           make -C mydesk-c clang-darwin-arm64 clang-darwin-x86_64
-          cp mydesk-c/build/mydeskd-darwin-arm64 "release-assets/mydeskd-${PREP_TAG}-darwin-arm64"
-          cp mydesk-c/build/mydeskd-darwin-amd64 "release-assets/mydeskd-${PREP_TAG}-darwin-amd64"
+          cp mydesk-c/build/mydeskd-darwin-arm64 "release-assets/mydeskd-${PREP_TAG}-macos-arm64"
+          cp mydesk-c/build/mydeskd-darwin-amd64 "release-assets/mydeskd-${PREP_TAG}-macos-amd64"
           lipo -create \
             mydesk-c/build/mydeskd-darwin-arm64 \
             mydesk-c/build/mydeskd-darwin-amd64 \
-            -output "release-assets/mydeskd-${PREP_TAG}-darwin-universal"
+            -output "release-assets/mydeskd-${PREP_TAG}-macos-universal"
           ls -lh release-assets/
 
       - name: Upload macOS release assets
@@ -471,6 +477,27 @@ jobs:
           pattern: release-*
           path: all-release-assets
           merge-multiple: true
+
+      - name: Validate release artifact filenames against canonical naming spec
+        working-directory: all-release-assets
+        run: |
+          CANON_RE='^[a-z0-9]+-v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?-(linux|macos|windows)-(amd64|arm64|universal|386|riscv64|loong64)(-(setup|portable|cli|PKGBUILD))?(\.(deb|rpm|dmg|exe|zip|app\.zip|tar\.gz|tar\.zst|flatpak))?$'
+          FAILED=0
+          for f in *; do
+            case "$f" in
+              SHA256SUMS.txt|SOURCE_HASH.txt|myterm-agent-SHA256SUMS.txt|myterm-agent-*.gz)
+                continue
+                ;;
+            esac
+            if ! echo "$f" | grep -Eq "$CANON_RE"; then
+              echo "ERROR: non-canonical release artifact filename: $f" >&2
+              FAILED=1
+            fi
+          done
+          if [ "$FAILED" -ne 0 ]; then
+            exit 1
+          fi
+          echo "All release artifact filenames conform to canonical naming specification."
 
       - name: Generate SHA256SUMS.txt
         working-directory: all-release-assets

@@ -814,6 +814,11 @@ func SelectBestAssetForPlatform(assets []ReleaseAsset, goos, goarch string) *Rel
 				score += 35
 				archMatched = true
 			}
+		case "loong64":
+			if strings.Contains(name, "loong64") {
+				score += 35
+				archMatched = true
+			}
 		case "386":
 			if strings.Contains(name, "386") || strings.Contains(name, "x86") && !strings.Contains(name, "x86_64") {
 				score += 35
@@ -828,7 +833,7 @@ func SelectBestAssetForPlatform(assets []ReleaseAsset, goos, goarch string) *Rel
 		if !archMatched {
 			hasOtherArch := strings.Contains(name, "arm64") || strings.Contains(name, "aarch64") ||
 				strings.Contains(name, "amd64") || strings.Contains(name, "x86_64") ||
-				strings.Contains(name, "riscv64") || strings.Contains(name, "386")
+				strings.Contains(name, "riscv64") || strings.Contains(name, "loong64") || strings.Contains(name, "386")
 			if hasOtherArch {
 				continue
 			}
