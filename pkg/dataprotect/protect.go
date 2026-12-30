@@ -334,12 +334,13 @@ func RedactSensitiveText(input string) string {
 	if flags == 0 {
 		return input
 	}
+	initDLPRegexes()
 	s := input
 	if flags&dlpFlagPEM != 0 {
 		s = rePEMPrivateKey.ReplaceAllString(s, "[REDACTED PRIVATE KEY BLOCK]")
 	}
 	if flags&dlpFlagURI != 0 {
-		s = func() *regexp.Regexp { initDLPRegexes(); return reURIPassword }().ReplaceAllString(s, "${1}[REDACTED]@")
+		s = reURIPassword.ReplaceAllString(s, "${1}[REDACTED]@")
 	}
 	if flags&dlpFlagBearer != 0 {
 		s = reDigestAuth.ReplaceAllString(s, "${1}[REDACTED]")
