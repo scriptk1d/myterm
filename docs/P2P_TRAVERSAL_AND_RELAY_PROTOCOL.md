@@ -1,6 +1,6 @@
 # myterm P2P Traversal and Relay Protocol Specification
 
-- **Release**: `v2.4.1-beta.1`
+- **Release**: `v2.4.1`
 - **License**: `MIT AND LicenseRef-MITNC-1.0`
 - **Wire Protocols**: `MRLY v1` (TCP Relay & Signaling), `MUDP v1` (UDP STUN, Hole Punching & Reliable SACK Stream), `MRDP v1` (Inner X25519 + ChaCha20-Poly1305 E2EE Desktop, VFS & PTY Session)
 

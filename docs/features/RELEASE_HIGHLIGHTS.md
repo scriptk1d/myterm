@@ -4,10 +4,12 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
-## v2.4.1-beta.1 -- Collapsible Remote-Control Active Reminder Window & Windows Security Compatibility
+## v2.4.1 -- Collapsible Remote-Control Reminder Window, Windows Security Compatibility & Standardized Release Packages
 
 - **Collapsible Bottom-Right Remote Control Status Window**: Automatically pops up a topmost floating status reminder in the bottom-right corner of the screen whenever the device receives an incoming MyDesk remote connection request or is being remotely controlled or viewed—even when the main window is unfocused or minimized to the system tray. Supports 1-click collapse to the right screen edge, 1-click expand, live session timer, remote peer & permission indicator, instant jump to the main window, and 1-click disconnect across English, Simplified Chinese, Traditional Chinese, and Japanese (including unattended Windows background service sessions).
 - **Windows Security Software False-Positive Prevention**: Embedded complete Windows file/product version resources and an explicit standard-user (`asInvoker`) Windows 10/11 application manifest across Windows executables, switched Windows credential protection, file clipboard, local service status queries, and setup installer hooks to direct native Windows system interfaces without temporary script files or unsolicited first-run network listeners, and restricted dynamic system library resolution strictly to `System32`.
+- **Standardized Cross-Platform Release Packaging**: Unified all Linux, macOS, and Windows release installers, packages, portable archives, and daemon binaries under the `<app>-v<version>-<os>-<arch>[-<variant>].<ext>` naming convention with strict pre-publish validation and full architecture matching in the built-in updater.
+- **Reliability & Resource Hardening (Discussion #46)**: Fixed Windows unattended-session indicator window teardown to route context cancellation cleanly through `DestroyWindow`, deduplicated its background brush handle to a single process-wide instance, and added overflow-safe slice bounds validation when enumerating local Windows services.
 
 ## v2.4.0 -- Stable Release: Audit Hardening, macOS Host Stability, Instant Startup & Composable Workbench
 

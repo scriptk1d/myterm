@@ -35,11 +35,12 @@ const (
 	winEX_TOPMOST       = 0x00000008
 	winEX_TOOLWINDOW    = 0x00000080
 	winEX_NOACTIVATE    = 0x08000000
-	winWM_DESTROY       = 0x0002
+	winWM_DESTROY       = winIndWMDestroy
 	winWM_COMMAND       = 0x0111
 	winWM_TIMER         = 0x0113
 	winWM_CTLCOLORSTATIC = 0x0138
-	winWM_CLOSE         = 0x0010
+	winWM_CLOSE         = winIndWMClose
+	winWM_APP_SHUTDOWN  = winIndWMAppShutdown
 	winWM_NCHITTEST     = 0x0084
 	winHTCLIENT         = 1
 	winHTCAPTION        = 2
@@ -132,6 +133,7 @@ type sessionHostIndicatorState struct {
 
 var (
 	winIndClassOnce sync.Once
+	winIndBgBrush   uintptr
 	winIndStateMu   sync.Mutex
 	winIndActive    *sessionHostIndicatorState
 )
@@ -305,16 +307,22 @@ func sessionHostIndicatorWndProc(hwnd uintptr, msg uint32, wParam, lParam uintpt
 			return winHTCAPTION
 		}
 		return r
-	case winWM_CLOSE:
-		if st != nil && st.srv != nil && st.srv.Snapshot().ActiveViewers > 0 {
-			st.collapsed = true
-			st.syncLayoutAndVisibility()
-			return 0
+	case winWM_APP_SHUTDOWN, winWM_CLOSE, winWM_DESTROY:
+		var activeViewers int64
+		if st != nil && st.srv != nil {
+			activeViewers = st.srv.Snapshot().ActiveViewers
 		}
-		procIndDestroyWindow.Call(hwnd)
-		return 0
-	case winWM_DESTROY:
-		procIndPostQuitMessage.Call(0)
+		switch resolveWinIndicatorLifecycleAction(msg, activeViewers) {
+		case winIndActionCollapse:
+			if st != nil {
+				st.collapsed = true
+				st.syncLayoutAndVisibility()
+			}
+		case winIndActionDestroyWindow:
+			procIndDestroyWindow.Call(hwnd)
+		case winIndActionPostQuit:
+			procIndPostQuitMessage.Call(0)
+		}
 		return 0
 	}
 	r, _, _ := procIndDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
@@ -333,14 +341,14 @@ func StartNativeSessionHostIndicator(ctx context.Context, srv *HostServer) {
 
 		hInst, _, _ := procIndGetModuleHandleW.Call(0)
 		clsName, _ := syscall.UTF16PtrFromString("MyTermRemoteIndicatorWnd")
-		bgBrush, _, _ := procIndCreateSolidBrush.Call(0x00241B16) // Dark slate BGR
 
 		winIndClassOnce.Do(func() {
+			winIndBgBrush, _, _ = procIndCreateSolidBrush.Call(0x00241B16) // Dark slate BGR
 			wc := winWndClassExW{
 				cbSize:        uint32(unsafe.Sizeof(winWndClassExW{})),
 				lpfnWndProc:   syscall.NewCallback(sessionHostIndicatorWndProc),
 				hInstance:     hInst,
-				hbrBackground: bgBrush,
+				hbrBackground: winIndBgBrush,
 				lpszClassName: clsName,
 			}
 			procIndRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
@@ -386,7 +394,7 @@ func StartNativeSessionHostIndicator(ctx context.Context, srv *HostServer) {
 			hwndPeer:  hwndPeer,
 			hwndBtnTg: hwndBtnTg,
 			hwndBtnDc: hwndBtnDc,
-			bgBrush:   bgBrush,
+			bgBrush:   winIndBgBrush,
 			isChinese: isChineseWindowsUILang(),
 		}
 		winIndStateMu.Lock()
@@ -396,7 +404,7 @@ func StartNativeSessionHostIndicator(ctx context.Context, srv *HostServer) {
 		procIndSetTimer.Call(hwnd, winIndTimerID, 500, 0)
 		go func() {
 			<-ctx.Done()
-			procIndPostMessageW.Call(hwnd, winWM_DESTROY, 0, 0)
+			procIndPostMessageW.Call(hwnd, winWM_APP_SHUTDOWN, 0, 0)
 		}()
 
 		var m winMsg

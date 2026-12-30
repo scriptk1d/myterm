@@ -173,6 +173,9 @@ func probeLocalWindowsServicesNative() ([]opsprobe.WindowsService, bool) {
 		return nil, false
 	}
 
+	if !validateWin32FixedRecordSliceBounds(len(buf), servicesReturned, unsafe.Sizeof(winEnumServiceStatusProcessW{})) {
+		return nil, false
+	}
 	entries := unsafe.Slice((*winEnumServiceStatusProcessW)(unsafe.Pointer(&buf[0])), int(servicesReturned))
 	out := make([]opsprobe.WindowsService, 0, int(servicesReturned))
 	for i := range entries {
