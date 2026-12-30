@@ -227,7 +227,7 @@ func (s *HostServer) handleShellExec(v *hostViewer, payload []byte) {
 		if runtime.GOOS == "windows" {
 			if psBin, ok := sysfallback.ResolveHostPowerShell(); ok {
 				enc := sysfallback.EncodePowerShellUTF16LEBase64(cmdText)
-				cmd = exec.CommandContext(ctx, psBin, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", enc)
+				cmd = exec.CommandContext(ctx, psBin, "-NoProfile", "-NonInteractive", "-EncodedCommand", enc)
 			} else {
 				cmd = exec.CommandContext(ctx, sysfallback.ResolveHostWindowsCmdExe(), "/d", "/s", "/c", sysfallback.PrependCmdUTF8(cmdText))
 			}

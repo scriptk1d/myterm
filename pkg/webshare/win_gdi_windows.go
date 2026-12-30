@@ -14,6 +14,7 @@
 package webshare
 
 import (
+	"golang.org/x/sys/windows"
 	"fmt"
 	"image"
 	"image/color"
@@ -51,9 +52,9 @@ const (
 
 var (
 	winDPIOnce sync.Once
-	u32DLL     = syscall.NewLazyDLL("user32.dll")
-	gdi32DLL   = syscall.NewLazyDLL("gdi32.dll")
-	shcoreDLL  = syscall.NewLazyDLL("shcore.dll")
+	u32DLL     = windows.NewLazySystemDLL("user32.dll")
+	gdi32DLL   = windows.NewLazySystemDLL("gdi32.dll")
+	shcoreDLL  = windows.NewLazySystemDLL("shcore.dll")
 
 	procSetProcessDpiAwarenessContext = u32DLL.NewProc("SetProcessDpiAwarenessContext")
 	procSetThreadDpiAwarenessContext  = u32DLL.NewProc("SetThreadDpiAwarenessContext")

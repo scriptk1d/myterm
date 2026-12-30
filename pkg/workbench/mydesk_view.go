@@ -97,6 +97,8 @@ type MyDeskUIState struct {
 	lanScanCancel context.CancelFunc
 	lanScanSeq    atomic.Uint64
 	nicsProbed    sync.Once
+	indOnce       sync.Once
+	indCtrl       *myDeskIndicatorController
 }
 
 // NewMyDeskUIState initializes Zero-Trust least-privilege defaults for the MyDesk Remote Control card:
@@ -536,8 +538,23 @@ func (a *AppState) wireMyDeskHostCallbacks() {
 			return
 		}
 		pend := a.MyDeskHost.PendingApprovals()
+		viewers := a.MyDeskHost.Viewers()
 		a.PostUI(func() {
 			a.MyDeskUI.PendingApprovals.Set(pend)
+			a.MyDeskUI.ConnectedViewers.Set(viewers)
+			a.SyncMyDeskRemoteIndicatorWindow()
+		})
+	})
+	a.MyDeskHost.SetViewerChangeCallback(func() {
+		if a.MyDeskHost == nil || a.MyDeskUI == nil {
+			return
+		}
+		viewers := a.MyDeskHost.Viewers()
+		pend := a.MyDeskHost.PendingApprovals()
+		a.PostUI(func() {
+			a.MyDeskUI.ConnectedViewers.Set(viewers)
+			a.MyDeskUI.PendingApprovals.Set(pend)
+			a.SyncMyDeskRemoteIndicatorWindow()
 		})
 	})
 }
@@ -586,6 +603,7 @@ func (a *AppState) applyMyDeskHostStartedUI(u *MyDeskUIState, err error) {
 	u.StatsBadge.Set(formatMyDeskHostStats(snap))
 	a.StatusBanner.Set(a.TP("mydesk.started_msg") + " · ID " + snap.DeviceID)
 	_ = a.SaveVault()
+	a.SyncMyDeskRemoteIndicatorWindow()
 	a.ensureMyDeskPollLoop()
 }
 
@@ -661,6 +679,7 @@ func (a *AppState) RequestStopMyDeskHostAsync() {
 		u.RelayURI.Set("")
 		u.PendingApprovals.Set([]mydesk.PendingApproval{})
 		u.ConnectedViewers.Set([]mydesk.ViewerSnapshot{})
+		a.CloseMyDeskRemoteIndicatorWindow()
 		if !u.HubRunning.Peek() {
 			u.stopPollLoop()
 		}
@@ -717,6 +736,7 @@ func (a *AppState) StopMyDeskHost() {
 		a.MyDeskUI.RelayURI.Set("")
 		a.MyDeskUI.PendingApprovals.Set([]mydesk.PendingApproval{})
 		a.MyDeskUI.ConnectedViewers.Set([]mydesk.ViewerSnapshot{})
+		a.CloseMyDeskRemoteIndicatorWindow()
 		if !a.MyDeskUI.HubRunning.Peek() {
 			a.MyDeskUI.stopPollLoop()
 		}
@@ -795,7 +815,10 @@ func (a *AppState) StopMyDeskHostAndRelay() {
 	if a.MyDeskUI != nil {
 		a.MyDeskUI.Running.Set(false)
 		a.MyDeskUI.HubRunning.Set(false)
+		a.MyDeskUI.PendingApprovals.Set([]mydesk.PendingApproval{})
+		a.MyDeskUI.ConnectedViewers.Set([]mydesk.ViewerSnapshot{})
 	}
+	a.CloseMyDeskRemoteIndicatorWindow()
 }
 
 // ConnectMyDeskQuick opens an interactive `ViewModeDesktop` remote control tab from a `mydesk://` URI,
@@ -1029,6 +1052,7 @@ func (a *AppState) ensureMyDeskPollLoop() {
 						u.RelayURI.Set(rURI)
 						u.PendingApprovals.Set(pend)
 						u.ConnectedViewers.Set(viewers)
+						a.SyncMyDeskRemoteIndicatorWindow()
 					}
 					if hubRun {
 						u.HubStatsBadge.Set(formatMyDeskHubStats(hubSnap))
@@ -1049,6 +1073,7 @@ func (a *AppState) ResolveMyDeskApproval(reqID uint64, decision mydesk.ApprovalD
 		a.MyDeskUI.PendingApprovals.Set(a.MyDeskHost.PendingApprovals())
 		a.MyDeskUI.ConnectedViewers.Set(a.MyDeskHost.Viewers())
 	}
+	a.SyncMyDeskRemoteIndicatorWindow()
 }
 
 // KickMyDeskViewer immediately disconnects an active remote viewer session by ID.
@@ -1059,6 +1084,7 @@ func (a *AppState) KickMyDeskViewer(viewerID uint64) {
 	if a.MyDeskHost.KickViewer(viewerID) && a.MyDeskUI != nil {
 		a.MyDeskUI.ConnectedViewers.Set(a.MyDeskHost.Viewers())
 	}
+	a.SyncMyDeskRemoteIndicatorWindow()
 }
 
 // BroadcastHostClipboardToMyDesk pushes the local Host OS file or text clipboard over E2EE to all connected MyDesk viewers.

@@ -8,6 +8,7 @@
 package mydesk
 
 import (
+	"golang.org/x/sys/windows"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -20,7 +21,7 @@ const (
 )
 
 var (
-	advapi32RegDLL         = syscall.NewLazyDLL("advapi32.dll")
+	advapi32RegDLL         = windows.NewLazySystemDLL("advapi32.dll")
 	procRegOpenKeyExW      = advapi32RegDLL.NewProc("RegOpenKeyExW")
 	procRegQueryValueExW   = advapi32RegDLL.NewProc("RegQueryValueExW")
 	procRegCloseKey        = advapi32RegDLL.NewProc("RegCloseKey")

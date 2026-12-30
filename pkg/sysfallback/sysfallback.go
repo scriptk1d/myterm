@@ -200,7 +200,7 @@ func EncodePowerShellUTF16LEBase64(script string) string {
 // containing zero `||`, `&`, `$`, or quotes so it executes cleanly whether Windows OpenSSH Server's
 // `DefaultShell` is `cmd.exe`, Windows PowerShell 5.1 (`powershell.exe`), PowerShell 7 (`pwsh.exe`), or Git-Bash.
 func BuildRemoteWindowsPowerShellDirect(psScript string) string {
-	return "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + EncodePowerShellUTF16LEBase64(psScript)
+	return "powershell.exe -NoProfile -NonInteractive -EncodedCommand " + EncodePowerShellUTF16LEBase64(psScript)
 }
 
 // BuildRemoteWindowsPwshDirect builds a PowerShell 7 (`pwsh.exe`) `-EncodedCommand` invocation safe across all default shells.
@@ -218,7 +218,7 @@ func BuildRemoteWindowsPwshDirect(psScript string) string {
 // is a parse error) pass the chain cleanly as a single argument to `cmd.exe`.
 func BuildRemoteWindowsPowerShellWithCmdFallback(psScript string, cmdFallback string) string {
 	enc := EncodePowerShellUTF16LEBase64(psScript)
-	psInvoke := "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + enc
+	psInvoke := "powershell.exe -NoProfile -NonInteractive -EncodedCommand " + enc
 	pwshInvoke := "pwsh.exe -NoProfile -NonInteractive -EncodedCommand " + enc
 	fb := strings.TrimSpace(cmdFallback)
 	var chain string
@@ -234,7 +234,7 @@ func BuildRemoteWindowsPowerShellWithCmdFallback(psScript string, cmdFallback st
 }
 
 // ExecRemoteWindowsWithFallback executes `psScript` over an SSH `execFn` without any `||` shell operators:
-//  1. Invokes `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand <B64>` directly.
+//  1. Invokes `powershell.exe -NoProfile -NonInteractive -EncodedCommand <B64>` directly.
 //  2. Falls back to `pwsh.exe -NoProfile -NonInteractive -EncodedCommand <B64>` if `powershell.exe` fails or lacks `expectedMarker`.
 //  3. Falls back to `cmd.exe /d /c "<cmdFallback>"` when `cmdFallback` is non-empty and PowerShell is unavailable or blocked.
 func ExecRemoteWindowsWithFallback(

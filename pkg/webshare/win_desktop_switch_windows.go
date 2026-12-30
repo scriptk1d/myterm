@@ -10,6 +10,7 @@
 package webshare
 
 import (
+	"golang.org/x/sys/windows"
 	"errors"
 	"syscall"
 	"unsafe"
@@ -24,7 +25,7 @@ const (
 )
 
 var (
-	deskKernel32 = syscall.NewLazyDLL("kernel32.dll")
+	deskKernel32 = windows.NewLazySystemDLL("kernel32.dll")
 
 	procOpenInputDesktop         = u32DLL.NewProc("OpenInputDesktop")
 	procGetThreadDesktop         = u32DLL.NewProc("GetThreadDesktop")

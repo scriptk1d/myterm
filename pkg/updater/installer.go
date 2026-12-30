@@ -1167,7 +1167,7 @@ func applyWindowsInstaller(dl DownloadedUpdate, opts ApplyOptions) (ApplyResult,
 	psScript := BuildWindowsInstallerPowerShell(pid, dl.Format, installerPath, targetDir, opts.InteractiveSetup, relaunchExe)
 	if psBin, ok := sysfallback.ResolveHostPowerShell(); ok {
 		enc := sysfallback.EncodePowerShellUTF16LEBase64(psScript)
-		cmd := exec.Command(psBin, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc)
+		cmd := exec.Command(psBin, "-NoProfile", "-NonInteractive", "-EncodedCommand", enc)
 		sysfallback.HideSubprocessWindow(cmd)
 		if err := cmd.Start(); err == nil {
 			return ApplyResult{
@@ -1221,7 +1221,7 @@ func SpawnDetachedRelaunchAfterPIDExit(waitPID int, binPath string, args []strin
 		}
 		if psBin, ok := sysfallback.ResolveHostPowerShell(); ok {
 			enc := sysfallback.EncodePowerShellUTF16LEBase64(ps.String())
-			cmd := exec.Command(psBin, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc)
+			cmd := exec.Command(psBin, "-NoProfile", "-NonInteractive", "-EncodedCommand", enc)
 			sysfallback.HideSubprocessWindow(cmd)
 			return cmd.Start()
 		}

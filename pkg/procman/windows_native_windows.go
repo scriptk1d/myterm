@@ -33,9 +33,9 @@ const (
 )
 
 var (
-	winProcKernel32 = syscall.NewLazyDLL("kernel32.dll")
-	winProcPsapi    = syscall.NewLazyDLL("psapi.dll")
-	winProcIphlpapi = syscall.NewLazyDLL("iphlpapi.dll")
+	winProcKernel32 = windows.NewLazySystemDLL("kernel32.dll")
+	winProcPsapi    = windows.NewLazySystemDLL("psapi.dll")
+	winProcIphlpapi = windows.NewLazySystemDLL("iphlpapi.dll")
 
 	procGlobalMemoryStatusEx  = winProcKernel32.NewProc("GlobalMemoryStatusEx")
 	procK32GetProcessMemInfo  = winProcKernel32.NewProc("K32GetProcessMemoryInfo")
@@ -196,7 +196,7 @@ func CollectLocalWindowsNativeSnapshot() (Snapshot, error) {
 	}
 
 	// Hoist DLL export lookup outside the per-process loop
-	var resolvedMemProc *syscall.LazyProc
+	var resolvedMemProc *windows.LazyProc
 	if procK32GetProcessMemInfo.Find() == nil {
 		resolvedMemProc = procK32GetProcessMemInfo
 	} else if procPsapiGetProcessMemInf.Find() == nil {
@@ -326,7 +326,7 @@ func winAddr4ToString(raw uint32) string {
 	return ip.String()
 }
 
-func queryExtendedSocketTable(proc *syscall.LazyProc, af uintptr, tableClass uintptr) []byte {
+func queryExtendedSocketTable(proc *windows.LazyProc, af uintptr, tableClass uintptr) []byte {
 	if proc.Find() != nil {
 		return nil
 	}

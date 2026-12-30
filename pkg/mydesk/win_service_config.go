@@ -201,6 +201,7 @@ func RunSessionHostFromConfigFile(ctx context.Context, configPath string) error 
 		return err
 	}
 	defer srv.Stop()
+	StartNativeSessionHostIndicator(ctx, srv)
 
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()

@@ -27,7 +27,7 @@ import (
 )
 
 var (
-	winHostKernel32          = syscall.NewLazyDLL("kernel32.dll")
+	winHostKernel32          = windows.NewLazySystemDLL("kernel32.dll")
 	procWinGlobalMemStatusEx = winHostKernel32.NewProc("GlobalMemoryStatusEx")
 	procWinGetSystemTimes    = winHostKernel32.NewProc("GetSystemTimes")
 	procWinGetTickCount64    = winHostKernel32.NewProc("GetTickCount64")

@@ -8,14 +8,14 @@
 package memguard
 
 import (
+	"golang.org/x/sys/windows"
 	"os"
 	"runtime"
-	"syscall"
 	"unsafe"
 )
 
 var (
-	modKernel32      = syscall.NewLazyDLL("kernel32.dll")
+	modKernel32      = windows.NewLazySystemDLL("kernel32.dll")
 	procVirtualLock  = modKernel32.NewProc("VirtualLock")
 	procVirtualUnlck = modKernel32.NewProc("VirtualUnlock")
 )

@@ -8,10 +8,12 @@
  */
 package mydesk
 
-import "syscall"
+import (
+	"golang.org/x/sys/windows"
+)
 
 var (
-	winmmDLL            = syscall.NewLazyDLL("winmm.dll")
+	winmmDLL            = windows.NewLazySystemDLL("winmm.dll")
 	procTimeBeginPeriod = winmmDLL.NewProc("timeBeginPeriod")
 	procTimeEndPeriod   = winmmDLL.NewProc("timeEndPeriod")
 )

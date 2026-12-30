@@ -12,6 +12,7 @@
 package mydesk
 
 import (
+	"golang.org/x/sys/windows"
 	"bytes"
 	"context"
 	"fmt"
@@ -33,7 +34,7 @@ const (
 )
 
 var (
-	userenvDLL = syscall.NewLazyDLL("userenv.dll")
+	userenvDLL = windows.NewLazySystemDLL("userenv.dll")
 
 	procWTSQueryUserToken       = wtsapi32DLL.NewProc("WTSQueryUserToken")
 	procGetUserProfileDirW      = userenvDLL.NewProc("GetUserProfileDirectoryW")

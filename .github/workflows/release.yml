@@ -239,6 +239,7 @@ jobs:
           PREP_VERSION: ${{ needs.prepare.outputs.version }}
           PREP_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
+          go run ./scripts/gen_winres.go -version "${PREP_VERSION}"
           mkdir -p release-assets
           for SPEC in \
             "linux amd64 '' tar.gz" \
@@ -252,10 +253,15 @@ jobs:
             STAGE="stage/myterm-${PREP_TAG}-${GOOS_T}-${GOARCH_T}"
             mkdir -p "$STAGE"
             echo "=== Building standalone ${GOOS_T}/${GOARCH_T} ==="
+            LD_SPEC="-s -w -X myterm/pkg/workbench.AppVersion=${PREP_VERSION}"
+            if [ "${GOOS_T}" = "windows" ]; then
+              # Preserve standard PE symbol/debug metadata on unsigned Windows builds to reduce heuristic AV false positives
+              LD_SPEC="-H=windowsgui -X myterm/pkg/workbench.AppVersion=${PREP_VERSION}"
+            fi
             GOOS="${GOOS_T}" GOARCH="${GOARCH_T}" go build \
               -trimpath \
               -tags mygo_noinspector \
-              -ldflags="-s -w -X myterm/pkg/workbench.AppVersion=${PREP_VERSION}" \
+              -ldflags="${LD_SPEC}" \
               -o "${STAGE}/myterm${EXT}" \
               .
             cp LICENSE README.md "$STAGE/"
@@ -302,6 +308,7 @@ jobs:
         run: |
           $ver = $env:PREP_VERSION
           (Get-Content pkg/workbench/about_view.go) -replace '^var AppVersion = ".*"', "var AppVersion = `"$ver`"" | Set-Content pkg/workbench/about_view.go
+          go run ./scripts/gen_winres.go -version "$ver"
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
 
           foreach ($arch in @("amd64", "arm64")) {

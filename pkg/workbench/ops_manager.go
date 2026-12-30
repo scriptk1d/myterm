@@ -265,7 +265,7 @@ func (a *AppState) dialOpsUnixOnTab(ctx context.Context, tab *TabSession, socket
 }
 
 func wrapWindowsPowerShellCommand(command string) string {
-	return "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + opsprobe.EncodePowerShellUTF16Base64(command)
+	return "powershell.exe -NoProfile -NonInteractive -EncodedCommand " + opsprobe.EncodePowerShellUTF16Base64(command)
 }
 
 func (a *AppState) execOpsCommandOnTab(ctx context.Context, tab *TabSession, command string) (string, error) {
@@ -312,7 +312,7 @@ func (a *AppState) streamOpsCommandOnTab(ctx context.Context, tab *TabSession, c
 		if runtime.GOOS == "windows" {
 			if psBin, ok := sysfallback.ResolveHostPowerShell(); ok {
 				enc := opsprobe.EncodePowerShellUTF16Base64(command)
-				cmd = exec.CommandContext(ctx, psBin, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc)
+				cmd = exec.CommandContext(ctx, psBin, "-NoProfile", "-NonInteractive", "-EncodedCommand", enc)
 			} else {
 				cmd = exec.CommandContext(ctx, sysfallback.ResolveHostWindowsCmdExe(), "/d", "/s", "/c", sysfallback.PrependCmdUTF8(command))
 			}
@@ -543,6 +543,12 @@ func (a *AppState) refreshServerWorkloadsInternal(tab *TabSession, quietBanner b
 			if a.OpsDialUnixHook != nil && a.OpsExecHook == nil {
 				return
 			}
+			if winTarget && tab.IsLocalTerm && runtime.GOOS == "windows" && a.OpsExecHook == nil {
+				if directVM, ok := probeLocalWindowsVMsDirect(vmCtx); ok {
+					vmOut = directVM
+					return
+				}
+			}
 			if useSudo && sudoPW != "" && !winTarget && a.OpsExecHook == nil {
 				var outBuf, errBuf bytes.Buffer
 				sudoCmd := "sudo -S -p '' sh -c " + shellQuoteArg(vmScript)
@@ -747,6 +753,20 @@ func (a *AppState) ScheduleTabOpsCountsWarmup(tab *TabSession, delay time.Durati
 			}
 			a.EnsureTabTargetOSDetected(tab)
 			ops := tab.OpsState
+			// On a local Windows shell tab at startup, avoid spawning unsolicited background CLI/PowerShell processes
+			// that trigger Windows AV/EDR heuristics; populate WinServices natively via in-process Win32 SCM instead.
+			if runtime.GOOS == "windows" && tab.IsLocalTerm && a.OpsExecHook == nil {
+				go func() {
+					if svcs, ok := probeLocalWindowsServicesNative(); ok && len(svcs) > 0 {
+						a.PostUI(func() {
+							if !tab.userClosing.Load() && len(ops.WinServices.Peek()) == 0 {
+								ops.WinServices.Set(svcs)
+							}
+						})
+					}
+				}()
+				return
+			}
 			if ops.LastUpdated.Peek() == "" && !ops.Probing.Peek() && len(ops.Items.Peek()) == 0 {
 				a.refreshServerWorkloadsInternal(tab, true)
 			}
@@ -814,6 +834,29 @@ func (a *AppState) RefreshAllOpsSecondaryCategoriesQuiet(tab *TabSession, overwr
 
 		switch targetOS {
 		case "windows":
+			if tab.IsLocalTerm && runtime.GOOS == "windows" && a.OpsExecHook == nil {
+				svcs, pods, wsls, tasks, ok := probeLocalWindowsSecondaryDirect(ctx, ns)
+				if ok {
+					a.PostUI(func() {
+						if tab.userClosing.Load() {
+							return
+						}
+						if (overwriteExisting || len(ops.WinServices.Peek()) == 0) && len(svcs) > 0 {
+							ops.WinServices.Set(svcs)
+						}
+						if (overwriteExisting || len(ops.K8sPods.Peek()) == 0) && len(pods) > 0 {
+							ops.K8sPods.Set(pods)
+						}
+						if (overwriteExisting || len(ops.WSLDistros.Peek()) == 0) && len(wsls) > 0 {
+							ops.WSLDistros.Set(wsls)
+						}
+						if (overwriteExisting || len(ops.WinTasks.Peek()) == 0) && len(tasks) > 0 {
+							ops.WinTasks.Set(tasks)
+						}
+					})
+					return
+				}
+			}
 			k8sCmd, kErr := opsprobe.BuildWindowsKubectlPodsDiscoveryCommand(ns)
 			if kErr != nil {
 				k8sCmd = "Write-Output '__MYTERM_NO_KUBECTL__'"

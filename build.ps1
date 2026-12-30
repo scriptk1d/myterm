@@ -21,9 +21,16 @@ if (Test-Path "myterm.exe") {
     Remove-Item -Force "myterm.exe"
 }
 
-Write-Host "Building myterm v$ExpectedVersion (CGO_ENABLED=0)..."
+Write-Host "Generating Windows PE version info, icon & UAC manifest resources..."
 $env:CGO_ENABLED = "0"
-go build -trimpath -o myterm.exe .
+go run ./scripts/gen_winres.go -version "$ExpectedVersion"
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "gen_winres.go failed with exit code $LASTEXITCODE"
+    exit $LASTEXITCODE
+}
+
+Write-Host "Building myterm v$ExpectedVersion (CGO_ENABLED=0)..."
+go build -trimpath -ldflags="-H=windowsgui -X myterm/pkg/workbench.AppVersion=$ExpectedVersion" -o myterm.exe .
 if ($LASTEXITCODE -ne 0) {
     Write-Error "go build failed with exit code $LASTEXITCODE"
     exit $LASTEXITCODE

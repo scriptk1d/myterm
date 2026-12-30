@@ -9,7 +9,7 @@
 package sysfallback
 
 import (
-	"syscall"
+	"golang.org/x/sys/windows"
 	"unicode/utf16"
 	"unsafe"
 )
@@ -17,7 +17,7 @@ import (
 const winMBErrorInvalidChars uintptr = 0x00000008
 
 var (
-	encKernel32              = syscall.NewLazyDLL("kernel32.dll")
+	encKernel32              = windows.NewLazySystemDLL("kernel32.dll")
 	procGetACP               = encKernel32.NewProc("GetACP")
 	procGetOEMCP             = encKernel32.NewProc("GetOEMCP")
 	procMultiByteToWideChar  = encKernel32.NewProc("MultiByteToWideChar")

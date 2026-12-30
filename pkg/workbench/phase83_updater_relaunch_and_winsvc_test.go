@@ -224,7 +224,7 @@ func TestPhase83UpdaterPIDExitRelaunchLinuxBinPriorityWindowsDirChoiceAndService
 		"!macro customInit",
 		"!macro customInstall",
 		"!macro customUnInstallBefore",
-		"detect-orig-dir.ps1",
+		`SYSTEM\CurrentControlSet\Services\myterm-mydesk-svc`,
 		"myterm-mydesk-svc",
 		"myterm.exe.old",
 		"--mydesk-service-install",

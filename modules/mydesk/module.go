@@ -15,13 +15,10 @@ import (
 	"fmt"
 	"image"
 	"log"
-	"net"
 	"os"
 	"os/signal"
-	"runtime"
 	"strings"
 	"syscall"
-	"time"
 
 	md "myterm/pkg/mydesk"
 	"myterm/pkg/wb"
@@ -137,9 +134,6 @@ func (m *Module) Register(k *wb.Kernel) error {
 		OnStart: func(kern *wb.Kernel) {
 			if kern.App == nil {
 				return
-			}
-			if runtime.GOOS == "windows" {
-				go triggerWindowsFirstRunFirewallWarmup(kern.App)
 			}
 			if m.cfg.AutoOpenTab {
 				if kern.App.IsModularSubset() && !kern.App.HasFeature(workbench.FeatRemote) {
@@ -343,45 +337,3 @@ func (m *Module) tryHandleCLI(ctx context.Context) (bool, int, error) {
 	return false, 0, nil
 }
 
-func triggerWindowsFirstRunFirewallWarmup(appState *workbench.AppState) {
-	if runtime.GOOS != "windows" || appState == nil || appState.Settings == nil || appState.Settings.WinFirewallAuthorizedExe == nil {
-		return
-	}
-	exePath, err := os.Executable()
-	if err != nil || strings.TrimSpace(exePath) == "" {
-		return
-	}
-	exePath = strings.TrimSpace(exePath)
-	if strings.EqualFold(strings.TrimSpace(appState.Settings.WinFirewallAuthorizedExe.Peek()), exePath) {
-		return
-	}
-	if md.HasMyDeskFirewallRule(exePath) {
-		appState.PostUI(func() {
-			appState.Settings.WinFirewallAuthorizedExe.Set(exePath)
-			_ = appState.SaveVault()
-		})
-		return
-	}
-	if md.IsCurrentProcessElevated() {
-		if err := md.EnsureMyDeskFirewallRules(exePath); err == nil {
-			appState.PostUI(func() {
-				appState.Settings.WinFirewallAuthorizedExe.Set(exePath)
-				_ = appState.SaveVault()
-			})
-		}
-		return
-	}
-	tcpLn, tcpErr := net.Listen("tcp4", "0.0.0.0:0")
-	udpConn, udpErr := net.ListenPacket("udp4", "0.0.0.0:0")
-	time.Sleep(2500 * time.Millisecond)
-	if tcpErr == nil && tcpLn != nil {
-		_ = tcpLn.Close()
-	}
-	if udpErr == nil && udpConn != nil {
-		_ = udpConn.Close()
-	}
-	appState.PostUI(func() {
-		appState.Settings.WinFirewallAuthorizedExe.Set(exePath)
-		_ = appState.SaveVault()
-	})
-}

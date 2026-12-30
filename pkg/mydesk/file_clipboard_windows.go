@@ -10,6 +10,7 @@
 package mydesk
 
 import (
+	"golang.org/x/sys/windows"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -32,9 +33,9 @@ const (
 )
 
 var (
-	clipUser32              = syscall.NewLazyDLL("user32.dll")
-	clipKernel32            = syscall.NewLazyDLL("kernel32.dll")
-	clipShell32             = syscall.NewLazyDLL("shell32.dll")
+	clipUser32              = windows.NewLazySystemDLL("user32.dll")
+	clipKernel32            = windows.NewLazySystemDLL("kernel32.dll")
+	clipShell32             = windows.NewLazySystemDLL("shell32.dll")
 	procOpenClipboard       = clipUser32.NewProc("OpenClipboard")
 	procCloseClipboard      = clipUser32.NewProc("CloseClipboard")
 	procEmptyClipboard      = clipUser32.NewProc("EmptyClipboard")
@@ -104,7 +105,7 @@ func createTransientMessageHWND() uintptr {
 	return hwnd
 }
 
-func openWin32ClipboardWithOwnerRetry(openProc *syscall.LazyProc, hwnd uintptr) bool {
+func openWin32ClipboardWithOwnerRetry(openProc *windows.LazyProc, hwnd uintptr) bool {
 	_ = SyncInputThreadToActiveDesktop()
 	for attempt := 0; attempt < 10; attempt++ {
 		if r, _, _ := openProc.Call(hwnd); r != 0 {
@@ -122,7 +123,7 @@ func openWin32ClipboardWithOwnerRetry(openProc *syscall.LazyProc, hwnd uintptr) 
 
 // openWin32ClipboardWithRetry attaches the locked OS thread to the active input desktop and retries
 // `OpenClipboard(0)` briefly if `Explorer.exe`, `ClipSVC`, or `rdpclip.exe` momentarily holds the clipboard lock.
-func openWin32ClipboardWithRetry(openProc *syscall.LazyProc) bool {
+func openWin32ClipboardWithRetry(openProc *windows.LazyProc) bool {
 	return openWin32ClipboardWithOwnerRetry(openProc, 0)
 }
 

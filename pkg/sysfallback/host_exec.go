@@ -174,12 +174,9 @@ func ExecHostShCommand(ctx context.Context, script string, stdin io.Reader) (str
 func ExecHostWindowsPowerShellWithFallback(ctx context.Context, psScript string, cmdFallback string, stdin io.Reader) (string, error) {
 	if psBin, ok := ResolveHostPowerShell(); ok {
 		enc := EncodePowerShellUTF16LEBase64(psScript)
-		args := []string{"-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden"}
-		if strings.HasSuffix(strings.ToLower(psBin), "powershell.exe") || strings.HasSuffix(strings.ToLower(psBin), "powershell") {
-			args = append(args, "-ExecutionPolicy", "Bypass")
-		}
-		args = append(args, "-EncodedCommand", enc)
-		cmd := exec.CommandContext(ctx, psBin, args...)
+		// HideSubprocessWindow sets CREATE_NO_WINDOW directly via CreateProcessW, and inline commands do not load .ps1 scripts,
+		// so we intentionally omit -WindowStyle Hidden and -ExecutionPolicy Bypass to avoid EDR/AV command-line false positives.
+		cmd := exec.CommandContext(ctx, psBin, "-NoProfile", "-NonInteractive", "-EncodedCommand", enc)
 		HideSubprocessWindow(cmd)
 		if stdin != nil {
 			cmd.Stdin = stdin

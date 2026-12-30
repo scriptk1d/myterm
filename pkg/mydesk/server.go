@@ -309,6 +309,7 @@ type HostServer struct {
 	approvals        map[uint64]*pendingApprovalSlot
 	nextApprovalID   atomic.Uint64
 	onApprovalChange func()
+	onViewerChange   func()
 
 	relayConnected atomic.Bool
 	relayErrMu     sync.RWMutex
@@ -656,6 +657,7 @@ func (s *HostServer) Stop() {
 	if len(pend) > 0 && notifyApproval != nil {
 		go notifyApproval()
 	}
+	s.notifyViewerChange()
 
 	if cancel != nil {
 		cancel()
@@ -754,6 +756,7 @@ func (s *HostServer) SetViewerViewOnly(viewerID uint64, viewOnly bool) bool {
 		v.closeAllShells()
 	}
 	s.pushServerInfoToViewer(v)
+	s.notifyViewerChange()
 	return true
 }
 
@@ -1443,6 +1446,29 @@ func (s *HostServer) SetApprovalChangeCallback(fn func()) {
 	s.approvalsMu.Unlock()
 }
 
+// SetViewerChangeCallback registers an optional callback invoked immediately whenever remote viewers
+// connect, disconnect, or change input permissions.
+func (s *HostServer) SetViewerChangeCallback(fn func()) {
+	if s == nil {
+		return
+	}
+	s.approvalsMu.Lock()
+	s.onViewerChange = fn
+	s.approvalsMu.Unlock()
+}
+
+func (s *HostServer) notifyViewerChange() {
+	if s == nil {
+		return
+	}
+	s.approvalsMu.Lock()
+	fn := s.onViewerChange
+	s.approvalsMu.Unlock()
+	if fn != nil {
+		go fn()
+	}
+}
+
 // PendingApprovals returns all authenticated incoming connection requests currently awaiting local user approval.
 func (s *HostServer) PendingApprovals() []PendingApproval {
 	s.approvalsMu.Lock()
@@ -1522,8 +1548,45 @@ func (s *HostServer) KickViewer(id uint64) bool {
 	}
 	v.closed.Store(true)
 	v.closeAllShells()
-	_ = v.encConn.Close()
+	if v.encConn != nil {
+		_ = v.encConn.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+		_ = v.encConn.WriteMessage(MsgDisconnect, []byte("disconnected by local host user"))
+		_ = v.encConn.Close()
+	}
+	s.notifyViewerChange()
 	return true
+}
+
+// DisconnectAllViewers immediately disconnects all currently connected remote viewers.
+func (s *HostServer) DisconnectAllViewers() int {
+	if s == nil {
+		return 0
+	}
+	s.viewersMu.Lock()
+	list := make([]*hostViewer, 0, len(s.viewers))
+	for id, v := range s.viewers {
+		delete(s.viewers, id)
+		if v != nil {
+			list = append(list, v)
+		}
+	}
+	s.viewersMu.Unlock()
+	disconnected := 0
+	for _, v := range list {
+		if !v.closed.Swap(true) {
+			disconnected++
+		}
+		v.closeAllShells()
+		if v.encConn != nil {
+			_ = v.encConn.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+			_ = v.encConn.WriteMessage(MsgDisconnect, []byte("disconnected by local host user"))
+			_ = v.encConn.Close()
+		}
+	}
+	if len(list) > 0 {
+		s.notifyViewerChange()
+	}
+	return disconnected
 }
 
 // BroadcastClipboard sends updated UTF-8 clipboard text over the E2EE channel to all connected viewers.
@@ -1935,6 +1998,7 @@ func (s *HostServer) serveConnWithTransport(ctx context.Context, rawConn net.Con
 	s.activeViewers.Add(1)
 	releaseReservedSlot()
 	s.totalViewers.Add(1)
+	s.notifyViewerChange()
 
 	// Immediately advertise full capability flags (Input, VFS Files, PTY Shell), monitors, and wake frame loop!
 	s.pushServerInfoToViewer(viewer)
@@ -1962,6 +2026,7 @@ func (s *HostServer) serveConnWithTransport(ctx context.Context, rawConn net.Con
 		delete(s.viewers, vid)
 		s.viewersMu.Unlock()
 		s.activeViewers.Add(-1)
+		s.notifyViewerChange()
 		if !wasClosed && ctx.Err() != nil {
 			_ = encConn.SetWriteDeadline(time.Now().Add(150 * time.Millisecond))
 			_ = encConn.WriteMessage(MsgDisconnect, []byte("remote host service stopped"))
@@ -2382,7 +2447,7 @@ func (s *HostServer) captureBroadcastLoop(ctx context.Context) {
 
 		nowNs := time.Now().UnixNano()
 		frameSeq++
-		if frameSeq%20 == 1 {
+		if frameSeq%20 == 1 && s.activeViewers.Load() > 0 && s.allowInput.Load() {
 			s.refreshUIPIStatusIfChanged()
 		}
 

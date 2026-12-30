@@ -478,6 +478,7 @@ func (a *AppState) RestoreFromSystemTray() {
 		win.Show()
 		win.Restore()
 		win.Focus()
+		a.ScheduleRaiseMyDeskIndicatorInactive()
 	}
 }
 
@@ -488,6 +489,7 @@ func (a *AppState) ShutdownAllRemoteServicesAndSessions() {
 		return
 	}
 	a.shutdownOnce.Do(func() {
+		a.CloseMyDeskRemoteIndicatorWindow()
 		a.CloseAllDetachedOSWindows()
 		_ = a.SaveVault()
 		a.CloseRelayLivenessMonitor()

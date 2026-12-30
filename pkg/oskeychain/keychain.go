@@ -340,15 +340,14 @@ func (b macOSKeychainBackend) Delete(service, account string) error {
 	return nil
 }
 
-// --- Windows DPAPI (`System.Security.Cryptography.ProtectedData`) ---
+// --- Windows DPAPI (native Win32 CryptProtectData / CryptUnprotectData) ---
 
 type windowsDPAPIBackend struct{}
 
 func (windowsDPAPIBackend) Name() string { return "Windows DPAPI (CurrentUser)" }
 
 func (windowsDPAPIBackend) Available() bool {
-	_, ok := sysfallback.ResolveHostPowerShell()
-	return ok
+	return dpapiAvailableNative()
 }
 
 func dpapiBlobPath(service, account string) string {
@@ -368,42 +367,28 @@ func (b windowsDPAPIBackend) Store(service, account, secret string) error {
 	if err := os.MkdirAll(filepath.Dir(blobFile), 0o700); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-	defer cancel()
-	script := `Add-Type -AssemblyName System.Security; $b = [System.Text.Encoding]::UTF8.GetBytes([Console]::In.ReadToEnd()); $enc = [System.Security.Cryptography.ProtectedData]::Protect($b, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser); [System.IO.File]::WriteAllBytes($env:MYTERM_DPAPI_FILE, $enc)`
-	psBin, _ := sysfallback.ResolveHostPowerShell()
-	cmd := exec.CommandContext(ctx, psBin, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
-	sysfallback.HideSubprocessWindow(cmd)
-	cmd.Env = append(os.Environ(), "MYTERM_DPAPI_FILE="+blobFile)
-	cmd.Stdin = strings.NewReader(secret)
-	out, err := cmd.CombinedOutput()
+	cipher, err := dpapiProtectBytes([]byte(secret))
 	if err != nil {
-		return fmt.Errorf("oskeychain: Windows DPAPI protect: %w (%s)", err, strings.TrimSpace(sysfallback.NormalizeWindowsCommandOutput(out)))
+		return fmt.Errorf("oskeychain: Windows DPAPI protect: %w", err)
 	}
-	return nil
+	return os.WriteFile(blobFile, cipher, 0o600)
 }
 
 func (b windowsDPAPIBackend) Load(service, account string) (string, error) {
 	blobFile := dpapiBlobPath(service, account)
-	if _, err := os.Stat(blobFile); err != nil {
+	cipher, err := os.ReadFile(blobFile)
+	if err != nil {
 		return "", ErrNotFound
 	}
 	if !b.Available() {
 		return "", ErrNotFound
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-	defer cancel()
-	script := `Add-Type -AssemblyName System.Security; $enc = [System.IO.File]::ReadAllBytes($env:MYTERM_DPAPI_FILE); $dec = [System.Security.Cryptography.ProtectedData]::Unprotect($enc, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser); [Console]::Out.Write([System.Text.Encoding]::UTF8.GetString($dec))`
-	psBin, _ := sysfallback.ResolveHostPowerShell()
-	cmd := exec.CommandContext(ctx, psBin, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
-	sysfallback.HideSubprocessWindow(cmd)
-	cmd.Env = append(os.Environ(), "MYTERM_DPAPI_FILE="+blobFile)
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	if err := cmd.Run(); err != nil {
+	plain, err := dpapiUnprotectBytes(cipher)
+	if err != nil {
 		return "", ErrNotFound
 	}
-	return stdout.String(), nil
+	defer clear(plain)
+	return string(plain), nil
 }
 
 func (windowsDPAPIBackend) Delete(service, account string) error {

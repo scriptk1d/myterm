@@ -1,6 +1,7 @@
 package pty
 
 import (
+	"golang.org/x/sys/windows"
 	"errors"
 	"fmt"
 	"io"
@@ -13,14 +14,14 @@ import (
 )
 
 var (
-	kernel32                              = syscall.NewLazyDLL("kernel32.dll") // a KnownDLL
+	kernel32                              = windows.NewLazySystemDLL("kernel32.dll") // a KnownDLL
 	procCreatePseudoConsole               = kernel32.NewProc("CreatePseudoConsole")
 	procResizePseudoConsole               = kernel32.NewProc("ResizePseudoConsole")
 	procClosePseudoConsole                = kernel32.NewProc("ClosePseudoConsole")
 	procInitializeProcThreadAttributeList = kernel32.NewProc("InitializeProcThreadAttributeList")
 	procUpdateProcThreadAttribute         = kernel32.NewProc("UpdateProcThreadAttribute")
 	procDeleteProcThreadAttributeList     = kernel32.NewProc("DeleteProcThreadAttributeList")
-	procRtlGetVersion                     = syscall.NewLazyDLL("ntdll.dll").NewProc("RtlGetVersion") // a KnownDLL
+	procRtlGetVersion                     = windows.NewLazySystemDLL("ntdll.dll").NewProc("RtlGetVersion") // a KnownDLL
 )
 
 const (

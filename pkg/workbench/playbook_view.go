@@ -309,7 +309,7 @@ func (a *AppState) buildPlaybookTargetEnvForTab(targetTab *TabSession) playbook.
 			if runtime.GOOS == "windows" {
 				if psBin, ok := sysfallback.ResolveHostPowerShell(); ok {
 					enc := sysfallback.EncodePowerShellUTF16LEBase64(cmd)
-					c = exec.CommandContext(ctx, psBin, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", enc)
+					c = exec.CommandContext(ctx, psBin, "-NoProfile", "-NonInteractive", "-EncodedCommand", enc)
 				} else {
 					c = exec.CommandContext(ctx, sysfallback.ResolveHostWindowsCmdExe(), "/d", "/s", "/c", sysfallback.PrependCmdUTF8(cmd))
 				}

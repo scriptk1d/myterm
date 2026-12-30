@@ -14,6 +14,7 @@
 package webshare
 
 import (
+	"golang.org/x/sys/windows"
 	"errors"
 	"encoding/binary"
 	"fmt"
@@ -56,7 +57,7 @@ type winGUID struct {
 }
 
 var (
-	d3d11DLL              = syscall.NewLazyDLL("d3d11.dll")
+	d3d11DLL              = windows.NewLazySystemDLL("d3d11.dll")
 	procD3D11CreateDevice = d3d11DLL.NewProc("D3D11CreateDevice")
 
 	iidIDXGIDevice = winGUID{

@@ -30,7 +30,6 @@ import (
 	"myterm/pkg/mydesk"
 	"myterm/pkg/protocol"
 	"myterm/pkg/remotedesk"
-	"myterm/pkg/sysfallback"
 )
 
 // osClipboardGuard tracks the most recent remote-to-local file/text writes so Host OS clipboard change watchers
@@ -165,22 +164,7 @@ func writeOSFileClipboardFallback(absPaths []string) {
 		return
 	}
 	switch runtime.GOOS {
-	case "windows":
-		var quoted []string
-		for _, p := range absPaths {
-			escaped := strings.ReplaceAll(p, "'", "''")
-			quoted = append(quoted, "'"+escaped+"'")
-		}
-		script := "Set-Clipboard -LiteralPath @(" + strings.Join(quoted, ",") + ")"
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if psBin, ok := sysfallback.ResolveHostPowerShell(); ok {
-			cmd := exec.CommandContext(ctx, psBin, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
-			sysfallback.HideSubprocessWindow(cmd)
-			_ = cmd.Run()
-		}
-
-	case "darwin":
+	case "windows", "darwin":
 		_ = mydesk.SetHostOSClipboardFiles(absPaths)
 
 	case "linux":

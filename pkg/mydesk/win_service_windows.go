@@ -820,9 +820,10 @@ func EnsureMyDeskFirewallRules(exePath string) error {
 	for _, spec := range []struct {
 		name  string
 		proto string
+		ports string
 	}{
-		{name: myDeskFirewallRuleTCP, proto: "TCP"},
-		{name: myDeskFirewallRuleUDP, proto: "UDP"},
+		{name: myDeskFirewallRuleTCP, proto: "TCP", ports: "21118-21120"},
+		{name: myDeskFirewallRuleUDP, proto: "UDP", ports: "21118-21120,51820"},
 	} {
 		out, err := runNetshFirewall(
 			8*time.Second,
@@ -832,7 +833,8 @@ func EnsureMyDeskFirewallRules(exePath string) error {
 			"action=allow",
 			"program="+clean,
 			"protocol="+spec.proto,
-			"profile=any",
+			"localport="+spec.ports,
+			"profile=private,domain",
 			"enable=yes",
 		)
 		if err != nil && firstErr == nil {

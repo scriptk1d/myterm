@@ -132,9 +132,15 @@ clang-linux-mipsel: | $(BUILD_DIR)
 	$(CLANG) --target=mipsel-linux-gnu $(CLANG_SYSROOT_FLAG) $(BASE_CFLAGS) -pthread \
 		$(APP_SRCS) -o $(BUILD_DIR)/mydeskd-linux-mipsel $(CLANG_LD_FLAGS) -pthread
 
-clang-windows-x86_64: | $(BUILD_DIR)
+WINDRES ?= $(shell command -v x86_64-w64-mingw32-windres 2>/dev/null || command -v llvm-windres 2>/dev/null)
+WIN_RES_OBJ = $(if $(WINDRES),$(BUILD_DIR)/mydeskd_res.o,)
+
+$(BUILD_DIR)/mydeskd_res.o: src/mydeskd.rc src/mydeskd.manifest | $(BUILD_DIR)
+	$(WINDRES) -I src src/mydeskd.rc -o $(BUILD_DIR)/mydeskd_res.o
+
+clang-windows-x86_64: $(WIN_RES_OBJ) | $(BUILD_DIR)
 	$(CLANG) --target=x86_64-w64-mingw32 $(CLANG_SYSROOT_FLAG) $(BASE_CFLAGS) $(WIN_CLANG_WARN) \
-		$(APP_SRCS) -o $(BUILD_DIR)/mydeskd-windows-amd64.exe $(WIN_CLANG_LD) $(CLANG_LD_FLAGS) $(WIN_LIBS)
+		$(APP_SRCS) $(WIN_RES_OBJ) -o $(BUILD_DIR)/mydeskd-windows-amd64.exe $(WIN_CLANG_LD) $(CLANG_LD_FLAGS) $(WIN_LIBS)
 
 clang-darwin-arm64: | $(BUILD_DIR)
 	$(CLANG) --target=arm64-apple-darwin $(CLANG_SYSROOT_FLAG) $(BASE_CFLAGS) -pthread \
@@ -165,8 +171,8 @@ linux-riscv64: | $(BUILD_DIR)
 linux-mipsel: | $(BUILD_DIR)
 	mipsel-linux-gnu-gcc $(BASE_CFLAGS) -pthread $(APP_SRCS) -o $(BUILD_DIR)/mydeskd-linux-mipsel -pthread
 
-windows-x86_64: | $(BUILD_DIR)
-	x86_64-w64-mingw32-gcc $(BASE_CFLAGS) $(APP_SRCS) -o $(BUILD_DIR)/mydeskd-windows-amd64.exe $(WIN_LIBS)
+windows-x86_64: $(WIN_RES_OBJ) | $(BUILD_DIR)
+	x86_64-w64-mingw32-gcc $(BASE_CFLAGS) $(APP_SRCS) $(WIN_RES_OBJ) -o $(BUILD_DIR)/mydeskd-windows-amd64.exe $(WIN_LIBS)
 
 darwin-arm64: clang-darwin-arm64
 darwin-x86_64: clang-darwin-x86_64

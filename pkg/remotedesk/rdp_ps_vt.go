@@ -224,10 +224,12 @@ while (-not (Test-Path $StopFile)) {
             Remove-Item -Force $req.FullName -ErrorAction SilentlyContinue
             $vtScript = Join-Path $Root 'vt_worker.ps1'
             if ((Test-Path $vtScript) -and $vtDir -ne '') {
-                Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList @(
-                    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-                    '-File', $vtScript, '-SessionDir', $vtDir
+                $vtBody = [System.IO.File]::ReadAllText($vtScript, [System.Text.Encoding]::UTF8)
+                $vtCall = "& ([ScriptBlock]::Create([System.IO.File]::ReadAllText('" + ($vtScript -replace "'","''") + "',[System.Text.Encoding]::UTF8))) -SessionDir '" + ($vtDir -replace "'","''") + "'"
+                Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+                    '-NoProfile', '-NonInteractive', '-Command', $vtCall
                 ) | Out-Null
+                $null = $vtBody
             }
         } elseif ($req.Extension -eq '.exec') {
             $jobBase = [System.IO.Path]::GetFileNameWithoutExtension($req.Name)

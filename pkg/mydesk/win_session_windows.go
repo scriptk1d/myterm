@@ -54,8 +54,8 @@ const (
 )
 
 var (
-	wtsapi32DLL = syscall.NewLazyDLL("wtsapi32.dll")
-	sasDLL      = syscall.NewLazyDLL("sas.dll")
+	wtsapi32DLL = windows.NewLazySystemDLL("wtsapi32.dll")
+	sasDLL      = windows.NewLazySystemDLL("sas.dll")
 
 	procWTSQuerySessionInfoW     = wtsapi32DLL.NewProc("WTSQuerySessionInformationW")
 	procWTSEnumerateSessionsW    = wtsapi32DLL.NewProc("WTSEnumerateSessionsW")

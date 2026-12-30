@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -32,7 +31,7 @@ const (
 )
 
 var (
-	dispUser32                = syscall.NewLazyDLL("user32.dll")
+	dispUser32                = windows.NewLazySystemDLL("user32.dll")
 	procDispEnumDevicesW      = dispUser32.NewProc("EnumDisplayDevicesW")
 	procDispEnumSettingsW     = dispUser32.NewProc("EnumDisplaySettingsW")
 	procDispChangeSettingsExW = dispUser32.NewProc("ChangeDisplaySettingsExW")

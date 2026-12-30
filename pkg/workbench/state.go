@@ -1561,6 +1561,7 @@ func (a *AppState) BindWindow(w *mygo.Window) {
 		w.OnFocus(func() {
 			a.NoteActiveModalHostWindow(modalHostMain)
 		})
+		a.SyncMyDeskRemoteIndicatorWindow()
 	}
 }
 

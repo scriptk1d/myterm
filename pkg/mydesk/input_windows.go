@@ -9,6 +9,7 @@
 package mydesk
 
 import (
+	"golang.org/x/sys/windows"
 	"runtime"
 	"strings"
 	"sync"
@@ -49,8 +50,8 @@ const (
 
 var (
 	winInputDPIOnce sync.Once
-	inpUser32DLL    = syscall.NewLazyDLL("user32.dll")
-	inpShcoreDLL    = syscall.NewLazyDLL("shcore.dll")
+	inpUser32DLL    = windows.NewLazySystemDLL("user32.dll")
+	inpShcoreDLL    = windows.NewLazySystemDLL("shcore.dll")
 
 	procInpSetProcessDpiCtx = inpUser32DLL.NewProc("SetProcessDpiAwarenessContext")
 	procInpSetThreadDpiCtx  = inpUser32DLL.NewProc("SetThreadDpiAwarenessContext")
@@ -178,23 +179,23 @@ type winInputKeybdStruct struct {
 
 type windowsInputInjector struct {
 	mu          sync.Mutex
-	user32      *syscall.LazyDLL
-	kernel32    *syscall.LazyDLL
-	sendInput   *syscall.LazyProc
-	setCursor   *syscall.LazyProc
-	getMetrics  *syscall.LazyProc
-	mapVK       *syscall.LazyProc
-	openClip    *syscall.LazyProc
-	closeClip   *syscall.LazyProc
-	emptyClip   *syscall.LazyProc
-	setClipData *syscall.LazyProc
-	getClipData *syscall.LazyProc
-	globalAlloc *syscall.LazyProc
-	globalSize  *syscall.LazyProc
-	globalLock  *syscall.LazyProc
-	globalUnlk  *syscall.LazyProc
-	globalFree  *syscall.LazyProc
-	moveMemory  *syscall.LazyProc
+	user32      *windows.LazyDLL
+	kernel32    *windows.LazyDLL
+	sendInput   *windows.LazyProc
+	setCursor   *windows.LazyProc
+	getMetrics  *windows.LazyProc
+	mapVK       *windows.LazyProc
+	openClip    *windows.LazyProc
+	closeClip   *windows.LazyProc
+	emptyClip   *windows.LazyProc
+	setClipData *windows.LazyProc
+	getClipData *windows.LazyProc
+	globalAlloc *windows.LazyProc
+	globalSize  *windows.LazyProc
+	globalLock  *windows.LazyProc
+	globalUnlk  *windows.LazyProc
+	globalFree  *windows.LazyProc
+	moveMemory  *windows.LazyProc
 
 	originX     int
 	originY     int
@@ -207,8 +208,8 @@ type windowsInputInjector struct {
 // NewOSInputInjector creates a zero-CGO Win32 `SendInput` + native UTF-16 clipboard injector.
 func NewOSInputInjector(_ string) InputInjector {
 	ensureWindowsInputDPIAwareness()
-	u32 := syscall.NewLazyDLL("user32.dll")
-	k32 := syscall.NewLazyDLL("kernel32.dll")
+	u32 := windows.NewLazySystemDLL("user32.dll")
+	k32 := windows.NewLazySystemDLL("kernel32.dll")
 	return &windowsInputInjector{
 		user32:      u32,
 		kernel32:    k32,
