@@ -16,20 +16,34 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
 var (
-	magicJWTRe      = regexp.MustCompile(`^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$`)
-	magicHexRe      = regexp.MustCompile(`^(?:(?:0x|\\x)?[0-9a-fA-F]{2}[\s:,\-]*){4,}$`)
-	magicBase64Re   = regexp.MustCompile(`^[A-Za-z0-9+/=_\-\s]{8,}$`)
-	magicURLEncRe   = regexp.MustCompile(`%[0-9a-fA-F]{2}`)
-	magicHTMLEntRe  = regexp.MustCompile(`&(amp|lt|gt|quot|#39|#x[0-9a-fA-F]+|#[0-9]+);`)
-	magicEpochNumRe = regexp.MustCompile(`^\d{10}(\d{3})?(\d{3})?(\d{3})?$`)
+	magicRegexOnce  sync.Once
+	magicJWTRe      *regexp.Regexp
+	magicHexRe      *regexp.Regexp
+	magicBase64Re   *regexp.Regexp
+	magicURLEncRe   *regexp.Regexp
+	magicHTMLEntRe  *regexp.Regexp
+	magicEpochNumRe *regexp.Regexp
 )
+
+func initMagicRegexes() {
+	magicRegexOnce.Do(func() {
+		magicJWTRe = regexp.MustCompile(`^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$`)
+		magicHexRe = regexp.MustCompile(`^(?:(?:0x|\\x)?[0-9a-fA-F]{2}[\s:,\-]*){4,}$`)
+		magicBase64Re = regexp.MustCompile(`^[A-Za-z0-9+/=_\-\s]{8,}$`)
+		magicURLEncRe = regexp.MustCompile(`%[0-9a-fA-F]{2}`)
+		magicHTMLEntRe = regexp.MustCompile(`&(amp|lt|gt|quot|#39|#x[0-9a-fA-F]+|#[0-9]+);`)
+		magicEpochNumRe = regexp.MustCompile(`^\d{10}(\d{3})?(\d{3})?(\d{3})?$`)
+	})
+}
 
 // DetectMagic inspects input non-destructively and returns ranked decoding/inspection suggestions.
 func DetectMagic(input []byte) []MagicSuggestion {
+	initMagicRegexes()
 	trimmed := bytes.TrimSpace(input)
 	if len(trimmed) == 0 {
 		return nil

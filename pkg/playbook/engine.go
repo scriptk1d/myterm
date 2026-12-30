@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file engine.go
  * @brief Stateful multi-step automated Runbook Playbook Engine supporting `exec`, `upload`, `download`, `wait_tcp`, and `sleep` steps.
@@ -17,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"strconv"
@@ -110,9 +113,31 @@ type TargetEnv struct {
 }
 
 var (
-	pbVarRe           = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_.-]+)(?:=([^}|]*))?(?:\|\s*([a-zA-Z0-9_]+))?\s*\}\}`)
-	reSafeServiceUnit = regexp.MustCompile(`^[a-zA-Z0-9_.@-]{1,128}$`)
+	pbVarOnce sync.Once
+	pbVarRe   *regexp.Regexp
 )
+
+func getPBVarRe() *regexp.Regexp {
+	pbVarOnce.Do(func() {
+		pbVarRe = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_.-]+)(?:=([^}|]*))?(?:\|\s*([a-zA-Z0-9_]+))?\s*\}\}`)
+	})
+	return pbVarRe
+}
+
+func isSafePlaybookServiceUnit(s string) bool {
+	if s == "" || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '_' || c == '.' || c == '@' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
 
 func validatePlaybookLocalPath(rawTemplate, expanded string, forWrite bool) (string, error) {
 	if strings.ContainsRune(expanded, 0) || strings.ContainsAny(expanded, "\r\n") {
@@ -148,12 +173,12 @@ func validateBuiltInVars(spec Spec, vars map[string]string) error {
 		return nil
 	}
 	if c, ok := vars["container"]; ok && strings.TrimSpace(c) != "" {
-		if !reSafeServiceUnit.MatchString(strings.TrimSpace(c)) {
+		if !isSafePlaybookServiceUnit(strings.TrimSpace(c)) {
 			return fmt.Errorf("playbook: invalid container identifier %q", c)
 		}
 	}
 	if svc, ok := vars["service"]; ok && strings.TrimSpace(svc) != "" {
-		if !reSafeServiceUnit.MatchString(strings.TrimSpace(svc)) {
+		if !isSafePlaybookServiceUnit(strings.TrimSpace(svc)) {
 			return fmt.Errorf("playbook: invalid service unit identifier %q", svc)
 		}
 	}
@@ -171,8 +196,8 @@ func ExpandVars(input string, vars map[string]string) string {
 	if !strings.Contains(input, "{{") {
 		return input
 	}
-	return pbVarRe.ReplaceAllStringFunc(input, func(m string) string {
-		sub := pbVarRe.FindStringSubmatch(m)
+	return getPBVarRe().ReplaceAllStringFunc(input, func(m string) string {
+		sub := getPBVarRe().FindStringSubmatch(m)
 		if len(sub) < 2 {
 			return m
 		}
@@ -207,7 +232,7 @@ func ExtractTemplateVars(spec Spec) map[string]string {
 		out[k] = v
 	}
 	scan := func(s string) {
-		for _, sub := range pbVarRe.FindAllStringSubmatch(s, -1) {
+		for _, sub := range getPBVarRe().FindAllStringSubmatch(s, -1) {
 			if len(sub) >= 2 {
 				k := strings.TrimSpace(sub[1])
 				if _, exists := out[k]; !exists {

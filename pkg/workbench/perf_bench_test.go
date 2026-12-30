@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 package workbench_test
 
 import (
@@ -11,6 +13,9 @@ import (
 	"myterm/pkg/workbench"
 	"myterm/pkg/dataprotect"
 	"myterm/pkg/framer"
+	"myterm/pkg/protocol"
+	"myterm/pkg/remotedesk"
+	"myterm/pkg/vtterm"
 )
 
 // Legacy baseline implementations (preserved strictly in benchmark test to quantify real Before vs After speedup!)
@@ -253,5 +258,85 @@ func TestAcceleratedFormattersBitExactEquivalence(t *testing.T) {
 	now := time.Date(2026, 12, 17, 22, 20, 30, 123456000, time.Local)
 	if got, want := workbench.FormatClockMicrosFast(now), now.Format("15:04:05.000000"); got != want {
 		t.Fatalf("FormatClockMicrosFast = %q, want %q", got, want)
+	}
+}
+
+func BenchmarkPerf_FilerSort100Items_AcceleratedZeroAlloc(b *testing.B) {
+	seed := make([]workbench.FilerItem, 100)
+	seed[0] = workbench.FilerItem{Name: "..", IsDir: true}
+	for i := 1; i < len(seed); i++ {
+		seed[i] = workbench.FilerItem{
+			Name:  fmt.Sprintf("Project_Module_%03d_Config.YAML", (i*37)%100),
+			IsDir: i%4 == 0,
+			Size:  int64(i * 1024),
+		}
+	}
+	work := make([]workbench.FilerItem, len(seed))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		copy(work, seed)
+		workbench.SortFilerItemsByMode(work, "name", false)
+	}
+}
+
+func BenchmarkPerf_BuiltinThemesCatalog_CachedZeroSort(b *testing.B) {
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		themes := vtterm.BuiltinThemes()
+		if len(themes) == 0 {
+			b.Fatal("empty themes")
+		}
+	}
+}
+
+func BenchmarkPerf_NewConnDialogState_LazySchema(b *testing.B) {
+	reg := protocol.NewDefaultRegistry()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		st := workbench.NewConnDialogStateFor(reg)
+		if st == nil {
+			b.Fatal("nil state")
+		}
+	}
+}
+
+func BenchmarkPerf_WaitingDesktopPlaceholder_SharedZeroAlloc(b *testing.B) {
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		img := remotedesk.SharedWaitingDesktopPlaceholderFrame()
+		if img == nil {
+			b.Fatal("nil frame")
+		}
+	}
+}
+
+func TestAcceleratedCompareFoldAndMonthDayClock(t *testing.T) {
+	pairs := [][2]string{
+		{"alpha.go", "Beta.go"},
+		{"README.md", "readme.txt"},
+		{"config_01.json", "CONFIG_01.json"},
+		{"中文目录_A", "中文目录_B"},
+	}
+	for _, pr := range pairs {
+		got := workbench.CompareFoldFast(pr[0], pr[1])
+		la, lb := strings.ToLower(pr[0]), strings.ToLower(pr[1])
+		want := 0
+		if la < lb {
+			want = -1
+		} else if la > lb {
+			want = 1
+		}
+		if got != want {
+			t.Fatalf("CompareFoldFast(%q, %q) = %d, want %d", pr[0], pr[1], got, want)
+		}
+	}
+
+	ts := time.Date(2026, 5, 9, 8, 4, 59, 0, time.Local)
+	if got, want := workbench.FormatMonthDayClockFast(ts), ts.Format("01-02 15:04"); got != want {
+		t.Fatalf("FormatMonthDayClockFast = %q, want %q", got, want)
 	}
 }

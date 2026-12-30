@@ -365,7 +365,7 @@ func fillRectRGBA(img *image.RGBA, x0, y0, w, h int, col color.RGBA) {
 
 // WaitingDesktopPlaceholderFrame renders a distinct pre-connection slate blueprint grid so an unconnected
 // VNC/RDP tab never looks identical to an active VNC server stream.
-func WaitingDesktopPlaceholderFrame() *image.RGBA {
+var sharedWaitingDesktopPlaceholderOnce = sync.OnceValue(func() *image.RGBA {
 	const w, h = 800, 480
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	fillRectRGBA(img, 0, 0, w, h, color.RGBA{R: 15, G: 18, B: 28, A: 255})
@@ -379,4 +379,16 @@ func WaitingDesktopPlaceholderFrame() *image.RGBA {
 	drawBitmapText5x7(img, 200, 220, 2, "MYTERM REMOTE DESKTOP VIEWPORT", color.RGBA{R: 100, G: 116, B: 139, A: 255})
 	drawBitmapText5x7(img, 224, 248, 1, "WAITING FOR VNC / RDP FRAMEBUFFER STREAM...", color.RGBA{R: 71, G: 85, B: 105, A: 255})
 	return img
+})
+
+// SharedWaitingDesktopPlaceholderFrame returns the process-wide immutable waiting viewport placeholder image with zero per-tab pixel allocation.
+func SharedWaitingDesktopPlaceholderFrame() *image.RGBA {
+	return sharedWaitingDesktopPlaceholderOnce()
+}
+
+func WaitingDesktopPlaceholderFrame() *image.RGBA {
+	src := sharedWaitingDesktopPlaceholderOnce()
+	dst := image.NewRGBA(src.Rect)
+	copy(dst.Pix, src.Pix)
+	return dst
 }

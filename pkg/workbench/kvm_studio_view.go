@@ -314,6 +314,15 @@ func (st *KVMStudioState) StopAllLocalForwards() {
 	}
 }
 
+// HasKVMAux reports whether KVMAuxUIState has been initialized for app without allocating it.
+func (a *AppState) HasKVMAux() bool {
+	if a == nil {
+		return false
+	}
+	_, ok := kvmAuxMap.Load(a)
+	return ok
+}
+
 func (a *AppState) ensureKVMAux() *KVMAuxUIState {
 	if v, ok := kvmAuxMap.Load(a); ok {
 		return v.(*KVMAuxUIState)
@@ -375,7 +384,10 @@ func (a *AppState) ensureKVMAux() *KVMAuxUIState {
 		ConnProbeErr:   ui.NewSignal(""),
 		ConnDiscovered: ui.NewSignalFunc([]libvirt.DomainSummary{}, nil),
 	}
-	actual, _ := kvmAuxMap.LoadOrStore(a, st)
+	actual, loaded := kvmAuxMap.LoadOrStore(a, st)
+	if !loaded {
+		a.bumpLazyStudiosRev()
+	}
 	return actual.(*KVMAuxUIState)
 }
 

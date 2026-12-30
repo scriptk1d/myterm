@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file ops_tmux_cron.go
  * @brief Remote `tmux` Persistent Session Manager and Visual `crontab` Atomic Editor inside the Ops Workbench.
@@ -411,9 +413,9 @@ func RenderCrontabEditorModal(app *AppState) {
 		return
 	}
 	st := app.CronEditUI
-	aux := getV220Aux(app)
 
 	ui.DialogBase(st.Open, func(backdrop, panel ui.Element) {
+		aux := getV220Aux(app)
 		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		ApplyResizableStudioPanelStyle(app, panel, "cron.modal_title", 960, 0)
 

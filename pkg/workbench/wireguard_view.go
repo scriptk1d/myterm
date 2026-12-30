@@ -71,6 +71,7 @@ type WireGuardUIState struct {
 	mu            sync.Mutex
 	srvCfg        wireguard.ServerConfig
 	transitioning atomic.Bool
+	nicsProbed    sync.Once
 }
 
 var (
@@ -86,17 +87,9 @@ func WireGuardState(app *AppState) *WireGuardUIState {
 		return st
 	}
 	def := wireguard.DefaultServerConfig()
-	nics := mydesk.ListBindableNetworkInterfaces()
+	nics := mydesk.DefaultBootstrapNetworkInterfaces()
 	if def.Endpoint == "" {
-		for _, nic := range nics {
-			if nic.IP != "" && nic.IP != "0.0.0.0" && nic.IP != "127.0.0.1" {
-				def.Endpoint = fmt.Sprintf("%s:%d", nic.IP, def.ListenPort)
-				break
-			}
-		}
-		if def.Endpoint == "" {
-			def.Endpoint = fmt.Sprintf("127.0.0.1:%d", def.ListenPort)
-		}
+		def.Endpoint = fmt.Sprintf("127.0.0.1:%d", def.ListenPort)
 	}
 	st := &WireGuardUIState{
 		app:                 app,
@@ -231,6 +224,9 @@ func (st *WireGuardUIState) ApplyStoredWireGuardSection(sec *vault.WireGuardVaul
 	st.srvCfg = cfg
 	st.mu.Unlock()
 
+	if cfg.ListenIP != "" && cfg.ListenIP != "0.0.0.0" && cfg.ListenIP != "127.0.0.1" {
+		st.EnsureNICsProbed()
+	}
 	st.ServerListenIP.Set(cfg.ListenIP)
 	if st.isKnownNICIP(cfg.ListenIP) {
 		st.ServerNICChoice.Set(cfg.ListenIP)
@@ -250,6 +246,32 @@ func (st *WireGuardUIState) ApplyStoredWireGuardSection(sec *vault.WireGuardVaul
 
 	wireguard.DefaultManager.ReplaceProfiles(sec.ClientProfiles)
 	st.bump()
+}
+
+// EnsureNICsProbed enumerates active local IPv4 network interfaces on first WireGuard UI expansion or studio launch.
+func (st *WireGuardUIState) EnsureNICsProbed() {
+	if st == nil {
+		return
+	}
+	st.nicsProbed.Do(func() {
+		nics := mydesk.ListBindableNetworkInterfaces()
+		st.AvailableNICs.Set(nics)
+		defaultLoopback := fmt.Sprintf("127.0.0.1:%s", strings.TrimSpace(st.ServerPort.Peek()))
+		if strings.TrimSpace(st.ServerEndpoint.Peek()) == defaultLoopback {
+			for _, nic := range nics {
+				if nic.IP != "" && nic.IP != "0.0.0.0" && nic.IP != "127.0.0.1" {
+					ep := fmt.Sprintf("%s:%s", nic.IP, strings.TrimSpace(st.ServerPort.Peek()))
+					st.ServerEndpoint.Set(ep)
+					st.mu.Lock()
+					if st.srvCfg.Endpoint == defaultLoopback || st.srvCfg.Endpoint == "" {
+						st.srvCfg.Endpoint = ep
+					}
+					st.mu.Unlock()
+					break
+				}
+			}
+		}
+	})
 }
 
 func (st *WireGuardUIState) isKnownNICIP(ip string) bool {
@@ -641,6 +663,7 @@ func RenderWireGuardToolkitSection(app *AppState) {
 }
 
 func renderWireGuardToolkitBody(app *AppState, st *WireGuardUIState) {
+	st.EnsureNICsProbed()
 	ui.Dynamic(func() {
 		_ = app.Locale.Get()
 		_ = st.Revision.Get()
@@ -905,6 +928,7 @@ func RenderWireGuardStudioModal(app *AppState) {
 	st := WireGuardState(app)
 
 	ui.DialogBase(st.StudioOpen, func(backdrop, panel ui.Element) {
+		st.EnsureNICsProbed()
 		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		ApplyResizableStudioPanelStyle(app, panel, "wg.title", 900, 620)
 		panel.Style(s.Overflow(s.Clip)).Children(func() {

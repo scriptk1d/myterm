@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file windows_ops.go
  * @brief Pure-Go target OS polyglot detection and native Windows (`Get-Service`, `Get-ScheduledTask` / `schtasks`,
@@ -11,21 +13,78 @@ import (
 	"encoding/csv"
 	"errors"
 	"fmt"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"myterm/pkg/sysfallback"
 )
 
-var (
-	safeWinServiceNameRe = regexp.MustCompile(`^[\p{L}\p{N}_.$@-]{1,128}$`)
-	// Allow Unicode letters & digits (e.g. Chinese/CJK task folder & task names) while blocking shell/PS metacharacters (`'"$;|&<>`).
-	safeWinTaskSegmentRe = regexp.MustCompile(`^[\p{L}\p{N}_.\s()\\,\[\]+-]{1,260}$`)
-	safeWSLDistroRe      = regexp.MustCompile(`^[\p{L}\p{N}_.-]{1,128}$`)
-	safeLaunchdLabelRe   = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,180}$`)
-)
+func isSafeWinServiceName(s string) bool {
+	if s == "" || !utf8.ValidString(s) {
+		return false
+	}
+	n := 0
+	for _, r := range s {
+		n++
+		if n > 128 {
+			return false
+		}
+		if unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_' || r == '.' || r == '$' || r == '@' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return n >= 1
+}
+
+// isSafeWinTaskSegment allows Unicode letters and digits while blocking shell/PowerShell metacharacters.
+func isSafeWinTaskSegment(s string) bool {
+	if s == "" || !utf8.ValidString(s) {
+		return false
+	}
+	n := 0
+	for _, r := range s {
+		n++
+		if n > 260 {
+			return false
+		}
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			continue
+		}
+		switch r {
+		case '_', '.', ' ', '\t', '\n', '\f', '\r', '(', ')', '\\', ',', '[', ']', '+', '-':
+			continue
+		default:
+			return false
+		}
+	}
+	return n >= 1
+}
+
+func isSafeWSLDistro(s string) bool {
+	if s == "" || !utf8.ValidString(s) {
+		return false
+	}
+	n := 0
+	for _, r := range s {
+		n++
+		if n > 128 {
+			return false
+		}
+		if unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_' || r == '.' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return n >= 1
+}
+
+func isSafeLaunchdLabel(s string) bool {
+	return isSafeASCIIIdent(s, 180, false)
+}
 
 // WindowsService describes one Windows NT Service queried via PowerShell `Get-Service`.
 type WindowsService struct {
@@ -139,7 +198,7 @@ func psSingleQuote(s string) string {
 // ValidateWindowsServiceName ensures a Windows service short name contains no shell injection metacharacters.
 func ValidateWindowsServiceName(name string) error {
 	n := strings.TrimSpace(name)
-	if !safeWinServiceNameRe.MatchString(n) {
+	if !isSafeWinServiceName(n) {
 		return fmt.Errorf("opsprobe: invalid Windows service name %q", name)
 	}
 	return nil
@@ -232,10 +291,10 @@ func BuildWindowsServiceActionCommand(serviceName, action string) (string, error
 func ValidateWindowsTaskIdentifier(taskPath, taskName string) error {
 	tp := strings.TrimSpace(taskPath)
 	tn := strings.TrimSpace(taskName)
-	if tn == "" || !safeWinTaskSegmentRe.MatchString(tn) || strings.Contains(tn, `\`) {
+	if tn == "" || !isSafeWinTaskSegment(tn) || strings.Contains(tn, `\`) {
 		return fmt.Errorf("opsprobe: invalid Windows scheduled task name %q", taskName)
 	}
-	if tp != "" && (!safeWinTaskSegmentRe.MatchString(tp) || !strings.HasPrefix(tp, `\`)) {
+	if tp != "" && (!isSafeWinTaskSegment(tp) || !strings.HasPrefix(tp, `\`)) {
 		return fmt.Errorf("opsprobe: invalid Windows scheduled task path %q", taskPath)
 	}
 	return nil
@@ -445,7 +504,7 @@ func ParseWSLDistros(raw string) ([]WSLDistro, error) {
 		}
 		state := fields[len(fields)-2]
 		name := strings.Join(fields[:len(fields)-2], " ")
-		if !safeWSLDistroRe.MatchString(name) {
+		if !isSafeWSLDistro(name) {
 			continue
 		}
 		out = append(out, WSLDistro{
@@ -465,7 +524,7 @@ func BuildWSLActionCommand(distroName, action string) (string, error) {
 		return "wsl.exe --shutdown", nil
 	}
 	d := strings.TrimSpace(distroName)
-	if !safeWSLDistroRe.MatchString(d) {
+	if !isSafeWSLDistro(d) {
 		return "", fmt.Errorf("opsprobe: invalid WSL distribution name %q", distroName)
 	}
 	q := psSingleQuote(d)
@@ -522,7 +581,7 @@ func ParseLaunchdServices(raw string) ([]LaunchdService, error) {
 		pid := fields[0]
 		status := fields[1]
 		label := fields[2]
-		if !safeLaunchdLabelRe.MatchString(label) {
+		if !isSafeLaunchdLabel(label) {
 			continue
 		}
 		running := pid != "-" && pid != "0"
@@ -551,7 +610,7 @@ func ParseLaunchdServices(raw string) ([]LaunchdService, error) {
 // BuildLaunchdActionCommand builds a safe macOS `launchctl` lifecycle command (`start`, `stop`, `status`).
 func BuildLaunchdActionCommand(label, action string) (string, error) {
 	lb := strings.TrimSpace(label)
-	if !safeLaunchdLabelRe.MatchString(lb) {
+	if !isSafeLaunchdLabel(lb) {
 		return "", fmt.Errorf("opsprobe: invalid launchd service label %q", label)
 	}
 	q := shellSingleQuote(lb)

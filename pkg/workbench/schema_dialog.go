@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file schema_dialog.go
  * @brief Schema-driven categorized New Connection dialog with custom display name and target folder picker.
@@ -72,6 +74,7 @@ type NewConnDialogState struct {
 
 	strSignals   map[string]*ui.Signal[string]
 	boolSignals  map[string]*ui.Signal[bool]
+	initNS       map[string]bool
 	framerSchema protocol.ConfigSchema
 }
 
@@ -118,15 +121,10 @@ func NewConnDialogStateFor(reg *protocol.ProtocolRegistry) *NewConnDialogState {
 		SerialPicker:     NewSerialPickerState(),
 		strSignals:       make(map[string]*ui.Signal[string]),
 		boolSignals:      make(map[string]*ui.Signal[bool]),
+		initNS:           make(map[string]bool),
 		framerSchema:     framer.Schema(),
 	}
 
-	for _, meta := range drivers {
-		if drv, ok := reg.DriverByName(meta.Name); ok {
-			st.initSchemaSignals(meta.Name, drv.Schema())
-		}
-	}
-	st.initSchemaSignals("framer", st.framerSchema)
 	st.initRouteSignals()
 	return st
 }
@@ -149,7 +147,30 @@ func (d *NewConnDialogState) SelectCategory(fam ConnFamily) {
 	}
 }
 
+func (d *NewConnDialogState) ensureNamespaceInit(ns string) {
+	if d == nil || ns == "" || d.initNS[ns] {
+		return
+	}
+	if d.initNS == nil {
+		d.initNS = make(map[string]bool)
+	}
+	if ns == "framer" {
+		d.initNS[ns] = true
+		d.initSchemaSignals(ns, d.framerSchema)
+		return
+	}
+	if d.Reg != nil {
+		if drv, ok := d.Reg.DriverByName(ns); ok {
+			d.initNS[ns] = true
+			d.initSchemaSignals(ns, drv.Schema())
+		}
+	}
+}
+
 func (d *NewConnDialogState) initSchemaSignals(ns string, schema protocol.ConfigSchema) {
+	if d.initNS != nil {
+		d.initNS[ns] = true
+	}
 	for _, f := range schema.Fields {
 		k := ns + ":" + f.Key
 		if f.Type == protocol.FieldBool {
@@ -166,6 +187,7 @@ func (d *NewConnDialogState) initSchemaSignals(ns string, schema protocol.Config
 }
 
 func (d *NewConnDialogState) strSig(ns, key string) *ui.Signal[string] {
+	d.ensureNamespaceInit(ns)
 	k := ns + ":" + key
 	if sig, ok := d.strSignals[k]; ok {
 		return sig
@@ -176,6 +198,7 @@ func (d *NewConnDialogState) strSig(ns, key string) *ui.Signal[string] {
 }
 
 func (d *NewConnDialogState) boolSig(ns, key string) *ui.Signal[bool] {
+	d.ensureNamespaceInit(ns)
 	k := ns + ":" + key
 	if sig, ok := d.boolSignals[k]; ok {
 		return sig
@@ -222,8 +245,10 @@ func (d *NewConnDialogState) ResetForNewConnection(targetFolder string) {
 	firstDriver := ""
 	firstScheme := ""
 	for _, m := range drivers {
-		if drv, ok := d.Reg.DriverByName(m.Name); ok {
-			d.resetSchemaDefaults(m.Name, drv.Schema())
+		if d.initNS[m.Name] {
+			if drv, ok := d.Reg.DriverByName(m.Name); ok {
+				d.resetSchemaDefaults(m.Name, drv.Schema())
+			}
 		}
 		if m.Name == "ssh" {
 			firstDriver = m.Name
@@ -238,7 +263,9 @@ func (d *NewConnDialogState) ResetForNewConnection(targetFolder string) {
 			firstScheme = drivers[0].Schemes[0]
 		}
 	}
-	d.resetSchemaDefaults("framer", d.framerSchema)
+	if d.initNS["framer"] {
+		d.resetSchemaDefaults("framer", d.framerSchema)
+	}
 
 	initCaps := CapabilitiesForDriver(firstDriver, firstScheme)
 	initFam := FamilyForDriver(firstDriver)
@@ -298,7 +325,9 @@ func (a *AppState) OpenNewConnectionDialogInFolder(folder string) {
 	if a == nil {
 		return
 	}
-	a.KeyringState().ConnBoundKeyringID.Set("")
+	if a.HasKeyringState() {
+		a.KeyringState().ConnBoundKeyringID.Set("")
+	}
 	if a.DraftState != nil {
 		a.DraftState.ResetForNewConnection(folder)
 	}

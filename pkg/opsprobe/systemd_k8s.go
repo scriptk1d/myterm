@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file systemd_k8s.go
  * @brief Pure-Go multi-init POSIX service discovery/control (`systemd` -> `OpenRC` -> `SysVinit/OpenWrt/BSD` -> `launchd`)
@@ -9,7 +11,6 @@ package opsprobe
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,11 +18,36 @@ import (
 	"myterm/pkg/sysfallback"
 )
 
-var (
-	safeSystemdUnitRe = regexp.MustCompile(`^[a-zA-Z0-9_.@-]+\.(service|timer|socket|target|mount|path|initd|openrc|launchd)$`)
-	safeServiceBaseRe = regexp.MustCompile(`^[a-zA-Z0-9_.@-]+$`)
-	safeK8sIdentRe    = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
-)
+func isSafeASCIIIdent(s string, maxLen int, allowAt bool) bool {
+	if s == "" || (maxLen > 0 && len(s) > maxLen) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '_' || c == '.' || c == '-' || (allowAt && c == '@')
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeSystemdUnit(u string) bool {
+	dot := strings.LastIndexByte(u, '.')
+	if dot <= 0 || dot >= len(u)-1 {
+		return false
+	}
+	switch u[dot+1:] {
+	case "service", "timer", "socket", "target", "mount", "path", "initd", "openrc", "launchd":
+		return isSafeASCIIIdent(u[:dot], 0, true)
+	default:
+		return false
+	}
+}
+
+func isSafeServiceBase(s string) bool { return isSafeASCIIIdent(s, 0, true) }
+func isSafeK8sIdent(s string) bool    { return isSafeASCIIIdent(s, 0, false) }
 
 const k8sPathAndResolverSnippet = `export LC_ALL=C PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/homebrew/bin:/snap/bin:/run/current-system/sw/bin"
 _myterm_kubectl() {
@@ -62,7 +88,7 @@ type K8sPod struct {
 // ValidateSystemdUnitName verifies that unit is a strict, shell-safe unit identifier.
 func ValidateSystemdUnitName(unit string) error {
 	u := strings.TrimSpace(unit)
-	if !safeSystemdUnitRe.MatchString(u) {
+	if !isSafeSystemdUnit(u) {
 		return fmt.Errorf("opsprobe: invalid systemd unit name %q", unit)
 	}
 	return nil
@@ -71,7 +97,7 @@ func ValidateSystemdUnitName(unit string) error {
 // ValidateK8sIdentifier verifies a Kubernetes namespace, pod, or container name against shell metacharacters.
 func ValidateK8sIdentifier(name string) error {
 	s := strings.TrimSpace(name)
-	if !safeK8sIdentRe.MatchString(s) {
+	if !isSafeK8sIdent(s) {
 		return fmt.Errorf("opsprobe: invalid Kubernetes identifier %q", name)
 	}
 	return nil
@@ -196,7 +222,7 @@ func ParseSystemdUnits(raw string) ([]SystemdUnit, error) {
 			if lb > 0 && rb > lb {
 				svc := strings.TrimSpace(clean[:lb])
 				stRaw := strings.ToLower(strings.TrimSpace(clean[lb+1 : rb]))
-				if !safeServiceBaseRe.MatchString(svc) {
+				if !isSafeServiceBase(svc) {
 					continue
 				}
 				unitName := svc + ".openrc"
@@ -234,7 +260,7 @@ func ParseSystemdUnits(raw string) ([]SystemdUnit, error) {
 				if rb > 1 {
 					sym := strings.TrimSpace(clean[1:rb])
 					svc := strings.TrimSpace(clean[rb+1:])
-					if !safeServiceBaseRe.MatchString(svc) {
+					if !isSafeServiceBase(svc) {
 						continue
 					}
 					unitName := svc + ".initd"
@@ -258,7 +284,7 @@ func ParseSystemdUnits(raw string) ([]SystemdUnit, error) {
 				continue
 			}
 			parts := strings.Fields(clean)
-			if len(parts) >= 2 && safeServiceBaseRe.MatchString(parts[0]) {
+			if len(parts) >= 2 && isSafeServiceBase(parts[0]) {
 				unitName := parts[0] + ".initd"
 				if _, dup := seenUnits[unitName]; dup {
 					continue
@@ -286,7 +312,7 @@ func ParseSystemdUnits(raw string) ([]SystemdUnit, error) {
 				continue
 			}
 			fields := strings.Fields(clean)
-			if len(fields) >= 3 && safeServiceBaseRe.MatchString(fields[2]) {
+			if len(fields) >= 3 && isSafeServiceBase(fields[2]) {
 				lbl := fields[2]
 				unitName := lbl + ".launchd"
 				if _, dup := seenUnits[unitName]; dup {

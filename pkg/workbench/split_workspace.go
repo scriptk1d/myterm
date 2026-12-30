@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file split_workspace.go
  * @brief In-place Enter-to-Reconnect preserving VT scrollback, target cloning, and POSIX-safe hotkeys.
@@ -547,6 +549,9 @@ func (a *AppState) onTabConnectionFailureUI(tab *TabSession, reason string) {
 		return
 	}
 	scheme := ExtractURIScheme(tab.RawURI)
+	if tab.DesktopView == nil && isGraphicalDesktopSchemeName(scheme) {
+		tab.EnsureDesktopView()
+	}
 	if tab.DesktopView != nil {
 		syncRemoteDesktopDiagnosticLogs(a, tab, tab.DesktopView)
 		if reason != "" && !tab.DesktopView.AutoOpenedOnErr {

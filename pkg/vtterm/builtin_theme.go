@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file builtin_theme.go
  * @brief Pure-Go Native GPU Virtual Terminal component (builtin_theme.go).
@@ -17,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo/style"
 )
@@ -54,25 +57,81 @@ func BuiltinTheme(name string) (*Theme, error) {
 
 // BuiltinThemes returns the names BuiltinTheme takes, sorted: those of the
 // user's theme files and of the themes modern terminal ships.
-func BuiltinThemes() []string {
-	names := make([]string, 0, len(builtinThemes))
-	for _, t := range builtinThemes {
-		names = append(names, t.name)
+var (
+	sortedBuiltinThemeNamesOnce sync.Once
+	sortedBuiltinThemeNames     []string
+)
+
+func compareFoldThemeName(a, b string) int {
+	n := len(a)
+	if len(b) < n {
+		n = len(b)
 	}
+	for i := 0; i < n; i++ {
+		ca, cb := a[i], b[i]
+		if ca >= 0x80 || cb >= 0x80 {
+			if c := strings.Compare(strings.ToLower(a), strings.ToLower(b)); c != 0 {
+				return c
+			}
+			return strings.Compare(a, b)
+		}
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			if ca < cb {
+				return -1
+			}
+			return 1
+		}
+	}
+	if len(a) != len(b) {
+		if len(a) < len(b) {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a, b)
+}
+
+func getSortedBuiltinOnlyThemeNames() []string {
+	sortedBuiltinThemeNamesOnce.Do(func() {
+		names := make([]string, len(builtinThemes))
+		for i, t := range builtinThemes {
+			names[i] = t.name
+		}
+		slices.SortFunc(names, compareFoldThemeName)
+		sortedBuiltinThemeNames = slices.Compact(names)
+	})
+	return sortedBuiltinThemeNames
+}
+
+func BuiltinThemes() []string {
+	base := getSortedBuiltinOnlyThemeNames()
+	var custom []string
 	for _, dir := range builtinThemesDirs() {
-		entries, _ := os.ReadDir(dir)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
 		for _, e := range entries {
 			if !e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
-				names = append(names, e.Name())
+				custom = append(custom, e.Name())
 			}
 		}
 	}
-	slices.SortFunc(names, func(a, b string) int {
-		if c := strings.Compare(strings.ToLower(a), strings.ToLower(b)); c != 0 {
-			return c
-		}
-		return strings.Compare(a, b)
-	})
+	if len(custom) == 0 {
+		out := make([]string, len(base))
+		copy(out, base)
+		return out
+	}
+	names := make([]string, 0, len(base)+len(custom))
+	names = append(names, base...)
+	names = append(names, custom...)
+	slices.SortFunc(names, compareFoldThemeName)
 	return slices.Compact(names)
 }
 

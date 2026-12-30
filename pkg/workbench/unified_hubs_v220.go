@@ -746,6 +746,24 @@ func newV220AuxState() *v220AuxUIState {
 	}
 }
 
+func hasV220Aux(app *AppState) bool {
+	if app == nil {
+		return false
+	}
+	_, ok := appV220AuxMap.Load(app)
+	return ok
+}
+
+func isV220SSHCfgTabOpenPeek(app *AppState) bool {
+	if app == nil {
+		return false
+	}
+	if v, ok := appV220AuxMap.Load(app); ok {
+		return v.(*v220AuxUIState).sshCfgTabOpen.Peek()
+	}
+	return false
+}
+
 func getV220Aux(app *AppState) *v220AuxUIState {
 	if app == nil {
 		return newV220AuxState()
@@ -754,7 +772,10 @@ func getV220Aux(app *AppState) *v220AuxUIState {
 		return existing.(*v220AuxUIState)
 	}
 	created := newV220AuxState()
-	actual, _ := appV220AuxMap.LoadOrStore(app, created)
+	actual, loaded := appV220AuxMap.LoadOrStore(app, created)
+	if !loaded {
+		app.bumpLazyStudiosRev()
+	}
 	return actual.(*v220AuxUIState)
 }
 

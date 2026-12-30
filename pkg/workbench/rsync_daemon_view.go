@@ -55,7 +55,8 @@ type RsyncDaemonUIState struct {
 	srv      *rsync.Server
 	txBytes  atomic.Uint64
 	rxBytes  atomic.Uint64
-	usingBin bool
+	usingBin   bool
+	nicsProbed sync.Once
 }
 
 // NewRsyncDaemonUIState creates default state for the built-in Rsync Server.
@@ -69,7 +70,7 @@ func NewRsyncDaemonUIState(defaultDir string) *RsyncDaemonUIState {
 		BindHostLabel:   ui.NewSignal(""),
 		CustomBindIP:    ui.NewSignal(""),
 		BindPort:        ui.NewSignal("8873"),
-		AvailableNICs:   ui.NewSignalFunc(mydesk.ListBindableNetworkInterfaces(), nil),
+		AvailableNICs:   ui.NewSignalFunc(mydesk.DefaultBootstrapNetworkInterfaces(), nil),
 		ModuleName:      ui.NewSignal("share"),
 		RootDir:         ui.NewSignal(defaultDir),
 		Writable:        ui.NewSignal(true),
@@ -82,6 +83,16 @@ func NewRsyncDaemonUIState(defaultDir string) *RsyncDaemonUIState {
 		ErrorText:       ui.NewSignal(""),
 		RecentLogs:      ui.NewSignalFunc([]string{}, nil),
 	}
+}
+
+// EnsureRsyncDaemonNICsProbed populates local network interfaces once when the Rsync Daemon UI is opened.
+func (a *AppState) EnsureRsyncDaemonNICsProbed() {
+	if a == nil || a.RsyncDaemonUI == nil {
+		return
+	}
+	a.RsyncDaemonUI.nicsProbed.Do(func() {
+		a.RefreshRsyncDaemonNICs()
+	})
 }
 
 // RefreshRsyncDaemonNICs refreshes the bindable network interface list for the Toolkit Rsync Daemon card.
@@ -714,6 +725,7 @@ func RenderRsyncDaemonToolkitCard(app *AppState) {
 		},
 		nil,
 		func() {
+			app.EnsureRsyncDaemonNICsProbed()
 			renderRsyncDaemonControlsBody(app, true)
 		},
 	)
@@ -727,6 +739,7 @@ func RenderRsyncDaemonStudioPane(app *AppState) {
 	if app.RsyncDaemonUI == nil {
 		app.RsyncDaemonUI = NewRsyncDaemonUIState(app.localFilerDir)
 	}
+	app.EnsureRsyncDaemonNICsProbed()
 	u := app.RsyncDaemonUI
 
 	ui.Column().Style(s.Gap(10), s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).Children(func() {

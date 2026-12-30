@@ -118,6 +118,35 @@ func newCryptoLabStudioState() *CryptoLabStudioState {
 	}
 }
 
+// HasCryptoLabState reports whether the primary CryptoLabStudioState has been initialized for app.
+func (a *AppState) HasCryptoLabState() bool {
+	if a == nil {
+		return false
+	}
+	_, ok := appCryptoLabMap.Load(a)
+	return ok
+}
+
+// HasQuickCryptoState reports whether the Quick Selection CryptoLabStudioState has been initialized for app.
+func (a *AppState) HasQuickCryptoState() bool {
+	if a == nil {
+		return false
+	}
+	_, ok := appQuickCryptoMap.Load(a)
+	return ok
+}
+
+// IsQuickCryptoOpenPeek reports whether the Quick Selection Crypto popup is currently open without allocating state.
+func (a *AppState) IsQuickCryptoOpenPeek() bool {
+	if a == nil {
+		return false
+	}
+	if v, ok := appQuickCryptoMap.Load(a); ok {
+		return v.(*CryptoLabStudioState).Open.Peek()
+	}
+	return false
+}
+
 // CryptoLabState returns the primary per-AppState CryptoLabStudioState bound to the Main-View `TabKindCrypto` tab.
 func (a *AppState) CryptoLabState() *CryptoLabStudioState {
 	if a == nil {
@@ -127,7 +156,10 @@ func (a *AppState) CryptoLabState() *CryptoLabStudioState {
 		return v.(*CryptoLabStudioState)
 	}
 	created := newCryptoLabStudioState()
-	actual, _ := appCryptoLabMap.LoadOrStore(a, created)
+	actual, loaded := appCryptoLabMap.LoadOrStore(a, created)
+	if !loaded {
+		a.bumpLazyStudiosRev()
+	}
 	return actual.(*CryptoLabStudioState)
 }
 
@@ -140,7 +172,10 @@ func (a *AppState) QuickCryptoState() *CryptoLabStudioState {
 		return v.(*CryptoLabStudioState)
 	}
 	created := newCryptoLabStudioState()
-	actual, _ := appQuickCryptoMap.LoadOrStore(a, created)
+	actual, loaded := appQuickCryptoMap.LoadOrStore(a, created)
+	if !loaded {
+		a.bumpLazyStudiosRev()
+	}
 	return actual.(*CryptoLabStudioState)
 }
 
@@ -233,7 +268,7 @@ func SyncCryptoLabTabLifecycle(app *AppState) {
 		return
 	}
 	st := app.CryptoLabState()
-	wasOpen := st.Open.Peek()
+	wasOpen := false
 	ui.Effect(func() {
 		openNow := st.Open.Get()
 		if openNow && !wasOpen {
@@ -958,8 +993,21 @@ func RenderQuickSelectionCryptoDialog(app *AppState) {
 // RenderCryptoLabStudioDialog is retained as a no-op alias so legacy callers compile cleanly;
 // direct Crypto Workbench opens in Main View (`TabKindCrypto`) while terminal selection uses `RenderQuickSelectionCryptoDialog`.
 func RenderCryptoLabStudioDialog(app *AppState) {
-	SyncCryptoLabTabLifecycle(app)
-	RenderQuickSelectionCryptoDialog(app)
+	if app == nil {
+		return
+	}
+	ui.Show(func() bool {
+		_ = app.lazyStudiosRev.Get()
+		return app.HasCryptoLabState()
+	}, func() {
+		SyncCryptoLabTabLifecycle(app)
+	})
+	ui.Show(func() bool {
+		_ = app.lazyStudiosRev.Get()
+		return app.HasQuickCryptoState()
+	}, func() {
+		RenderQuickSelectionCryptoDialog(app)
+	})
 }
 
 func renderCryptoWorkbenchCoreBody(app *AppState, st *CryptoLabStudioState, extraOutputActions func()) {

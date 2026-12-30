@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file cftunnel_view.go
  * @brief Workbench controller & zero-overflow UI card for streamlined non-account Cloudflare Penetration Tunnels
@@ -17,6 +19,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -72,18 +75,18 @@ type CFTunnelUIState struct {
 	CustomDLURL  string // Optional test override for binary installer/updater URL
 	CustomDLKind string
 	CustomDLDir  string
+	probedOnce   sync.Once
 }
 
 // NewCFTunnelUIState initializes reactive signals for the streamlined non-account Cloudflare Tunnel card,
 // defaulting to zero-account Quick Tunnel (`"quick"`) as Tab 1.
 func NewCFTunnelUIState() *CFTunnelUIState {
-	info := cftunnel.DetectBinary("")
 	return &CFTunnelUIState{
 		ActiveTab:         ui.NewSignal("quick"),
-		BinaryPath:        ui.NewSignal(info.Path),
-		BinaryFound:       ui.NewSignal(info.Found),
-		BinaryVersion:     ui.NewSignal(info.Version),
-		BinaryManaged:     ui.NewSignal(info.IsManaged || info.ManagedPath != ""),
+		BinaryPath:        ui.NewSignal(""),
+		BinaryFound:       ui.NewSignal(false),
+		BinaryVersion:     ui.NewSignal(""),
+		BinaryManaged:     ui.NewSignal(false),
 		Installing:        ui.NewSignal(false),
 		Updating:          ui.NewSignal(false),
 		InstallPctText:    ui.NewSignal(""),
@@ -201,6 +204,19 @@ func (u *CFTunnelUIState) ApplyStoredCloudflareConfig(cfg *vault.StoredCloudflar
 	u.AccessTokenID.Set(cfg.AccessTokenID)
 	u.AccessTokenSecret.Set(cfg.AccessTokenSecret)
 	u.AccessUseCLI.Set(cfg.AccessUseCLI)
+}
+
+// EnsureCloudflaredBinaryProbed performs the initial `cloudflared` binary scan at most once on demand.
+func (a *AppState) EnsureCloudflaredBinaryProbed() {
+	if a == nil {
+		return
+	}
+	if a.CFTunnelUI == nil {
+		a.CFTunnelUI = NewCFTunnelUIState()
+	}
+	a.CFTunnelUI.probedOnce.Do(func() {
+		a.RefreshCloudflaredBinaryStatus()
+	})
 }
 
 // RefreshCloudflaredBinaryStatus probes the local machine and managed directory (`~/.myterm/bin`) for `cloudflared`.
@@ -360,6 +376,7 @@ func (a *AppState) ensureCFTunnelManager() *cftunnel.Manager {
 	if a.CFTunnelUI == nil {
 		a.CFTunnelUI = NewCFTunnelUIState()
 	}
+	a.EnsureCloudflaredBinaryProbed()
 	if a.CFTunnelMgr == nil {
 		a.CFTunnelMgr = cftunnel.NewManager(func() {
 			if a.CFTunnelMgr == nil || a.CFTunnelUI == nil {
@@ -604,6 +621,7 @@ func (a *AppState) StartActiveCloudflareModeFromSwitch() {
 	if a.CFTunnelUI == nil {
 		a.CFTunnelUI = NewCFTunnelUIState()
 	}
+	a.EnsureCloudflaredBinaryProbed()
 	u := a.CFTunnelUI
 	switch u.ActiveTab.Peek() {
 	case "token":
@@ -659,6 +677,7 @@ func RenderCloudflareTunnelCard(app *AppState) {
 		},
 		nil,
 		func() {
+			app.EnsureCloudflaredBinaryProbed()
 			// 1. Sub-header Row: Info Help + Edge Transport Controls (IPv4/IPv6 + Post-Quantum) + Binary Refresh
 			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(4), s.Wrap(true), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
 				InfoHelpPopover(app, func() string { return app.T("cftunnel.desc") })

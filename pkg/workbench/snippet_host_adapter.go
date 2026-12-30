@@ -13,18 +13,30 @@ package workbench
 import (
 	"regexp"
 	"strings"
+	"sync"
 
 	"myterm/pkg/opsprobe"
 	"myterm/pkg/vault"
 )
 
 var (
-	rePipeHeadN    = regexp.MustCompile(`\|\s*head\s+(?:-n\s*|-)?(\d+)\b`)
-	rePipeTailN    = regexp.MustCompile(`\|\s*tail\s+(?:-n\s*|-)?(\d+)\b`)
-	rePipeGrepI    = regexp.MustCompile(`\|\s*grep\s+-i\s+([^\|\r\n;]+)`)
-	rePipeGrepBare = regexp.MustCompile(`\|\s*grep\s+([^-\|\r\n;][^\|\r\n;]*)`)
-	reExportVar    = regexp.MustCompile(`^export\s+([A-Za-z_][A-Za-z0-9_]*)=['"]?([^'";\r\n]+)['"]?$`)
+	snippetAdapterRegexOnce sync.Once
+	rePipeHeadN             *regexp.Regexp
+	rePipeTailN             *regexp.Regexp
+	rePipeGrepI             *regexp.Regexp
+	rePipeGrepBare          *regexp.Regexp
+	reExportVar             *regexp.Regexp
 )
+
+func ensureSnippetAdapterRegexes() {
+	snippetAdapterRegexOnce.Do(func() {
+		rePipeHeadN = regexp.MustCompile(`\|\s*head\s+(?:-n\s*|-)?(\d+)\b`)
+		rePipeTailN = regexp.MustCompile(`\|\s*tail\s+(?:-n\s*|-)?(\d+)\b`)
+		rePipeGrepI = regexp.MustCompile(`\|\s*grep\s+-i\s+([^\|\r\n;]+)`)
+		rePipeGrepBare = regexp.MustCompile(`\|\s*grep\s+([^-\|\r\n;][^\|\r\n;]*)`)
+		reExportVar = regexp.MustCompile(`^export\s+([A-Za-z_][A-Za-z0-9_]*)=['"]?([^'";\r\n]+)['"]?$`)
+	})
+}
 
 // ActiveTabIsSerialSession reports reactively whether the active tab is a Serial / UART session (`serial://`).
 func (a *AppState) ActiveTabIsSerialSession() bool {
@@ -301,6 +313,7 @@ func translatePOSIXToWindowsPowerShell(pay string) (string, bool) {
 	case strings.HasPrefix(out, "rm -rf ") && !strings.ContainsAny(out, "|;&"):
 		return "Remove-Item -Recurse -Force " + strings.TrimSpace(strings.TrimPrefix(out, "rm -rf ")), true
 	}
+	ensureSnippetAdapterRegexes()
 	if m := reExportVar.FindStringSubmatch(out); len(m) == 3 {
 		return `$env:` + m[1] + `="` + m[2] + `"`, true
 	}

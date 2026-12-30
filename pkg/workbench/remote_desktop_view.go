@@ -102,7 +102,7 @@ type RemoteDesktopViewState struct {
 
 // NewRemoteDesktopViewState initializes reactive graphical remote desktop state with a blueprint waiting viewport frame.
 func NewRemoteDesktopViewState() *RemoteDesktopViewState {
-	initImg := remotedesk.WaitingDesktopPlaceholderFrame()
+	initImg := remotedesk.SharedWaitingDesktopPlaceholderFrame()
 	return &RemoteDesktopViewState{
 		Bitmap:        ui.NewBitmap(initImg),
 		CursorBitmap:  ui.NewBitmap(mydesk.DefaultCursorPlaceholderRGBA()),

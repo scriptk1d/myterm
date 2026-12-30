@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file terminal.go
  * @brief Pure-Go VT100/VT220/VT520/xterm-256color/TrueColor terminal state machine, dual-screen grid, scrollback, and escape sequence parser.
@@ -192,14 +194,7 @@ func NewTerminal(cols, rows int, effects Effects) (*Terminal, error) {
 	t.modes[ModeCursorBlink] = true
 	t.imageLimit = 64 * 1024 * 1024
 
-	t.mainScreen = make([]vtRow, rows)
-	for i := range rows {
-		t.mainScreen[i] = t.newBlankRow(cols, Style{})
-	}
-	t.altScreen = make([]vtRow, rows)
-	for i := range rows {
-		t.altScreen[i] = t.newBlankRow(cols, Style{})
-	}
+	t.mainScreen = t.newBlankScreen(rows, cols)
 	t.resetTabStops()
 	return t, nil
 }
@@ -210,6 +205,22 @@ func (t *Terminal) Free() {
 	t.mainScreen = nil
 	t.altScreen = nil
 	t.images = nil
+}
+
+func (t *Terminal) newBlankScreen(rows, cols int) []vtRow {
+	scr := make([]vtRow, rows)
+	slab := make([]vtCell, rows*cols)
+	for i := range rows {
+		id := t.nextRowID
+		t.nextRowID++
+		off := i * cols
+		scr[i] = vtRow{
+			id:    id,
+			cells: slab[off : off+cols : off+cols],
+			dirty: true,
+		}
+	}
+	return scr
 }
 
 func (t *Terminal) newBlankRow(cols int, bceStyle Style) vtRow {
@@ -238,6 +249,9 @@ func (t *Terminal) bceCell() vtCell {
 
 func (t *Terminal) activeScreen() []vtRow {
 	if t.inAlt {
+		if len(t.altScreen) != t.rows {
+			t.altScreen = t.newBlankScreen(t.rows, t.cols)
+		}
 		return t.altScreen
 	}
 	return t.mainScreen
@@ -287,10 +301,8 @@ func (t *Terminal) Reset() {
 	for k, v := range t.modeDefaults {
 		t.modes[k] = v
 	}
-	for i := range t.rows {
-		t.mainScreen[i] = t.newBlankRow(t.cols, Style{})
-		t.altScreen[i] = t.newBlankRow(t.cols, Style{})
-	}
+	t.mainScreen = t.newBlankScreen(t.rows, t.cols)
+	t.altScreen = nil
 	t.resetTabStops()
 	t.fullDirty = true
 	if wasSync && t.effects.RenderHold != nil {
@@ -1333,9 +1345,7 @@ func (t *Terminal) applyDECMode(m Mode, on bool) {
 			t.viewOffset = 0
 			t.sel = nil
 			t.scrollTop, t.scrollBottom = 0, t.rows-1
-			for y := range t.rows {
-				t.altScreen[y] = t.newBlankRow(t.cols, Style{})
-			}
+			t.altScreen = t.newBlankScreen(t.rows, t.cols)
 			if m == ModeAltScreen1049 {
 				t.cx, t.cy, t.pendingWrap = 0, 0, false
 			}
@@ -2153,16 +2163,18 @@ func (t *Terminal) Resize(cols, rows, cellWidth, cellHeight int) error {
 		t.mainScreen = newMain
 	}
 
-	// Resize alternate screen without reflow
-	newAlt := make([]vtRow, rows)
-	for y := range rows {
-		if y < len(t.altScreen) {
-			newAlt[y] = resizeSingleRow(t.altScreen[y], cols)
-		} else {
-			newAlt[y] = t.newBlankRow(cols, Style{})
+	// Resize alternate screen without reflow only if already materialized
+	if t.altScreen != nil || t.inAlt {
+		newAlt := make([]vtRow, rows)
+		for y := range rows {
+			if y < len(t.altScreen) {
+				newAlt[y] = resizeSingleRow(t.altScreen[y], cols)
+			} else {
+				newAlt[y] = t.newBlankRow(cols, Style{})
+			}
 		}
+		t.altScreen = newAlt
 	}
-	t.altScreen = newAlt
 	if t.inAlt {
 		t.cx = max(0, min(cols-1, t.cx))
 		t.cy = max(0, min(rows-1, t.cy))

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file i18n.go
  * @brief Core reactive 4-language (zh-CN, en, zh-TW, ja) localization catalog and schema translator.
@@ -136,7 +138,19 @@ func LookupTranslation(lang, key string) string {
 	return key
 }
 
-var uiCatalogs = map[string]map[string]string{
+func newPreallocatedUICatalogs(base map[string]map[string]string) map[string]map[string]string {
+	out := make(map[string]map[string]string, len(base))
+	for lang, src := range base {
+		dst := make(map[string]string, 3600)
+		for k, v := range src {
+			dst[k] = v
+		}
+		out[lang] = dst
+	}
+	return out
+}
+
+var uiCatalogs = newPreallocatedUICatalogs(map[string]map[string]string{
 	"en": {
 		"app.window_title":         "myterm — Universal Protocol & Raw Workbench",
 		"app.ready":                "Ready",
@@ -790,7 +804,7 @@ var uiCatalogs = map[string]map[string]string{
 		"lock.title":               "ワークベンチはロックされています (AES-256-GCM)",
 		"lock.unlock_btn":          "ロック解除 / 暗号化",
 	},
-}
+})
 
 // TranslateSchemaLabel localizes common dynamic driver/framer schema titles, groups, and field labels
 // when rendering in Chinese or Japanese so dynamic forms match the active UI language seamlessly.

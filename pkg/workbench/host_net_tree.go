@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file host_net_tree.go
  * @brief Network interface hardware/bridge/virtual classifier, clipboard formatter, target-aware physical NIC
@@ -11,7 +13,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -31,7 +32,18 @@ const (
 	NICCategoryVirtual  = "virtual"
 )
 
-var validLinuxIfaceRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,32}$`)
+func isValidLinuxIfaceName(s string) bool {
+	if len(s) == 0 || len(s) > 32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 // ClassifyNetInterfaceKind classifies a network interface into `"physical"`, `"bridge"`, or `"virtual"`
 // across Linux (`/sys/class/net`), Windows (`Get-NetAdapter`), and macOS/BSD naming & hardware hints.
@@ -132,7 +144,7 @@ func CanBlinkPhysicalNICPort(tab *TabSession, snap HostTelemetrySnapshot, nic Ho
 // with optional `sudo -n` or `sudo -S -p ''` privilege elevation.
 func BuildEthtoolBlinkCommand(ifaceName string, seconds int, useSudo, hasStdinPass bool) (string, error) {
 	clean := strings.TrimSpace(ifaceName)
-	if !validLinuxIfaceRe.MatchString(clean) {
+	if !isValidLinuxIfaceName(clean) {
 		return "", fmt.Errorf("invalid network interface name %q", ifaceName)
 	}
 	if seconds <= 0 || seconds > 60 {

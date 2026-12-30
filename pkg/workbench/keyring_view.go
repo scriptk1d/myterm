@@ -196,6 +196,26 @@ func newKeyringStudioState() *KeyringStudioState {
 	return st
 }
 
+// HasKeyringState reports whether KeyringStudioState has been initialized for app without allocating it.
+func (a *AppState) HasKeyringState() bool {
+	if a == nil {
+		return false
+	}
+	_, ok := appKeyringMap.Load(a)
+	return ok
+}
+
+// IsKeyringOpenPeek reports whether the Keyring Studio dialog is currently open without allocating state.
+func (a *AppState) IsKeyringOpenPeek() bool {
+	if a == nil {
+		return false
+	}
+	if v, ok := appKeyringMap.Load(a); ok {
+		return v.(*KeyringStudioState).Open.Peek()
+	}
+	return false
+}
+
 // KeyringState returns the initialized KeyringStudioState for app.
 func (a *AppState) KeyringState() *KeyringStudioState {
 	if a == nil {
@@ -205,7 +225,10 @@ func (a *AppState) KeyringState() *KeyringStudioState {
 		return v.(*KeyringStudioState)
 	}
 	created := newKeyringStudioState()
-	actual, _ := appKeyringMap.LoadOrStore(a, created)
+	actual, loaded := appKeyringMap.LoadOrStore(a, created)
+	if !loaded {
+		a.bumpLazyStudiosRev()
+	}
 	return actual.(*KeyringStudioState)
 }
 

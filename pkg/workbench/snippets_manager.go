@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file snippets_manager.go
  * @brief Hierarchical folder-organized input snippet library supporting LSP cursor trigger completion,
@@ -14,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"sync"
 	"sync/atomic"
 
 	s "github.com/egoist/mygo/style"
@@ -27,7 +30,9 @@ import (
 
 var snippetIDSeq atomic.Uint64
 
-var reSnippetVar = regexp.MustCompile(`\{\{\s*([A-Za-z0-9_.-]+)(?:=([^}]*))?\s*\}\}`)
+var getSnippetVarRegex = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`\{\{\s*([A-Za-z0-9_.-]+)(?:=([^}]*))?\s*\}\}`)
+})
 
 // SnippetVariableSpec describes one `{{name}}` or `{{name=default}}` placeholder inside a snippet payload.
 type SnippetVariableSpec struct {
@@ -124,7 +129,10 @@ func RichDefaultQuickCommands() []vault.QuickCommand {
 
 // ExtractSnippetVariables parses all unique `{{name}}` or `{{name=default}}` variables in payload order.
 func ExtractSnippetVariables(payload string) []SnippetVariableSpec {
-	matches := reSnippetVar.FindAllStringSubmatch(payload, -1)
+	if !strings.Contains(payload, "{{") {
+		return nil
+	}
+	matches := getSnippetVarRegex().FindAllStringSubmatch(payload, -1)
 	if len(matches) == 0 {
 		return nil
 	}
@@ -146,8 +154,12 @@ func ExtractSnippetVariables(payload string) []SnippetVariableSpec {
 
 // ExpandSnippetVariables substitutes `{{name}}` / `{{name=default}}` placeholders using values map.
 func ExpandSnippetVariables(payload string, values map[string]string) string {
-	return reSnippetVar.ReplaceAllStringFunc(payload, func(raw string) string {
-		sub := reSnippetVar.FindStringSubmatch(raw)
+	if !strings.Contains(payload, "{{") {
+		return payload
+	}
+	re := getSnippetVarRegex()
+	return re.ReplaceAllStringFunc(payload, func(raw string) string {
+		sub := re.FindStringSubmatch(raw)
 		if len(sub) < 2 {
 			return raw
 		}

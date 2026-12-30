@@ -21,18 +21,33 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 var (
-	reColonOffsetLine = regexp.MustCompile(`^\s*(?:0[xX])?([0-9a-fA-F]{2,16}):[ \t]+(.+)$`)
-	reSpaceOffset2Gap = regexp.MustCompile(`^\s*(?:0[xX])?([0-9a-fA-F]{4,16})[ \t]{2,}(.+)$`)
-	reSpaceOffsetPipe = regexp.MustCompile(`^\s*(?:0[xX])?([0-9a-fA-F]{4,16})[ \t]+(.+\|.*)$`)
-	reOdSingleSpace   = regexp.MustCompile(`^\s*([0-9a-fA-F]{6,16})[ \t]+([0-9a-fA-F]{2}(?:[ \t]+[0-9a-fA-F]{2})+)\s*$`)
-	reOffsetOnlyLine  = regexp.MustCompile(`^\s*(?:0[xX])?([0-9a-fA-F]{4,16}):?\s*$`)
-	reCArray0xToken   = regexp.MustCompile(`0[xX]([0-9a-fA-F]{1,16})`)
-	rePureBackslashX  = regexp.MustCompile(`^(?:\\x[0-9a-fA-F]{2}|\s)+$`)
-	rePurePercentHex  = regexp.MustCompile(`^(?:%[0-9a-fA-F]{2}|\s)+$`)
+	hexFormatRegexOnce sync.Once
+	reColonOffsetLine  *regexp.Regexp
+	reSpaceOffset2Gap  *regexp.Regexp
+	reSpaceOffsetPipe  *regexp.Regexp
+	reOdSingleSpace    *regexp.Regexp
+	reOffsetOnlyLine   *regexp.Regexp
+	reCArray0xToken    *regexp.Regexp
+	rePureBackslashX   *regexp.Regexp
+	rePurePercentHex   *regexp.Regexp
 )
+
+func initHexFormatRegexes() {
+	hexFormatRegexOnce.Do(func() {
+		reColonOffsetLine = regexp.MustCompile(`^\s*(?:0[xX])?([0-9a-fA-F]{2,16}):[ \t]+(.+)$`)
+		reSpaceOffset2Gap = regexp.MustCompile(`^\s*(?:0[xX])?([0-9a-fA-F]{4,16})[ \t]{2,}(.+)$`)
+		reSpaceOffsetPipe = regexp.MustCompile(`^\s*(?:0[xX])?([0-9a-fA-F]{4,16})[ \t]+(.+\|.*)$`)
+		reOdSingleSpace = regexp.MustCompile(`^\s*([0-9a-fA-F]{6,16})[ \t]+([0-9a-fA-F]{2}(?:[ \t]+[0-9a-fA-F]{2})+)\s*$`)
+		reOffsetOnlyLine = regexp.MustCompile(`^\s*(?:0[xX])?([0-9a-fA-F]{4,16}):?\s*$`)
+		reCArray0xToken = regexp.MustCompile(`0[xX]([0-9a-fA-F]{1,16})`)
+		rePureBackslashX = regexp.MustCompile(`^(?:\\x[0-9a-fA-F]{2}|\s)+$`)
+		rePurePercentHex = regexp.MustCompile(`^(?:%[0-9a-fA-F]{2}|\s)+$`)
+	})
+}
 
 type parsedHexdumpLine struct {
 	kind      string // "data" | "star" | "eof_offset"
@@ -44,6 +59,7 @@ type parsedHexdumpLine struct {
 // LooksLikeHexdump reports whether input matches a structured multi-column hexdump listing
 // (such as xxd, hexdump -C, Wireshark/tcpdump -X, od -tx1, or GDB x/bx output).
 func LooksLikeHexdump(input []byte) bool {
+	initHexFormatRegexes()
 	trimmed := strings.TrimSpace(string(input))
 	if trimmed == "" {
 		return false
@@ -66,6 +82,7 @@ func LooksLikeHexdump(input []byte) bool {
 }
 
 func classifyHexdumpLines(s string) ([]parsedHexdumpLine, bool) {
+	initHexFormatRegexes()
 	rawLines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
 	parsed := make([]parsedHexdumpLine, 0, len(rawLines))
 	dataLines := 0
@@ -146,6 +163,7 @@ func classifyHexdumpLines(s string) ([]parsedHexdumpLine, bool) {
 }
 
 func isAllHexDigits(s string) bool {
+	initHexFormatRegexes()
 	if len(s) == 0 {
 		return false
 	}
@@ -161,6 +179,7 @@ func isAllHexDigits(s string) bool {
 // scanHexdumpRowBytes extracts strictly the hex-column bytes from the portion of a hexdump line
 // after its leading offset, halting cleanly before any unquoted or pipe-delimited ASCII column.
 func scanHexdumpRowBytes(rest string, lineByteLimit int) ([]byte, error) {
+	initHexFormatRegexes()
 	// If a canonical '|...|' pipe gutter appears after at least one character, strip from '|'.
 	if pipeIdx := strings.IndexByte(rest, '|'); pipeIdx > 0 {
 		rest = rest[:pipeIdx]
@@ -259,6 +278,7 @@ func scanHexdumpRowBytes(rest string, lineByteLimit int) ([]byte, error) {
 }
 
 func decodeHexdumpLines(lines []parsedHexdumpLine) ([]byte, error) {
+	initHexFormatRegexes()
 	// Infer constant row byte stride from adjacent data lines without '*' between them (e.g. 0x10 - 0x00 = 16).
 	lineStride := 0
 	for i := 0; i+1 < len(lines); i++ {
@@ -335,6 +355,7 @@ func decodeHexdumpLines(lines []parsedHexdumpLine) ([]byte, error) {
 //   - "escaped": decodes \xHH, %HH, b"...", or { 0xHH, ... } array literals
 //   - "raw": decodes continuous or delimiter-separated hex strings
 func DecodeHexMultiFormat(input []byte, format string) ([]byte, error) {
+	initHexFormatRegexes()
 	trimmed := strings.TrimSpace(string(input))
 	if trimmed == "" {
 		return []byte{}, nil
@@ -379,6 +400,7 @@ func DecodeHexMultiFormat(input []byte, format string) ([]byte, error) {
 }
 
 func tryDecodeBraceHexArray(s string) ([]byte, bool, error) {
+	initHexFormatRegexes()
 	openIdx := strings.IndexAny(s, "{[")
 	closeIdx := strings.LastIndexAny(s, "}]")
 	if openIdx < 0 || closeIdx <= openIdx {
@@ -405,6 +427,7 @@ func tryDecodeBraceHexArray(s string) ([]byte, bool, error) {
 }
 
 func tryDecodeEscapedHex(s string, allowMixedLiterals bool) ([]byte, bool, error) {
+	initHexFormatRegexes()
 	unquoted := s
 	isPythonBytes := false
 	if (strings.HasPrefix(unquoted, `b"`) && strings.HasSuffix(unquoted, `"`)) ||
@@ -488,6 +511,7 @@ func tryDecodeEscapedHex(s string, allowMixedLiterals bool) ([]byte, bool, error
 }
 
 func decodeDelimitedOrRawHex(s string) ([]byte, error) {
+	initHexFormatRegexes()
 	// Strip surrounding quotes if user pasted a quoted hex literal like "7f454c46".
 	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
 		s = strings.TrimSpace(s[1 : len(s)-1])
@@ -551,6 +575,7 @@ func decodeDelimitedOrRawHex(s string) ([]byte, error) {
 
 // EncodeHexMultiFormat encodes raw bytes into any requested hexadecimal string, C array, or hexdump format.
 func EncodeHexMultiFormat(input []byte, format string, upper bool) []byte {
+	initHexFormatRegexes()
 	mode := strings.ToLower(strings.TrimSpace(format))
 	switch mode {
 	case "xxd":
@@ -644,6 +669,7 @@ func EncodeHexMultiFormat(input []byte, format string, upper bool) []byte {
 // FormatHexdump formats raw bytes as a multi-column hexdump ("canonical" for hexdump -C,
 // "xxd" for 2-byte grouped xxd, "xxd_g1" for 1-byte grouped xxd, or "c_include" for xxd -i).
 func FormatHexdump(input []byte, style string, upper bool) []byte {
+	initHexFormatRegexes()
 	mode := strings.ToLower(strings.TrimSpace(style))
 	if mode == "c_include" {
 		var b strings.Builder
@@ -754,6 +780,7 @@ func FormatHexdump(input []byte, style string, upper bool) []byte {
 }
 
 func writePrintableASCII(b *strings.Builder, line []byte) {
+	initHexFormatRegexes()
 	for _, c := range line {
 		if c >= 0x20 && c <= 0x7e {
 			b.WriteByte(c)
@@ -766,6 +793,7 @@ func writePrintableASCII(b *strings.Builder, line []byte) {
 // FormatBinaryTextPreview produces a human-readable ASCII/UTF-8 text preview for arbitrary binary data,
 // preserving printable ASCII, tabs, and newlines while rendering control/non-UTF-8 bytes as '.'.
 func FormatBinaryTextPreview(data []byte, maxBytes int) string {
+	initHexFormatRegexes()
 	if len(data) == 0 {
 		return ""
 	}

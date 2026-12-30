@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file cursor.go
  * @brief Out-of-band hardware pointer protocol (`MsgCursorPos = 0x0D` and `MsgCursorShape = 0x0E`)
@@ -12,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"sync"
 
 	"myterm/pkg/webshare"
 )
@@ -50,10 +53,14 @@ type cachedRemoteCursorShape struct {
 	rgba    *image.RGBA
 }
 
-// DefaultCursorPlaceholderRGBA returns a shared 24x24 default arrow RGBA sprite for initial GPU bitmap allocation.
-func DefaultCursorPlaceholderRGBA() *image.RGBA {
+var sharedDefaultCursorRGBA = sync.OnceValue(func() *image.RGBA {
 	img, _ := webshare.DefaultArrowCursorRGBA()
 	return img
+})
+
+// DefaultCursorPlaceholderRGBA returns a shared 24x24 default arrow RGBA sprite for initial GPU bitmap allocation.
+func DefaultCursorPlaceholderRGBA() *image.RGBA {
+	return sharedDefaultCursorRGBA()
 }
 
 // EncodeCursorPosPayload packs an out-of-band cursor state into a fixed 13-byte `MsgCursorPos` record:

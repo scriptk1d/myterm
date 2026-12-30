@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 //go:build linux && (amd64 || arm64)
 
 /**
@@ -147,7 +149,7 @@ func SeedXDGIconAndDesktopEntry(dataHome, execPath string) (iconsRoot string, er
 			"Version=1.0",
 			"Name=myterm",
 			"GenericName=Multi-Protocol Terminal & Remote Control Workbench",
-			"Comment=Pure-Go Composable GPU Workbench: Multi-Protocol Terminal, MyDesk E2EE Remote Control, L2-L7 PCAP Analyzer & S3 Studio",
+			"Comment=Multi-Protocol Terminal, Remote Desktop, Packet Analyzer & Cloud Storage Workbench",
 			"Exec=" + quotedExec,
 			"Icon=" + linuxAppSlug,
 			"Terminal=false",

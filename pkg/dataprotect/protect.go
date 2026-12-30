@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file protect.go
  * @brief Zero-allocation fast-path DLP secret redactor, URI credential masker, and terminal paste safety analyzer.
@@ -138,7 +140,7 @@ func transformURISecrets(rawURI string, strip bool) string {
 
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		return reURIPassword.ReplaceAllString(rawURI, "${1}[REDACTED]@")
+		return func() *regexp.Regexp { initDLPRegexes(); return reURIPassword }().ReplaceAllString(rawURI, "${1}[REDACTED]@")
 	}
 
 	changed := false
@@ -206,15 +208,29 @@ func transformURISecrets(rawURI string, strip bool) string {
 }
 
 var (
-	rePEMPrivateKey  = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	reURIPassword    = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]*:)([^@\s/]+)@`)
-	reBearerToken    = regexp.MustCompile(`(?i)\b(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+|Bearer\s+)([A-Za-z0-9\-._~+/]+=*)`)
-	reDigestAuth     = regexp.MustCompile(`(?i)\b(Authorization\s*:\s*Digest\s+)([^\r\n]+)`)
-	reJWT            = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`)
-	reAWSAccessKey   = regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`)
-	reKeyValueQuoted = regexp.MustCompile(`(?i)(["']?\b(?:password|passwd|pwd|pass|passphrase|key[_-]?passphrase|x[_-]?api[_-]?key|api[_-]?key|secret[_-]?key|client[_-]?secret|private[_-]?key|aws[_-]?secret[_-]?access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|authorization|set[_-]?cookie|cookie)\b["']?\s*[=:]\s*)(?:"([^"\\\r\n]*(?:\\.[^"\\\r\n]*)*)"|'([^'\r\n]*)')`)
-	reKeyValueSec    = regexp.MustCompile(`(?i)\b(password|passwd|pwd|pass|passphrase|key[_-]?passphrase|x[_-]?api[_-]?key|api[_-]?key|secret[_-]?key|client[_-]?secret|private[_-]?key|aws[_-]?secret[_-]?access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|set[_-]?cookie|cookie)\s*([=:])\s*([^\s"'&;,}]+)`)
+	dlpRegexOnce     sync.Once
+	rePEMPrivateKey  *regexp.Regexp
+	reURIPassword    *regexp.Regexp
+	reBearerToken    *regexp.Regexp
+	reDigestAuth     *regexp.Regexp
+	reJWT            *regexp.Regexp
+	reAWSAccessKey   *regexp.Regexp
+	reKeyValueQuoted *regexp.Regexp
+	reKeyValueSec    *regexp.Regexp
 )
+
+func initDLPRegexes() {
+	dlpRegexOnce.Do(func() {
+		rePEMPrivateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+		reURIPassword = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]*:)([^@\s/]+)@`)
+		reBearerToken = regexp.MustCompile(`(?i)\b(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+|Bearer\s+)([A-Za-z0-9\-._~+/]+=*)`)
+		reDigestAuth = regexp.MustCompile(`(?i)\b(Authorization\s*:\s*Digest\s+)([^\r\n]+)`)
+		reJWT = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`)
+		reAWSAccessKey = regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`)
+		reKeyValueQuoted = regexp.MustCompile(`(?i)(["']?\b(?:password|passwd|pwd|pass|passphrase|key[_-]?passphrase|x[_-]?api[_-]?key|api[_-]?key|secret[_-]?key|client[_-]?secret|private[_-]?key|aws[_-]?secret[_-]?access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|authorization|set[_-]?cookie|cookie)\b["']?\s*[=:]\s*)(?:"([^"\\\r\n]*(?:\\.[^"\\\r\n]*)*)"|'([^'\r\n]*)')`)
+		reKeyValueSec = regexp.MustCompile(`(?i)\b(password|passwd|pwd|pass|passphrase|key[_-]?passphrase|x[_-]?api[_-]?key|api[_-]?key|secret[_-]?key|client[_-]?secret|private[_-]?key|aws[_-]?secret[_-]?access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|set[_-]?cookie|cookie)\s*([=:])\s*([^\s"'&;,}]+)`)
+	})
+}
 
 // dlpMask flags which specific regex rules could possibly match input, skipping NFA regex engine 99.9% of the time!
 const (
@@ -323,7 +339,7 @@ func RedactSensitiveText(input string) string {
 		s = rePEMPrivateKey.ReplaceAllString(s, "[REDACTED PRIVATE KEY BLOCK]")
 	}
 	if flags&dlpFlagURI != 0 {
-		s = reURIPassword.ReplaceAllString(s, "${1}[REDACTED]@")
+		s = func() *regexp.Regexp { initDLPRegexes(); return reURIPassword }().ReplaceAllString(s, "${1}[REDACTED]@")
 	}
 	if flags&dlpFlagBearer != 0 {
 		s = reDigestAuth.ReplaceAllString(s, "${1}[REDACTED]")
@@ -392,16 +408,26 @@ type dangerousPattern struct {
 	Regex *regexp.Regexp
 }
 
-var destructiveCommandPatterns = []dangerousPattern{
-	{Label: "rm -rf root/system path", Regex: regexp.MustCompile(`(?i)\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive)\s+(/|\*|~|\$HOME|/etc|/var|/usr|/boot)(?:\s|$|[;&|])`)},
-	{Label: "filesystem format (mkfs)", Regex: regexp.MustCompile(`(?i)\bmkfs(\.[a-z0-9]+)?\s+`)},
-	{Label: "raw block device write (dd)", Regex: regexp.MustCompile(`(?i)\bdd\s+.*\bof=/dev/(sd|nvme|vd|mmcblk|hd|disk)`)},
-	{Label: "fork bomb", Regex: regexp.MustCompile(`:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:`)},
-	{Label: "recursive world-writable chmod 777 /", Regex: regexp.MustCompile(`(?i)\bchmod\s+(-R\s+)?0?777\s+/\s*$`)},
-	{Label: "host shutdown / reboot", Regex: regexp.MustCompile(`(?i)(^|[;&|]\s*)(sudo\s+)?(shutdown|reboot|poweroff|halt|init\s+[06])\b`)},
-	{Label: "destructive SQL DROP / TRUNCATE", Regex: regexp.MustCompile(`(?i)\b(DROP\s+(DATABASE|SCHEMA|TABLE)|TRUNCATE\s+TABLE)\b`)},
-	{Label: "firewall flush (iptables -F / ufw disable)", Regex: regexp.MustCompile(`(?i)\b(iptables\s+-F|nft\s+flush\s+ruleset|ufw\s+disable)\b`)},
-	{Label: "remote script pipe to shell (curl/wget | sh)", Regex: regexp.MustCompile(`(?i)\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+)?(ba)?sh\b`)},
+var (
+	destructivePatternsOnce    sync.Once
+	destructiveCommandPatterns []dangerousPattern
+)
+
+func getDestructiveCommandPatterns() []dangerousPattern {
+	destructivePatternsOnce.Do(func() {
+		destructiveCommandPatterns = []dangerousPattern{
+			{Label: "rm -rf root/system path", Regex: regexp.MustCompile(`(?i)\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive)\s+(/|\*|~|\$HOME|/etc|/var|/usr|/boot)(?:\s|$|[;&|])`)},
+			{Label: "filesystem format (mkfs)", Regex: regexp.MustCompile(`(?i)\bmkfs(\.[a-z0-9]+)?\s+`)},
+			{Label: "raw block device write (dd)", Regex: regexp.MustCompile(`(?i)\bdd\s+.*\bof=/dev/(sd|nvme|vd|mmcblk|hd|disk)`)},
+			{Label: "fork bomb", Regex: regexp.MustCompile(`:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:`)},
+			{Label: "recursive world-writable chmod 777 /", Regex: regexp.MustCompile(`(?i)\bchmod\s+(-R\s+)?0?777\s+/\s*$`)},
+			{Label: "host shutdown / reboot", Regex: regexp.MustCompile(`(?i)(^|[;&|]\s*)(sudo\s+)?(shutdown|reboot|poweroff|halt|init\s+[06])\b`)},
+			{Label: "destructive SQL DROP / TRUNCATE", Regex: regexp.MustCompile(`(?i)\b(DROP\s+(DATABASE|SCHEMA|TABLE)|TRUNCATE\s+TABLE)\b`)},
+			{Label: "firewall flush (iptables -F / ufw disable)", Regex: regexp.MustCompile(`(?i)\b(iptables\s+-F|nft\s+flush\s+ruleset|ufw\s+disable)\b`)},
+			{Label: "remote script pipe to shell (curl/wget | sh)", Regex: regexp.MustCompile(`(?i)\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+)?(ba)?sh\b`)},
+		}
+	})
+	return destructiveCommandPatterns
 }
 
 // AnalyzePasteSafety evaluates whether a pasted text block should pause for interactive user confirmation
@@ -424,7 +450,7 @@ func AnalyzePasteSafety(text string, confirmMultiline, guardDangerous bool) Past
 
 	var hazards []string
 	if guardDangerous {
-		for _, pat := range destructiveCommandPatterns {
+		for _, pat := range getDestructiveCommandPatterns() {
 			if pat.Regex.MatchString(normalized) {
 				hazards = append(hazards, pat.Label)
 			}

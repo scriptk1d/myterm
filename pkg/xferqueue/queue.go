@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file queue.go
  * @brief Multi-task concurrent SFTP/VFS transfer queue with breakpoint resume, recursive directory sync,
@@ -80,7 +82,8 @@ type Manager struct {
 	workers   int
 	seq       atomic.Uint64
 	onChange  func([]TaskSnapshot)
-	closeOnce sync.Once
+	workerOnce sync.Once
+	closeOnce  sync.Once
 	closedCh  chan struct{}
 
 	watchMu   sync.Mutex
@@ -125,9 +128,6 @@ func NewManager(workers int, onChange func([]TaskSnapshot)) *Manager {
 		onChange: onChange,
 		closedCh: make(chan struct{}),
 		watches:  make(map[string]*externalWatch),
-	}
-	for i := 0; i < workers; i++ {
-		go m.workerLoop()
 	}
 	return m
 }
@@ -191,6 +191,11 @@ func (m *Manager) notify() {
 }
 
 func (m *Manager) signalWorker() {
+	m.workerOnce.Do(func() {
+		for i := 0; i < m.workers; i++ {
+			go m.workerLoop()
+		}
+	})
 	select {
 	case m.wakeCh <- struct{}{}:
 	default:

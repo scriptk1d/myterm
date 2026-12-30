@@ -96,12 +96,15 @@ type MyDeskUIState struct {
 	lanScanMu     sync.Mutex
 	lanScanCancel context.CancelFunc
 	lanScanSeq    atomic.Uint64
+	nicsProbed    sync.Once
 }
 
 // NewMyDeskUIState initializes Zero-Trust least-privilege defaults for the MyDesk Remote Control card:
 // incoming clients are untrusted by default (`RequireApproval=true`, `AllowInput=false`, `AllowFiles=false`, `AllowShell=false`,
 // and `SharedRootDir` confined to an isolated sandbox directory rather than user home).
 func NewMyDeskUIState() *MyDeskUIState {
+	winSvc := mydesk.QueryMyDeskWindowsServiceStatus()
+	macPerm := mydesk.QueryMacPermissionStatus()
 	return &MyDeskUIState{
 		DeviceID:       ui.NewSignal(mydesk.HardwareBoundDeviceID()),
 		AccessPassword: ui.NewSignal(mydesk.GenerateAccessPassword()),
@@ -129,19 +132,19 @@ func NewMyDeskUIState() *MyDeskUIState {
 		PendingApprovals: ui.NewSignalFunc([]mydesk.PendingApproval{}, nil),
 		ConnectedViewers: ui.NewSignalFunc([]mydesk.ViewerSnapshot{}, nil),
 
-		SelectedNIC:        ui.NewSignal("0.0.0.0"),
-		AvailableNICs:      ui.NewSignalFunc(mydesk.ListBindableNetworkInterfaces(), nil),
-		LANSubnetTarget:    ui.NewSignal(""),
-		LANScanError:       ui.NewSignal(""),
-		DiscoveredLANPeers: ui.NewSignalFunc([]mydesk.LANPeer{}, nil),
-		LANScanning:        ui.NewSignal(false),
+		SelectedNIC:         ui.NewSignal("0.0.0.0"),
+		AvailableNICs:       ui.NewSignalFunc(mydesk.DefaultBootstrapNetworkInterfaces(), nil),
+		LANSubnetTarget:     ui.NewSignal(""),
+		LANScanError:        ui.NewSignal(""),
+		DiscoveredLANPeers:  ui.NewSignalFunc([]mydesk.LANPeer{}, nil),
+		LANScanning:         ui.NewSignal(false),
 		ProcessElevated:     ui.NewSignal(mydesk.IsCurrentProcessElevated()),
 		UACHelperActive:     ui.NewSignal(false),
 		AutoConsoleHandoff:  ui.NewSignal(true),
-		WinServiceInstalled: ui.NewSignal(mydesk.QueryMyDeskWindowsServiceStatus().Installed),
-		WinServiceRunning:   ui.NewSignal(mydesk.QueryMyDeskWindowsServiceStatus().Running),
-		MacScreenGranted:    ui.NewSignal(mydesk.QueryMacPermissionStatus().ScreenRecordingGranted),
-		MacAccessGranted:    ui.NewSignal(mydesk.QueryMacPermissionStatus().AccessibilityGranted),
+		WinServiceInstalled: ui.NewSignal(winSvc.Installed),
+		WinServiceRunning:   ui.NewSignal(winSvc.Running),
+		MacScreenGranted:    ui.NewSignal(macPerm.ScreenRecordingGranted),
+		MacAccessGranted:    ui.NewSignal(macPerm.AccessibilityGranted),
 
 		HubSectionOpen: ui.NewSignal(false),
 		HubBindAddr:    ui.NewSignal(fmt.Sprintf("0.0.0.0:%d", mydesk.DefaultRelayPort)),
@@ -1095,6 +1098,16 @@ func (a *AppState) SelectMyDeskListenNIC(nicIP string) {
 	a.ApplyMyDeskListenBindLive()
 }
 
+// EnsureMyDeskNICListProbed enumerates local IPv4 network interfaces on first MyDesk card expansion.
+func (a *AppState) EnsureMyDeskNICListProbed() {
+	if a == nil || a.MyDeskUI == nil {
+		return
+	}
+	a.MyDeskUI.nicsProbed.Do(func() {
+		a.RefreshMyDeskNICList()
+	})
+}
+
 // RefreshMyDeskNICList re-enumerates active local IPv4 network interfaces for the MyDesk listen NIC selector.
 func (a *AppState) RefreshMyDeskNICList() []mydesk.NetworkInterfaceOption {
 	list := mydesk.ListBindableNetworkInterfaces()
@@ -1430,6 +1443,7 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 			})
 		},
 		func() {
+			app.EnsureMyDeskNICListProbed()
 			if runtime.GOOS == "darwin" || app.MacPermOps != nil {
 				ui.Dynamic(func() {
 					_ = app.Locale.Get()

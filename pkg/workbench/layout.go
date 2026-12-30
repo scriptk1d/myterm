@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file layout.go
  * @brief Root workbench window mount, global keyboard shortcut bindings, and status bar.
@@ -202,9 +204,9 @@ func RenderRootView(app *AppState) {
 			(app.WinUACUI != nil && app.WinUACUI.Open.Peek()) ||
 			(app.RsyncUI != nil && app.RsyncUI.Open.Peek()) ||
 			(app.TmuxUI != nil && app.TmuxUI.Open.Peek()) ||
-			app.KeyringState().Open.Peek() ||
-			app.QuickCryptoState().Open.Peek() ||
-			getV220Aux(app).sshCfgTabOpen.Peek() {
+			app.IsKeyringOpenPeek() ||
+			app.IsQuickCryptoOpenPeek() ||
+			isV220SSHCfgTabOpenPeek(app) {
 			return false
 		}
 		if (app.FilePicker != nil && app.FilePicker.Open.Peek()) ||
@@ -283,7 +285,12 @@ func RenderRootView(app *AppState) {
 					if app.HasFeature(FeatRemote) || app.HasFeature(FeatKeePass) {
 						RenderSSHKeyManagerDialog(app)
 						RenderKnownHostsManagerDialog(app)
-						RenderSSHConfigCenterTabDialog(app)
+						ui.Show(func() bool {
+							_ = app.lazyStudiosRev.Get()
+							return hasV220Aux(app)
+						}, func() {
+							RenderSSHConfigCenterTabDialog(app)
+						})
 					}
 					if app.HasFeature(FeatRemote) {
 						RenderHostKeyAlertDialog(app)
@@ -334,13 +341,23 @@ func RenderRootView(app *AppState) {
 						RenderLinuxTunAuthDialog(app)
 					}
 					if app.HasFeature(FeatKeePass) {
-						RenderKeyringStudioDialog(app)
+						ui.Show(func() bool {
+							_ = app.lazyStudiosRev.Get()
+							return app.HasKeyringState()
+						}, func() {
+							RenderKeyringStudioDialog(app)
+						})
 					}
 					if app.HasFeature(FeatCryptoLab) {
 						RenderCryptoLabStudioDialog(app)
 					}
 					if app.HasFeature(FeatKVM) {
-						RenderKVMModals(app)
+						ui.Show(func() bool {
+							_ = app.lazyStudiosRev.Get()
+							return app.HasKVMAux()
+						}, func() {
+							RenderKVMModals(app)
+						})
 					}
 					RenderVisualFilePickerModal(app)
 					RenderSudoPromptDialog(app)
@@ -940,12 +957,14 @@ func renderStatusBar(app *AppState) {
 }
 
 func mountCommandPalette(app *AppState) {
-	allBuiltinThemes := terminal.BuiltinThemes()
-	if len(allBuiltinThemes) == 0 {
-		allBuiltinThemes = FeaturedThemes()
-	}
-
 	commands := ui.NewMemoFunc(func() []command.Item {
+		if !app.CommandPalette.Open.Get() {
+			return nil
+		}
+		allBuiltinThemes := terminal.BuiltinThemes()
+		if len(allBuiltinThemes) == 0 {
+			allBuiltinThemes = FeaturedThemes()
+		}
 		_ = app.Locale.Get()
 		exp := app.ExperimentalEnabled()
 		connDetail := "SSH (X11/Wayland), Local Serial/UART, Telnet, SFTP/FTP, RDP/VNC, Raw TCP/UDP"

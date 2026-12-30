@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file lan_discovery.go
  * @brief Selectable listen network interface enumeration and UDP broadcast LAN service discovery (`MYDESK-LAN-1`)
@@ -61,10 +63,10 @@ func (o NetworkInterfaceOption) DisplayLabel() string {
 	return o.IP
 }
 
-// ListBindableNetworkInterfaces enumerates `0.0.0.0`, `127.0.0.1`, and all active local IPv4 network interfaces
-// together with their directed subnet broadcast addresses.
-func ListBindableNetworkInterfaces() []NetworkInterfaceOption {
-	opts := []NetworkInterfaceOption{
+// DefaultBootstrapNetworkInterfaces returns wildcard (`0.0.0.0`) and loopback (`127.0.0.1`) bind targets
+// without invoking OS interface enumeration syscalls during cold startup.
+func DefaultBootstrapNetworkInterfaces() []NetworkInterfaceOption {
+	return []NetworkInterfaceOption{
 		{
 			Name:        "all",
 			IP:          "0.0.0.0",
@@ -80,6 +82,12 @@ func ListBindableNetworkInterfaces() []NetworkInterfaceOption {
 			IsLoopback:  true,
 		},
 	}
+}
+
+// ListBindableNetworkInterfaces enumerates `0.0.0.0`, `127.0.0.1`, and all active local IPv4 network interfaces
+// together with their directed subnet broadcast addresses.
+func ListBindableNetworkInterfaces() []NetworkInterfaceOption {
+	opts := DefaultBootstrapNetworkInterfaces()
 
 	seenIP := map[string]bool{
 		"0.0.0.0":   true,

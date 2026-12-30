@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file perf_fast.go
  * @brief Zero-allocation SIMD-friendly hot-path hex encoder, ASCII fold matcher, and binary frame lookup.
@@ -10,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -451,4 +455,90 @@ func MergeFrameWindowFast(cur, batch []FrameRow, maxBuf int) []FrameRow {
 	copy(out, keepCur)
 	copy(out[len(keepCur):], batch)
 	return out
+}
+
+// CompareFoldFast compares strings a and b case-insensitively with zero heap allocations,
+// taking a branchless ASCII fast path before falling back to UTF-8 rune folding.
+func CompareFoldFast(a, b string) int {
+	minLen := len(a)
+	if len(b) < minLen {
+		minLen = len(b)
+	}
+	i := 0
+	for i < minLen {
+		ca := a[i]
+		cb := b[i]
+		if ca >= utf8.RuneSelf || cb >= utf8.RuneSelf {
+			return compareFoldUnicodeTail(a[i:], b[i:])
+		}
+		if ca != cb {
+			if ca >= 'A' && ca <= 'Z' {
+				ca += 'a' - 'A'
+			}
+			if cb >= 'A' && cb <= 'Z' {
+				cb += 'a' - 'A'
+			}
+			if ca < cb {
+				return -1
+			}
+			if ca > cb {
+				return 1
+			}
+		}
+		i++
+	}
+	if len(a) < len(b) {
+		return -1
+	}
+	if len(a) > len(b) {
+		return 1
+	}
+	return 0
+}
+
+func compareFoldUnicodeTail(a, b string) int {
+	for len(a) > 0 && len(b) > 0 {
+		ra, wa := utf8.DecodeRuneInString(a)
+		rb, wb := utf8.DecodeRuneInString(b)
+		a = a[wa:]
+		b = b[wb:]
+		if ra == rb {
+			continue
+		}
+		la := unicode.ToLower(ra)
+		lb := unicode.ToLower(rb)
+		if la < lb {
+			return -1
+		}
+		if la > lb {
+			return 1
+		}
+	}
+	if len(a) < len(b) {
+		return -1
+	}
+	if len(a) > len(b) {
+		return 1
+	}
+	return 0
+}
+
+// FormatMonthDayClockFast formats t as "01-02 15:04" in a single 11-byte allocation without layout parsing.
+func FormatMonthDayClockFast(t time.Time) string {
+	_, mon, day := t.Date()
+	hh, mm, _ := t.Clock()
+	m := int(mon)
+	buf := make([]byte, 11)
+	buf[0] = byte('0' + (m/10)%10)
+	buf[1] = byte('0' + m%10)
+	buf[2] = '-'
+	buf[3] = byte('0' + (day/10)%10)
+	buf[4] = byte('0' + day%10)
+	buf[5] = ' '
+	buf[6] = byte('0' + (hh/10)%10)
+	buf[7] = byte('0' + hh%10)
+	buf[8] = ':'
+	buf[9] = byte('0' + (mm/10)%10)
+	buf[10] = byte('0' + mm%10)
+	return unsafe.String(&buf[0], 11)
 }

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file custom_themes_keys.go
  * @brief Custom 16-color terminal ANSI theme JSON/TOML importer & live editor, custom keyboard shortcut mapper
@@ -739,9 +741,8 @@ func RenderCustomThemesAndShortcutsDialog(app *AppState) {
 	}
 	st := app.ThemeKeyUI
 
-	aux := getV220Aux(app)
-
 	ui.DialogBase(st.Open, func(backdrop, panel ui.Element) {
+		aux := getV220Aux(app)
 		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		panel.Role(ui.RoleDialog).
 			OnKey(func(ev ui.KeyEvent) bool {

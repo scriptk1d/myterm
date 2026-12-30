@@ -382,6 +382,26 @@ func (t *TabSession) SelectedFrame() (FrameRow, bool) {
 	return FindFrameBySeqBinary(t.Frames.Get(), t.SelectedSeq.Get())
 }
 
+// EnsureDesktopView lazily initializes and returns the per-tab RemoteDesktopViewState.
+func (t *TabSession) EnsureDesktopView() *RemoteDesktopViewState {
+	if t == nil {
+		return NewRemoteDesktopViewState()
+	}
+	if t.DesktopView == nil {
+		t.DesktopView = NewRemoteDesktopViewState()
+	}
+	return t.DesktopView
+}
+
+func isGraphicalDesktopSchemeName(scheme string) bool {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "mydesk", "rdp", "vnc", "rfb", "spice":
+		return true
+	default:
+		return false
+	}
+}
+
 // EnsureTermFocusSignal lazily initializes and returns the per-tab reactive terminal focus counter.
 func (t *TabSession) EnsureTermFocusSignal() *ui.Signal[uint64] {
 	if t == nil {
@@ -623,6 +643,7 @@ type AppState struct {
 	TmuxUI                 *TmuxManagerUIState
 	ExportLocalAgentSock   *ui.Signal[bool]
 	agentSockMu            sync.Mutex
+	lazyStudiosRev         *ui.Signal[uint64]
 	localAgentSrv          *sshagent.LocalSocketServer
 	AutoReconnectBaseDelay time.Duration
 	AutostartBaseDir       string                     // Isolated override for unit tests (empty in production = real OS user autostart)
@@ -916,6 +937,7 @@ func newAppStateWithProfile(prof *ModularProfile) *AppState {
 		CFTunnelUI:             NewCFTunnelUIState(),
 		TunnelsPanelFilter:     ui.NewSignal("all"),
 		ExportLocalAgentSock:   ui.NewSignal(true),
+		lazyStudiosRev:         ui.NewSignal[uint64](0),
 		AutoReconnectBaseDelay: time.Second,
 		CloseGuardUI:           NewCloseGuardUIState(),
 		FileConflictUI:         NewFileConflictModalState(),
@@ -2047,7 +2069,7 @@ func (a *AppState) RefreshFiler(dir string) {
 				} else {
 					sizeStr = formatByteCount(uint64(sz))
 				}
-				modStr = info.ModTime().Format("01-02 15:04")
+				modStr = FormatMonthDayClockFast(info.ModTime())
 			}
 			items = append(items, FilerItem{
 				Path:    filepath.Join(dir, e.Name()),
@@ -2396,7 +2418,12 @@ func (a *AppState) newBlankTab(title, subtitle, rawURI, badgeHex string, mode Vi
 		TermSuggestionIdx:   ui.NewSignal(0),
 		TermCursorAnchor:    ui.NewSignalFunc(CursorPopupAnchor{}, nil),
 		OpsState:            NewOpsManagerState(),
-		DesktopView:         NewRemoteDesktopViewState(),
+		DesktopView: func() *RemoteDesktopViewState {
+			if mode == ViewModeDesktop || isGraphicalDesktopSchemeName(ExtractURIScheme(rawURI)) {
+				return NewRemoteDesktopViewState()
+			}
+			return nil
+		}(),
 		TargetOS:            ui.NewSignal(""),
 		HostInfo:            ui.NewSignalFunc(HostTelemetrySnapshot{}, nil),
 		HostProbing:         ui.NewSignal(false),
@@ -2802,6 +2829,9 @@ func (a *AppState) openProtocolSessionInternal(
 				} else {
 					nextMode = ViewModeVT
 				}
+			}
+			if nextMode == ViewModeDesktop || curCaps.IsGraphicalDesk {
+				tab.EnsureDesktopView()
 			}
 			tab.Mode.Set(string(nextMode))
 			tab.SessionRev.Update(func(v uint64) uint64 { return v + 1 })
@@ -3998,4 +4028,13 @@ func (a *AppState) EffectivePanelSidebarWidth(panel PanelID) float32 {
 	default:
 		return 640
 	}
+}
+
+func (a *AppState) bumpLazyStudiosRev() {
+	if a == nil || a.lazyStudiosRev == nil {
+		return
+	}
+	a.RunOnUI(func() {
+		a.lazyStudiosRev.Update(func(v uint64) uint64 { return v + 1 })
+	})
 }

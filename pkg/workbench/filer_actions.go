@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file filer_actions.go
  * @brief Interactive Filer breadcrumb navigation, OSC 7 follow-terminal-directory toggle,
@@ -144,16 +146,16 @@ func SortFilerItemsByMode(items []FilerItem, sortBy string, desc bool) {
 			if items[i].Size != items[j].Size {
 				less = items[i].Size < items[j].Size
 			} else {
-				less = strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
+				less = CompareFoldFast(items[i].Name, items[j].Name) < 0
 			}
 		case "time":
 			if items[i].ModUnix != items[j].ModUnix {
 				less = items[i].ModUnix < items[j].ModUnix
 			} else {
-				less = strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
+				less = CompareFoldFast(items[i].Name, items[j].Name) < 0
 			}
 		default:
-			less = strings.ToLower(items[i].Name) < strings.ToLower(items[j].Name)
+			less = CompareFoldFast(items[i].Name, items[j].Name) < 0
 		}
 		if desc {
 			return !less

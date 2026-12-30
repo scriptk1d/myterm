@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file migration_diff_view.go
  * @brief Built-in Vault SSH Agent UI controls & ForwardAgent approval hook, Multi-Format Session Migration Wizard,
@@ -259,9 +261,9 @@ func RenderSessionMigrationDialog(app *AppState) {
 		return
 	}
 	st := app.MigrationUI
-	aux := getV220Aux(app)
 
 	ui.DialogBase(st.Open, func(backdrop, panel ui.Element) {
+		aux := getV220Aux(app)
 		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		ApplyResizableStudioPanelStyle(app, panel, "mig.center_title", 980, 0)
 

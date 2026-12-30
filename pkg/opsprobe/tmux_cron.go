@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file tmux_cron.go
  * @brief Remote `tmux` persistent session discovery/attach/kill builders and `crontab` 5-field schedule validator & atomic installer.
@@ -9,13 +11,12 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"myterm/pkg/sysfallback"
 )
 
-var safeTmuxSessionRe = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
+func isSafeTmuxSession(s string) bool { return isSafeASCIIIdent(s, 0, false) }
 
 // TmuxSession describes an active or detached `tmux` multiplexer session on a remote/local host.
 type TmuxSession struct {
@@ -38,7 +39,7 @@ type CronJob struct {
 // ValidateTmuxSessionName ensures a tmux session identifier contains no shell or tmux target metacharacters.
 func ValidateTmuxSessionName(name string) error {
 	s := strings.TrimSpace(name)
-	if !safeTmuxSessionRe.MatchString(s) {
+	if !isSafeTmuxSession(s) {
 		return fmt.Errorf("opsprobe: invalid tmux session name %q (use letters, digits, '.', '_', or '-')", name)
 	}
 	return nil
