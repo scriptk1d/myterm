@@ -368,7 +368,11 @@ func (a *AppState) SnapshotCryptoRecipesForVault() []vault.StoredCryptoRecipe {
 	if a == nil {
 		return nil
 	}
-	st := a.CryptoLabState()
+	v, ok := appCryptoLabMap.Load(a)
+	if !ok {
+		return nil
+	}
+	st := v.(*CryptoLabStudioState)
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	out := make([]vault.StoredCryptoRecipe, len(st.savedRecipes))

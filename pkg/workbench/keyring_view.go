@@ -122,6 +122,14 @@ type KeyringStudioState struct {
 var appKeyringMap sync.Map // map[*AppState]*KeyringStudioState
 
 func newKeyringStudioState() *KeyringStudioState {
+	initPW, initBits, _ := keyring.GeneratePassword(keyring.PasswordGenOptions{
+		Length:           24,
+		UseUpper:         true,
+		UseLower:         true,
+		UseDigits:        true,
+		UseSymbols:       true,
+		ExcludeAmbiguous: true,
+	})
 	st := &KeyringStudioState{
 		Mgr:                keyring.NewManager(),
 		Open:               ui.NewSignal(false),
@@ -182,17 +190,16 @@ func newKeyringStudioState() *KeyringStudioState {
 		GenSSHPass:         ui.NewSignal(""),
 		GenTokenPrefix:     ui.NewSignal("mtk_"),
 		GenTokenFormat:     ui.NewSignal("base64url"),
-		GenOutput:          ui.NewSignal(""),
+		GenOutput:          ui.NewSignal(initPW),
 		GenOutputPub:       ui.NewSignal(""),
 		GenOutputFP:        ui.NewSignal(""),
-		GenEntropyBits:     ui.NewSignal(0.0),
+		GenEntropyBits:     ui.NewSignal(initBits),
 		GenSaveTitle:       ui.NewSignal(""),
 		ConnBoundKeyringID: ui.NewSignal(""),
 		AuthPromptPickID:   ui.NewSignal(""),
 		S3PickID:           ui.NewSignal(""),
 		ProxyPickID:        ui.NewSignal(""),
 	}
-	st.regeneratePreview()
 	return st
 }
 

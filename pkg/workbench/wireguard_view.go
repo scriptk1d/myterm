@@ -80,6 +80,14 @@ var (
 )
 
 // WireGuardState returns (and lazily initializes) the WireGuardUIState bound to app.
+// PeekWireGuardState returns the initialized WireGuardUIState for app without allocating UI signals if unmounted.
+func PeekWireGuardState(app *AppState) *WireGuardUIState {
+	wgUIMapMu.Lock()
+	st := wgUIMap[app]
+	wgUIMapMu.Unlock()
+	return st
+}
+
 func WireGuardState(app *AppState) *WireGuardUIState {
 	wgUIMapMu.Lock()
 	defer wgUIMapMu.Unlock()

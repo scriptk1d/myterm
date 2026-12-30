@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+
 /**
  * @file data_export.go
  * @brief CSV/JSONL/HexDump/VT session exporters, Vault snapshot builder, and encrypted .mytermvault backup bundles.
@@ -22,6 +24,7 @@ import (
 	"myterm/pkg/playbook"
 	"myterm/pkg/protocol"
 	"myterm/pkg/relay"
+	"myterm/pkg/keyring"
 	"myterm/pkg/vault"
 )
 
@@ -405,9 +408,24 @@ func (a *AppState) BuildVaultPayloadSnapshot() vault.Payload {
 			}
 			return nil
 		}(),
-		WireGuard: WireGuardState(a).ToStoredWireGuardSection(),
-		KeyringEntries:    a.KeyringState().Mgr.BuiltinEntries(),
-		MountedKDBXPaths:  a.KeyringState().Mgr.MountedKDBXPaths(),
+		WireGuard: func() *vault.WireGuardVaultSection {
+			if wg := PeekWireGuardState(a); wg != nil {
+				return wg.ToStoredWireGuardSection()
+			}
+			return nil
+		}(),
+		KeyringEntries: func() []keyring.Entry {
+			if v, ok := appKeyringMap.Load(a); ok {
+				return v.(*KeyringStudioState).Mgr.BuiltinEntries()
+			}
+			return nil
+		}(),
+		MountedKDBXPaths: func() []string {
+			if v, ok := appKeyringMap.Load(a); ok {
+				return v.(*KeyringStudioState).Mgr.MountedKDBXPaths()
+			}
+			return nil
+		}(),
 		CryptoRecipes: a.SnapshotCryptoRecipesForVault(),
 		Settings: func() *vault.AppSettings {
 			if appCfg != nil && a.CustomKeybindings != nil && len(a.CustomKeybindings.Peek()) > 0 {
