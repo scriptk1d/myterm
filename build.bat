@@ -3,7 +3,7 @@ REM MIT AND LicenseRef-MITNC-1.0
 REM Copyright (c) 2026 scriptk1d
 setlocal EnableDelayedExpansion
 
-set "EXPECTED_VERSION=2.4.0"
+set "EXPECTED_VERSION=2.4.1-beta.1"
 
 if not exist "go.mod" (
     echo ERROR: go.mod not found in %CD%. Run this script from the myterm root directory.
@@ -26,9 +26,15 @@ if exist "myterm.exe" (
     )
 )
 
-echo Building myterm v%EXPECTED_VERSION% (CGO_ENABLED=0)...
+echo Generating Windows PE resources...
 set "CGO_ENABLED=0"
-go build -trimpath -o myterm.exe .
+go run ./scripts/gen_winres.go -version "%EXPECTED_VERSION%"
+if errorlevel 1 (
+    echo ERROR: gen_winres.go failed.
+    exit /b %ERRORLEVEL%
+)
+echo Building myterm v%EXPECTED_VERSION% (CGO_ENABLED=0)...
+go build -trimpath -ldflags="-H=windowsgui -X myterm/pkg/workbench.AppVersion=%EXPECTED_VERSION%" -o myterm.exe .
 if errorlevel 1 (
     echo ERROR: go build failed.
     exit /b %ERRORLEVEL%

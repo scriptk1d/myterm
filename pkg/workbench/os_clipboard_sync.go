@@ -28,6 +28,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"myterm/pkg/mydesk"
+	"myterm/pkg/sysfallback"
 	"myterm/pkg/protocol"
 	"myterm/pkg/remotedesk"
 )
@@ -178,18 +179,21 @@ func writeOSFileClipboardFallback(absPaths []string) {
 		if wlPath, err := exec.LookPath("wl-copy"); err == nil && os.Getenv("WAYLAND_DISPLAY") != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 			cmd := exec.CommandContext(ctx, wlPath, "--type", "text/uri-list")
+			sysfallback.HideSubprocessWindow(cmd)
 			cmd.Stdin = strings.NewReader(strings.Join(uriLines, "\r\n") + "\r\n")
 			_ = cmd.Run()
 			cancel()
 		} else if xclipPath, err := exec.LookPath("xclip"); err == nil && os.Getenv("DISPLAY") != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 			cmd := exec.CommandContext(ctx, xclipPath, "-selection", "clipboard", "-t", "x-special/gnome-copied-files")
+			sysfallback.HideSubprocessWindow(cmd)
 			cmd.Stdin = strings.NewReader(strings.Join(gnomeLines, "\n"))
 			_ = cmd.Run()
 			cancel()
 		} else if xselPath, err := exec.LookPath("xsel"); err == nil && os.Getenv("DISPLAY") != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 			cmd := exec.CommandContext(ctx, xselPath, "--clipboard", "--input")
+			sysfallback.HideSubprocessWindow(cmd)
 			cmd.Stdin = strings.NewReader(strings.Join(absPaths, "\n"))
 			_ = cmd.Run()
 			cancel()

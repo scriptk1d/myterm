@@ -605,7 +605,7 @@ func (a *AppState) ShutdownAllRemoteServicesAndSessions() {
 		}()
 		select {
 		case <-done:
-		case <-time.After(150 * time.Millisecond):
+		case <-time.After(60 * time.Millisecond):
 		}
 		if cleanRegs {
 			CleanupAppScopedRegistries(a)

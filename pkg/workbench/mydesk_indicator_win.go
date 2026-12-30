@@ -557,10 +557,10 @@ func (a *AppState) SyncMyDeskRemoteIndicatorWindow() {
 
 // CloseMyDeskRemoteIndicatorWindow tears down the floating bottom-right remote control reminder window cleanly.
 func (a *AppState) CloseMyDeskRemoteIndicatorWindow() {
-	if a == nil || a.MyDeskUI == nil {
+	if a == nil || a.MyDeskUI == nil || a.MyDeskUI.indCtrl == nil {
 		return
 	}
-	ctrl := a.MyDeskUI.ensureIndicatorCtrl()
+	ctrl := a.MyDeskUI.indCtrl
 	stopMyDeskIndicatorDurationTimer(ctrl)
 	ctrl.visible.Set(false)
 	ctrl.collapsed.Set(false)
