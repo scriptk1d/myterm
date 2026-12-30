@@ -4,6 +4,18 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.4.0 -- Stable Release: Audit Hardening, macOS Host Stability, Instant Startup & Composable Workbench
+
+**Highlights**
+- **Security & Reliability Hardening (Discussion #45)**:
+  - **Private CLI Screen Capture Temp Directories**: macOS (`screencapture`) and Linux (`gnome-screenshot`) CLI fallback capturers now use a shared `0700` private temporary directory (`createPrivateCaptureTempFile`) with automatic cleanup, eliminating predictable shared `/tmp` filenames and symlink/TOCTOU risks.
+  - **POSIX Path Truncation Guards in `mydeskd`**: `md_host_fs_remove_recursive`, `md_host_fs_mkdir_p`, and `md_host_fs_readdir` now strictly validate `snprintf` return values and return `ENAMETOOLONG` (or skip `lstat` with zeroed metadata) instead of operating on truncated paths.
+  - **Accurate FreeBSD Swap Telemetry**: The remote host agent now queries `vm.swap_info` (`struct xswdev`, v2 and v1 layouts) to compute real `SwapFreeBytes` and leaves it unset when live usage is unavailable rather than reporting 100% free.
+  - **User Manual Hygiene**: Updated `docs/USER_MANUAL.md` to `v2.4.0` and removed stale historical version tags and internal build/API implementation jargon.
+- **macOS Remote Desktop Host Stability**: Fixed the fatal cross-thread `NSAutoreleasePool` pop crash in ScreenCaptureKit display discovery and capture, plus hardened background Vault snapshot signal handling against off-thread writes.
+- **Instant Startup & Runtime Optimization**: Launches immediately with a smooth loading progress splash while deferring heavy initialization, backed by profile-guided startup and memory optimizations.
+- **Composable Workbench & Multi-Platform Delivery**: Full `v2.4.0` stable release across Linux, Windows, macOS, and FreeBSD with `mydeskd` C11 relay/host binaries and verified prebuilt remote host agents.
+
 ## v2.4.0-beta.4 -- macOS Remote Desktop Host Stability Fix, Instant Startup Progress Splash & Runtime Memory Optimization
 
 - **macOS Remote Desktop Host Stability Fix**: Fixed a fatal macOS host crash triggered on incoming remote desktop connections by isolating thread-pinned autorelease scopes from asynchronous screen-capture completion waits, enforcing 32-bit display frame pixel output on high-dynamic-range Retina screens, serializing display mode queries, eliminating redundant background clipboard helper spawns on macOS, and reporting direct port `21119` connection refusals directly as `MRDP-502`.

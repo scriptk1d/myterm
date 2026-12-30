@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 const freebsdMNTNowait = 2
@@ -140,10 +141,13 @@ func collectHostTelemetry() hostTelemetryRecord {
 	}
 	rec.MemAvailBytes = availBytes
 
-	if raw, err := syscall.Sysctl("vm.swap_total"); err == nil {
+	if total, free, ok := collectFreeBSDSwap(pageSize); ok {
+		rec.SwapTotalBytes = total
+		rec.SwapFreeBytes = free
+	} else if raw, err := syscall.Sysctl("vm.swap_total"); err == nil {
 		if b, ok := padSysctlBytes(raw, 8); ok {
+			// Live swap usage is unavailable; leave SwapFreeBytes unset rather than reporting 100% free.
 			rec.SwapTotalBytes = getLE64(b)
-			rec.SwapFreeBytes = rec.SwapTotalBytes
 		}
 	}
 
@@ -318,4 +322,98 @@ func collectFreeBSDNets() []hostNetRecord {
 		}
 	}
 	return out
+}
+
+// parseFreeBSDXswdev decodes a FreeBSD struct xswdev returned by vm.swap_info.
+// Supports both version 2 (64-bit dev_t, FreeBSD 12+) and version 1 (32-bit dev_t).
+func parseFreeBSDXswdev(b []byte, pageSize uint64) (totalBytes, usedBytes uint64, ok bool) {
+	if len(b) < 20 || pageSize == 0 {
+		return 0, 0, false
+	}
+	ver := getLE32(b[0:4])
+	var nblks, used int32
+	switch {
+	case ver >= 2 && len(b) >= 28:
+		nblks = int32(getLE32(b[20:24]))
+		used = int32(getLE32(b[24:28]))
+	case ver == 1 && len(b) >= 20:
+		nblks = int32(getLE32(b[12:16]))
+		used = int32(getLE32(b[16:20]))
+	default:
+		return 0, 0, false
+	}
+	if nblks < 0 || used < 0 {
+		return 0, 0, false
+	}
+	return uint64(nblks) * pageSize, uint64(used) * pageSize, true
+}
+
+func sysctlNameToMIB(name string) ([]int32, error) {
+	// FreeBSD CTL_UNSPEC (0), CTL_NAME2OID (3).
+	oid := [2]int32{0, 3}
+	nameBytes := []byte(name)
+	var mib [16]int32
+	mibLen := uintptr(len(mib) * 4)
+	_, _, errno := syscall.Syscall6(
+		syscall.SYS___SYSCTL,
+		uintptr(unsafe.Pointer(&oid[0])),
+		2,
+		uintptr(unsafe.Pointer(&mib[0])),
+		uintptr(unsafe.Pointer(&mibLen)),
+		uintptr(unsafe.Pointer(&nameBytes[0])),
+		uintptr(len(nameBytes)),
+	)
+	if errno != 0 {
+		return nil, errno
+	}
+	count := int(mibLen / 4)
+	if count <= 0 || count > len(mib) {
+		return nil, syscall.EINVAL
+	}
+	out := make([]int32, count)
+	copy(out, mib[:count])
+	return out, nil
+}
+
+func collectFreeBSDSwap(pageSize uint64) (totalBytes, freeBytes uint64, ok bool) {
+	baseMIB, err := sysctlNameToMIB("vm.swap_info")
+	if err != nil {
+		return 0, 0, false
+	}
+	mib := make([]int32, len(baseMIB)+1)
+	copy(mib, baseMIB)
+
+	var total, used uint64
+	var seen int
+	var buf [64]byte
+	for idx := int32(0); idx < 64; idx++ {
+		mib[len(baseMIB)] = idx
+		n := uintptr(len(buf))
+		_, _, errno := syscall.Syscall6(
+			syscall.SYS___SYSCTL,
+			uintptr(unsafe.Pointer(&mib[0])),
+			uintptr(len(mib)),
+			uintptr(unsafe.Pointer(&buf[0])),
+			uintptr(unsafe.Pointer(&n)),
+			0,
+			0,
+		)
+		if errno != 0 {
+			break
+		}
+		devTotal, devUsed, valid := parseFreeBSDXswdev(buf[:n], pageSize)
+		if !valid {
+			continue
+		}
+		total += devTotal
+		used += devUsed
+		seen++
+	}
+	if seen == 0 {
+		return 0, 0, false
+	}
+	if used > total {
+		used = total
+	}
+	return total, total - used, true
 }

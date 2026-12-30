@@ -8,6 +8,7 @@
 #include "mydesk_codec.h"
 #include "mydesk_os_backend.h"
 #include "mydesk_host.h"
+#include "mydesk_host_plat.h"
 #include "mydesk_crypto.h"
 #include "mydesk_json.h"
 
@@ -333,10 +334,78 @@ static void test_live_host_session(void) {
     (void)system(rm_cmd);
 }
 
+#if !defined(_WIN32)
+#include <errno.h>
+static void test_posix_path_truncation(void) {
+    char base[1200];
+    char leaf[128];
+    size_t pos = 0;
+    int rc;
+
+    printf("Testing POSIX path truncation guard in md_host_fs_remove_recursive...\n");
+    strcpy(base, "/tmp/md_trunc_test");
+    (void)system("rm -rf /tmp/md_trunc_test");
+    assert(mkdir(base, 0700) == 0);
+    pos = strlen(base);
+
+    while (pos < 960U) {
+        size_t chunk = 60U;
+        if (pos + 1U + chunk >= 1000U) {
+            chunk = 1000U - pos - 1U;
+        }
+        base[pos++] = '/';
+        memset(base + pos, 'd', chunk);
+        pos += chunk;
+        base[pos] = '\0';
+        assert(mkdir(base, 0700) == 0);
+    }
+
+    memset(leaf, 'f', 80U);
+    leaf[80U] = '\0';
+    {
+        char full[1280];
+        FILE *fp;
+        int n = snprintf(full, sizeof(full), "%s/%s", base, leaf);
+        assert(n > 1024 && (size_t)n < sizeof(full));
+        fp = fopen(full, "wb");
+        assert(fp != NULL);
+        fclose(fp);
+    }
+
+    errno = 0;
+    rc = md_host_fs_remove_recursive("/tmp/md_trunc_test");
+    assert(rc == -1);
+    assert(errno == ENAMETOOLONG);
+
+    {
+        char full[1280];
+        struct stat st;
+        snprintf(full, sizeof(full), "%s/%s", base, leaf);
+        assert(stat(full, &st) == 0);
+    }
+
+    {
+        char long_dir[1100];
+        memset(long_dir, 'a', sizeof(long_dir) - 2U);
+        long_dir[0] = '/';
+        long_dir[sizeof(long_dir) - 1U] = '\0';
+        errno = 0;
+        assert(md_host_fs_mkdir_p(long_dir) == -1);
+        assert(errno == ENAMETOOLONG);
+    }
+
+    (void)system("rm -rf /tmp/md_trunc_test");
+    printf("  POSIX path truncation guard OK\n");
+}
+#endif
+
 int main(void) {
     md_net_init();
     test_codec();
     test_live_host_session();
+#if !defined(_WIN32)
+    test_posix_path_truncation();
+#endif
     printf("[PASS] All Track 3 verification checks passed!\n");
     return 0;
 }

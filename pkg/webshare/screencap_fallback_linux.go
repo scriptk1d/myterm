@@ -18,7 +18,6 @@ import (
 	"image/png"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -153,17 +152,18 @@ func captureWaylandOrCLIScreenJPEG(crop image.Rectangle, quality int) ([]byte, i
 	defer cancel()
 
 	if gsPath, err := exec.LookPath("gnome-screenshot"); err == nil {
-		tmpPNG := filepath.Join(os.TempDir(), fmt.Sprintf("myterm-gscap-%d.png", time.Now().UnixNano()))
-		defer os.Remove(tmpPNG)
-		gsCmd := exec.CommandContext(ctx, gsPath, "-p", "-f", tmpPNG)
-		sysfallback.HideSubprocessWindow(gsCmd)
-		if err := gsCmd.Run(); err == nil {
-			if rawPNG, rErr := os.ReadFile(tmpPNG); rErr == nil {
-				if img, dErr := png.Decode(bytes.NewReader(rawPNG)); dErr == nil {
-					var buf bytes.Buffer
-					if eErr := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); eErr == nil {
-						b := img.Bounds()
-						return buf.Bytes(), b.Dx(), b.Dy(), nil
+		if tmpPNG, cleanupTmp, tmpErr := createPrivateCaptureTempFile("capture.png"); tmpErr == nil {
+			defer cleanupTmp()
+			gsCmd := exec.CommandContext(ctx, gsPath, "-p", "-f", tmpPNG)
+			sysfallback.HideSubprocessWindow(gsCmd)
+			if err := gsCmd.Run(); err == nil {
+				if rawPNG, rErr := os.ReadFile(tmpPNG); rErr == nil {
+					if img, dErr := png.Decode(bytes.NewReader(rawPNG)); dErr == nil {
+						var buf bytes.Buffer
+						if eErr := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); eErr == nil {
+							b := img.Bounds()
+							return buf.Bytes(), b.Dx(), b.Dy(), nil
+						}
 					}
 				}
 			}

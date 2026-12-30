@@ -1,9 +1,9 @@
-# myterm v2.2.0 User Manual
+# myterm v2.4.0 User Manual
 
-> **Updated Modular Documentation (`v2.4.0-beta.4`)**: Browse the split, bilingual documentation hub in [English](./en/README.md) or [简体中文](./zh-CN/README.md) (including Remote Host Topology, Floating Main Tabs, WireGuard Mesh, and Least-Privilege Security Matrix).
+> **Updated Modular Documentation (`v2.4.0`)**: Browse the split, bilingual documentation hub in [English](./en/README.md) or [简体中文](./zh-CN/README.md) (including Remote Host Topology, Floating Main Tabs, WireGuard Mesh, and Least-Privilege Security Matrix).
 
 
-Complete feature-by-feature operational guide for `myterm` (`v2.2.0`) — a 100% pure-Go, zero-CGO (`CGO_ENABLED=0`), single-binary multi-protocol terminal, zero-trust E2EE remote desktop suite (`MyDesk`), multi-vendor S3 object storage browser, live packet dissector, and cross-platform systems engineering workbench.
+Complete feature-by-feature operational guide for `myterm` (`v2.4.0`) — a standalone, single-binary multi-protocol terminal, end-to-end encrypted remote desktop suite (`MyDesk`), multi-vendor S3 object storage browser, live packet inspector, and cross-platform systems workbench.
 
 ![Main 5-Zone Workbench Overview](images/manual/01_workbench_overview.png)
 
@@ -31,7 +31,7 @@ Complete feature-by-feature operational guide for `myterm` (`v2.2.0`) — a 100%
 
 ## 1. Getting Started & Command-Line Flags
 
-`myterm` compiles and ships as a single self-contained native executable with zero external dynamic library dependencies (`CGO_ENABLED=0`) on Linux (`amd64`, `arm64`), Windows (`amd64`, `arm64`), and macOS (`amd64`, `arm64`).
+`myterm` ships as a single self-contained native executable with no external runtime dependencies on Linux (`amd64`, `arm64`), Windows (`amd64`, `arm64`), and macOS (`amd64`, `arm64`).
 
 ### Launching the Graphical Workbench
 
@@ -45,7 +45,7 @@ On Windows, `myterm.exe` is compiled as a native GUI subsystem binary (`-H=windo
 
 ### Headless & Utility CLI Modes
 
-- `./myterm --version`: Print version (`v2.2.0`), target architecture, Go toolchain, author metadata, and `MIT & MITNC-1.0` license summary.
+- `./myterm --version`: Print version (`v2.4.0`), target platform, build metadata, and `MIT & MITNC-1.0` license summary.
 - `./myterm --mydesk-relay 0.0.0.0:21118 [--mydesk-relay-token <secret>]`: Run a standalone headless zero-trust `MyDesk` Public NAT Relay & UDP P2P STUN Rendezvous Hub on a Linux/Windows/macOS server or VPS (the relay never sees plaintext frames or passwords).
 
 ---
@@ -108,7 +108,7 @@ Click `+` in the **Explorer** header (or press `Ctrl+N`) to open the categorized
 - Click the **Import SSH Config** icon in the **Explorer** header to import hosts, ports, users, `IdentityFile`, and `ProxyJump` definitions from `~/.ssh/config`.
 - Open **Tools -> SSH Key & Agent Manager** to generate or import Ed25519/RSA keys into the encrypted Vault and expose an in-memory `SSH_AUTH_SOCK` agent to both remote sessions and local shells.
 
-### D. Unified Folder Protocol Sub-Categories, Dashed Tree Guide Rails (`| ->`) & Folder Focus Drill-Down (`v1.52.0`)
+### D. Unified Folder Protocol Sub-Categories, Dashed Tree Guide Rails (`| ->`) & Folder Focus Drill-Down
 
 - **Selectable Protocol Sub-Categories Inside Any Folder (or Flat Mode)**:
   - Both Root and every user folder (such as `Company`) share the same unified hierarchy: inside **New Folder** or right-click -> **Folder Settings & Protocol Categories...**, choose **Group by Protocol Categories** (selecting all protocols for automatic classification or picking specific branches such as `Remote Shell` and `Graphical Desktop`) or choose **No Protocol Categories (Flat List)** (also toggleable in 1 click via right-click -> **Group Items by Protocol Category**).
@@ -119,7 +119,7 @@ Click `+` in the **Explorer** header (or press `Ctrl+N`) to open the categorized
 
 ![Unified Folder Protocol Sub-Categories, Dashed Tree Guide Rails & Double-Click Drill-Down](images/manual/15_unified_folder_proto_tree_rails_and_drilldown.png)
 
-### E. Multi-Select Drag-and-Drop & Batch Operations (`v1.53.0`)
+### E. Multi-Select Drag-and-Drop & Batch Operations
 
 - **Flexible Multi-Selection Across Explorer, QuickBar & Filer**:
   - Select multiple connections, quick commands, or folders using per-row checkboxes, `Ctrl/Cmd + Click`, `Shift + Click` range extension, or the toolbar **Select** mode toggle pill (where plain clicks accumulate selections without opening sessions or dispatching commands).
@@ -130,7 +130,7 @@ Click `+` in the **Explorer** header (or press `Ctrl+N`) to open the categorized
 
 ![Multi-Select Seam Drag-and-Drop & Inline Batch Action Toolbars](images/manual/16_multiselect_drag_and_batch_ops.png)
 
-### F. Official `cloudflared tunnel run --token` & Zero-Trust Account Studio (`v2.2.0`)
+### F. Official `cloudflared tunnel run --token` & Zero-Trust Account Studio
 
 - **Tab 1 Default — Official Zero-Trust Connector Token (`Toolkit -> Cloudflare Penetration Tunnel -> Token Run`)**:
   - Paste the entire official command copied from Cloudflare Zero Trust (`cloudflared tunnel run --token eyJhIjoi...`, `sudo cloudflared service install eyJhIjoi...`, `docker run ... --token=...`, or raw `eyJ...`) directly or click **Paste**; `myterm` decodes the embedded `{AccountTag, TunnelID}` JSON payload offline in 0 ms, verifies the token badge immediately, and executes `cloudflared` with `TUNNEL_TOKEN` isolated in process environment variables (never exposed in OS CLI `argv`, and requiring zero hosted DNS zones or legacy `cert.pem` OAuth).
@@ -146,7 +146,7 @@ Click `+` in the **Explorer** header (or press `Ctrl+N`) to open the categorized
 
 ## 4. Virtual Terminal (`vtterm`), Drag-and-Drop Upload & Productivity Tools
 
-The center terminal runs an in-house pure-Go VT100/VT220/VT520/xterm-256color/24-bit TrueColor engine (`pkg/vtterm`) with Kitty graphics, `OSC 7` working-directory tracking, `OSC 8` clickable URLs, `OSC 52` clipboard control (sanitized against escape injection), and `OSC 133` semantic command blocks.
+The center terminal supports VT100/VT220/VT520, xterm-256color, and 24-bit TrueColor rendering with inline image support, `OSC 7` working-directory tracking, `OSC 8` clickable URLs, `OSC 52` clipboard control (sanitized against escape injection), and `OSC 133` semantic command blocks.
 
 ### Key Terminal Operations
 
@@ -178,7 +178,7 @@ Whenever you focus an `SSH`, `SFTP`, `FTP/FTPS`, `S3`, or file-enabled `MyDesk` 
 3. **Live External & Built-In File Editing**: Double-click or right-click -> **Edit File** on a remote configuration file to edit it in the built-in syntax editor or your configured external editor; every save automatically uploads changes back to the remote server.
 4. **Safe Terminal Directory Jump**: Click **Sync Terminal to Current Filer Folder** (`...` menu in narrow mode) to jump the active terminal to the currently browsed folder using control-character-filtered, dash-safe `cd` / `Set-Location -LiteralPath` commands. Context menus automatically hide unsupported POSIX `chmod` actions on Windows, S3, and MyDesk VFS mounts.
 
-5. **Multi-Select Files & Folders, Cross-FS Clipboard, Pure-Go `.zip` Archives & `SHA-256` Properties (`v1.50.0`)**:
+5. **Multi-Select Files & Folders, Cross-FS Clipboard, `.zip` Archives & `SHA-256` Properties**:
    - **Per-Row Checkboxes & Drag-Select**: Click checkboxes directly on any combination of folders and files (or use `Ctrl/Cmd+Click`, `Shift+Click`, or drag-selection) to open the **Batch Selection Bar** (**Batch Download**, **Pack `.zip`**, **Copy**, **Cut**, **Invert**, **Clear**). The built-in **Visual File Picker** also supports multi-selecting mixed local files and folders in a single batch upload dialog.
    - **Cross-Filesystem Clipboard (`Copy` / `Cut` / `Paste` / `Duplicate`)**: Copy or cut files and folders in **Local** view, toggle Filer to any **Remote VFS** (`MyDesk`, `SFTP`, `S3`, `FTP`, `WebDAV`), and click **Paste Here** (or vice versa) to transfer entire directory trees recursively.
    - **Pure-Go Cross-Platform `.zip` Pack & Extract**: Pack any multi-selection of remote or local files and folders into a standard deflated `.zip` archive, or extract `.zip` archives on Windows, MyDesk VFS, SFTP, S3, FTP, and WebDAV without requiring remote `tar` binaries (protected by strict Zip-Slip path traversal validation).
@@ -205,7 +205,7 @@ The **QuickBar** panel provides 130+ curated operational & security inspection c
 3. **Bilingual Toggle, Sorting & Custom Snippets**:
    - Click `ZH/EN` to switch between pure-language titles and bilingual labels.
    - **Natural Numeric & Target-OS Folder Sorting**: Numbered engineering categories sort in true natural numeric order (`01 < 02 < ... < 11 < 12 < 14`), automatically pinning Windows PowerShell folders (`11`) to the top in `WIN` / `PowerShell` mode while letting you click any folder header (including `11`) to collapse or expand freely at any time.
-   - **Zero-Gap Seam Drag-and-Drop (`1 - 2`) & Live Insertion Bar across `Explorer` and `QuickBar` (`v1.51.0`)**:
+   - **Zero-Gap Seam Drag-and-Drop (`1 - 2`) & Live Insertion Bar across `Explorer` and `QuickBar`**:
      - Drag any connection, quick command, or folder directly into the visual seam between two rows (for example, dragging item `3` between `1` and `2`, onto the lower half of `1`, or onto the upper half of `2`): both **Explorer** and **QuickBar** use zero-gap seam slots (`0.0 px` dead zone) and render a glowing horizontal seam insertion bar (`o----------------*`) right inside the gap between `1` and `2`, while displaying a compact offset floating drag pill clear of the pointer so tall cards never block the seam line.
      - Drag any folder onto the **top 28%** or **bottom 28%** of another folder row to insert it as a sibling **before** or **after** that folder (preserving custom folder order without snapping back alphabetically), or onto the **middle 44%** (highlighted with an accent border) to nest it inside that folder.
      - Drag any snippet onto the top **Root / Ungrouped** drop bar (or right-click -> **Move to Root (Ungrouped)**) to move it out of its folder directly to Root. Dropping into a seam while sorted by Name or Trigger automatically freezes the visible order into **Custom** mode and matches the neighbor's `Pinned` tier so the item stays permanently in that exact slot.
@@ -280,11 +280,11 @@ On Windows, User Interface Privilege Isolation (**UIPI**) blocks a normal medium
 2. **1-Click On-Demand UAC Input Bridge**: Click **Elevate Remote Input (UAC)** on the alert banner (or **System Keys -> Request Remote UAC Elevation**). The remote Windows host invokes `ShellExecuteExW("runas")` to spawn a minimal high-integrity input helper (`myterm.exe --mydesk-uac-agent`) paired over mutual-HMAC + `ChaCha20-Poly1305` loopback IPC. Once approved on the remote UAC prompt, mouse and keyboard control works seamlessly inside Task Manager and all Administrator windows.
 3. **Anti-Stuck Modifier Sweep**: Whenever UIPI blocks focus transitions, `myterm` automatically sweeps released `Ctrl`, `Alt`, `Shift`, and `Win` virtual keys (or click **Reset Modifiers** manually) so modifier keys never remain stuck down.
 
-### 7.6 Surviving Windows RDP (`3389`) Disconnects, `LocalSystem` Service Mode & `Winlogon` Lock-Screen Control (`v1.50.0`)
+### 7.6 Surviving Windows RDP (`3389`) Disconnects, `LocalSystem` Service Mode & `Winlogon` Lock-Screen Control
 
 When you deploy or start `myterm` interactively inside a Windows Remote Desktop (`mstsc.exe` / port `3389`) session and then close the `3389` window, Windows transitions that user session into `WTSDisconnected` and unloads its virtual RDP display driver (`GetDC(0)` and `IDXGIOutput::DuplicateOutput` stop yielding frames even though `MyDesk` E2EE VFS file management and Remote Terminal remain 100% online). Likewise, when Windows locks the screen or shows a UAC prompt, the active input desktop switches from `Default` to the protected `Winlogon` secure desktop.
 
-`myterm` (`v1.50.0`) provides three pure-Go (`CGO_ENABLED=0`) layers to keep remote desktop control seamless across `3389` disconnects and Windows lock screens:
+`myterm` provides three built-in layers to keep remote desktop control seamless across `3389` disconnects and Windows lock screens:
 
 1. **Automatic `tscon` Console Session Self-Healing**:
    - Enabled by default inside **Toolkit -> MyDesk E2EE Remote Control** (**Auto-heal Windows RDP (3389) disconnect by handing session back to local Console**), or click **Exit 3389 -> Local Console** before disconnecting `3389`.
@@ -399,7 +399,7 @@ Open the **Tunnels** panel in the right sidebar to access six integrated network
 2. **Cloudflare Penetration (`Cloudflare`)**:
    - Launch zero-account Quick HTTPS Tunnels (`https://*.trycloudflare.com`) or Zero-Trust token tunnels (`TUNNEL_TOKEN` passed strictly via environment variable, never CLI `argv`) with 1-click official `cloudflared` binary installation and live edge metrics.
    - Use the pure-Go **Cloudflare Access WebSocket TCP Bridge** on the client side to connect SSH, RDP, VNC, or MyDesk through Cloudflare Access-protected hostnames without installing `cloudflared` locally.
-3. **Live Computer Screen Web Share (`Screen Share`)**: Stream your primary monitor or specific display (via zero-CGO Win32 GDI `BitBlt` on Windows, pure-Go `CoreGraphics` `CGDisplayCreateImage` on macOS, and native X11 / Wayland PipeWire on Linux) as a low-latency MJPEG web page over HTTP with HMAC-signed PIN protection, per-IP brute-force lockout (`HTTP 429`), strict `Content-Security-Policy` headers, and optional 1-click Cloudflare public link.
+3. **Live Computer Screen Web Share (`Screen Share`)**: Stream your primary monitor or specific display natively on Windows, macOS, and Linux as a low-latency web view over HTTP with PIN protection, per-IP brute-force lockout (`HTTP 429`), strict security headers, and an optional 1-click Cloudflare public link.
 4. **Temporary HTTP Web File Share (`File Share`)**: Serve a selected local directory over a clean browser UI with optional PIN authentication, drag-and-drop/`curl` upload toggle, and strict symlink & path-traversal confinement.
 
 ---
@@ -472,7 +472,7 @@ Click the **Gear** icon on the top-right titlebar (or press `Ctrl+,`) to configu
 
 ## 18. Native Pure-Go KVM / Libvirt Virtualization Workbench
 
-`myterm` includes a built-in, zero-CGO (`CGO_ENABLED=0`) Libvirt XDR binary RPC client (`pkg/libvirt`) that manages both local and remote Linux KVM/QEMU hypervisors directly over Unix domain sockets (`/var/run/libvirt/libvirt-sock`, `/run/libvirt/virtqemud-sock`) or multiplexed SSH `direct-streamlocal@openssh.com` channels — requiring **zero `virsh` CLI scraping** and **zero public VNC/SPICE port exposure**.
+`myterm` includes a built-in Libvirt client that manages both local and remote Linux KVM/QEMU hypervisors directly over Unix domain sockets (`/var/run/libvirt/libvirt-sock`, `/run/libvirt/virtqemud-sock`) or SSH-tunneled connections — requiring **no external CLI scraping** and **no public VNC/SPICE port exposure**.
 
 ### Connecting to a Hypervisor or Directly to a Virtual Machine
 
@@ -507,7 +507,7 @@ Click the **Gear** icon on the top-right titlebar (or press `Ctrl+,`) to configu
 For internal system architecture, cryptographic wire protocols, reactive GPU UI design rules, and package-by-package engineering documentation across all 48 Go modules, see **[System Architecture & Engineering Design Guide (`docs/ARCHITECTURE.md`)](ARCHITECTURE.md)**.
 
 
-## Unified Human-Usable Studios & Alternate-Screen Paste Pipeline (v2.2.0)
+## Unified Human-Usable Studios & Alternate-Screen Paste Pipeline
 
 - **Zero-Delay `Ctrl+Shift+V` Paste in `vim` and Full-Screen TUIs**: `vtterm` selectively queries only stream-safe clipboard formats (`FileList`, `URIList`, `Text`, or `PNG` when no text exists) rather than enumerating non-MIME X11 selection targets (`_VIMENC_TEXT`, `_VIM_TEXT`, `MULTIPLE`, `TIMESTAMP`), eliminating 5-second GDK selection conversion timeouts when `vim` owns the X11/XWayland clipboard. `cmdblock.Tracker` and the Terminal Paste Safety Firewall automatically bypass Alternate-Screen (`?1049h`) editor buffers.
 - **Unified Multi-Tab Studios**: Consolidates related dialogs into shared-chrome multi-tab centers matching the Automation & Cluster Center:

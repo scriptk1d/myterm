@@ -100,7 +100,12 @@ int md_host_fs_remove_recursive(const char *path)
             if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
                 continue;
             }
-            snprintf(child, sizeof(child), "%s/%s", path, ent->d_name);
+            int n = snprintf(child, sizeof(child), "%s/%s", path, ent->d_name);
+            if (n < 0 || (size_t)n >= sizeof(child)) {
+                closedir(dir);
+                errno = ENAMETOOLONG;
+                return -1;
+            }
             if (md_host_fs_remove_recursive(child) != 0) {
                 closedir(dir);
                 return -1;
@@ -136,7 +141,13 @@ int md_host_fs_mkdir_p(const char *abs_path)
     if (!abs_path || !abs_path[0]) {
         return -1;
     }
-    snprintf(tmp, sizeof(tmp), "%s", abs_path);
+    {
+        int n = snprintf(tmp, sizeof(tmp), "%s", abs_path);
+        if (n < 0 || (size_t)n >= sizeof(tmp)) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+    }
     len = strlen(tmp);
     while (len > 1U && (tmp[len - 1U] == '/' || tmp[len - 1U] == '\\')) {
         tmp[--len] = '\0';
@@ -172,9 +183,11 @@ int md_host_fs_readdir(const char *abs_path,
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
             continue;
         }
-        snprintf(full, sizeof(full), "%s/%s", abs_path, ent->d_name);
+        int n = snprintf(full, sizeof(full), "%s/%s", abs_path, ent->d_name);
         memset(&st, 0, sizeof(st));
-        (void)lstat(full, &st);
+        if (n >= 0 && (size_t)n < sizeof(full)) {
+            (void)lstat(full, &st);
+        }
         cb(ent->d_name,
            (uint64_t)st.st_size,
            S_ISDIR(st.st_mode) ? 1 : 0,

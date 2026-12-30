@@ -1,4 +1,4 @@
-# `mydesk-c` (`mydeskd` v2.4.0-beta.4) — Standalone Zero-Dependency C11 Relay Hub & Controlled Host Agent
+# `mydesk-c` (`mydeskd` v2.4.0) — Standalone Zero-Dependency C11 Relay Hub & Controlled Host Agent
 
 `mydesk-c/` lives as a self-contained C11 subproject inside the `myterm` source tree (`myterm/mydesk-c/`) and compiles completely standalone without Go, OpenSSL, libsodium, libzstd, libjpeg, or any external third-party library (`-std=c11 -O2 -Wall -Wextra -Werror`).
 

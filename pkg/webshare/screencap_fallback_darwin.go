@@ -17,7 +17,6 @@ import (
 	"image/jpeg"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"time"
 
@@ -67,8 +66,11 @@ func (c *HostScreenCapturer) capturePlatformCLIFallback(_ string, _ int, targetK
 }
 
 func captureMacOSScreenJPEG(monitorIdx int, allScreens bool) ([]byte, int, int, error) {
-	tmpFile := filepath.Join(os.TempDir(), fmt.Sprintf("myterm-maccap-%d.jpg", time.Now().UnixNano()))
-	defer os.Remove(tmpFile)
+	tmpFile, cleanupTmp, tmpErr := createPrivateCaptureTempFile("capture.jpg")
+	if tmpErr != nil {
+		return nil, 0, 0, tmpErr
+	}
+	defer cleanupTmp()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
