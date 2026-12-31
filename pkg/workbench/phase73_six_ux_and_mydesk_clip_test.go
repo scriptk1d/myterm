@@ -44,10 +44,10 @@ func TestPhase73SixUXUpgradesAndMyDeskFilePasteEndToEnd(t *testing.T) {
 	// Req 5: 5-Category Protocol Split (Serial UART separated into FamilySerial)
 	// =========================================================================
 	visFams := app.VisibleConnFamiliesPeek()
-	if len(visFams) != 5 {
-		t.Fatalf("expected 5 protocol families (shell, serial, desktop, vfs, raw), got %d: %v", len(visFams), visFams)
+	if len(visFams) != 6 {
+		t.Fatalf("expected 6 protocol families (shell, serial, desktop, virt, vfs, raw), got %d: %v", len(visFams), visFams)
 	}
-	if visFams[0] != FamilyShell || visFams[1] != FamilySerial || visFams[2] != FamilyDesktop || visFams[3] != FamilyVFS || visFams[4] != FamilyRaw {
+	if visFams[0] != FamilyShell || visFams[1] != FamilySerial || visFams[2] != FamilyDesktop || visFams[3] != FamilyVirt || visFams[4] != FamilyVFS || visFams[5] != FamilyRaw {
 		t.Fatalf("unexpected protocol family ordering: %v", visFams)
 	}
 	if FamilyForDriver("serial") != FamilySerial || FamilyForScheme("serial") != FamilySerial || FamilyForScheme("serial-ssh") != FamilySerial {

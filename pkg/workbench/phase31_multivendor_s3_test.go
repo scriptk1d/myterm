@@ -222,8 +222,8 @@ func TestPhase31MultiVendorS3WorkbenchAndRealWorldResilienceEndToEnd(t *testing.
 	if !tt.DragRegionAt(ui.Point{X: 700, Y: 14}) {
 		t.Fatal("expected unobstructed titlebar drag region at (700, 14)")
 	}
-	if len(app.VisibleConnFamiliesPeek()) != 5 {
-		t.Fatalf("expected clean 5 connection families (with Serial separated), got %v", app.VisibleConnFamiliesPeek())
+	if len(app.VisibleConnFamiliesPeek()) != 6 {
+		t.Fatalf("expected clean 6 connection families (with Serial & Virtualization separated), got %v", app.VisibleConnFamiliesPeek())
 	}
 	for _, removed := range []string{"gcloud", "aws", "cf", "az", "aliyun", "tccli", "doctl", "hcloud", "gcs", "azblob"} {
 		if _, ok := app.Registry.DriverByName(removed); ok {
