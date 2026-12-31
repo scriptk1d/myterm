@@ -488,7 +488,7 @@ func TestPhase32AllV127FeaturesAndOSSFolderUploadEndToEnd(t *testing.T) {
 	waitUntilV127(t, tt, "Sudo Password Intercept Modal auto-popup on tcpdump sudo failure", func() bool {
 		return app.SudoUI.Open.Peek()
 	})
-	if !strings.Contains(app.SudoUI.ErrorBanner.Peek(), "a password is required") {
+	if banner := app.SudoUI.ErrorBanner.Peek(); !strings.Contains(banner, "a password is required") && !strings.Contains(banner, "Sorry, try again") {
 		t.Fatalf("expected sudo error banner, got %q", app.SudoUI.ErrorBanner.Peek())
 	}
 

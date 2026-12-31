@@ -361,6 +361,7 @@ func RenderRootView(app *AppState) {
 					}
 					RenderVisualFilePickerModal(app)
 					RenderSudoPromptDialog(app)
+					RenderToastOverlay(app)
 					RenderPopupTextEditorModal(app)
 
 					ui.Show(func() bool { return !app.CompactHeaderMode.Get() && !app.RemoteFullscreen.Get() }, func() {

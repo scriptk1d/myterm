@@ -673,9 +673,27 @@ func (a *AppState) RefreshKVMStudio(studioTab *TabSession, st *KVMStudioState) {
 				if pe, isPerm := libvirt.AsPermissionDenied(err); isPerm {
 					st.PermDenied.Set(pe)
 					st.ErrorText.Set(pe.Error())
+					if !useSudo {
+						if authPW, ok := ConsumeSessionAuthPasswordForSudo(hostTab); ok {
+							st.UseSudo.Set(true)
+							st.SudoPassword.Set(authPW)
+							a.RefreshKVMStudio(studioTab, st)
+							return
+						}
+					}
+					a.RequestPrivilegeModal(hostTab, "libvirt-sock", pe.Error(), func(cred EscalationCredential) {
+						st.UseSudo.Set(true)
+						st.SudoPassword.Set(cred.Password)
+						if hostTab != nil && hostTab.OpsState != nil {
+							hostTab.OpsState.UseSudo.Set(true)
+							hostTab.OpsState.SudoPassword.Set(cred.Password)
+						}
+						a.RefreshKVMStudio(studioTab, st)
+					})
 				} else {
 					st.PermDenied.Set(nil)
 					st.ErrorText.Set(err.Error())
+					a.ToastError("KVM", err.Error())
 				}
 			})
 			return
@@ -1576,70 +1594,21 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 							app.DetachTabToOSWindow(ownID)
 						})
 					}
-					ui.PrimaryButton(app.T("kvm.btn_new_vm")).
-						Style(s.Height(24), s.Padding(0, 11), s.FontSize(11), s.Shrink(0)).
-						OnClick(func() {
-							ht, _ := app.resolveBoundHostTabForKVM(tab, st)
-							app.OpenKVMQuickCreateWizard(st, st.TargetURI.Peek(), ht)
-						})
+					VirtHeaderActionBtn(app.T("kvm.btn_new_vm"), app.TP("kvm.btn_new_vm"), true, s.Palette.Accent, func() {
+						ht, _ := app.resolveBoundHostTabForKVM(tab, st)
+						app.OpenKVMQuickCreateWizard(st, st.TargetURI.Peek(), ht)
+					})
 				})
 			})
 		})
 
-		// 1b. Inline Sudo Privilege Escalation / Error Banner
-		ui.Dynamic(func() {
-			_ = app.Locale.Get()
-			pe := st.PermDenied.Get()
-			errTxt := st.ErrorText.Get()
-			if pe != nil {
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Padding(7, 12),
-					s.Gap(8),
-					s.Align(s.Center),
-					s.Background(s.Palette.Surface),
-					s.BorderWidth(0, 0, 1, 0),
-					s.BorderColor(s.Palette.Warning),
-					s.Wrap(true),
-				).Children(func() {
-					ui.Text(pe.Error()).Style(s.FontSize(11), s.TextColor(s.Palette.Warning), s.Grow(1), s.MinWidth(200))
-					PasswordInputWithEye(app, st.SudoPassword, PasswordInputOptions{
-						Placeholder: "sudo password",
-						OnSubmit: func() {
-							st.UseSudo.Set(true)
-							app.RefreshKVMStudio(tab, st)
-						},
-						OuterStyle: []s.Attr{s.Width(180)},
-					})
-					kvmPrimaryBtn28(app.T("ops.sudo_elevate_btn"), false, func() {
-						st.UseSudo.Set(true)
-						app.RefreshKVMStudio(tab, st)
-					})
-				})
-				return
-			}
-			if errTxt != "" {
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Padding(6, 12),
-					s.Gap(8),
-					s.Align(s.Center),
-					s.Justify(s.SpaceBetween),
-					s.Background(s.Palette.Danger.Alpha(0.12)),
-					s.BorderWidth(0, 0, 1, 0),
-					s.BorderColor(s.Palette.Danger),
-				).Children(func() {
-					ui.Text(errTxt).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Danger), s.Grow(1), s.MinWidth(0))
-					GhostIconButton(IconClose, app.TP("conn.close"), false, func() { st.ErrorText.Set("") })
-				})
-			}
-		})
+		// 1b. Privilege prompts use the unified modal and errors surface via bottom-right Toast (zero layout shift).
 
 		// 2. Two-Pane Master (VM Inventory List + Host Pool/Network Footer) / Detail (7-Tab VM Inspector)
 		ui.Row().Style(s.Width(s.Fill), s.Height(0), s.MinHeight(0), s.Grow(1)).Children(func() {
 			// Left Master Column
 			ui.Column().Style(
-				s.Width(264),
+				s.Width(VirtSidebarWidth),
 				s.Shrink(0),
 				s.Height(s.Fill),
 				s.Background(s.Palette.Surface),
@@ -1659,29 +1628,11 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 							}
 						}
 						offCnt := len(doms) - runCnt
-						ui.Row().Style(
-							s.Width(s.Fill), s.Gap(2), s.Padding(2),
-							s.Radius(5), s.Background(s.Palette.Background),
-						).Children(func() {
-							kvmSeg := func(id, lbl string) {
-								active := sf == id
-								bg := s.Transparent
-								fg := s.Palette.TextMuted
-								if active {
-									bg = s.Palette.Accent
-									fg = s.Hex("#ffffff")
-								}
-								ui.ButtonBase().Label(lbl).OnClick(func() { st.StateFilter.Set(id) }).Style(
-									s.Grow(1), s.Basis(0), s.Padding(4, 4), s.Radius(4),
-									s.Background(bg), s.Justify(s.Center), s.Align(s.Center), s.Cursor(s.CursorPointer),
-								).Children(func() {
-									ui.Text(lbl).Style(s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(fg), s.SingleLine(true))
-								})
-							}
-							kvmSeg("all", fmt.Sprintf("%s %d", app.T("cat.all_short"), len(doms)))
-							kvmSeg("running", fmt.Sprintf("%s %d", app.T("ops.state_running"), runCnt))
-							kvmSeg("shutoff", fmt.Sprintf("%s %d", app.T("ops.state_stopped"), offCnt))
-						})
+						VirtFilterBar([]VirtFilterItem{
+							{ID: "all", Label: fmt.Sprintf("%s %d", app.T("cat.all_short"), len(doms))},
+							{ID: "running", Label: fmt.Sprintf("%s %d", app.T("ops.state_running"), runCnt)},
+							{ID: "shutoff", Label: fmt.Sprintf("%s %d", app.T("ops.state_stopped"), offCnt)},
+						}, sf, s.Palette.Accent, func(id string) { st.StateFilter.Set(id) })
 					})
 				})
 
@@ -1701,21 +1652,10 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 						}
 
 						ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-							// Host Overview entry (matches PVE Cluster Overview row)
+							// Host Overview entry (unified VirtStudioKit tree row)
 							hostSel := selName == "" || selName == "__host__"
-							hostBg := s.Transparent
-							if hostSel {
-								hostBg = s.Palette.SurfaceHover
-							}
-							ui.ButtonBase().Label(app.T("kvm.host_overview")).OnClick(func() {
+							VirtTreeOverviewRow(app.T("kvm.host_overview"), hostSel, s.Palette.Accent, func() {
 								st.SelectedVM.Set("__host__")
-							}).Style(
-								s.Width(s.Fill), s.Padding(6, 8), s.Radius(4),
-								s.Background(hostBg), s.Hover(s.Background(s.Palette.SurfaceHover)),
-								s.Gap(6), s.Justify(s.Start), s.Align(s.Center), s.Cursor(s.CursorPointer),
-							).Children(func() {
-								ui.Icon(IconServer).Style(s.Width(13), s.Height(13), s.TextColor(s.Palette.Accent), s.Shrink(0))
-								ui.Text(app.T("kvm.host_overview")).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 							})
 							for _, dItem := range doms {
 								d := dItem
@@ -1730,87 +1670,36 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 									continue
 								}
 								isSel := d.Ref.Name == selName
-								bg := s.Palette.Background
-								bdr := s.Palette.Border
-								if isSel {
-									bg = s.Palette.Accent.Alpha(0.14)
-									bdr = s.Palette.Accent
-								}
 								stCol := s.Palette.TextMuted
 								if d.Info.State == libvirt.DomainRunning {
 									stCol = s.Palette.Success
 								} else if d.Info.State == libvirt.DomainPaused {
 									stCol = s.Palette.Warning
 								}
-
-								ui.Column().
-									Label("VM " + d.Ref.Name).
-									OnClick(func() {
+								memMiB := d.Info.MemoryKiB / 1024
+								if memMiB == 0 {
+									memMiB = d.Config.MemoryKiB / 1024
+								}
+								metaStr := fmt.Sprintf("%dC·%dM", max(1, int(d.Info.NrVirtCPU)), memMiB)
+								VirtTreeItemRow(VirtTreeRowOptions{
+									Label:       d.Ref.Name,
+									AccessLabel: "VM " + d.Ref.Name,
+									Meta:        metaStr,
+									DotColor:    stCol,
+									Active:      isSel,
+									Indent:      8,
+									Accent:      s.Palette.Accent,
+									OnClick: func() {
 										st.SelectedVM.Set(d.Ref.Name)
 										st.syncInspectorFieldsFromSummary(d, true)
 										app.RefreshKVMStudio(tab, st)
 										app.RefreshActiveHostTelemetry(tab)
-									}).
-									ContextMenu(func(m *ui.Menu) {
+									},
+									ContextMenu: func(m *ui.Menu) {
 										ht, _ := app.resolveBoundHostTabForKVM(tab, st)
 										populateKVMVMContextMenu(m, app, tab, st, st.TargetURI.Peek(), ht, d.Ref.Name, d.Info.State.IsActive(), d.Info.State == libvirt.DomainPaused)
-									}).
-									Style(
-										s.Width(s.Fill),
-										s.Padding(8, 10),
-										s.Gap(4),
-										s.Radius(6),
-										s.Background(bg),
-										s.BorderWidth(1),
-										s.BorderColor(bdr),
-										s.Hover(s.Background(s.Palette.SurfaceHover)),
-										s.Cursor(s.CursorPointer),
-									).
-									Children(func() {
-										ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Gap(6)).Children(func() {
-											ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-												ui.Box().Style(s.Width(7), s.Height(7), s.Radius(3.5), s.Background(stCol), s.Shrink(0))
-												ui.Text(d.Ref.Name).Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Bold), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-											})
-											ui.Text(strings.ToUpper(d.Info.State.String())).Style(
-												s.Font("monospace"),
-												s.FontSize(9.5),
-												s.FontWeight(s.Bold),
-												s.TextColor(stCol),
-												s.Background(stCol.Alpha(0.14)),
-												s.Padding(1, 6),
-												s.Radius(3),
-												s.Shrink(0),
-											)
-										})
-										memMiB := d.Info.MemoryKiB / 1024
-										if memMiB == 0 {
-											memMiB = d.Config.MemoryKiB / 1024
-										}
-										gfxTag := "headless"
-										if vnc, ok := d.Config.PreferredVNC(); ok {
-											if vnc.Port > 0 {
-												gfxTag = fmt.Sprintf("VNC:%d", vnc.Port)
-											} else {
-												gfxTag = "VNC"
-											}
-										} else if sp, ok := d.Config.PreferredSPICE(); ok {
-											if sp.Port > 0 {
-												gfxTag = fmt.Sprintf("SPICE:%d", sp.Port)
-											} else {
-												gfxTag = "SPICE"
-											}
-										}
-										fwTag := strings.ToUpper(d.Config.Firmware)
-										if fwTag == "" {
-											fwTag = "BIOS"
-										}
-										metaLine := fmt.Sprintf("%d vCPU · %d MiB · %s · %s", max(1, int(d.Info.NrVirtCPU)), memMiB, fwTag, gfxTag)
-										ui.Text(metaLine).Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-										if len(d.GuestIPs) > 0 {
-											ui.Text("IP: " + strings.Join(d.GuestIPs, ", ")).Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.Accent), s.SingleLine(true))
-										}
-									})
+									},
+								})
 							}
 						})
 					})
@@ -1849,14 +1738,19 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 
 			// Right Detail Column: 7-Tab VM Hardware, ISO, Network, Display, Snapshot & XML Inspector
 			ui.Column().Style(s.Grow(1), s.Width(0), s.MinWidth(0), s.Height(s.Fill), s.Padding(10, 14), s.Gap(10)).Children(func() {
-				RenderSignalSegmentedTabBar(app, st.InspectorTab, []UnifiedStudioTabItem{
-					{ID: "overview", Key: "kvm.tab_overview_short"},
-					{ID: "compute", Key: "kvm.tab_cpu_short"},
-					{ID: "storage", Key: "kvm.tab_disks_short"},
-					{ID: "network", Key: "kvm.tab_nics_short"},
-					{ID: "display", Key: "kvm.tab_display_short"},
-					{ID: "snapshots", Key: "kvm.tab_snaps_short"},
-					{ID: "xml", Key: "kvm.tab_xml_short"},
+				ui.Dynamic(func() {
+					_ = app.Locale.Get()
+					VirtSubTabBar([]VirtTabItem{
+						{ID: "overview", Label: app.T("kvm.tab_overview_short")},
+						{ID: "compute", Label: app.T("kvm.tab_cpu_short")},
+						{ID: "storage", Label: app.T("kvm.tab_disks_short")},
+						{ID: "network", Label: app.T("kvm.tab_nics_short")},
+						{ID: "display", Label: app.T("kvm.tab_display_short")},
+						{ID: "snapshots", Label: app.T("kvm.tab_snaps_short")},
+						{ID: "xml", Label: app.T("kvm.tab_xml_short")},
+					}, st.InspectorTab.Get(), s.Palette.Accent, func(id string) {
+						st.InspectorTab.Set(id)
+					})
 				})
 
 				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Height(0), s.MinHeight(0), s.PaddingRight(10)).Children(func() {

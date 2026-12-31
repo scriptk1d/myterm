@@ -111,6 +111,8 @@ type ConnectionConfig struct {
 	SSHExecWithStdin func(ctx context.Context, cmd string, stdin string) (string, error)
 	UseSudo          bool
 	SudoPassword     string
+	ElevationMode    string // "sudo" (default) or "su"
+	SuAccount        string // target account for su mode (default "root")
 }
 
 // EffectivePort returns the configured port or 8006 by default.

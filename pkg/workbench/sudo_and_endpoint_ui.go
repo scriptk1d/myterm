@@ -7,9 +7,12 @@
 package workbench
 
 import (
+	"fmt"
 	"net/url"
 	"strings"
 	"sync"
+
+	"myterm/pkg/protocol"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -173,9 +176,136 @@ func IsSudoPasswordRequiredError(msg string) bool {
 		strings.Contains(low, "incorrect password")
 }
 
+// IsSudoNotAllowedError reports whether stderr indicates the user has no sudoers privilege
+// or sudo is unavailable, requiring fallback to root / su authentication.
+func IsSudoNotAllowedError(msg string) bool {
+	low := strings.ToLower(strings.TrimSpace(msg))
+	if low == "" {
+		return false
+	}
+	return strings.Contains(low, "is not in the sudoers file") ||
+		strings.Contains(low, "user is not in the sudoers") ||
+		strings.Contains(low, "not allowed to execute") ||
+		strings.Contains(low, "not allowed to run sudo") ||
+		strings.Contains(low, "may not run sudo") ||
+		strings.Contains(low, "sudo: command not found") ||
+		strings.Contains(low, "sudo: not found") ||
+		strings.Contains(low, "no valid sudoers sources")
+}
+
+// EscalationCredential captures a session-scoped privilege escalation method:
+// either Mode="sudo" (current user sudo password) or Mode="su" (root / privileged account + password).
+type EscalationCredential struct {
+	Mode     string // "sudo" or "su"
+	Account  string // default "root" when Mode == "su"
+	Password string
+}
+
+var (
+	tabAuthSudoTried sync.Map // map[string]bool (tabID -> already attempted SSH auth password for sudo)
+	tabEscalationMap sync.Map // map[string]EscalationCredential (tabID -> in-memory cached credential)
+)
+
+// SessionSSHAuthPassword extracts the in-memory SSH authentication password from tab.RawURI if present.
+// Used strictly for Tier-1 silent sudo fallback before popping the interactive modal.
+func SessionSSHAuthPassword(tab *TabSession) string {
+	if tab == nil || strings.TrimSpace(tab.RawURI) == "" {
+		return ""
+	}
+	if _, cfg, err := protocol.ParseURI(tab.RawURI); err == nil && cfg != nil {
+		if pw := cfg.String("password"); pw != "" {
+			return pw
+		}
+	}
+	if u, err := url.Parse(tab.RawURI); err == nil && u.User != nil {
+		if pw, ok := u.User.Password(); ok && pw != "" {
+			return pw
+		}
+	}
+	return ""
+}
+
+// ConsumeSessionAuthPasswordForSudo returns the SSH login password at most once per tab
+// for Tier-1 automatic sudo attempt. If it fails, subsequent calls return ("", false) so
+// callers immediately fall back to the interactive privilege modal.
+func ConsumeSessionAuthPasswordForSudo(tab *TabSession) (string, bool) {
+	if tab == nil || tab.ID == "" {
+		return "", false
+	}
+	pw := SessionSSHAuthPassword(tab)
+	if pw == "" {
+		return "", false
+	}
+	if _, already := tabAuthSudoTried.LoadOrStore(tab.ID, true); already {
+		return "", false
+	}
+	return pw, true
+}
+
+// ResetSessionAuthPasswordSudoAttempt clears the Tier-1 attempt marker (e.g. on reconnect or tab close).
+func ResetSessionAuthPasswordSudoAttempt(tabID string) {
+	if tabID != "" {
+		tabAuthSudoTried.Delete(tabID)
+		tabEscalationMap.Delete(tabID)
+	}
+}
+
+// CachedSessionEscalation returns any remembered privilege credential on tab.
+func (a *AppState) CachedSessionEscalation(tab *TabSession) (EscalationCredential, bool) {
+	if tab == nil {
+		return EscalationCredential{}, false
+	}
+	if v, ok := tabEscalationMap.Load(tab.ID); ok {
+		cred := v.(EscalationCredential)
+		if cred.Password != "" {
+			return cred, true
+		}
+	}
+	if pw := a.CachedSessionSudoPassword(tab); pw != "" {
+		return EscalationCredential{Mode: "sudo", Password: pw}, true
+	}
+	return EscalationCredential{}, false
+}
+
+// SetCachedSessionEscalation remembers or clears the privilege credential for tab in RAM.
+func (a *AppState) SetCachedSessionEscalation(tab *TabSession, cred EscalationCredential) {
+	if tab == nil {
+		return
+	}
+	if cred.Password == "" {
+		tabEscalationMap.Delete(tab.ID)
+		a.SetCachedSessionSudoPassword(tab, "")
+		return
+	}
+	if cred.Mode != "su" {
+		cred.Mode = "sudo"
+	} else if strings.TrimSpace(cred.Account) == "" {
+		cred.Account = "root"
+	}
+	tabEscalationMap.Store(tab.ID, cred)
+	a.SetCachedSessionSudoPassword(tab, cred.Password)
+}
+
+// WrapRemotePrivilegeCommand wraps rawShellCmd for execution via either sudo -S or su (root/account).
+func WrapRemotePrivilegeCommand(rawShellCmd string, cred EscalationCredential) (execCmd string, stdinPayload string) {
+	if cred.Mode == "su" {
+		acct := strings.TrimSpace(cred.Account)
+		if acct == "" {
+			acct = "root"
+		}
+		// Use script/python3 PTY bridge when available so su accepts password over non-TTY SSH exec channels.
+		inner := fmt.Sprintf("su - %s -s /bin/sh -c %s", shellQuoteArg(acct), shellQuoteArg(rawShellCmd))
+		execCmd = fmt.Sprintf(`if command -v script >/dev/null 2>&1; then script -qec %s /dev/null; else %s; fi`, shellQuoteArg(inner), inner)
+		return execCmd, cred.Password + "\n"
+	}
+	return "sudo -S -p '' sh -c " + shellQuoteArg(rawShellCmd), cred.Password + "\n"
+}
+
 // SudoPromptUIState holds reactive state for the unified Sudo Privilege Escalation Intercept Modal.
 type SudoPromptUIState struct {
 	Open            *ui.Signal[bool]
+	Mode            *ui.Signal[string] // "sudo" or "su"
+	AccountInput    *ui.Signal[string] // default "root" in "su" mode
 	TargetLabel     *ui.Signal[string]
 	CommandPreview  *ui.Signal[string]
 	ErrorBanner     *ui.Signal[string]
@@ -183,20 +313,23 @@ type SudoPromptUIState struct {
 	RememberSession *ui.Signal[bool]
 	HostWindowKey   *ui.Signal[string]
 
-	mu       sync.Mutex
-	tabID    string
-	onSubmit func(password string)
+	mu           sync.Mutex
+	tabID        string
+	onSubmit     func(password string)
+	onSubmitCred func(cred EscalationCredential)
 }
 
-// NewSudoPromptUIState constructs reactive state for the Sudo Password Intercept Modal.
+// NewSudoPromptUIState constructs reactive state for the 3-Tier Privilege Escalation Modal.
 func NewSudoPromptUIState() *SudoPromptUIState {
 	return &SudoPromptUIState{
 		Open:            ui.NewSignal(false),
+		Mode:            ui.NewSignal("sudo"),
+		AccountInput:    ui.NewSignal("root"),
 		TargetLabel:     ui.NewSignal(""),
 		CommandPreview:  ui.NewSignal(""),
 		ErrorBanner:     ui.NewSignal(""),
 		PasswordInput:   ui.NewSignal(""),
-		RememberSession: ui.NewSignal(false),
+		RememberSession: ui.NewSignal(true),
 		HostWindowKey:   ui.NewSignal(modalHostMain),
 	}
 }
@@ -220,10 +353,28 @@ func (a *AppState) SetCachedSessionSudoPassword(tab *TabSession, pw string) {
 	tab.OpsState.SetCachedSudoBytes(pw)
 }
 
-// RequestSudoPasswordModal opens the Sudo Password Intercept Modal and invokes `onConfirm(password)` once submitted.
+// RequestSudoPasswordModal opens the Privilege Escalation Modal (backwards-compatible wrapper).
 func (a *AppState) RequestSudoPasswordModal(tab *TabSession, commandPreview, errDetail string, onConfirm func(password string)) {
+	a.RequestPrivilegeModal(tab, commandPreview, errDetail, func(cred EscalationCredential) {
+		if onConfirm != nil {
+			onConfirm(cred.Password)
+		}
+	})
+}
+
+// RequestPrivilegeModal opens the 3-tier Privilege Escalation Modal. When errDetail indicates the
+// current user is not in sudoers, it automatically switches to root / su mode.
+func (a *AppState) RequestPrivilegeModal(tab *TabSession, commandPreview, errDetail string, onConfirm func(cred EscalationCredential)) {
 	if a == nil || a.SudoUI == nil {
 		return
+	}
+	if tab != nil && onConfirm != nil && !IsSudoNotAllowedError(errDetail) && a.CachedSessionSudoPassword(tab) == "" {
+		if authPW, ok := ConsumeSessionAuthPasswordForSudo(tab); ok {
+			cred := EscalationCredential{Mode: "sudo", Password: authPW}
+			a.SetCachedSessionEscalation(tab, cred)
+			onConfirm(cred)
+			return
+		}
 	}
 	st := a.SudoUI
 	target := a.CompactTabLabel(tab)
@@ -234,15 +385,24 @@ func (a *AppState) RequestSudoPasswordModal(tab *TabSession, commandPreview, err
 
 	st.mu.Lock()
 	st.tabID = tabID
-	st.onSubmit = onConfirm
+	st.onSubmit = nil
+	st.onSubmitCred = onConfirm
 	st.mu.Unlock()
 
-	st.TargetLabel.Set(target)
-	st.CommandPreview.Set(strings.TrimSpace(commandPreview))
+	mode := "sudo"
 	cleanErr := strings.TrimSpace(errDetail)
-	if len(cleanErr) > 180 {
+	if IsSudoNotAllowedError(cleanErr) {
+		mode = "su"
+		cleanErr = a.TP("sudo.no_sudoers_hint")
+	} else if len(cleanErr) > 180 {
 		cleanErr = cleanErr[:180] + "…"
 	}
+	st.Mode.Set(mode)
+	if strings.TrimSpace(st.AccountInput.Peek()) == "" {
+		st.AccountInput.Set("root")
+	}
+	st.TargetLabel.Set(target)
+	st.CommandPreview.Set(strings.TrimSpace(commandPreview))
 	st.ErrorBanner.Set(cleanErr)
 	st.PasswordInput.Set("")
 	if st.HostWindowKey != nil {
@@ -255,7 +415,7 @@ func (a *AppState) RequestSudoPasswordModal(tab *TabSession, commandPreview, err
 	st.Open.Set(true)
 }
 
-// SubmitSudoPasswordModal validates the entered password, optionally caches it in session RAM, and executes the queued callback.
+// SubmitSudoPasswordModal validates the entered credential, optionally caches it in session RAM, and executes the queued callback.
 func (a *AppState) SubmitSudoPasswordModal() bool {
 	if a == nil || a.SudoUI == nil {
 		return false
@@ -266,11 +426,26 @@ func (a *AppState) SubmitSudoPasswordModal() bool {
 		st.ErrorBanner.Set(a.TP("sudo.err_empty"))
 		return false
 	}
+	mode := st.Mode.Peek()
+	if mode != "su" {
+		mode = "sudo"
+	}
+	acct := strings.TrimSpace(st.AccountInput.Peek())
+	if mode == "su" && acct == "" {
+		acct = "root"
+	}
+	cred := EscalationCredential{
+		Mode:     mode,
+		Account:  acct,
+		Password: pw,
+	}
 
 	st.mu.Lock()
 	tabID := st.tabID
 	cb := st.onSubmit
+	cbCred := st.onSubmitCred
 	st.onSubmit = nil
+	st.onSubmitCred = nil
 	st.mu.Unlock()
 
 	st.PasswordInput.Set("")
@@ -279,11 +454,13 @@ func (a *AppState) SubmitSudoPasswordModal() bool {
 	if tabID != "" {
 		if tab := a.findTabByIDPeek(tabID); tab != nil {
 			if st.RememberSession.Peek() {
-				a.SetCachedSessionSudoPassword(tab, pw)
+				a.SetCachedSessionEscalation(tab, cred)
 			}
 		}
 	}
-	if cb != nil {
+	if cbCred != nil {
+		cbCred(cred)
+	} else if cb != nil {
 		cb(pw)
 	}
 	return true
@@ -364,10 +541,59 @@ func RenderSudoPromptDialogForHost(app *AppState, hostKey string) {
 						ui.Text(st.ErrorBanner).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Danger), s.SingleLine(true))
 					})
 
+					// Segmented mode toggle: sudo password vs root/su account fallback
+					ui.Row().Style(
+						s.Width(s.Fill), s.Padding(3), s.Radius(6),
+						s.Background(s.Palette.Background),
+						s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+						s.Gap(4),
+					).Children(func() {
+						for _, m := range []struct {
+							id    string
+							label string
+						}{
+							{"sudo", app.T("sudo.mode_sudo")},
+							{"su", app.T("sudo.mode_su")},
+						} {
+							m := m
+							active := st.Mode.Get() == m.id
+							bg := s.Transparent
+							fg := s.Palette.TextMuted
+							if active {
+								bg = s.Palette.Accent
+								fg = s.Hex("#ffffff")
+							}
+							ui.ButtonBase().Label(m.label).OnClick(func() {
+								st.Mode.Set(m.id)
+							}).Style(
+								s.Grow(1), s.Padding(5, 8), s.Radius(4),
+								s.Background(bg), s.Justify(s.Center), s.Align(s.Center),
+								s.Cursor(s.CursorPointer),
+							).Children(func() {
+								ui.Text(m.label).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(fg), s.SingleLine(true))
+							})
+						}
+					})
+
+					if st.Mode.Get() == "su" {
+						ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+							ui.Text(app.T("sudo.root_user_lbl")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+							ui.TextInput(st.AccountInput).Placeholder(app.T("sudo.root_user_ph")).Style(
+								s.Width(s.Fill), s.Padding(6, 8), s.Radius(4),
+								s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+								s.FontSize(12), s.TextColor(s.Palette.Text),
+							)
+						})
+					}
+
 					ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-						ui.Text(app.T("sudo.pw_lbl")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+						pwLbl, pwPh := app.T("sudo.pw_lbl"), app.T("sudo.pw_ph")
+						if st.Mode.Get() == "su" {
+							pwLbl, pwPh = app.T("sudo.su_pass_lbl"), app.T("sudo.su_pass_ph")
+						}
+						ui.Text(pwLbl).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 						PasswordInputWithEye(app, st.PasswordInput, PasswordInputOptions{
-							Placeholder: app.T("sudo.pw_ph"),
+							Placeholder: pwPh,
 							AutoFocus:   true,
 							OnSubmit:    func() { app.SubmitSudoPasswordModal() },
 							OuterStyle:  []s.Attr{s.Width(s.Fill)},

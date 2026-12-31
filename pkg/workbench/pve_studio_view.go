@@ -65,6 +65,8 @@ type PVEStudioState struct {
 	// Inline sudo elevation prompt (pvesh mode)
 	SudoPromptOpen *ui.Signal[bool]
 	SudoPassword   *ui.Signal[string]
+	ElevMode       *ui.Signal[string]
+	SuAccount      *ui.Signal[string]
 
 	// Connection & Cluster state
 	Connected    *ui.Signal[bool]
@@ -145,6 +147,8 @@ func NewPVEStudioState(rawURI string) *PVEStudioState {
 		PendingTOFUFP:      ui.NewSignal(""),
 		SudoPromptOpen:     ui.NewSignal(false),
 		SudoPassword:       ui.NewSignal(""),
+		ElevMode:           ui.NewSignal("sudo"),
+		SuAccount:          ui.NewSignal("root"),
 		Connected:          ui.NewSignal(false),
 		Loading:            ui.NewSignal(false),
 		VersionText:        ui.NewSignal(""),
@@ -377,6 +381,8 @@ func (a *AppState) ConnectPVEStudioAsync(tab *TabSession) {
 	fp := strings.TrimSpace(st.PinnedFP.Peek())
 	insecure := st.InsecureSkipVerify.Peek()
 	sudoPass := st.SudoPassword.Peek()
+	elevMode := st.ElevMode.Peek()
+	suAccount := st.SuAccount.Peek()
 	rawURI := strings.TrimSpace(st.TargetURI.Peek())
 	sshBmID := strings.TrimSpace(st.SSHBookmarkID.Peek())
 	boundSSH := a.resolveBoundSSHSession(st)
@@ -445,7 +451,9 @@ func (a *AppState) ConnectPVEStudioAsync(tab *TabSession) {
 						return stdout.String(), err
 					},
 					UseSudo:      sudoPass != "",
-					SudoPassword: sudoPass,
+					SudoPassword:  sudoPass,
+					ElevationMode: elevMode,
+					SuAccount:     suAccount,
 				}
 			} else {
 				dialer := sshSess.Dialer()
@@ -516,10 +524,25 @@ func (a *AppState) ConnectPVEStudioAsync(tab *TabSession) {
 					st.PendingTOFUFP.Set(fpErr.Observed)
 					st.ErrorText.Set(fpErr.Error())
 				} else if errors.Is(err, pve.ErrElevationRequired) {
-					st.SudoPromptOpen.Set(true)
 					st.ErrorText.Set(err.Error())
+					boundTab := a.findTabByIDPeek(st.BoundHostTabID.Peek())
+					if sudoPass == "" {
+						if authPW, ok := ConsumeSessionAuthPasswordForSudo(boundTab); ok {
+							st.SudoPassword.Set(authPW)
+							st.ElevMode.Set("sudo")
+							a.ConnectPVEStudioAsync(tab)
+							return
+						}
+					}
+					a.RequestPrivilegeModal(boundTab, "pvesh get /version", err.Error(), func(cred EscalationCredential) {
+						st.SudoPassword.Set(cred.Password)
+						st.ElevMode.Set(cred.Mode)
+						st.SuAccount.Set(cred.Account)
+						a.ConnectPVEStudioAsync(tab)
+					})
 				} else {
 					st.ErrorText.Set(err.Error())
+					a.ToastError("Proxmox VE", err.Error())
 					st.ConnDrawerOpen.Set(true)
 				}
 			})
@@ -1077,16 +1100,7 @@ func renderPVEConnectionDrawer(app *AppState, tab *TabSession, st *PVEStudioStat
 }
 
 func renderPVEInlineBanners(app *AppState, tab *TabSession, st *PVEStudioState) {
-	// Error banner
-	ui.Show(func() bool { return st.ErrorText.Get() != "" }, func() {
-		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(6, 12), s.Gap(8), s.Align(s.Center),
-			s.Background(s.Hex("#3b1518")), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Hex("#7f1d1d")),
-		).Children(func() {
-			ui.Text(func() string { return st.ErrorText.Get() }).Style(s.FontSize(11), s.TextColor(s.Hex("#fca5a5")), s.Grow(1))
-			GhostPillButton("×", "Dismiss", true, func() { st.ErrorText.Set("") })
-		})
-	})
+	// Errors surface via bottom-right Toast (zero layout shift).
 
 	// Inline TLS TOFU prompt
 	ui.Show(func() bool { return st.PendingTOFUFP.Get() != "" }, func() {
@@ -1111,22 +1125,7 @@ func renderPVEInlineBanners(app *AppState, tab *TabSession, st *PVEStudioState) 
 		})
 	})
 
-	// Inline sudo elevation prompt (pvesh mode)
-	ui.Show(func() bool { return st.SudoPromptOpen.Get() }, func() {
-		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(8, 12), s.Gap(8), s.Align(s.Center),
-			s.Background(s.Hex("#1e293b")), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Hex("#334155")),
-		).Children(func() {
-			ui.Text(app.T("pve.sudo_title")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#e2e8f0")))
-			ui.TextInput(st.SudoPassword).Password(true).Placeholder(app.T("pve.sudo_ph")).Style(s.Width(200))
-			ui.ButtonBase().Label(app.T("pve.sudo_retry")).OnClick(func() {
-				st.SudoPromptOpen.Set(false)
-				app.ConnectPVEStudioAsync(tab)
-			}).Style(s.Padding(4, 12), s.Radius(4), s.Background(s.Hex("#f97316")), s.Cursor(s.CursorPointer)).Children(func() {
-				ui.Text(app.T("pve.sudo_retry")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#ffffff")))
-			})
-		})
-	})
+	// Privilege elevation for pvesh uses the unified modal (zero layout shift).
 
 	// Inline confirmation banner for destructive actions
 	ui.Show(func() bool { return st.ConfirmMsg.Get() != "" }, func() {
@@ -1155,7 +1154,7 @@ func renderPVEInlineBanners(app *AppState, tab *TabSession, st *PVEStudioState) 
 
 func renderPVESidebar(app *AppState, tab *TabSession, st *PVEStudioState) {
 	ui.Column().Style(
-		s.Width(256),
+		s.Width(VirtSidebarWidth),
 		s.Height(s.Fill),
 		s.Background(s.Palette.Surface),
 		s.BorderWidth(0, 1, 0, 0), s.BorderColor(s.Palette.Border),
@@ -1164,34 +1163,15 @@ func renderPVESidebar(app *AppState, tab *TabSession, st *PVEStudioState) {
 	).Children(func() {
 		ui.TextInput(st.FilterText).Placeholder(app.T("pve.filter_ph")).Style(s.Width(s.Fill))
 
-		// Compact filter pills: All | VM | LXC | Running
+		// Compact filter pills: All | VM | LXC | Running (unified VirtStudioKit)
 		ui.Dynamic(func() {
-			curF := st.FilterKind.Get()
-			ui.Row().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-				for _, f := range []struct{ id, lbl string }{
-					{"all", app.T("pve.filter_all")},
-					{"qemu", "VM"},
-					{"lxc", "LXC"},
-					{"running", app.T("pve.filter_running")},
-				} {
-					fid := f.id
-					active := curF == fid
-					bg := s.Palette.Background
-					fg := s.Palette.TextMuted
-					if active {
-						bg = s.Hex("#f97316")
-						fg = s.Hex("#ffffff")
-					}
-					ui.ButtonBase().Label(f.lbl).OnClick(func() {
-						st.FilterKind.Set(fid)
-					}).Style(
-						s.Grow(1), s.Basis(0), s.Padding(3, 4), s.Radius(4),
-						s.Align(s.Center), s.Justify(s.Center),
-						s.Background(bg), s.Cursor(s.CursorPointer),
-					).Children(func() {
-						ui.Text(f.lbl).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(fg), s.SingleLine(true))
-					})
-				}
+			VirtFilterBar([]VirtFilterItem{
+				{ID: "all", Label: app.T("pve.filter_all")},
+				{ID: "qemu", Label: "VM"},
+				{ID: "lxc", Label: "LXC"},
+				{ID: "running", Label: app.T("pve.filter_running")},
+			}, st.FilterKind.Get(), s.Hex(VirtAccentPVEHex), func(fid string) {
+				st.FilterKind.Set(fid)
 			})
 		})
 
@@ -2442,16 +2422,7 @@ func (a *AppState) loadPVETaskLogAsync(tab *TabSession, node, upid string) {
 }
 
 func pveMetricCard(title, value, accentHex string) {
-	ui.Column().Style(
-		s.MinWidth(145), s.Grow(1), s.Basis(0),
-		s.Padding(10, 12), s.Radius(6),
-		s.Background(s.Palette.Surface),
-		s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-		s.Gap(4),
-	).Children(func() {
-		ui.Text(title).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
-		ui.Text(value).Style(s.FontSize(13.5), s.FontWeight(s.Bold), s.TextColor(s.Hex(accentHex)))
-	})
+	VirtKPICard(title, value, "", s.Hex(accentHex))
 }
 
 func sortClusterResources(list []pve.ClusterResource) {
@@ -2513,13 +2484,5 @@ func pveStatusBadge(label, hexColor string) {
 	if strings.TrimSpace(label) == "" {
 		return
 	}
-	c := s.Hex(hexColor)
-	ui.Row().Style(
-		s.Padding(2, 8), s.Radius(4),
-		s.Background(s.Palette.Background),
-		s.BorderWidth(1), s.BorderColor(c),
-		s.Align(s.Center), s.Shrink(0),
-	).Children(func() {
-		ui.Text(label).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(c))
-	})
+	VirtStatusBadge(label, s.Hex(hexColor))
 }

@@ -2929,6 +2929,7 @@ func (a *AppState) CloseTab(tabID string) {
 			if t.Kind == TabKindVSphere {
 				cleanupVSphereStudioForTab(t)
 			}
+			ResetSessionAuthPasswordSudoAttempt(t.ID)
 			if t.Kind == TabKindPacket && a.NetDiag != nil {
 				a.RequestClosePacketAnalyzer(func() {
 					a.closeTabImmediate(tabID)

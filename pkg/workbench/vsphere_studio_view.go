@@ -281,7 +281,7 @@ func (a *AppState) ConnectVSphereTabAsync(tab *TabSession) {
 			a.PostUI(func() {
 				st.Connecting.Set(false)
 				st.Connected.Set(false)
-				st.ErrorText.Set(err.Error())
+				st.ErrorText.Set(err.Error()); a.ToastError("vSphere", err.Error())
 				st.StatusText.Set(a.TP("vsphere.disconnected"))
 			})
 			return
@@ -518,9 +518,8 @@ func RenderVSphereStudioTab(app *AppState, tab *TabSession) {
 						badgeFg = s.Hex("#ffffff")
 						label = app.T("vsphere.connected")
 					}
-					ui.Box().Style(s.Padding(2, 8), s.Radius(10), s.Background(badgeBg), s.Shrink(0)).Children(func() {
-						ui.Text(label).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(badgeFg), s.SingleLine(true))
-					})
+					_ = badgeFg
+					VirtStatusBadge(label, badgeBg)
 					if about := strings.TrimSpace(st.AboutText.Get()); about != "" {
 						ui.Text(about).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
 					}
@@ -528,80 +527,34 @@ func RenderVSphereStudioTab(app *AppState, tab *TabSession) {
 			})
 
 			ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
-				ui.ButtonBase().Label(app.T("vsphere.new_conn")).OnClick(func() {
+				VirtHeaderActionBtn(app.T("vsphere.new_conn"), app.TP("vsphere.new_conn"), false, accent, func() {
 					app.OpenNewVSphereConnectionDialog()
-				}).Style(
-					s.Padding(5, 10), s.Radius(4),
-					s.Background(accent), s.Cursor(s.CursorPointer),
-				).Children(func() {
-					ui.Text(app.T("vsphere.new_conn")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#ffffff")), s.SingleLine(true))
 				})
-
-				ui.ButtonBase().Label(app.T("vsphere.save_bookmark")).OnClick(func() {
+				VirtHeaderActionBtn(app.T("vsphere.save_bookmark"), app.TP("vsphere.save_bookmark"), false, accent, func() {
 					app.SaveVSphereBookmark(tab)
-				}).Style(
-					s.Padding(5, 10), s.Radius(4),
-					s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-					s.Cursor(s.CursorPointer),
-				).Children(func() {
-					ui.Text(app.T("vsphere.save_bookmark")).Style(s.FontSize(11), s.TextColor(s.Palette.Text), s.SingleLine(true))
 				})
-
-				ui.ButtonBase().Label(app.T("vsphere.conn_panel")).OnClick(func() {
+				VirtHeaderActionBtn(app.T("vsphere.conn_panel"), app.TP("vsphere.conn_panel"), false, accent, func() {
 					st.ConnExpanded.Set(!st.ConnExpanded.Peek())
-				}).Style(
-					s.Padding(5, 10), s.Radius(4),
-					s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-					s.Cursor(s.CursorPointer),
-				).Children(func() {
-					ui.Text(app.T("vsphere.conn_panel")).Style(s.FontSize(11), s.TextColor(s.Palette.Text), s.SingleLine(true))
 				})
 
 				ui.Dynamic(func() {
 					if st.Connected.Get() {
-						ui.ButtonBase().Label(app.T("vsphere.refresh")).OnClick(func() {
+						VirtHeaderActionBtn(app.T("vsphere.refresh"), app.TP("vsphere.refresh"), false, accent, func() {
 							app.RefreshVSphereInventoryAsync(tab)
-						}).Style(
-							s.Padding(5, 10), s.Radius(4),
-							s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-							s.Cursor(s.CursorPointer),
-						).Children(func() {
-							ui.Text(app.T("vsphere.refresh")).Style(s.FontSize(11), s.TextColor(s.Palette.Text), s.SingleLine(true))
 						})
-						ui.ButtonBase().Label(app.T("vsphere.disconnect")).OnClick(func() {
+						VirtPowerActionBtn(app.T("vsphere.disconnect"), false, true, accent, func() {
 							app.DisconnectVSphereTabAsync(tab)
-						}).Style(
-							s.Padding(5, 10), s.Radius(4),
-							s.Background(s.Hex("#dc2626")), s.Cursor(s.CursorPointer),
-						).Children(func() {
-							ui.Text(app.T("vsphere.disconnect")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#ffffff")), s.SingleLine(true))
 						})
 					} else {
-						ui.ButtonBase().Label(app.T("vsphere.connect")).OnClick(func() {
+						VirtHeaderActionBtn(app.T("vsphere.connect"), app.TP("vsphere.connect"), true, accent, func() {
 							app.ConnectVSphereTabAsync(tab)
-						}).Style(
-							s.Padding(5, 10), s.Radius(4),
-							s.Background(s.Hex("#10b981")), s.Cursor(s.CursorPointer),
-						).Children(func() {
-							ui.Text(app.T("vsphere.connect")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#ffffff")), s.SingleLine(true))
 						})
 					}
 				})
 			})
 		})
 
-		// Error / status banner
-		ui.Dynamic(func() {
-			errMsg := strings.TrimSpace(st.ErrorText.Get())
-			if errMsg != "" {
-				ui.Box().Style(
-					s.Width(s.Fill), s.Padding(6, 14),
-					s.Background(s.Hex("#7f1d1d")),
-				).Children(func() {
-					ui.Text(errMsg).Style(s.FontSize(11), s.TextColor(s.Hex("#fecaca")))
-				})
-			}
-		})
+		// Errors surface via bottom-right Toast (zero layout shift).
 
 		// 2. Collapsible Connection Configuration Drawer
 		ui.Dynamic(func() {
@@ -728,10 +681,10 @@ func renderVSphereConnectionDrawer(app *AppState, tab *TabSession, st *VSphereSt
 func renderVSphereSidebar(app *AppState, tab *TabSession, st *VSphereStudioState) {
 	accent := s.Hex(vsphereAccentHex)
 	ui.Column().Style(
-		s.Width(s.Px(236)), s.Height(s.Fill),
+		s.Width(VirtSidebarWidth), s.Height(s.Fill),
 		s.Background(s.Palette.Surface),
 		s.BorderWidth(0, 1, 0, 0), s.BorderColor(s.Palette.Border),
-		s.Padding(10), s.Gap(8),
+		s.Padding(8), s.Gap(6),
 	).Children(func() {
 		// Search box
 		ui.TextInput(st.SearchQuery).Placeholder(app.T("vsphere.search_placeholder")).Style(
@@ -740,41 +693,15 @@ func renderVSphereSidebar(app *AppState, tab *TabSession, st *VSphereStudioState
 			s.FontSize(11), s.TextColor(s.Palette.Text),
 		)
 
-		// 3-segment status filter bar (All | Running | Stopped)
-		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(2), s.Radius(5),
-			s.Background(s.Palette.Background),
-			s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-			s.Gap(2),
-		).Children(func() {
-			for _, f := range []struct {
-				id    string
-				label string
-			}{
-				{"all", app.T("vsphere.filter_all")},
-				{"running", app.T("vsphere.filter_running")},
-				{"stopped", app.T("vsphere.filter_stopped")},
-			} {
-				f := f
-				ui.Dynamic(func() {
-					active := st.StatusFilter.Get() == f.id
-					bg := s.Transparent
-					fg := s.Palette.TextMuted
-					if active {
-						bg = accent
-						fg = s.Hex("#ffffff")
-					}
-					ui.ButtonBase().Label(f.label).OnClick(func() {
-						st.StatusFilter.Set(f.id)
-					}).Style(
-						s.Grow(1), s.Padding(4, 6), s.Radius(4),
-						s.Background(bg), s.Justify(s.Center), s.Align(s.Center),
-						s.Cursor(s.CursorPointer),
-					).Children(func() {
-						ui.Text(f.label).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(fg), s.SingleLine(true))
-					})
-				})
-			}
+		// 3-segment status filter bar (unified VirtStudioKit)
+		ui.Dynamic(func() {
+			VirtFilterBar([]VirtFilterItem{
+				{ID: "all", Label: app.T("vsphere.filter_all")},
+				{ID: "running", Label: app.T("vsphere.filter_running")},
+				{ID: "stopped", Label: app.T("vsphere.filter_stopped")},
+			}, st.StatusFilter.Get(), accent, func(id string) {
+				st.StatusFilter.Set(id)
+			})
 		})
 
 		// Scrollable Inventory Tree
@@ -791,22 +718,10 @@ func renderVSphereSidebar(app *AppState, tab *TabSession, st *VSphereStudioState
 				selRef := st.SelectedRef.Get()
 
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					// Datacenter Overview item
-					ovActive := selKind == "overview"
-					ovBg := s.Transparent
-					if ovActive {
-						ovBg = s.Palette.SurfaceHover
-					}
-					ui.ButtonBase().Label(app.T("vsphere.overview")).OnClick(func() {
+					// Datacenter Overview item (unified VirtStudioKit)
+					VirtTreeOverviewRow(app.T("vsphere.overview"), selKind == "overview", accent, func() {
 						st.SelectedKind.Set("overview")
 						st.SelectedRef.Set("")
-					}).Style(
-						s.Width(s.Fill), s.Padding(7, 8), s.Radius(5),
-						s.Background(ovBg), s.Align(s.Center), s.Justify(s.Start), s.Gap(6),
-						s.Cursor(s.CursorPointer),
-					).Children(func() {
-						ui.Icon(IconServer).Style(s.Width(13), s.Height(13), s.TextColor(accent), s.Shrink(0))
-						ui.Text(app.T("vsphere.overview")).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true))
 					})
 
 					// ESXi Hosts Section
@@ -1005,16 +920,7 @@ func renderVSphereOverviewDashboard(app *AppState, st *VSphereStudioState, inv v
 }
 
 func renderVSphereKPICard(label, value, sub string, color s.Color) {
-	ui.Column().Style(
-		s.Grow(1), s.Padding(12), s.Radius(8),
-		s.Background(s.Palette.Surface),
-		s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-		s.Gap(4),
-	).Children(func() {
-		ui.Text(label).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-		ui.Text(value).Style(s.FontSize(18), s.FontWeight(s.Bold), s.TextColor(color), s.SingleLine(true))
-		ui.Text(sub).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-	})
+	VirtKPICard(label, value, sub, color)
 }
 
 func renderVSphereHostDetail(app *AppState, tab *TabSession, st *VSphereStudioState, h vsphere.HostSummary, inv vsphere.Inventory) {
@@ -1060,72 +966,49 @@ func renderVSphereVMDetail(app *AppState, tab *TabSession, st *VSphereStudioStat
 				} else if vm.PowerState == "suspended" {
 					stBg = s.Hex("#f59e0b")
 				}
-				ui.Box().Style(s.Padding(2, 8), s.Radius(10), s.Background(stBg), s.Shrink(0)).Children(func() {
-					ui.Text(vm.PowerState).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#ffffff")))
-				})
+				VirtStatusBadge(vm.PowerState, stBg)
 			})
 			ui.Text(fmt.Sprintf("%d vCPU · %d MB RAM · %s · IP: %s", vm.NumCPU, vm.MemoryMB, vm.GuestOS, fallbackDash(vm.GuestIP))).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 		})
 
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
 			if vm.PowerState != "poweredOn" {
-				renderVSphereActionBtn(app.T("vsphere.power_on"), s.Hex("#10b981"), func() {
+				VirtPowerActionBtn(app.T("vsphere.power_on"), true, false, accent, func() {
 					app.runVSphereVMPowerAsync(tab, vm.RefID, vsphere.PowerOn)
 				})
 			} else {
-				renderVSphereActionBtn(app.T("vsphere.open_console"), accent, func() {
+				VirtPowerActionBtn(app.T("vsphere.open_console"), true, false, accent, func() {
 					app.OpenVSphereWebMKSConsoleAsync(tab, vm)
 				})
-				renderVSphereActionBtn(app.T("vsphere.shutdown"), s.Hex("#d97706"), func() {
+				VirtPowerActionBtn(app.T("vsphere.shutdown"), false, false, accent, func() {
 					app.runVSphereVMPowerAsync(tab, vm.RefID, vsphere.ShutdownGuest)
 				})
-				renderVSphereActionBtn(app.T("vsphere.reboot"), s.Hex("#0284c7"), func() {
+				VirtPowerActionBtn(app.T("vsphere.reboot"), false, false, accent, func() {
 					app.runVSphereVMPowerAsync(tab, vm.RefID, vsphere.RebootGuest)
 				})
-				renderVSphereActionBtn(app.T("vsphere.suspend"), s.Hex("#6366f1"), func() {
+				VirtPowerActionBtn(app.T("vsphere.suspend"), false, false, accent, func() {
 					app.runVSphereVMPowerAsync(tab, vm.RefID, vsphere.Suspend)
 				})
-				renderVSphereActionBtn(app.T("vsphere.power_off"), s.Hex("#dc2626"), func() {
+				VirtPowerActionBtn(app.T("vsphere.power_off"), false, true, accent, func() {
 					app.runVSphereVMPowerAsync(tab, vm.RefID, vsphere.PowerOff)
 				})
 			}
 		})
 	})
 
-	// Sub-tab bar: Summary | Console | Hardware & Config | Snapshots
-	ui.Row().Style(
-		s.Width(s.Fill), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border), s.Gap(4),
-	).Children(func() {
-		for _, dt := range []struct {
-			id    string
-			label string
-		}{
-			{"summary", app.T("vsphere.tab_summary")},
-			{"console", app.T("vsphere.tab_console")},
-			{"config", app.T("vsphere.tab_config")},
-			{"snapshots", app.T("vsphere.tab_snapshots")},
-		} {
-			dt := dt
-			ui.Dynamic(func() {
-				active := st.DetailTab.Get() == dt.id
-				fg := s.Palette.TextMuted
-				border := s.Transparent
-				if active {
-					fg = accent
-					border = accent
-				}
-				ui.ButtonBase().Label(dt.label).OnClick(func() {
-					st.DetailTab.Set(dt.id)
-					if dt.id == "snapshots" {
-						app.loadVSphereSnapshotsAsync(tab, vm.RefID)
-					}
-				}).Style(
-					s.Padding(6, 12), s.BorderWidth(0, 0, 2, 0), s.BorderColor(border), s.Cursor(s.CursorPointer),
-				).Children(func() {
-					ui.Text(dt.label).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(fg), s.SingleLine(true))
-				})
-			})
-		}
+	// Sub-tab bar: Summary | Console | Hardware & Config | Snapshots (unified VirtStudioKit)
+	ui.Dynamic(func() {
+		VirtSubTabBar([]VirtTabItem{
+			{ID: "summary", Label: app.T("vsphere.tab_summary")},
+			{ID: "console", Label: app.T("vsphere.tab_console")},
+			{ID: "config", Label: app.T("vsphere.tab_config")},
+			{ID: "snapshots", Label: app.T("vsphere.tab_snapshots")},
+		}, st.DetailTab.Get(), accent, func(id string) {
+			st.DetailTab.Set(id)
+			if id == "snapshots" {
+				app.loadVSphereSnapshotsAsync(tab, vm.RefID)
+			}
+		})
 	})
 
 	// Active Sub-tab body

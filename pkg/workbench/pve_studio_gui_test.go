@@ -213,3 +213,42 @@ func TestPVEStudioEndToEndRealGUIAndScreenshots(t *testing.T) {
 		t.Fatalf("expected editing saved PVE bookmark to populate Host=%q, got %q", host1, pveUI.Host.Peek())
 	}
 }
+
+func TestOpsManagerPVESidebarVMAndLXCDiscovery(t *testing.T) {
+	script := buildVMDiscoveryScript()
+	for _, needle := range []string{`PATH="$PATH:/usr/sbin:/sbin"`, "qm list", "pct list", "__VM_RT__|pve", "__VM_PERM__|pve|/etc/pve", "sudo -n"} {
+		if !strings.Contains(script, needle) {
+			t.Fatalf("buildVMDiscoveryScript missing %q", needle)
+		}
+	}
+
+	raw := strings.Join([]string{
+		"__VM_RT__|pve",
+		"__VM__|qm|100|ubuntu-web|PVE VM · 4096MB|running",
+		"__VM__|qm|101|debian-db|PVE VM · 2048MB|stopped",
+		"__VM__|pct|200|alpine-proxy|PVE LXC|running",
+	}, "\n")
+	_, vmRT, items := ParseOpsDiscoveryOutput(raw)
+	if vmRT != "pve" {
+		t.Fatalf("expected vmRT=pve, got %q", vmRT)
+	}
+	if len(items) != 3 {
+		t.Fatalf("expected 3 PVE guests (2 QEMU + 1 LXC), got %d", len(items))
+	}
+	if items[0].Runtime != "qm" || items[0].ID != "100" || !items[0].Running {
+		t.Fatalf("unexpected qm item[0]: %+v", items[0])
+	}
+	if items[2].Runtime != "pct" || items[2].ID != "200" || !items[2].Running {
+		t.Fatalf("unexpected pct item[2]: %+v", items[2])
+	}
+
+	if cmd := buildVMWorkloadActionCommand(items[0], "start"); !strings.Contains(cmd, "qm start '100'") {
+		t.Fatalf("unexpected qm start cmd: %q", cmd)
+	}
+	if cmd := buildVMWorkloadActionCommand(items[2], "shutdown"); !strings.Contains(cmd, "pct shutdown '200'") {
+		t.Fatalf("unexpected pct shutdown cmd: %q", cmd)
+	}
+	if sh := BuildWorkloadInteractiveShellCommand(items[2], "linux", true); !strings.Contains(sh, "pct enter '200'") {
+		t.Fatalf("unexpected pct shell cmd: %q", sh)
+	}
+}

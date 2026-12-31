@@ -413,6 +413,16 @@ func (t *PVEShellTransport) runOnce(ctx context.Context, verb, cleanPath string,
 
 	cmd := strings.Join(parts, " ")
 	if useSudo && sudoPass != "" && t.cfg.SSHExecWithStdin != nil {
+		if t.cfg.ElevationMode == "su" {
+			acct := strings.TrimSpace(t.cfg.SuAccount)
+			if acct == "" {
+				acct = "root"
+			}
+			// Build plain pvesh command without sudo prefix for su execution
+			rawCmd := strings.Join(parts[4:], " ")
+			inner := fmt.Sprintf("su - %s -s /bin/sh -c %s", shellQuote(acct), shellQuote("LC_ALL=C "+rawCmd))
+			cmd = fmt.Sprintf(`if command -v script >/dev/null 2>&1; then script -qec %s /dev/null; else %s; fi`, shellQuote(inner), inner)
+		}
 		return t.cfg.SSHExecWithStdin(ctx, cmd, sudoPass+"\n")
 	}
 	if t.cfg.SSHExec != nil {

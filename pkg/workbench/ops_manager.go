@@ -366,7 +366,37 @@ func (a *AppState) NewContainerClientForTab(tab *TabSession) *containerctl.Clien
 func buildVMDiscoveryScript() string {
 	return strings.Join([]string{
 		`# __CTR_RT__ VM probe`,
-		`if command -v virsh >/dev/null 2>&1; then`,
+		`PATH="$PATH:/usr/sbin:/sbin"`,
+		`export PATH`,
+		`if command -v qm >/dev/null 2>&1 || command -v pct >/dev/null 2>&1 || [ -d /etc/pve ]; then`,
+		`  echo "__VM_RT__|pve"`,
+		`  __pve_perm=0`,
+		`  if command -v qm >/dev/null 2>&1; then`,
+		`    if __qm_out=$(LC_ALL=C qm list 2>&1); then`,
+		`      printf '%s\n' "$__qm_out" | awk 'NR>1 && $1 ~ /^[0-9]+$/ && NF>=3 {mem=$4; if(mem=="") mem="?"; print "__VM__|qm|"$1"|"$2"|PVE VM · "mem"MB|"$3}'`,
+		`    elif __qm_sudo=$(sudo -n env PATH="$PATH" LC_ALL=C qm list 2>/dev/null); then`,
+		`      printf '%s\n' "$__qm_sudo" | awk 'NR>1 && $1 ~ /^[0-9]+$/ && NF>=3 {mem=$4; if(mem=="") mem="?"; print "__VM__|qm|"$1"|"$2"|PVE VM · "mem"MB|"$3}'`,
+		`    else`,
+		`      case "$(printf '%s' "$__qm_out" | tr '[:upper:]' '[:lower:]')" in`,
+		`        *"ipcc_send_rec"*|*"only root"*|*"permission denied"*|*"access denied"*|*"operation not permitted"*|*"eacces"*) __pve_perm=1 ;;`,
+		`      esac`,
+		`    fi`,
+		`  fi`,
+		`  if command -v pct >/dev/null 2>&1; then`,
+		`    if __pct_out=$(LC_ALL=C pct list 2>&1); then`,
+		`      printf '%s\n' "$__pct_out" | awk 'NR>1 && $1 ~ /^[0-9]+$/ && NF>=3 {print "__VM__|pct|"$1"|"$NF"|PVE LXC|"$2}'`,
+		`    elif __pct_sudo=$(sudo -n env PATH="$PATH" LC_ALL=C pct list 2>/dev/null); then`,
+		`      printf '%s\n' "$__pct_sudo" | awk 'NR>1 && $1 ~ /^[0-9]+$/ && NF>=3 {print "__VM__|pct|"$1"|"$NF"|PVE LXC|"$2}'`,
+		`    else`,
+		`      case "$(printf '%s' "$__pct_out" | tr '[:upper:]' '[:lower:]')" in`,
+		`        *"ipcc_send_rec"*|*"only root"*|*"permission denied"*|*"access denied"*|*"operation not permitted"*|*"eacces"*) __pve_perm=1 ;;`,
+		`      esac`,
+		`    fi`,
+		`  fi`,
+		`  if [ "$__pve_perm" = "1" ]; then`,
+		`    echo "__VM_PERM__|pve|/etc/pve"`,
+		`  fi`,
+		`elif command -v virsh >/dev/null 2>&1; then`,
 		`  echo "__VM_RT__|virsh"`,
 		`  __virsh_uri="${LIBVIRT_DEFAULT_URI:-qemu:///system}"`,
 		`  if __virsh_out=$(virsh -c "$__virsh_uri" list --all 2>&1); then`,
@@ -382,9 +412,6 @@ func buildVMDiscoveryScript() string {
 		`  if [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/libvirt/virtqemud-sock" ] || [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/libvirt/libvirt-sock" ]; then`,
 		`    virsh -c qemu:///session list --all 2>/dev/null | awk '$1 ~ /^([0-9]+|-)$/ && NF>=3 {id=$1; name=$2; st=$3; for(i=4;i<=NF;i++) st=st" "$i; print "__VM__|virsh|"id"|"name"|KVM/session|"st}'`,
 		`  fi`,
-		`elif command -v qm >/dev/null 2>&1; then`,
-		`  echo "__VM_RT__|qm"`,
-		`  qm list 2>/dev/null | awk 'NR>1 && NF>=3 {print "__VM__|qm|"$1"|"$2"|"$4"MB RAM|"$3}'`,
 		`elif command -v VBoxManage >/dev/null 2>&1; then`,
 		`  echo "__VM_RT__|vbox"`,
 		`  RUNNING=$(VBoxManage list runningvms 2>/dev/null)`,
@@ -551,8 +578,12 @@ func (a *AppState) refreshServerWorkloadsInternal(tab *TabSession, quietBanner b
 			}
 			if useSudo && sudoPW != "" && !winTarget && a.OpsExecHook == nil {
 				var outBuf, errBuf bytes.Buffer
-				sudoCmd := "sudo -S -p '' sh -c " + shellQuoteArg(vmScript)
-				if sErr := a.streamOpsCommandOnTab(vmCtx, tab, sudoCmd, strings.NewReader(sudoPW+"\n"), &outBuf, &errBuf); sErr == nil || outBuf.Len() > 0 {
+				cred, ok := a.CachedSessionEscalation(tab)
+				if !ok || cred.Password == "" {
+					cred = EscalationCredential{Mode: "sudo", Password: sudoPW}
+				}
+				elevCmd, stdinData := WrapRemotePrivilegeCommand(vmScript, cred)
+				if sErr := a.streamOpsCommandOnTab(vmCtx, tab, elevCmd, strings.NewReader(stdinData), &outBuf, &errBuf); sErr == nil || outBuf.Len() > 0 {
 					vmOut = outBuf.String()
 					return
 				}
@@ -578,15 +609,28 @@ func (a *AppState) refreshServerWorkloadsInternal(tab *TabSession, quietBanner b
 			ln = strings.TrimSpace(strings.TrimRight(ln, "\r"))
 			if strings.HasPrefix(ln, "__VM_PERM__|") {
 				parts := strings.SplitN(ln, "|", 3)
+				rtName := "virsh"
+				if len(parts) >= 2 && strings.TrimSpace(parts[1]) != "" {
+					rtName = strings.TrimSpace(parts[1])
+				}
 				sockURI := "qemu:///system"
 				if len(parts) == 3 && strings.TrimSpace(parts[2]) != "" {
 					sockURI = strings.TrimSpace(parts[2])
 				}
-				vmPermErr = &containerctl.PermissionDeniedError{
-					Runtime:           "virsh",
-					SocketPath:        sockURI,
-					Detail:            "virsh -c " + sockURI + ": permission denied",
-					SuggestedGroupCmd: "sudo usermod -aG libvirt $USER",
+				if rtName == "pve" {
+					vmPermErr = &containerctl.PermissionDeniedError{
+						Runtime:           "pve",
+						SocketPath:        sockURI,
+						Detail:            "Proxmox VE (qm/pct): root or sudo privileges required",
+						SuggestedGroupCmd: "sudo qm list",
+					}
+				} else {
+					vmPermErr = &containerctl.PermissionDeniedError{
+						Runtime:           "virsh",
+						SocketPath:        sockURI,
+						Detail:            "virsh -c " + sockURI + ": permission denied",
+						SuggestedGroupCmd: "sudo usermod -aG libvirt $USER",
+					}
 				}
 				break
 			}
@@ -646,12 +690,22 @@ func (a *AppState) refreshServerWorkloadsInternal(tab *TabSession, quietBanner b
 				ops.VMRuntime.Set(vRT)
 				ops.Items.Set(merged)
 				ops.LastUpdated.Set(time.Now().Format("15:04:05"))
+				if !ops.UseSudo.Peek() {
+					if authPW, ok := ConsumeSessionAuthPasswordForSudo(tab); ok {
+						a.EscalateOpsWithSudo(tab, authPW)
+						return
+					}
+				}
 				a.StatusBanner.Set(a.TP("ops.perm_title") + ": " + pe.SocketPath)
 				return
 			}
 
 			if vmPermErr != nil && !ops.UseSudo.Peek() {
 				ops.PermDenied.Set(vmPermErr)
+				if authPW, ok := ConsumeSessionAuthPasswordForSudo(tab); ok {
+					a.EscalateOpsWithSudo(tab, authPW)
+					return
+				}
 			} else {
 				ops.PermDenied.Set(nil)
 			}
@@ -1018,7 +1072,7 @@ func shellQuoteArg(v string) string {
 
 func buildVMWorkloadActionCommand(item ServerWorkloadItem, action string) string {
 	target := item.Name
-	if item.Runtime == "qm" && item.ID != "" && item.ID != "-" {
+	if (item.Runtime == "qm" || item.Runtime == "pct") && item.ID != "" && item.ID != "-" {
 		target = item.ID
 	}
 	qTarget := shellQuoteArg(target)
@@ -1039,11 +1093,24 @@ func buildVMWorkloadActionCommand(item ServerWorkloadItem, action string) string
 	case "qm":
 		switch action {
 		case "start":
-			return "qm start " + qTarget
+			return `PATH="$PATH:/usr/sbin:/sbin" qm start ` + qTarget
 		case "stop", "shutdown":
-			return "qm shutdown " + qTarget
+			return `PATH="$PATH:/usr/sbin:/sbin" qm shutdown ` + qTarget
 		case "restart", "reboot":
-			return "qm reboot " + qTarget
+			return `PATH="$PATH:/usr/sbin:/sbin" qm reboot ` + qTarget
+		case "logs":
+			return `PATH="$PATH:/usr/sbin:/sbin" qm status ` + qTarget + ` --verbose 2>&1; echo "---"; PATH="$PATH:/usr/sbin:/sbin" qm config ` + qTarget + ` 2>&1`
+		}
+	case "pct":
+		switch action {
+		case "start":
+			return `PATH="$PATH:/usr/sbin:/sbin" pct start ` + qTarget
+		case "stop", "shutdown":
+			return `PATH="$PATH:/usr/sbin:/sbin" pct shutdown ` + qTarget
+		case "restart", "reboot":
+			return `PATH="$PATH:/usr/sbin:/sbin" pct reboot ` + qTarget
+		case "logs":
+			return `PATH="$PATH:/usr/sbin:/sbin" pct status ` + qTarget + ` --verbose 2>&1; echo "---"; PATH="$PATH:/usr/sbin:/sbin" pct config ` + qTarget + ` 2>&1`
 		}
 	case "vbox":
 		switch action {
@@ -1590,7 +1657,9 @@ func BuildWorkloadInteractiveShellCommand(item ServerWorkloadItem, targetOS stri
 		psName := "'" + strings.ReplaceAll(item.Name, "'", "''") + "'"
 		return fmt.Sprintf(`powershell -NoProfile -NoExit -Command "Enter-PSSession -VMName %s"`, psName)
 	case "qm":
-		return fmt.Sprintf("%sqm terminal %s", sudoPfx, shellQuoteArg(item.ID))
+		return fmt.Sprintf(`PATH="$PATH:/usr/sbin:/sbin" %sqm terminal %s`, sudoPfx, shellQuoteArg(item.ID))
+	case "pct":
+		return fmt.Sprintf(`PATH="$PATH:/usr/sbin:/sbin" %spct enter %s`, sudoPfx, shellQuoteArg(item.ID))
 	default:
 		return fmt.Sprintf("%svirsh -c qemu:///system console %s", sudoPfx, shellQuoteArg(item.Name))
 	}
@@ -2003,9 +2072,16 @@ func renderContainersAndVMsPanelBody(app *AppState) {
 							} else {
 								ui.Spacer()
 							}
-							GhostPillButton(app.T("kvm.open_studio_btn"), app.TP("kvm.menu_studio"), true, func() {
-								app.OpenKVMWorkbenchTab("", tab, "")
-							})
+							isPVEHost := strings.EqualFold(rtBadge, "pve") || strings.EqualFold(rtBadge, "qm") || strings.EqualFold(rtBadge, "pct") || (tab != nil && tab.DetectedPVEVersion != nil && strings.TrimSpace(tab.DetectedPVEVersion.Get()) != "")
+							if isPVEHost && app.HasFeature(FeatPVE) {
+								GhostPillButton(app.T("pve.welcome_pill"), app.TP("pve.menu_studio"), true, func() {
+									app.OpenPVEWorkbenchTab("", tab)
+								})
+							} else {
+								GhostPillButton(app.T("kvm.open_studio_btn"), app.TP("kvm.menu_studio"), true, func() {
+									app.OpenKVMWorkbenchTab("", tab, "")
+								})
+							}
 						})
 					} else if sub != "containers" && rtBadge != "" {
 						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.End), s.Padding(1, 0, 0, 0)).Children(func() {
@@ -2151,17 +2227,12 @@ func renderContainersAndVMsPanelBody(app *AppState) {
 						s.FontSize(10.5),
 						s.TextColor(s.Palette.TextMuted),
 					)
-					PasswordInputWithEye(app, ops.SudoPassword, PasswordInputOptions{
-						Placeholder: app.TP("ops.sudo_pw_ph"),
-						OnSubmit: func() {
-							app.EscalateOpsWithSudo(tab, ops.SudoPassword.Peek())
-						},
-						OuterStyle: []s.Attr{s.Width(s.Fill)},
-					})
-
 					ui.Row().Style(s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
-						ui.PrimaryButton(app.T("ops.btn_sudo_elevate")).OnClick(func() {
-							app.EscalateOpsWithSudo(tab, ops.SudoPassword.Peek())
+						ui.PrimaryButton(app.T("sudo.btn_open_modal")).OnClick(func() {
+							app.RequestPrivilegeModal(tab, dispURI, pe.Detail, func(cred EscalationCredential) {
+								app.SetCachedSessionEscalation(tab, cred)
+								app.EscalateOpsWithSudo(tab, cred.Password)
+							})
 						})
 						if pe.SuggestedGroupCmd != "" {
 							GhostPillButton(app.T("ops.btn_copy_usermod"), pe.SuggestedGroupCmd, false, func() {
@@ -2670,6 +2741,10 @@ func renderWorkloadCard(app *AppState, tab *TabSession, item ServerWorkloadItem)
 					RenderUniformVMControlBtn(app.T("kvm.btn_config_short"), app.TP("kvm.btn_config_snap")+" ("+item.Name+")", false, true, func() {
 						app.OpenKVMWorkbenchTab("", tab, item.Name)
 					}).Label("Config " + item.Name)
+				} else if (item.Runtime == "qm" || item.Runtime == "pct") && app.HasFeature(FeatPVE) {
+					RenderUniformVMControlBtn(app.T("pve.welcome_pill"), app.TP("pve.menu_studio")+" ("+item.Name+")", false, true, func() {
+						app.OpenPVEWorkbenchTab("", tab)
+					}).Label("PVE " + item.Name)
 				}
 				if item.Running && !item.Paused {
 					RenderUniformVMControlBtn(app.T("ops.btn_shutdown"), "shutdown "+item.Name, false, true, func() {

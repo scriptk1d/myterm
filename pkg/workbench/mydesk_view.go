@@ -412,6 +412,7 @@ func (a *AppState) ApplyMyDeskListenBindLive() {
 	if a.MyDeskHost != nil && a.MyDeskHost.IsRunning() {
 		if _, err := a.MyDeskHost.RebindListenAddr(strings.TrimSpace(u.BindAddr.Peek())); err != nil {
 			u.ErrorText.Set(err.Error())
+			a.ToastError("MyDesk", err.Error())
 			if a.StatusBanner != nil {
 				a.StatusBanner.Set("MyDesk: " + err.Error())
 			}
@@ -466,6 +467,7 @@ func (a *AppState) ApplyMyDeskRelayConfigLive() {
 	if a.MyDeskHost != nil && a.MyDeskHost.IsRunning() {
 		if err := a.MyDeskHost.SetRelayConfig(u.RelayAddr.Peek(), u.RelayToken.Peek()); err != nil {
 			u.ErrorText.Set(err.Error())
+			a.ToastError("MyDesk", err.Error())
 		} else {
 			u.ErrorText.Set("")
 		}
@@ -588,6 +590,7 @@ func (a *AppState) applyMyDeskHostStartedUI(u *MyDeskUIState, err error) {
 	if err != nil {
 		u.Running.Set(false)
 		u.ErrorText.Set(err.Error())
+		a.ToastError("MyDesk", err.Error())
 		a.StatusBanner.Set("MyDesk: " + err.Error())
 		return
 	}
@@ -770,6 +773,7 @@ func (a *AppState) StartMyDeskRelayHub() (string, error) {
 	if err != nil {
 		u.HubRunning.Set(false)
 		u.ErrorText.Set(err.Error())
+		a.ToastError("MyDesk", err.Error())
 		return "", err
 	}
 	u.HubRunning.Set(true)
@@ -843,7 +847,7 @@ func (a *AppState) ConnectMyDeskQuick() (*TabSession, error) {
 
 	if target == "" {
 		err := mydesk.NewProtocolError(mydesk.StatusBadTarget, "quick-connect", "", "target IP, Device ID, or mydesk:// URI is required", nil)
-		u.ErrorText.Set(FormatMyDeskErrorSummaryPeek(a, err.Error()))
+		msg := FormatMyDeskErrorSummaryPeek(a, err.Error()); u.ErrorText.Set(msg); a.ToastError("MyDesk", msg)
 		return nil, err
 	}
 
@@ -869,7 +873,7 @@ func (a *AppState) ConnectMyDeskQuick() (*TabSession, error) {
 		parsed, err := url.Parse(target)
 		if err != nil {
 			pErr := mydesk.NewProtocolError(mydesk.StatusBadTarget, "quick-connect", target, err.Error(), err)
-			u.ErrorText.Set(FormatMyDeskErrorSummaryPeek(a, pErr.Error()))
+			msg := FormatMyDeskErrorSummaryPeek(a, pErr.Error()); u.ErrorText.Set(msg); a.ToastError("MyDesk", msg)
 			return nil, pErr
 		}
 		if pw != "" {
@@ -1395,6 +1399,7 @@ func (a *AppState) RequestStopMyDeskHostOrServiceAsync() {
 				u.WinServiceRunning.Set(st.Running)
 				if err != nil {
 					u.ErrorText.Set(err.Error())
+					a.ToastError("MyDesk", err.Error())
 				} else {
 					u.ErrorText.Set("")
 					a.StatusBanner.Set(a.TP("mydesk.stopped_msg"))
@@ -1542,6 +1547,7 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 									app.PostUI(func() {
 										if err != nil {
 											u.ErrorText.Set(err.Error())
+											app.ToastError("MyDesk", err.Error())
 										} else {
 											app.StatusBanner.Set(app.TP("mydesk.mac_tcc_reset_ok"))
 										}
@@ -1557,7 +1563,7 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 										err = mydesk.RelaunchMacAppBundle()
 									}
 									if err != nil {
-										app.PostUI(func() { u.ErrorText.Set(err.Error()) })
+										app.PostUI(func() { u.ErrorText.Set(err.Error()); app.ToastError("MyDesk", err.Error()) })
 									}
 								}()
 							})
@@ -1876,6 +1882,7 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 											app.PostUI(func() {
 												if err != nil {
 													u.ErrorText.Set(err.Error())
+													app.ToastError("MyDesk", err.Error())
 												} else {
 													u.UACHelperActive.Set(true)
 													app.StatusBanner.Set(app.TP("mydesk.uac_host_active"))
@@ -2000,10 +2007,7 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 				})
 			})
 
-			ui.Show(func() bool { return u.ErrorText.Get() != "" }, func() {
-				ui.Text(u.ErrorText).
-					Style(s.FontSize(10), s.TextColor(s.Palette.Danger), s.Width(s.Fill))
-			})
+			// MyDesk errors surface via bottom-right Toast (zero Toolkit layout distortion).
 
 			// 6. Active Host Server Live Status (Clean IP-free summary) & 1-Click Share URI Copy
 			ui.Show(u.Running, func() {
@@ -2344,6 +2348,7 @@ func (a *AppState) HandoffMyDeskToConsoleAsync() {
 		a.PostUI(func() {
 			if err != nil {
 				u.ErrorText.Set(err.Error())
+				a.ToastError("MyDesk", err.Error())
 				a.StatusBanner.Set(err.Error())
 			} else {
 				u.ErrorText.Set("")
@@ -2376,6 +2381,7 @@ func (a *AppState) InstallMyDeskWindowsServiceAsync() {
 			u.WinServiceRunning.Set(st.Running)
 			if err != nil {
 				u.ErrorText.Set(err.Error())
+				a.ToastError("MyDesk", err.Error())
 				if wasRunning {
 					_ = a.StartMyDeskHost()
 				}
@@ -2404,6 +2410,7 @@ func (a *AppState) UninstallMyDeskWindowsServiceAsync() {
 			u.WinServiceRunning.Set(st.Running)
 			if err != nil {
 				u.ErrorText.Set(err.Error())
+				a.ToastError("MyDesk", err.Error())
 			} else {
 				u.ErrorText.Set("")
 				a.StatusBanner.Set(a.TP("mydesk.svc_uninstalled_msg"))
