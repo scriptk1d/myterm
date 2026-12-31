@@ -1482,6 +1482,11 @@ func DeriveDefaultConnectionTitle(scheme string, cfg map[string]any, rawURI stri
 			return devID
 		}
 		return "MyDesk"
+	case "pve", "proxmox", "pve+ssh", "proxmox+ssh":
+		if host != "" {
+			return "PVE · " + host
+		}
+		return "Proxmox VE"
 	case "libvirt", "libvirt+ssh":
 		if vm := cfgStr("vm"); vm != "" {
 			return vm

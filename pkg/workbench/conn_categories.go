@@ -109,7 +109,7 @@ func FamilyForDriver(driverName string) ConnFamily {
 		return FamilyShell
 	case "serial":
 		return FamilySerial
-	case "mydesk", "vnc", "rdp", "libvirt":
+	case "mydesk", "vnc", "rdp", "libvirt", "pve":
 		return FamilyDesktop
 	case "sftp", "s3", "ftp", "tftp", "webdav", "rsync":
 		return FamilyVFS
@@ -125,7 +125,7 @@ func FamilyForScheme(scheme string) ConnFamily {
 		return FamilyShell
 	case "serial", "serial-ssh":
 		return FamilySerial
-	case "mydesk", "vnc", "vncs", "rdp", "rdps", "libvirt", "libvirt+ssh":
+	case "mydesk", "vnc", "vncs", "rdp", "rdps", "libvirt", "libvirt+ssh", "pve", "proxmox", "pve+ssh", "proxmox+ssh":
 		return FamilyDesktop
 	case "sftp", "s3", "s3s", "ftp", "ftps", "tftp", "webdav", "webdavs", "rsync", "rsync+ssh":
 		return FamilyVFS
@@ -144,7 +144,7 @@ func DriversInFamily(reg *protocol.ProtocolRegistry, fam ConnFamily) []string {
 	preferred := map[ConnFamily][]string{
 		FamilyShell:   {"ssh", "telnet"},
 		FamilySerial:  {"serial"},
-		FamilyDesktop: {"mydesk", "rdp", "vnc", "libvirt"},
+		FamilyDesktop: {"mydesk", "rdp", "vnc", "libvirt", "pve"},
 		FamilyVFS:     {"sftp", "rsync", "s3", "ftp", "tftp", "webdav"},
 		FamilyRaw:     {"raw-tcp", "raw-udp", "websocket", "unix-socket"},
 	}
@@ -182,6 +182,8 @@ func DriverHumanLabel(driverName string) string {
 		return "rdp (Windows / Xrdp Remote Desktop)"
 	case "libvirt":
 		return "libvirt (KVM / QEMU Virtual Machine & Studio)"
+	case "pve":
+		return "pve (Proxmox VE Cluster Manager)"
 	case "sftp":
 		return "sftp (SSH File Transfer)"
 	case "rsync":
@@ -222,6 +224,8 @@ func ProtocolShortBadgeForURI(rawURI string) string {
 		return "RDP"
 	case "libvirt", "libvirt+ssh":
 		return "KVM"
+	case "pve", "proxmox", "pve+ssh", "proxmox+ssh":
+		return "PVE"
 	case "serial":
 		return "UART"
 	case "serial-ssh":
@@ -263,6 +267,8 @@ func ProtocolAccentHexForURI(rawURI string) string {
 		return "#06b6d4" // VNC Cyan
 	case "libvirt", "libvirt+ssh":
 		return "#8b5cf6" // KVM Virtualization Violet
+	case "pve", "proxmox", "pve+ssh", "proxmox+ssh":
+		return "#f97316" // Proxmox VE Orange
 	case "ssh":
 		return "#10b981" // SSH Emerald
 	case "shell", "local":
@@ -301,7 +307,7 @@ func ProtocolIconForURI(rawURI string) *ui.SVG {
 		return IconProtoRDP
 	case "vnc", "vncs":
 		return IconProtoVNC
-	case "libvirt", "libvirt+ssh":
+	case "libvirt", "libvirt+ssh", "pve", "proxmox", "pve+ssh", "proxmox+ssh":
 		return IconServer
 	case "ssh":
 		return IconTerminal

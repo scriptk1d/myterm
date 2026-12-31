@@ -101,6 +101,8 @@ func CapabilitiesForDriver(driverName, scheme string) SessionCapabilities {
 		return CapabilitiesForScheme("mydesk")
 	case "libvirt":
 		return CapabilitiesForScheme("libvirt")
+	case "pve":
+		return CapabilitiesForScheme("pve")
 	case "sftp", "s3", "ftp", "tftp", "webdav", "rsync":
 		return CapabilitiesForScheme("sftp")
 	case "serial":
@@ -168,6 +170,13 @@ func CapabilitiesForScheme(scheme string) SessionCapabilities {
 			AllowSyncInput:  true,
 			AllowDiskLog:    true,
 			AllowFind:       true,
+		}
+
+	case "pve", "proxmox", "pve+ssh", "proxmox+ssh":
+		return SessionCapabilities{
+			Scheme:      s,
+			DefaultView: ViewModeVT,
+			AllowedViews: []ViewMode{ViewModeVT},
 		}
 
 	case "libvirt", "libvirt+ssh":

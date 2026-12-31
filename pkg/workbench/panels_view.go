@@ -1208,7 +1208,13 @@ func renderCategorizedBookmarkRow(app *AppState, slotKey string, bm Bookmark, vi
 							app.OpenKVMWorkbenchTab(bm.URI, nil, "")
 						})
 					}
-					if ExtractURIScheme(bm.URI) == "ssh" && (app.HasFeature(FeatKVM) || app.HasFeature(FeatOpsMon) || app.HasFeature(FeatRemote)) {
+					if app.HasFeature(FeatPVE) && IsPVEScheme(bm.URI) {
+						m.Separator()
+						m.Item(app.TP("pve.menu_studio")).OnClick(func() {
+							app.OpenPVEWorkbenchTab(bm.URI, nil)
+						})
+					}
+					if ExtractURIScheme(bm.URI) == "ssh" && (app.HasFeature(FeatKVM) || app.HasFeature(FeatPVE) || app.HasFeature(FeatOpsMon) || app.HasFeature(FeatRemote)) {
 						m.Separator()
 						if app.HasFeature(FeatKVM) {
 							m.Item(app.TP("kvm.menu_studio")).OnClick(func() {
@@ -1224,6 +1230,14 @@ func renderCategorizedBookmarkRow(app *AppState, slotKey string, bm Bookmark, vi
 										DriverMode:    "system",
 									})
 									app.OpenKVMWorkbenchTab(lURI, nil, "")
+								}
+							})
+						}
+						if app.HasFeature(FeatPVE) {
+							m.Item(app.TP("pve.menu_studio")).OnClick(func() {
+								if _, cfg, pErr := protocol.ParseURI(bm.URI); pErr == nil {
+									pURI := BuildCanonicalPVEURI("ssh-pvesh", "", cfg.String("host"), fmt.Sprintf("%d", max(22, cfg.Int("port"))), "", "", cfg.String("user"), "", "", false)
+									app.OpenPVEWorkbenchTab(pURI, nil)
 								}
 							})
 						}
@@ -1853,6 +1867,56 @@ func renderTunnelsPanelBody(app *AppState) {
 							})
 						SecondaryButtonSM(app.T("topo.open_main_btn"), func() {
 							app.OpenKVMWorkbenchTab("", app.ResolveOpsTargetTabPeek(), "")
+						})
+					})
+				})
+				}
+
+				// 9A-3. Unified Proxmox VE Cluster Studio Launcher (matches KVM & Network Topology row)
+				if app.HasFeature(FeatPVE) {
+				ui.Column().Style(
+					s.Width(s.Fill),
+					s.MinWidth(0),
+					s.Radius(4),
+					s.Background(s.Transparent),
+					s.BorderWidth(1),
+					s.BorderColor(s.Transparent),
+				).Children(func() {
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.MinWidth(0),
+						s.Height(26),
+						s.Padding(0, 6, 0, 5),
+						s.Gap(5),
+						s.Align(s.Center),
+						s.Justify(s.SpaceBetween),
+						s.Hover(s.Background(s.Palette.SurfaceHover)),
+						s.Radius(3),
+					).Children(func() {
+						ui.ButtonBase().
+							Label(func() string { return app.T("pve.toolkit_title") }).
+							OnClick(func() { app.OpenPVEWorkbenchTab("", app.ResolveOpsTargetTabPeek()) }).
+							Style(
+								s.Grow(1),
+								s.Basis(0),
+								s.MinWidth(0),
+								s.Height(24),
+								s.Gap(5),
+								s.Align(s.Center),
+								s.Justify(s.Start),
+								s.Radius(3),
+								s.Padding(0, 1),
+								s.Background(s.Transparent),
+								s.Cursor(s.CursorPointer),
+							).
+							Children(func() {
+								ui.Box().Style(s.Width(9.5), s.Height(9.5), s.Shrink(0))
+								ui.Icon(IconServer).Style(s.Width(12), s.Height(12), s.TextColor(s.Hex("#f97316")), s.Shrink(0))
+								ui.Text(func() string { return app.T("pve.toolkit_title") }).
+									Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+							})
+						SecondaryButtonSM(app.T("topo.open_main_btn"), func() {
+							app.OpenPVEWorkbenchTab("", app.ResolveOpsTargetTabPeek())
 						})
 					})
 				})

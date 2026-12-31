@@ -21,6 +21,7 @@ import (
 	"myterm/modules/mydesk"
 	"myterm/modules/nettopo"
 	"myterm/modules/opsmon"
+	"myterm/modules/pve"
 	"myterm/modules/quickcmd"
 	"myterm/modules/remote"
 	"myterm/modules/s3cloud"
@@ -46,6 +47,7 @@ func main() {
 			nettopo.New(),
 			s3cloud.New(),
 			kvm.New(),
+			pve.New(),
 			wireguard.New(),
 			cryptolab.New(),
 			serialpkt.New(),

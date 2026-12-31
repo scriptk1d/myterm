@@ -25,6 +25,7 @@ import (
 	"myterm/modules/mydesk"
 	"myterm/modules/nettopo"
 	"myterm/modules/opsmon"
+	"myterm/modules/pve"
 	"myterm/modules/quickcmd"
 	"myterm/modules/remote"
 	"myterm/modules/s3cloud"
@@ -416,6 +417,7 @@ func TestModularWorkbenchAssembliesEndToEndGUI(t *testing.T) {
 			nettopo.New(nettopo.WithSampleSnapshot(true)),
 			s3cloud.New(),
 			kvm.New(),
+			pve.New(),
 			wireguard.New(),
 			cryptolab.New(),
 			serialpkt.New(),
@@ -438,8 +440,8 @@ func TestModularWorkbenchAssembliesEndToEndGUI(t *testing.T) {
 		}
 		defer k.Shutdown()
 
-		if len(k.MountedModules()) != 16 || !k.App.HasAllBuiltinFeatures() {
-			t.Fatalf("expected all 16 builtin features active, got modules=%v all=%v", k.MountedModules(), k.App.HasAllBuiltinFeatures())
+		if len(k.MountedModules()) != 17 || !k.App.HasAllBuiltinFeatures() {
+			t.Fatalf("expected all 17 builtin features active, got modules=%v all=%v", k.MountedModules(), k.App.HasAllBuiltinFeatures())
 		}
 		if len(k.App.VisibleConnFamiliesPeek()) != 5 {
 			t.Fatalf("expected all 5 connection families in full myterm, got %v", k.App.VisibleConnFamiliesPeek())

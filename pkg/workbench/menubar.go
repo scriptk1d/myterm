@@ -336,6 +336,12 @@ func PopulateSessionMenu(m *ui.Menu, app *AppState) {
 		})
 		hasTopAction = true
 	}
+	if app.HasFeature(FeatPVE) {
+		m.Item(app.TP("pve.menu_studio")).OnClick(func() {
+			app.OpenPVEWorkbenchTab("", app.ResolveOpsTargetTabPeek())
+		})
+		hasTopAction = true
+	}
 	_ = hasTopAction
 
 	// 2. Saved Bookmarks, SSH Config Import, Multi-Client Migration & Workspace Profiles
@@ -1101,6 +1107,12 @@ func BuildMacOSApplicationMenu(app *AppState) *mygo.Menu {
 		sessItems = append(sessItems, &mygo.MenuItem{
 			Label: app.TP("kvm.menu_studio"),
 			Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenKVMWorkbenchTab("", app.ResolveOpsTargetTabPeek(), "") }) },
+		})
+	}
+	if app.HasFeature(FeatPVE) {
+		sessItems = append(sessItems, &mygo.MenuItem{
+			Label: app.TP("pve.menu_studio"),
+			Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenPVEWorkbenchTab("", app.ResolveOpsTargetTabPeek()) }) },
 		})
 	}
 	if app.HasFeature(FeatNetTopo) {

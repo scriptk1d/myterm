@@ -46,6 +46,7 @@ const (
 	FeatNetTopo    FeatureID = "nettopo"
 	FeatS3Cloud    FeatureID = "s3cloud"
 	FeatKVM        FeatureID = "kvm"
+	FeatPVE        FeatureID = "pve"
 	FeatWireGuard  FeatureID = "wireguard"
 	FeatCryptoLab  FeatureID = "cryptolab"
 	FeatSerialPkt  FeatureID = "serialpkt"
@@ -67,6 +68,7 @@ func AllFeatureIDs() []FeatureID {
 		FeatNetTopo,
 		FeatS3Cloud,
 		FeatKVM,
+		FeatPVE,
 		FeatWireGuard,
 		FeatCryptoLab,
 		FeatSerialPkt,
@@ -232,7 +234,7 @@ func BuildRegistryForProfile(prof *ModularProfile) *protocol.ProtocolRegistry {
 		_ = reg.Register(protocol.NewRawTCPDriver())
 		_ = reg.Register(protocol.NewRawUDPDriver())
 	}
-	if has(FeatKVM) && !has(FeatRemote) {
+	if (has(FeatKVM) || has(FeatPVE)) && !has(FeatRemote) {
 		// Allow KVM Virtualization Studio to render embedded VM RFB 3.8 VNC displays even standalone.
 		remotedesk.RegisterDesktopDrivers(reg)
 	}
@@ -242,11 +244,15 @@ func BuildRegistryForProfile(prof *ModularProfile) *protocol.ProtocolRegistry {
 func registerPostAppDriversForProfile(st *AppState, reg *protocol.ProtocolRegistry, prof *ModularProfile) {
 	if prof == nil || prof.HasAllBuiltinFeatures() {
 		RegisterLibvirtDriver(st, reg)
+		RegisterPVEDriver(st, reg)
 		_ = reg.Register(rsync.NewDriver())
 		return
 	}
 	if prof.Features[FeatKVM] {
 		RegisterLibvirtDriver(st, reg)
+	}
+	if prof.Features[FeatPVE] {
+		RegisterPVEDriver(st, reg)
 	}
 	if prof.Features[FeatRemote] {
 		_ = reg.Register(rsync.NewDriver())
@@ -498,7 +504,7 @@ func (a *AppState) HasAnyToolsMenuEntries() bool {
 		return true
 	}
 	for _, f := range []FeatureID{
-		FeatNetTopo, FeatKVM, FeatCryptoLab, FeatKeePass, FeatRemote,
+		FeatNetTopo, FeatKVM, FeatPVE, FeatCryptoLab, FeatKeePass, FeatRemote,
 		FeatS3Cloud, FeatFiler, FeatOpsMon, FeatEditor, FeatAutomation,
 		FeatQuickCmd, FeatSerialPkt, FeatTunnels, FeatMyDesk, FeatWireGuard, FeatTerm,
 	} {
@@ -553,6 +559,8 @@ func (a *AppState) IsCommandPaletteItemEnabled(id string) bool {
 		return a.HasFeature(FeatS3Cloud)
 	case "ops.kvm_studio":
 		return a.HasFeature(FeatKVM)
+	case "ops.pve_studio":
+		return a.HasFeature(FeatPVE)
 	case "layout.reset":
 		return a.HasAnyEnabledPanels()
 	default:

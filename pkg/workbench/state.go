@@ -225,7 +225,8 @@ type TabSession struct {
 	DesktopView *RemoteDesktopViewState
 
 	// Connected Host OS Telemetry & Per-Tab Target OS ("windows", "darwin", "linux")
-	TargetOS        *ui.Signal[string]
+	TargetOS           *ui.Signal[string]
+	DetectedPVEVersion *ui.Signal[string]
 	targetOSAtomic  atomic.Value
 	osProbeInFlight atomic.Bool
 	HostInfo        *ui.Signal[HostTelemetrySnapshot]
@@ -2359,6 +2360,10 @@ func (a *AppState) OpenBookmark(bm Bookmark) {
 		a.OpenKVMWorkbenchTab(bm.URI, nil, parsed.VMName)
 		return
 	}
+	if IsPVEScheme(bm.URI) {
+		a.OpenPVEWorkbenchTab(bm.URI, nil)
+		return
+	}
 	caps := CapabilitiesForURI(bm.URI)
 	mode := caps.SanitizeView(bm.DefaultMode)
 	var framerCfg protocol.ConfigMap
@@ -2413,6 +2418,7 @@ func (a *AppState) newBlankTab(title, subtitle, rawURI, badgeHex string, mode Vi
 		LocalCmdDraft:       ui.NewSignal(""),
 		ComposeScope:        ui.NewSignal("current"),
 		LastSelectedText:    ui.NewSignal(""),
+		DetectedPVEVersion:  ui.NewSignal(""),
 		TermPromptPrefix:    ui.NewSignal(""),
 		TermSuggestions:     ui.NewSignalFunc([]string{}, nil),
 		TermLSPItems:        ui.NewSignalFunc([]LSPCompletionItem{}, nil),
@@ -2627,6 +2633,9 @@ func (a *AppState) openProtocolSessionInternal(
 	if IsLibvirtWholeHostStudioURI(rawURI) {
 		parsed, _ := ParseLibvirtConnectionURI(rawURI)
 		return a.OpenKVMWorkbenchTab(rawURI, nil, parsed.VMName)
+	}
+	if sch := ExtractURIScheme(rawURI); sch == "pve" || sch == "proxmox" || sch == "pve+ssh" || sch == "proxmox+ssh" {
+		return a.OpenPVEWorkbenchTab(rawURI, nil)
 	}
 	caps := CapabilitiesForURI(rawURI)
 	safeMode := caps.SanitizeView(defaultMode)
@@ -2852,6 +2861,9 @@ func (a *AppState) openProtocolSessionInternal(
 					a.SetTabTargetOS(tab, ro)
 				} else {
 					a.EnsureTabTargetOSDetected(tab)
+				}
+				if a.HasFeature(FeatPVE) {
+					a.ProbeTabPVEAsync(tab, sshSess)
 				}
 			}
 			a.RestoreTabSelfHealingState(tab, sess)

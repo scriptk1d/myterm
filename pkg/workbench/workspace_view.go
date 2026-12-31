@@ -343,6 +343,10 @@ func renderSingleTabBody(app *AppState, tab *TabSession) {
 		RenderKVMStudioTab(app, tab)
 		return
 	}
+	if tab.Kind == TabKindPVE {
+		RenderPVEStudioTab(app, tab)
+		return
+	}
 	if tab.Kind == TabKindTopology {
 		RenderNetworkTopologyTab(app, tab)
 		return
@@ -803,7 +807,7 @@ func renderTabStrip(app *AppState) {
 					})
 					return
 				}
-				if tab.Kind == TabKindCustom || tab.Kind == TabKindPacket || tab.Kind == TabKindInspector || tab.Kind == TabKindCrypto || tab.Kind == TabKindKVM || tab.Kind == TabKindTopology || tab.Kind == TabKindRemoteTopo {
+				if tab.Kind == TabKindCustom || tab.Kind == TabKindPacket || tab.Kind == TabKindInspector || tab.Kind == TabKindCrypto || tab.Kind == TabKindKVM || tab.Kind == TabKindPVE || tab.Kind == TabKindTopology || tab.Kind == TabKindRemoteTopo {
 					return
 				}
 				if sch := ExtractURIScheme(tab.RawURI); sch == "libvirt" || sch == "libvirt+ssh" {
@@ -831,6 +835,17 @@ func renderTabStrip(app *AppState) {
 						}
 					}
 					return
+				}
+				if app.HasFeature(FeatPVE) && tab.DetectedPVEVersion != nil {
+					if pv := tab.DetectedPVEVersion.Get(); pv != "" {
+						lbl := "PVE"
+						if pv != "PVE" {
+							lbl = "PVE " + pv
+						}
+						GhostPillButton(lbl, app.TP("pve.open_detected_tip"), false, func() {
+							app.OpenPVEWorkbenchTab("", tab)
+						})
+					}
 				}
 				caps := tab.Capabilities()
 				if len(caps.AllowedViews) > 1 {
@@ -1120,7 +1135,7 @@ func renderEmptyWelcome(app *AppState) {
 				})
 
 				// Compact Studio Quick-Launch Bar (filtered to mounted studio modules)
-				if app.HasFeature(FeatKVM) || app.HasFeature(FeatNetTopo) || app.HasFeature(FeatKeePass) || (app.IsModularSubset() && app.HasFeature(FeatCryptoLab)) {
+				if app.HasFeature(FeatKVM) || app.HasFeature(FeatPVE) || app.HasFeature(FeatNetTopo) || app.HasFeature(FeatKeePass) || (app.IsModularSubset() && app.HasFeature(FeatCryptoLab)) {
 					ui.Row().Style(
 						s.Width(678),
 						s.MaxWidth(s.Percent(96)),
@@ -1132,6 +1147,11 @@ func renderEmptyWelcome(app *AppState) {
 						if app.HasFeature(FeatKVM) {
 							ChipButton(app.T("kvm.welcome_pill"), app.TP("kvm.menu_studio"), false, func() {
 								app.OpenKVMWorkbenchTab("", app.ResolveOpsTargetTabPeek(), "")
+							})
+						}
+						if app.HasFeature(FeatPVE) {
+							ChipButton(app.T("pve.welcome_pill"), app.TP("pve.menu_studio"), false, func() {
+								app.OpenPVEWorkbenchTab("", app.ResolveOpsTargetTabPeek())
 							})
 						}
 						if app.HasFeature(FeatNetTopo) {
