@@ -347,6 +347,10 @@ func renderSingleTabBody(app *AppState, tab *TabSession) {
 		RenderPVEStudioTab(app, tab)
 		return
 	}
+	if tab.Kind == TabKindVSphere {
+		RenderVSphereStudioTab(app, tab)
+		return
+	}
 	if tab.Kind == TabKindTopology {
 		RenderNetworkTopologyTab(app, tab)
 		return
@@ -807,7 +811,7 @@ func renderTabStrip(app *AppState) {
 					})
 					return
 				}
-				if tab.Kind == TabKindCustom || tab.Kind == TabKindPacket || tab.Kind == TabKindInspector || tab.Kind == TabKindCrypto || tab.Kind == TabKindKVM || tab.Kind == TabKindPVE || tab.Kind == TabKindTopology || tab.Kind == TabKindRemoteTopo {
+				if tab.Kind == TabKindCustom || tab.Kind == TabKindPacket || tab.Kind == TabKindInspector || tab.Kind == TabKindCrypto || tab.Kind == TabKindKVM || tab.Kind == TabKindPVE || tab.Kind == TabKindVSphere || tab.Kind == TabKindTopology || tab.Kind == TabKindRemoteTopo {
 					return
 				}
 				if sch := ExtractURIScheme(tab.RawURI); sch == "libvirt" || sch == "libvirt+ssh" {
@@ -1135,7 +1139,7 @@ func renderEmptyWelcome(app *AppState) {
 				})
 
 				// Compact Studio Quick-Launch Bar (filtered to mounted studio modules)
-				if app.HasFeature(FeatKVM) || app.HasFeature(FeatPVE) || app.HasFeature(FeatNetTopo) || app.HasFeature(FeatKeePass) || (app.IsModularSubset() && app.HasFeature(FeatCryptoLab)) {
+				if app.HasFeature(FeatKVM) || app.HasFeature(FeatPVE) || app.HasFeature(FeatVSphere) || app.HasFeature(FeatNetTopo) || app.HasFeature(FeatKeePass) || (app.IsModularSubset() && app.HasFeature(FeatCryptoLab)) {
 					ui.Row().Style(
 						s.Width(678),
 						s.MaxWidth(s.Percent(96)),
@@ -1152,6 +1156,11 @@ func renderEmptyWelcome(app *AppState) {
 						if app.HasFeature(FeatPVE) {
 							ChipButton(app.T("pve.welcome_pill"), app.TP("pve.menu_studio"), false, func() {
 								app.OpenPVEWorkbenchTab("", app.ResolveOpsTargetTabPeek())
+							})
+						}
+						if app.HasFeature(FeatVSphere) {
+							ChipButton(app.T("vsphere.welcome_pill"), app.TP("vsphere.menu_studio"), false, func() {
+								app.OpenVSphereWorkbenchTab("")
 							})
 						}
 						if app.HasFeature(FeatNetTopo) {

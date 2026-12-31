@@ -120,7 +120,7 @@ func FamilyForDriver(driverName string) ConnFamily {
 		return FamilySerial
 	case "mydesk", "vnc", "rdp":
 		return FamilyDesktop
-	case "pve", "libvirt":
+	case "pve", "vsphere", "libvirt":
 		return FamilyVirt
 	case "sftp", "s3", "ftp", "tftp", "webdav", "rsync":
 		return FamilyVFS
@@ -138,7 +138,7 @@ func FamilyForScheme(scheme string) ConnFamily {
 		return FamilySerial
 	case "mydesk", "vnc", "vncs", "rdp", "rdps":
 		return FamilyDesktop
-	case "pve", "proxmox", "pve+ssh", "proxmox+ssh", "libvirt", "libvirt+ssh":
+	case "pve", "proxmox", "pve+ssh", "proxmox+ssh", "vsphere", "esxi", "libvirt", "libvirt+ssh":
 		return FamilyVirt
 	case "sftp", "s3", "s3s", "ftp", "ftps", "tftp", "webdav", "webdavs", "rsync", "rsync+ssh":
 		return FamilyVFS
@@ -158,7 +158,7 @@ func DriversInFamily(reg *protocol.ProtocolRegistry, fam ConnFamily) []string {
 		FamilyShell:   {"ssh", "telnet"},
 		FamilySerial:  {"serial"},
 		FamilyDesktop: {"mydesk", "rdp", "vnc"},
-		FamilyVirt:    {"pve", "libvirt"},
+		FamilyVirt:    {"pve", "vsphere", "libvirt"},
 		FamilyVFS:     {"sftp", "rsync", "s3", "ftp", "tftp", "webdav"},
 		FamilyRaw:     {"raw-tcp", "raw-udp", "websocket", "unix-socket"},
 	}
@@ -198,6 +198,8 @@ func DriverHumanLabel(driverName string) string {
 		return "libvirt (KVM / QEMU Virtual Machine & Studio)"
 	case "pve":
 		return "pve (Proxmox VE Cluster Manager)"
+	case "vsphere":
+		return "vsphere (VMware vSphere / ESXi Manager)"
 	case "sftp":
 		return "sftp (SSH File Transfer)"
 	case "rsync":
@@ -240,6 +242,10 @@ func ProtocolShortBadgeForURI(rawURI string) string {
 		return "KVM"
 	case "pve", "proxmox", "pve+ssh", "proxmox+ssh":
 		return "PVE"
+	case "vsphere":
+		return "VSPHERE"
+	case "esxi":
+		return "ESXI"
 	case "serial":
 		return "UART"
 	case "serial-ssh":
@@ -283,6 +289,8 @@ func ProtocolAccentHexForURI(rawURI string) string {
 		return "#8b5cf6" // KVM Virtualization Violet
 	case "pve", "proxmox", "pve+ssh", "proxmox+ssh":
 		return "#f97316" // Proxmox VE Orange
+	case "vsphere", "esxi":
+		return "#0284c7" // VMware vSphere Blue
 	case "ssh":
 		return "#10b981" // SSH Emerald
 	case "shell", "local":
@@ -321,7 +329,7 @@ func ProtocolIconForURI(rawURI string) *ui.SVG {
 		return IconProtoRDP
 	case "vnc", "vncs":
 		return IconProtoVNC
-	case "libvirt", "libvirt+ssh", "pve", "proxmox", "pve+ssh", "proxmox+ssh":
+	case "libvirt", "libvirt+ssh", "pve", "proxmox", "pve+ssh", "proxmox+ssh", "vsphere", "esxi":
 		return IconServer
 	case "ssh":
 		return IconTerminal
@@ -397,7 +405,7 @@ func TabProtocolIcon(tab *TabSession) *ui.SVG {
 		return IconCpu
 	case TabKindCrypto:
 		return IconCrypto
-	case TabKindPVE, TabKindKVM:
+	case TabKindPVE, TabKindVSphere, TabKindKVM:
 		return IconServer
 	case TabKindTopology, TabKindRemoteTopo:
 		return IconRelay

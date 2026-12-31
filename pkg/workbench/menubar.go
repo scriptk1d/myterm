@@ -342,6 +342,12 @@ func PopulateSessionMenu(m *ui.Menu, app *AppState) {
 		})
 		hasTopAction = true
 	}
+	if app.HasFeature(FeatVSphere) {
+		m.Item(app.TP("vsphere.menu_studio")).OnClick(func() {
+			app.OpenVSphereWorkbenchTab("")
+		})
+		hasTopAction = true
+	}
 	_ = hasTopAction
 
 	// 2. Saved Bookmarks, SSH Config Import, Multi-Client Migration & Workspace Profiles
@@ -1113,6 +1119,12 @@ func BuildMacOSApplicationMenu(app *AppState) *mygo.Menu {
 		sessItems = append(sessItems, &mygo.MenuItem{
 			Label: app.TP("pve.menu_studio"),
 			Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenPVEWorkbenchTab("", app.ResolveOpsTargetTabPeek()) }) },
+		})
+	}
+	if app.HasFeature(FeatVSphere) {
+		sessItems = append(sessItems, &mygo.MenuItem{
+			Label: app.TP("vsphere.menu_studio"),
+			Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenVSphereWorkbenchTab("") }) },
 		})
 	}
 	if app.HasFeature(FeatNetTopo) {

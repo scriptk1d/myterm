@@ -2364,6 +2364,10 @@ func (a *AppState) OpenBookmark(bm Bookmark) {
 		a.OpenPVEWorkbenchTab(bm.URI, nil)
 		return
 	}
+	if IsVSphereScheme(bm.URI) {
+		a.OpenVSphereWorkbenchTab(bm.URI)
+		return
+	}
 	caps := CapabilitiesForURI(bm.URI)
 	mode := caps.SanitizeView(bm.DefaultMode)
 	var framerCfg protocol.ConfigMap
@@ -2636,6 +2640,9 @@ func (a *AppState) openProtocolSessionInternal(
 	}
 	if sch := ExtractURIScheme(rawURI); sch == "pve" || sch == "proxmox" || sch == "pve+ssh" || sch == "proxmox+ssh" {
 		return a.OpenPVEWorkbenchTab(rawURI, nil)
+	}
+	if IsVSphereScheme(rawURI) {
+		return a.OpenVSphereWorkbenchTab(rawURI)
 	}
 	caps := CapabilitiesForURI(rawURI)
 	safeMode := caps.SanitizeView(defaultMode)
@@ -2918,6 +2925,9 @@ func (a *AppState) CloseTab(tabID string) {
 				if v, ok := pveTabState.LoadAndDelete(t); ok {
 					v.(*PVEStudioState).closeResources()
 				}
+			}
+			if t.Kind == TabKindVSphere {
+				cleanupVSphereStudioForTab(t)
 			}
 			if t.Kind == TabKindPacket && a.NetDiag != nil {
 				a.RequestClosePacketAnalyzer(func() {

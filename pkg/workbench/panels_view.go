@@ -1214,6 +1214,12 @@ func renderCategorizedBookmarkRow(app *AppState, slotKey string, bm Bookmark, vi
 							app.OpenPVEWorkbenchTab(bm.URI, nil)
 						})
 					}
+					if app.HasFeature(FeatVSphere) && IsVSphereScheme(bm.URI) {
+						m.Separator()
+						m.Item(app.TP("vsphere.open_bookmark")).OnClick(func() {
+							app.OpenVSphereWorkbenchTab(bm.URI)
+						})
+					}
 					if ExtractURIScheme(bm.URI) == "ssh" && (app.HasFeature(FeatKVM) || app.HasFeature(FeatPVE) || app.HasFeature(FeatOpsMon) || app.HasFeature(FeatRemote)) {
 						m.Separator()
 						if app.HasFeature(FeatKVM) {

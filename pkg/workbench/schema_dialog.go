@@ -371,6 +371,19 @@ func (a *AppState) OpenEditConnectionDialog(bm Bookmark) bool {
 		return false
 	}
 	d := a.DraftState
+	if IsVSphereScheme(bm.URI) && a.LoadVSphereBookmarkIntoDialog(bm) {
+		d.SelectedCategory.Set(string(FamilyVirt))
+		d.SelectedDriver.Set("vsphere")
+		d.SelectedScheme.Set(ExtractURIScheme(bm.URI))
+		d.InitialView.Set(string(ViewModeVT))
+		d.EditingBookmarkID.Set(bm.ID)
+		d.SessionTitle.Set(bm.Name)
+		d.TargetFolder.Set(NormalizeFolderPath(bm.Folder))
+		d.SaveBookmark.Set(true)
+		d.ValidationErr.Set("")
+		a.NewConnOpen.Set(true)
+		return true
+	}
 	if IsPVEScheme(bm.URI) && a.LoadPVEBookmarkIntoDialog(bm) {
 		scheme := ExtractURIScheme(bm.URI)
 		d.SelectedCategory.Set(string(FamilyVirt))
@@ -800,6 +813,10 @@ func RenderNewConnectionDialog(app *AppState) {
 								RenderNewConnPVESection(app, d)
 								return
 							}
+							if drvName == "vsphere" {
+								RenderNewConnVSphereSection(app, d)
+								return
+							}
 							if drvName == "s3" {
 								RenderNewConnS3PresetHelper(app, d)
 							}
@@ -889,6 +906,20 @@ func RenderNewConnectionDialog(app *AppState) {
 				previewURI := formatConnectionPreviewURI(scheme, snap, &schema)
 				if drvName == "pve" && pvePreviewURI != "" {
 					previewURI = pvePreviewURI
+				}
+				if drvName == "vsphere" {
+					uiSt := app.ensureVSphereNewConnUI()
+					_ = uiSt.Mode.Get()
+					_ = uiSt.Host.Get()
+					_ = uiSt.Port.Get()
+					_ = uiSt.Username.Get()
+					_ = uiSt.Datacenter.Get()
+					_ = uiSt.Insecure.Get()
+					var vsPreview string
+					scheme, vsPreview = app.SyncVSphereNewConnIntoSnapshot(d, snap)
+					if vsPreview != "" {
+						previewURI = vsPreview
+					}
 				}
 
 				ui.Column().Style(
@@ -1234,6 +1265,15 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 	}
 	var pveCanonicalURI string
 	var pveBoundSSHTab *TabSession
+	var vsphereCanonicalURI string
+	if drvName == "vsphere" {
+		scheme, vsphereCanonicalURI = app.SyncVSphereNewConnIntoSnapshot(d, rawCfg)
+		if strings.TrimSpace(rawCfg.String("host")) == "" {
+			d.ActiveSection.Set("basic")
+			d.ValidationErr.Set("Please enter a vCenter Server or ESXi host")
+			return
+		}
+	}
 	if drvName == "pve" {
 		scheme, pveCanonicalURI, pveBoundSSHTab = app.SyncPVENewConnIntoSnapshot(d, rawCfg)
 		if pveCanonicalURI == "" && pveBoundSSHTab == nil {
@@ -1309,6 +1349,9 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 	uri := protocol.FormatURI(scheme, normCfg, true, &schema)
 	if drvName == "pve" && pveCanonicalURI != "" {
 		uri = pveCanonicalURI
+	}
+	if drvName == "vsphere" && vsphereCanonicalURI != "" {
+		uri = vsphereCanonicalURI
 	}
 	title := strings.TrimSpace(d.SessionTitle.Peek())
 	editIDPreview := strings.TrimSpace(d.EditingBookmarkID.Peek())
@@ -1388,6 +1431,7 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 
 	if d.App != nil {
 		d.App.resetPVENewConnUI()
+		d.App.resetVSphereNewConnUI()
 	}
 	d.ValidationErr.Set("")
 	d.EditingBookmarkID.Set("")
@@ -1400,6 +1444,10 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 
 	if drvName == "pve" {
 		app.OpenPVEWorkbenchTab(uri, pveBoundSSHTab)
+		return
+	}
+	if drvName == "vsphere" {
+		app.OpenVSphereWorkbenchTab(uri)
 		return
 	}
 	app.OpenProtocolSessionWithBoundSSHAsync(title, uri, badgeHex, mode, framerRaw, mws, boundSerialSSH)
@@ -1541,6 +1589,14 @@ func DeriveDefaultConnectionTitle(scheme string, cfg map[string]any, rawURI stri
 			return devID
 		}
 		return "MyDesk"
+	case "vsphere", "esxi":
+		if host != "" {
+			if scheme == "esxi" {
+				return "ESXi · " + host
+			}
+			return "vSphere · " + host
+		}
+		return "vSphere"
 	case "pve", "proxmox", "pve+ssh", "proxmox+ssh":
 		if host != "" {
 			return "PVE · " + host
