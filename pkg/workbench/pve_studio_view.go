@@ -770,9 +770,14 @@ func (a *AppState) OpenPVEVNCConsoleAsync(tab *TabSession, res pve.ClusterResour
 	}
 	st.mu.Lock()
 	cli := st.client
+	ownedSSH := st.ownedSSH
 	st.mu.Unlock()
 	if cli == nil {
 		return
+	}
+	activeSSH := a.resolveBoundSSHSession(st)
+	if activeSSH == nil {
+		activeSSH = ownedSSH
 	}
 	st.DetailTab.Set("console")
 	st.VNCStatus.Set("Connecting VNC console...")
@@ -786,13 +791,48 @@ func (a *AppState) OpenPVEVNCConsoleAsync(tab *TabSession, res pve.ClusterResour
 			})
 			return
 		}
+		vncPort, _ := strconv.Atoi(strings.TrimSpace(ticket.Port))
+		if vncPort <= 0 {
+			vncPort = 5900
+		}
+		vncHost := res.DisplayName()
+		dialFn := func(dialCtx context.Context, _, _ string) (net.Conn, error) {
+			return cli.DialVNCWebSocket(dialCtx, res.Node, pve.GuestType(res.Type), res.VMID, ticket)
+		}
+		if cli.Mode() == "ssh-pvesh" {
+			if activeSSH == nil {
+				a.PostUI(func() {
+					st.VNCStatus.Set("VNC error: SSH session unavailable for pvesh VNC tunnel")
+				})
+				return
+			}
+			vncHost = "127.0.0.1"
+			targetAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(vncPort))
+			sshDialer := activeSSH.Dialer()
+			dialFn = func(dialCtx context.Context, _, _ string) (net.Conn, error) {
+				// Proxmox vncproxy (with websocket=1) opens a plain RFB TCP listener on
+				// 127.0.0.1:<ticket.Port>; retry briefly while qm/vncterm binds the socket.
+				var lastErr error
+				for attempt := 0; attempt < 8; attempt++ {
+					c, dErr := sshDialer.DialContext(dialCtx, "tcp", targetAddr)
+					if dErr == nil {
+						return c, nil
+					}
+					lastErr = dErr
+					select {
+					case <-dialCtx.Done():
+						return nil, dialCtx.Err()
+					case <-time.After(120 * time.Millisecond):
+					}
+				}
+				return nil, fmt.Errorf("ssh vnc tunnel to %s failed (ensure guest is on the SSH node, or use HTTPS/SSH-8006 mode): %w", targetAddr, lastErr)
+			}
+		}
 		vncSess, err := remotedesk.DialVNC(ctx, remotedesk.VNCConfig{
-			Host:     res.DisplayName(),
-			Port:     5900,
+			Host:     vncHost,
+			Port:     vncPort,
 			Password: ticket.Ticket,
-			Dial: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
-				return cli.DialVNCWebSocket(dialCtx, res.Node, pve.GuestType(res.Type), res.VMID, ticket)
-			},
+			Dial:     dialFn,
 		})
 		if err != nil {
 			a.PostUI(func() {

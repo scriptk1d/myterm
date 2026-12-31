@@ -4,6 +4,10 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.4.2-beta.5 (2026-12-31)
+- **PVE `ssh-pvesh` Direct SSH-Tunneled VNC Console (`beta.5`)**: Enabled native VNC console access in passwordless `ssh-pvesh` mode by tunneling directly over the active SSH session to the Proxmox node's local `127.0.0.1:<ticket.Port>` RFB proxy with automatic bind retry—no port 8006 exposure or API token required.
+- **Unified Virtualization Entry Cleanup (`beta.5`)**: Removed the duplicate KVM and Proxmox VE launcher rows from the Toolkit dock panel so virtualization connections live cleanly in New Connection -> Virtualization and Explorer bookmarks.
+
 ## v2.4.2-beta.4 (2026-12-31)
 - **PVE VNC Console Live Video Fix (`beta.4`)**: Fixed `DialVNCWebSocket` binding `websocket.NetConn` to the short-lived dial timeout context (which previously closed the WebSocket right after the RFB handshake finished, leaving the tab stuck at `connected` with a blank screen) and wired `vnc://` URI capabilities + `SessionRev` refresh on VNC tab mount.
 - **PVE Non-Root `pvesh` Auto-Sudo & Elevation Prompt (`beta.4`)**: Isolated `stdout` from `stderr` via `ExecStream` in `ssh-pvesh` mode, added `LC_ALL=C` and ANSI stripping, recognized Proxmox `ipcc_send_rec` / ACL privilege errors, transparently auto-tried passwordless `sudo -n` before opening the inline `sudo` password elevation bar, and surfaced sanitized raw output snippets on unexpected decode failures.
