@@ -32,7 +32,7 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           SRC_VER="$(sed -n 's/^var AppVersion = "\(.*\)"/\1/p' pkg/workbench/about_view.go | head -n1)"
-          [ -n "$SRC_VER" ] || SRC_VER="2.4.2-beta.1"
+          [ -n "$SRC_VER" ] || SRC_VER="2.4.2-beta.2"
           if [ "$GH_EVENT_NAME" = "workflow_dispatch" ]; then
             RAW_TAG="$INPUT_TAG"
             [ -n "$RAW_TAG" ] || RAW_TAG="v${SRC_VER}"

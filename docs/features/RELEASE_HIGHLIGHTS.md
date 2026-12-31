@@ -4,7 +4,8 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
-## v2.4.2-beta.1 (2026-12-31)
+## v2.4.2-beta.2 (2026-12-31)
+- **SSH PVE Probe Hardening (`beta.2`)**: Skip POSIX PVE auto-detection on Windows and macOS SSH hosts and avoid unquoted `||` shell syntax for clean PowerShell DefaultShell compatibility.
 
 - **Proxmox VE (PVE) Cluster Studio**: Added a lightweight, self-developed Proxmox VE cluster manager (`pkg/pve`, `modules/pve`, `TabKindPVE`) supporting Direct HTTPS API (API Token and Ticket/CSRF), in-memory SSH tunneling to `127.0.0.1:8006`, and passwordless SSH `pvesh` mode with `sudo` elevation and TLS SHA-256 TOFU fingerprint pinning.
 - **Cluster Lifecycle, Snapshots, Storage & VNC Console**: Inspect nodes, QEMU VMs, LXC containers, storage volumes, and recent tasks; start/shutdown/reboot/stop guests; create/rollback/delete snapshots; and open embedded VNC consoles over `vncwebsocket`.
