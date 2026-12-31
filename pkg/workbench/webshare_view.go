@@ -19,9 +19,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo"
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	mygo "github.com/scriptk1d/nothing/desktop"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/remotedesk"
 	"myterm/pkg/webshare"

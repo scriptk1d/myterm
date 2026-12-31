@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"myterm/pkg/vtterm/internal/vt"
-	"github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // CursorPainter paints the cursor in place of the view's own

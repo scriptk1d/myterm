@@ -8,8 +8,8 @@ package vtterm
 import (
 	"math"
 
-	"github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // Characters of box drawing, blocks, legacy-computing sextants and

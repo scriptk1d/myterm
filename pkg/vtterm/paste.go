@@ -16,7 +16,7 @@ import (
 	"unicode/utf8"
 
 	"myterm/pkg/vtterm/internal/vt"
-	"github.com/egoist/mygo/transfer"
+	transfer "github.com/scriptk1d/nothing/desktop"
 )
 
 // notTakenAfter is how long after a paste's offer is written OnPasteStatus

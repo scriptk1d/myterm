@@ -7,8 +7,8 @@ import (
 	"context"
 	"flag"
 
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
+	mygo "github.com/scriptk1d/nothing/desktop"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // Module is the sole contract every pluggable feature package implements to

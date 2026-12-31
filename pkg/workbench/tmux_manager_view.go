@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/opsprobe"
 )

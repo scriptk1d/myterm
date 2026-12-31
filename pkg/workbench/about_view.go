@@ -22,15 +22,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/sysfallback"
 	"myterm/pkg/updater"
 )
 
 // Build-time overridable version (`-ldflags "-X myterm/pkg/workbench.AppVersion=2.3.2"`).
-var AppVersion = "2.4.2-beta.9"
+var AppVersion = "2.4.2-beta.10"
 
 const (
 	AppName           = "myterm"

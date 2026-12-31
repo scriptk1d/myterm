@@ -20,7 +20,7 @@ import (
 	"time"
 
 	terminal "myterm/pkg/vtterm"
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/workbench"
 	"myterm/pkg/vault"

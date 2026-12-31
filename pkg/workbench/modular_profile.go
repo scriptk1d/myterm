@@ -18,9 +18,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo/ui/command"
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	command "github.com/scriptk1d/nothing/palette"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/keepass"
 	"myterm/pkg/mydesk"
@@ -577,11 +577,11 @@ func (a *AppState) IsCommandPaletteItemEnabled(id string) bool {
 }
 
 // CustomCommandPaletteItems converts registered CustomCommandExtensions into command.Items.
-func (a *AppState) CustomCommandPaletteItems() []command.Item {
+func (a *AppState) CustomCommandPaletteItems() []command.Entry {
 	if a == nil || a.modularProfile == nil || len(a.modularProfile.CustomCommands) == 0 {
 		return nil
 	}
-	out := make([]command.Item, 0, len(a.modularProfile.CustomCommands))
+	out := make([]command.Entry, 0, len(a.modularProfile.CustomCommands))
 	for _, cc := range a.modularProfile.CustomCommands {
 		ttl := cc.ID
 		if cc.Title != nil {
@@ -589,7 +589,7 @@ func (a *AppState) CustomCommandPaletteItems() []command.Item {
 				ttl = v
 			}
 		}
-		item := command.Item{
+		item := command.Entry{
 			ID:       "wbcmd:" + cc.ID,
 			Title:    ttl,
 			Detail:   "Module: " + cc.ModuleID,

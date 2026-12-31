@@ -18,7 +18,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/vault"
 	"myterm/pkg/wb"

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
-	s "github.com/egoist/mygo/style"
+	"github.com/scriptk1d/nothing/ui"
+	s "github.com/scriptk1d/nothing/style"
 	"go.bug.st/serial"
 )
 

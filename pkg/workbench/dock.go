@@ -8,8 +8,8 @@ package workbench
 import (
 	"runtime"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // PanelID uniquely identifies each dockable (and floatable) tool widget in the workbench.
@@ -278,7 +278,7 @@ func (a *AppState) IsPanelSupportedForActiveTab(pid PanelID) bool {
 	if _, isCustom := a.LookupCustomPanel(pid); isCustom {
 		return true
 	}
-	if pid == PanelExplorer {
+	if pid == PanelExplorer || pid == PanelTunnels {
 		return true
 	}
 	if pid == PanelTunnels && a.IsModularSubset() && (a.HasFeature(FeatTunnels) || a.HasFeature(FeatMyDesk) || a.HasFeature(FeatWireGuard)) {
@@ -324,7 +324,7 @@ func (a *AppState) IsPanelSupportedForActiveTabPeek(pid PanelID) bool {
 	if _, isCustom := a.LookupCustomPanel(pid); isCustom {
 		return true
 	}
-	if pid == PanelExplorer {
+	if pid == PanelExplorer || pid == PanelTunnels {
 		return true
 	}
 	if pid == PanelTunnels && a.IsModularSubset() && (a.HasFeature(FeatTunnels) || a.HasFeature(FeatMyDesk) || a.HasFeature(FeatWireGuard)) {

@@ -604,6 +604,27 @@ func runStaticHygieneCases(ctx context.Context, repoRoot, absOut string, zeroCGO
 		})
 	}
 
+	t3 := time.Now()
+	mygoImportViolations := scanDirectMyGoImports(repoRoot)
+	if len(mygoImportViolations) > 0 {
+		logBuf.WriteString("Direct mygo import violations:
+" + strings.Join(mygoImportViolations, "
+") + "
+")
+		cases = append(cases, qatrace.CaseRecord{
+			Name:       "nothing_sole_ui_upstream",
+			Status:     qatrace.StatusFailed,
+			DurationMs: time.Since(t3).Milliseconds(),
+			Reason:     mygoImportViolations[0],
+		})
+	} else {
+		cases = append(cases, qatrace.CaseRecord{
+			Name:       "nothing_sole_ui_upstream",
+			Status:     qatrace.StatusPassed,
+			DurationMs: time.Since(t3).Milliseconds(),
+		})
+	}
+
 	return cases
 }
 
@@ -862,5 +883,39 @@ func scanCJKInGoCommentsAndYAML(repoRoot, ignoreAbsOut string) []string {
 		}
 		return nil
 	})
+	return violations
+}
+
+func scanDirectMyGoImports(repoRoot string) []string {
+	var violations []string
+	fset := token.NewFileSet()
+	_ = filepath.WalkDir(repoRoot, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == "vendor" || name == "dist" || name == "qa-artifacts" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		f, parseErr := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+		if parseErr != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(repoRoot, path)
+		for _, imp := range f.Imports {
+			val := strings.Trim(imp.Path.Value, `"`)
+			if val == "github.com/egoist/"+"mygo" || strings.HasPrefix(val, "github.com/egoist/"+"mygo/") {
+				violations = append(violations, fmt.Sprintf("%s imports %q directly (must use github.com/scriptk1d/nothing/*)", rel, val))
+			}
+		}
+		return nil
+	})
+	sort.Strings(violations)
 	return violations
 }

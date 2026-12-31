@@ -14,8 +14,8 @@ import (
 	"strconv"
 	"strings"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // InfoHelpPopover renders an unobtrusive 18x18 `?`/`i` vector icon button implementing ISO 9241-115:2024

@@ -14,7 +14,7 @@ import (
 	"time"
 
 	terminal "myterm/pkg/vtterm"
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/ui"
 	"golang.org/x/crypto/ssh"
 
 	"myterm/pkg/workbench"

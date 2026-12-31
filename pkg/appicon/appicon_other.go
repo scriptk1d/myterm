@@ -7,7 +7,7 @@
  */
 package appicon
 
-import "github.com/egoist/mygo"
+import mygo "github.com/scriptk1d/nothing/desktop"
 
 func bootstrapPlatformAppIcon() {}
 

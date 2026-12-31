@@ -16,9 +16,9 @@ import (
 	"time"
 
 	terminal "myterm/pkg/vtterm"
-	"github.com/egoist/mygo"
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	mygo "github.com/scriptk1d/nothing/desktop"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/autostart"
 	"myterm/pkg/dataprotect"
@@ -1055,7 +1055,7 @@ func RenderSettingsDialog(app *AppState) {
 		)
 		ApplyResizableStudioPanelStyle(app, panel, "settings.title", 1060, 0)
 
-		ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
+		ui.Column().Style(s.Gap(10), s.Width(s.Fill), s.Height(s.Fill), s.MinHeight(0)).Children(func() {
 			RenderUnifiedStudioHeader(app, IconSettings, "settings.title", "settings.subtitle", nil, func() {
 				ws.Feedback.Set("")
 				ws.DialogOpen.Set(false)
@@ -1077,8 +1077,8 @@ func RenderSettingsDialog(app *AppState) {
 			)
 			RenderSignalSegmentedTabBar(app, ws.ActiveTab, tabs)
 
-			// Scrollable Active Tab Content
-			ui.ScrollView().Style(s.Height(620), s.MaxHeight(s.Percent(72)), s.Width(s.Fill)).Children(func() {
+			// Scrollable Active Tab Content (flex-shrinkable so footer never clips on compact screens or 150% DPI zoom)
+			ui.ScrollView().KeepScrollbars(true).Style(s.Grow(1), s.Shrink(1), s.MinHeight(0), s.MaxHeight(620), s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Gap(12), s.Padding(2, 12, 24, 2), s.Width(s.Fill)).Children(func() {
 					ui.Dynamic(func() {
 						_ = app.Locale.Get()
@@ -1120,7 +1120,7 @@ func RenderSettingsDialog(app *AppState) {
 			ui.Divider()
 
 			// Footer
-			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+			ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Shrink(0)).Children(func() {
 				ui.Text(func() string { return app.T("settings.apply_live") }).
 					Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 

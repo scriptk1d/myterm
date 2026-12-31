@@ -3,22 +3,35 @@
 
 /**
  * @file toast_overlay.go
- * @brief Non-blocking bottom-right floating Toast notification stack (zero layout shift).
+ * @brief Non-blocking bottom-right floating Toast notification stack backed directly by
+ *        `github.com/scriptk1d/nothing/feedback` (v0.9.1+) top-layer overlay, 3-tier priority
+ *        eviction, UTF-8 rune truncation, and unbroken-token soft-wrapping, plus myterm's
+ *        deduplication and status-bar notification history pill.
  * @ingroup workbench
  */
 package workbench
 
 import (
+	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
-	"time"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/feedback"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 )
 
-// ToastLevel classifies visual styling and auto-dismiss duration for floating toasts.
+// truncateUTF8Runes delegates to nothing/feedback.TruncateRunes for UTF-8 safe truncation.
+func truncateUTF8Runes(str string, maxRunes int) string {
+	return feedback.TruncateRunes(str, maxRunes)
+}
+
+// softWrapUnbrokenToken delegates to nothing/feedback.SoftWrapTokens for long unbroken tokens.
+func softWrapUnbrokenToken(str string, chunk int) string {
+	return feedback.SoftWrapTokens(str, chunk)
+}
+
+// ToastLevel classifies visual styling and auto-dismiss behavior for floating toasts.
 type ToastLevel string
 
 const (
@@ -28,20 +41,12 @@ const (
 	ToastError   ToastLevel = "error"
 )
 
-// ToastItem represents one active floating toast notification.
-type ToastItem struct {
-	ID        uint64
-	Level     ToastLevel
-	Title     string
-	Message   string
-	CreatedAt time.Time
-}
+// ToastItem is an alias of feedback.Toast for workbench callers and tests.
+type ToastItem = feedback.Toast
 
 type toastHub struct {
-	mu    sync.Mutex
-	seq   atomic.Uint64
-	items []ToastItem
-	rev   *ui.Signal[uint64]
+	mgr        *feedback.ToastManager
+	layerEpoch *ui.Signal[uint64]
 }
 
 var toastHubStore sync.Map // map[*AppState]*toastHub
@@ -53,182 +58,226 @@ func (a *AppState) ensureToastHub() *toastHub {
 	if v, ok := toastHubStore.Load(a); ok {
 		return v.(*toastHub)
 	}
-	h := &toastHub{rev: ui.NewSignal[uint64](0)}
+	h := &toastHub{
+		mgr:        feedback.NewToastManager(4),
+		layerEpoch: ui.NewSignal[uint64](1),
+	}
 	actual, _ := toastHubStore.LoadOrStore(a, h)
 	return actual.(*toastHub)
 }
 
-// ShowToast pushes a non-blocking floating toast notification to the bottom-right corner.
-func (a *AppState) ShowToast(level ToastLevel, title, message string) {
+func (a *AppState) bumpToastOverlayLayer() {
 	if a == nil {
 		return
 	}
-	title = strings.TrimSpace(title)
-	message = strings.TrimSpace(message)
-	if title == "" && message == "" {
-		return
+	if h := a.ensureToastHub(); h != nil && h.layerEpoch != nil {
+		h.layerEpoch.Update(func(v uint64) uint64 { return v + 1 })
 	}
-	if len(message) > 220 {
-		message = message[:220] + "…"
-	}
-	h := a.ensureToastHub()
-	if h == nil {
-		return
-	}
-
-	h.mu.Lock()
-	// Deduplicate identical active toast messages to avoid spam.
-	for _, existing := range h.items {
-		if existing.Level == level && existing.Title == title && existing.Message == message {
-			h.mu.Unlock()
-			return
-		}
-	}
-	id := h.seq.Add(1)
-	h.items = append(h.items, ToastItem{
-		ID:        id,
-		Level:     level,
-		Title:     title,
-		Message:   message,
-		CreatedAt: time.Now(),
-	})
-	if len(h.items) > 4 {
-		h.items = h.items[len(h.items)-4:]
-	}
-	h.mu.Unlock()
-
-	a.PostUI(func() {
-		h.rev.Update(func(v uint64) uint64 { return v + 1 })
-	})
-
-	ttl := 4500 * time.Millisecond
-	if level == ToastError || level == ToastWarning {
-		ttl = 6500 * time.Millisecond
-	}
-	time.AfterFunc(ttl, func() {
-		a.DismissToast(id)
-	})
 }
 
-// ToastError displays a bottom-right error toast.
+func levelToFeedbackTone(level ToastLevel) feedback.Tone {
+	switch level {
+	case ToastError:
+		return feedback.ToneDanger
+	case ToastWarning:
+		return feedback.ToneWarning
+	case ToastSuccess:
+		return feedback.ToneSuccess
+	default:
+		return feedback.ToneAccent
+	}
+}
+
+// ShowToast pushes a non-blocking floating toast notification to the bottom-right corner.
+func (a *AppState) ShowToast(level ToastLevel, title, message string) string {
+	return a.ShowToastWithAction(level, title, message, "", nil)
+}
+
+// ShowToastWithAction pushes a sticky interactive toast with an inline action button (UI3-6).
+func (a *AppState) ShowToastWithAction(level ToastLevel, title, message, actionLabel string, onAction func()) string {
+	if a == nil {
+		return ""
+	}
+	title = feedback.TruncateRunes(strings.TrimSpace(title), 64)
+	message = feedback.TruncateRunes(strings.TrimSpace(message), 140)
+	if title == "" && message == "" {
+		return ""
+	}
+	h := a.ensureToastHub()
+	if h == nil || h.mgr == nil {
+		return ""
+	}
+	tone := levelToFeedbackTone(level)
+	for _, existing := range h.mgr.Items.Peek() {
+		if existing.Tone == tone && existing.Title == title && existing.Message == message {
+			return existing.ID
+		}
+	}
+
+	var id string
+	if strings.TrimSpace(actionLabel) != "" && onAction != nil {
+		id = h.mgr.PushWithAction(title, message, tone, strings.TrimSpace(actionLabel), onAction)
+	} else {
+		id = h.mgr.Push(title, message, tone)
+	}
+	a.bumpToastOverlayLayer()
+	return id
+}
+
+// ToastError displays a sticky bottom-right error toast (ToneDanger).
 func (a *AppState) ToastError(title, message string) { a.ShowToast(ToastError, title, message) }
 
-// ToastWarn displays a bottom-right warning toast.
+// ToastWarn displays a bottom-right warning toast (ToneWarning).
 func (a *AppState) ToastWarn(title, message string) { a.ShowToast(ToastWarning, title, message) }
 
-// ToastSuccess displays a bottom-right success toast.
+// ToastSuccess displays a bottom-right success toast (ToneSuccess).
 func (a *AppState) ToastSuccess(title, message string) { a.ShowToast(ToastSuccess, title, message) }
 
-// ToastInfo displays a bottom-right info toast.
+// ToastInfo displays a bottom-right info toast (ToneAccent).
 func (a *AppState) ToastInfo(title, message string) { a.ShowToast(ToastInfo, title, message) }
 
-// DismissToast removes an active toast by ID.
-func (a *AppState) DismissToast(id uint64) {
-	if a == nil {
+// DismissToast removes an active toast by its string ID.
+func (a *AppState) DismissToast(id string) {
+	if a == nil || id == "" {
 		return
 	}
-	h := a.ensureToastHub()
-	if h == nil {
-		return
-	}
-	h.mu.Lock()
-	changed := false
-	next := h.items[:0]
-	for _, it := range h.items {
-		if it.ID == id {
-			changed = true
-			continue
-		}
-		next = append(next, it)
-	}
-	h.items = next
-	h.mu.Unlock()
-	if changed {
-		a.PostUI(func() {
-			h.rev.Update(func(v uint64) uint64 { return v + 1 })
-		})
+	if h := a.ensureToastHub(); h != nil && h.mgr != nil {
+		h.mgr.Dismiss(id)
 	}
 }
 
-// ActiveToastsPeek returns a snapshot of currently visible toasts (for tests & inspection).
+// ClearToasts dismisses all currently visible toasts.
+func (a *AppState) ClearToasts() {
+	if a == nil {
+		return
+	}
+	if h := a.ensureToastHub(); h != nil && h.mgr != nil {
+		h.mgr.Clear()
+	}
+}
+
+// ActiveToastsPeek returns a snapshot of currently visible toasts.
 func (a *AppState) ActiveToastsPeek() []ToastItem {
 	h := a.ensureToastHub()
-	if h == nil {
+	if h == nil || h.mgr == nil || h.mgr.Items == nil {
 		return nil
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	cp := make([]ToastItem, len(h.items))
-	copy(cp, h.items)
+	cur := h.mgr.Items.Peek()
+	cp := make([]ToastItem, len(cur))
+	copy(cp, cur)
 	return cp
 }
 
-// RenderToastOverlay mounts the non-blocking bottom-right floating Toast stack.
+// RecentToastsPeek returns recently archived danger/actionable toasts (UI3-6).
+func (a *AppState) RecentToastsPeek() []ToastItem {
+	h := a.ensureToastHub()
+	if h == nil || h.mgr == nil {
+		return nil
+	}
+	return h.mgr.Recent()
+}
+
+// ClearToastHistory clears the archived recent toast history list.
+func (a *AppState) ClearToastHistory() {
+	h := a.ensureToastHub()
+	if h == nil || h.mgr == nil || h.mgr.History == nil {
+		return
+	}
+	h.mgr.History.Set([]ToastItem{})
+}
+
+// RenderToastOverlay mounts the top-layer non-blocking Toast stack via nothing/feedback.RenderToastOverlay
+// and re-elevates it whenever a modal opens so notifications never dim behind modal scrims.
 func RenderToastOverlay(app *AppState) {
 	if app == nil {
 		return
 	}
 	h := app.ensureToastHub()
-	if h == nil {
+	if h == nil || h.mgr == nil {
 		return
 	}
 	ui.Dynamic(func() {
-		_ = h.rev.Get()
-		h.mu.Lock()
-		items := make([]ToastItem, len(h.items))
-		copy(items, h.items)
-		h.mu.Unlock()
-		if len(items) == 0 {
+		_ = h.layerEpoch.Get()
+		// Watch common modal signals so opening a modal re-pushes the non-blocking toast overlay above its scrim.
+		if app.NewConnOpen != nil {
+			_ = app.NewConnOpen.Get()
+		}
+		if app.Settings != nil && app.Settings.DialogOpen != nil {
+			_ = app.Settings.DialogOpen.Get()
+		}
+		if app.SudoUI != nil && app.SudoUI.Open != nil {
+			_ = app.SudoUI.Open.Get()
+		}
+		if ch := app.ensureConfirmHub(); ch != nil && ch.open != nil {
+			_ = ch.open.Get()
+		}
+		feedback.RenderToastOverlay(h.mgr)
+	})
+}
+
+// RenderStatusBarToastHistoryPill renders a compact status-bar notification history menu
+// whenever recent danger or actionable toasts exist so dismissed alerts remain reachable (UI3-6).
+func RenderStatusBarToastHistoryPill(app *AppState) {
+	if app == nil {
+		return
+	}
+	h := app.ensureToastHub()
+	if h == nil || h.mgr == nil || h.mgr.History == nil {
+		return
+	}
+	ui.Dynamic(func() {
+		_ = app.Locale.Get()
+		hist := h.mgr.History.Get()
+		if len(hist) == 0 {
 			return
 		}
-		ui.Column().Style(
-			s.Position(s.Absolute),
-			s.Right(16),
-			s.Bottom(34),
-			s.ZIndex(9500),
-			s.Width(360),
-			s.MaxWidth(s.Percent(42)),
-			s.Gap(8),
-		).Children(func() {
-			for _, it := range items {
-				it := it
-				accent := s.Palette.Accent
-				icon := IconInfo
-				switch it.Level {
-				case ToastError:
-					accent = s.Palette.Danger
-					icon = IconWarning
-				case ToastWarning:
-					accent = s.Palette.Warning
-					icon = IconShield
-				case ToastSuccess:
-					accent = s.Palette.Success
-					icon = IconCheckSquare
+		lbl := fmt.Sprintf("%s (%d)", app.T("toast.history_short"), len(hist))
+		ui.ButtonBase().
+			Label("Notification History").
+			Tooltip(app.TP("toast.history_tip")).
+			PopoverMenuButton(func(m *ui.Menu) {
+				for _, item := range hist {
+					t := item
+					prefix := "[ERR] "
+					if t.Tone != feedback.ToneDanger {
+						prefix = "[ACT] "
+					}
+					summary := prefix + t.Title
+					if t.Message != "" {
+						summary += ": " + t.Message
+					}
+					summary = feedback.TruncateRunes(summary, 56)
+					if t.OnAction != nil {
+						actLbl := t.ActionLabel
+						if actLbl == "" {
+							actLbl = "Run"
+						}
+						m.Item(summary + "  [" + actLbl + "]").OnClick(t.OnAction)
+					} else {
+						m.Item(summary).OnClick(func() {
+							app.ShowToast(ToastError, t.Title, t.Message)
+						})
+					}
 				}
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Padding(10, 12),
-					s.Radius(6),
-					s.Background(s.Palette.Surface),
-					s.BorderWidth(1, 1, 1, 3),
-					s.BorderColor(accent),
-					s.Align(s.Start),
-					s.Gap(8),
-				).Children(func() {
-					ui.Icon(icon).Style(s.Width(14), s.Height(14), s.TextColor(accent), s.Shrink(0), s.Margin(2, 0, 0, 0))
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(2)).Children(func() {
-						if it.Title != "" {
-							ui.Text(it.Title).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true))
-						}
-						if it.Message != "" {
-							ui.Text(it.Message).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						}
-					})
-					GhostIconButton(IconClose, app.TP("about.close"), false, func() {
-						app.DismissToast(it.ID)
-					})
+				m.Separator()
+				m.Item(app.TP("toast.history_clear")).OnClick(func() {
+					app.ClearToastHistory()
 				})
-			}
-		})
+			}).
+			Style(
+				s.MinHeight(20),
+				s.Padding(0, 6),
+				s.Radius(4),
+				s.Align(s.Center),
+				s.Gap(4),
+				s.Background(s.Palette.Danger.Alpha(0.14)),
+				s.Hover(s.Background(s.Palette.Danger.Alpha(0.24))),
+				s.Cursor(s.CursorPointer),
+				s.Shrink(0),
+			).
+			Children(func() {
+				ui.Icon(IconWarning).Style(s.Width(11), s.Height(11), s.TextColor(s.Palette.Danger))
+				ui.Text(lbl).Style(s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger), s.SingleLine(true))
+			})
 	})
 }

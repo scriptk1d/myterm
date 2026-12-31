@@ -25,11 +25,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/egoist/mygo"
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/command"
-	"github.com/egoist/mygo/ui/editor"
+	mygo "github.com/scriptk1d/nothing/desktop"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
+	command "github.com/scriptk1d/nothing/palette"
+	editor "github.com/scriptk1d/nothing/code"
 	terminal "myterm/pkg/vtterm"
 
 	"myterm/pkg/asciicast"
@@ -571,7 +571,8 @@ type AppState struct {
 	FilerTransferText *ui.Signal[string]
 	FilerTransferPct  *ui.Signal[int]
 	StatusBanner      *ui.Signal[string]
-	CommandPalette    *command.State
+	CommandPalette     *command.State
+	CommandPaletteCtrl *command.Controller
 
 	DraftState *NewConnDialogState
 
@@ -681,7 +682,8 @@ func newAppStateWithProfile(prof *ModularProfile) *AppState {
 	if prof != nil && strings.TrimSpace(prof.DefaultLocale) != "" {
 		initLang = strings.TrimSpace(prof.DefaultLocale)
 	}
-	pal := command.NewState()
+	palCtrl := command.NewController()
+	pal := palCtrl.State()
 	pal.Label = LookupTranslation(initLang, "menu.cmd_palette")
 
 	defaultThemeName := "Catppuccin Mocha"
@@ -881,6 +883,7 @@ func newAppStateWithProfile(prof *ModularProfile) *AppState {
 		FilerTransferPct:       ui.NewSignal(0),
 		StatusBanner:           statusBannerSig,
 		CommandPalette:         pal,
+		CommandPaletteCtrl:     palCtrl,
 		FilePicker:             NewVisualFilePickerState(),
 		DataSync:               NewDataSyncUIState(),
 		MemEnclave:             memguard.NewAsymmetricVaultEnclave(),

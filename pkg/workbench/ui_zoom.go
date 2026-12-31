@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
+	mygo "github.com/scriptk1d/nothing/desktop"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 const (

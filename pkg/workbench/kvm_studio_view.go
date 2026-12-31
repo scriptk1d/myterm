@@ -25,8 +25,8 @@ import (
 	"sync"
 	"time"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/libvirt"
 	"myterm/pkg/protocol"
@@ -4465,7 +4465,7 @@ func RenderNewConnLibvirtSection(app *AppState, d *NewConnDialogState) {
 					fg := s.Palette.TextMuted
 					if active {
 						bg = s.Palette.Accent
-						fg = s.Hex("#ffffff")
+						fg = s.Palette.AccentText
 					}
 					ui.ButtonBase().Label(lbl).OnClick(func() {
 						aux.ConnHostMode.Set(id)

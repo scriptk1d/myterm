@@ -25,8 +25,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/cryptolab"
 	"myterm/pkg/keyring"
@@ -803,9 +803,7 @@ func (st *CryptoLabStudioState) BakeNow() {
 			line += " ERROR: " + tr.Err
 		} else if tr.OutputPreview != "" {
 			preview := strings.ReplaceAll(tr.OutputPreview, "\n", "\\n")
-			if len(preview) > 120 {
-				preview = preview[:120] + "..."
-			}
+			preview = truncateUTF8Runes(preview, 120)
 			line += "\n    " + preview
 		}
 		traceLines = append(traceLines, line)

@@ -22,8 +22,8 @@ import (
 	"sync"
 	"time"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/keepass"
 	"myterm/pkg/keyring"
@@ -1335,7 +1335,7 @@ func RenderKeyringStudioDialog(app *AppState) {
 				renderKeyringGeneratorBody(app, st)
 			})
 
-			ui.Row().Style(s.Justify(s.End), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+			ui.Row().Style(s.Justify(s.End), s.Align(s.Center), s.Width(s.Fill), s.Shrink(0)).Children(func() {
 				SecondaryButton(func() string { return app.T("conn.close") }, func() {
 					st.Open.Set(false)
 				})
@@ -1616,17 +1616,17 @@ func renderKeyringVaultsThreeColumnBody(app *AppState, st *KeyringStudioState) {
 			renderInlineKDBXOperationCard(app, st)
 		})
 
-		ui.Row().Style(s.Gap(10), s.Align(s.Stretch), s.Width(s.Fill), s.Grow(1), s.MinHeight(460)).Children(func() {
-			// 1. Left Column (235px): Built-in Vault & Mounted KeePass (.kdbx) Databases
+		ui.Row().Style(s.Gap(8), s.Align(s.Stretch), s.Width(s.Fill), s.Grow(1), s.Shrink(1), s.MinHeight(0)).Children(func() {
+			// 1. Left Column (220px, elastic shrink on compact viewports): Built-in Vault & Mounted KeePass (.kdbx) Databases
 			ui.Column().Style(
-				s.Width(235), s.Shrink(0), s.Gap(6), s.Padding(8),
+				s.Width(220), s.Shrink(1), s.MinWidth(135), s.MinHeight(0), s.Gap(6), s.Padding(8),
 				s.Radius(5), s.Background(s.Palette.Background),
 				s.BorderWidth(1), s.BorderColor(s.Palette.Border),
 			).Children(func() {
 				ui.Text(func() string { return app.T("kr.sources_header") }).
-					Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted))
+					Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
 
-				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(240), s.PaddingRight(10)).Children(func() {
+				ui.ScrollView().Style(s.Grow(1), s.Shrink(1), s.Width(s.Fill), s.MinHeight(0), s.PaddingRight(8)).Children(func() {
 					ui.Dynamic(func() {
 						_ = st.Rev.Get()
 						_ = app.Locale.Get()
@@ -1760,9 +1760,9 @@ func renderKeyringVaultsThreeColumnBody(app *AppState, st *KeyringStudioState) {
 				})
 			})
 
-			// 2. Center Column (305px): Search, Multi-Select Batch Bar, Kind Filters (incl. OTP) & Credential List
+			// 2. Center Column (280px, elastic shrink on compact viewports): Search, Multi-Select Batch Bar, Kind Filters & Credential List
 			ui.Column().Style(
-				s.Width(305), s.Shrink(0), s.Gap(6), s.Padding(8),
+				s.Width(280), s.Shrink(1), s.MinWidth(170), s.MinHeight(0), s.Gap(6), s.Padding(8),
 				s.Radius(5), s.Background(s.Palette.Background),
 				s.BorderWidth(1), s.BorderColor(s.Palette.Border),
 			).Children(func() {
@@ -1872,7 +1872,7 @@ func renderKeyringVaultsThreeColumnBody(app *AppState, st *KeyringStudioState) {
 				})
 
 				// Scrollable Credential List with Right-Click ContextMenu, Ctrl/Shift Multi-Select & Live OTP Row Badges
-				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.MinHeight(240), s.PaddingRight(10)).Children(func() {
+				ui.ScrollView().Style(s.Grow(1), s.Shrink(1), s.Width(s.Fill), s.MinHeight(0), s.PaddingRight(8)).Children(func() {
 					ui.Dynamic(func() {
 						_ = st.Rev.Get()
 						_ = app.Locale.Get()
@@ -2380,11 +2380,12 @@ func renderLiveOTPInspectorCard(app *AppState, st *KeyringStudioState) {
 
 func renderKeyringEntryEditorColumn(app *AppState, st *KeyringStudioState) {
 	ui.Column().Style(
-		s.Grow(1), s.MinWidth(0), s.Gap(8), s.Padding(10, 12),
+		s.Grow(1), s.Shrink(1), s.MinWidth(210), s.MinHeight(0), s.Gap(8), s.Padding(10, 12),
 		s.Radius(5), s.Background(s.Palette.Background),
 		s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+		s.Overflow(s.Clip),
 	).Children(func() {
-		ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.PaddingRight(10)).Children(func() {
+		ui.ScrollView().Style(s.Grow(1), s.Shrink(1), s.MinHeight(0), s.Width(s.Fill), s.PaddingRight(8)).Children(func() {
 			ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 				// Row 1: Target Vault Store + Credential Kind
 				ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
@@ -2626,7 +2627,7 @@ func renderKeyringEntryEditorColumn(app *AppState, st *KeyringStudioState) {
 
 		ui.Divider()
 		// Action Footer: Save | Connect Directly With This Credential | Delete
-		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true), s.Shrink(0), s.Width(s.Fill)).Children(func() {
 			ui.PrimaryButton(func() string { return app.T("kr.btn_save_entry") }).Style(s.Shrink(0)).OnClick(func() {
 				st.saveEditorEntry(app)
 			})

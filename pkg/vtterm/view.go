@@ -15,9 +15,9 @@ import (
 	"unicode/utf8"
 
 	"myterm/pkg/vtterm/internal/vt"
-	"github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/transfer"
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/style"
+	transfer "github.com/scriptk1d/nothing/desktop"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // View shows the terminal in a window of native UI, and takes its keyboard

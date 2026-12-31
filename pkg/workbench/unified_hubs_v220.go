@@ -20,8 +20,8 @@ import (
 	"sync"
 	"time"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/migration"
 	"myterm/pkg/vault"
@@ -100,6 +100,7 @@ func ApplyResizableStudioPanelStyle(app *AppState, panel ui.Element, frameKey st
 		s.MinWidth(320),
 		s.MaxWidth(s.Percent(96)),
 		s.MaxHeight(s.Percent(94)),
+		s.MinHeight(0),
 		s.Padding(14, 18),
 		s.Radius(6),
 		s.Background(s.Palette.Surface),

@@ -10,7 +10,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // Font is the font of a terminal's text, with what modern terminal font options

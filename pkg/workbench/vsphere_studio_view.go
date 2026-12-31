@@ -20,8 +20,9 @@ import (
 	"sync"
 	"time"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/dialog"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/remotedesk"
 	"myterm/pkg/vsphere"
@@ -493,14 +494,14 @@ func RenderVSphereStudioTab(app *AppState, tab *TabSession) {
 		s.Width(s.Fill), s.Height(s.Fill),
 		s.Background(s.Palette.Background),
 	).Children(func() {
-		// 1. Unified Top Header Bar (matches PVE & KVM 1:1)
+		// 1. Unified Top Header Bar (matches PVE & KVM 1:1, wraps gracefully on compact viewports)
 		ui.Row().Style(
 			s.Width(s.Fill), s.Padding(8, 14),
 			s.Background(s.Palette.Surface),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border),
-			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+			s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Wrap(true),
 		).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(0)).Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.MinWidth(180)).Children(func() {
 				ui.Icon(IconServer).Style(s.Width(16), s.Height(16), s.TextColor(accent), s.Shrink(0))
 				ui.Text(app.T("vsphere.welcome_pill")).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true), s.Shrink(0))
 				ui.Dynamic(func() {
@@ -886,7 +887,7 @@ func renderVSphereOverviewDashboard(app *AppState, st *VSphereStudioState, inv v
 	ui.Text(app.T("vsphere.overview")).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
 
 	// 4-KPI Row (matching PVE & KVM Overview 1:1)
-	ui.Row().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Wrap(true)).Children(func() {
 		renderVSphereKPICard(app.T("vsphere.kpi_vms"), fmt.Sprintf("%d / %d", runningVMs, len(inv.VMs)), fmt.Sprintf("%d %s", len(inv.Hosts), app.T("vsphere.hosts")), accent)
 		renderVSphereKPICard(app.T("vsphere.kpi_cpu"), fmt.Sprintf("%.1f%%", cpuPct), fmt.Sprintf("%d / %d MHz", usedCPU, totalCPU), s.Hex("#10b981"))
 		renderVSphereKPICard(app.T("vsphere.kpi_mem"), fmt.Sprintf("%.1f%%", memPct), fmt.Sprintf("%.1f / %.1f GB", float64(usedMemBytes)/(1024*1024*1024), float64(totalMemBytes)/(1024*1024*1024)), s.Hex("#8b5cf6"))
@@ -945,7 +946,7 @@ func renderVSphereHostDetail(app *AppState, tab *TabSession, st *VSphereStudioSt
 		})
 	})
 
-	ui.Row().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+	ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Wrap(true)).Children(func() {
 		renderVSphereKPICard("CPU", fmt.Sprintf("%d Cores", h.NumCPUCores), fmt.Sprintf("%d / %d MHz", h.CPUMHzUsed, h.CPUMHzTotal), accent)
 		renderVSphereKPICard("Memory", fmt.Sprintf("%.1f GB", float64((h.MemUsedMB * 1024 * 1024))/(1024*1024*1024)), fmt.Sprintf("/ %.1f GB", float64((h.MemTotalMB * 1024 * 1024))/(1024*1024*1024)), s.Hex("#8b5cf6"))
 		renderVSphereKPICard("VMs", strconv.Itoa(countHostVMs(inv, h.RefID)), h.PowerState, s.Hex("#10b981"))
@@ -990,7 +991,14 @@ func renderVSphereVMDetail(app *AppState, tab *TabSession, st *VSphereStudioStat
 					app.runVSphereVMPowerAsync(tab, vm.RefID, vsphere.Suspend)
 				})
 				VirtPowerActionBtn(app.T("vsphere.power_off"), false, true, accent, func() {
-					app.runVSphereVMPowerAsync(tab, vm.RefID, vsphere.PowerOff)
+					app.RequestConfirmDialog(ConfirmRequest{
+						Title:        app.TP("vsphere.power_off") + " · " + vm.Name,
+						Message:      fmt.Sprintf("Immediately cut virtual power to %q?", vm.Name),
+						Impact:       app.TP("confirm.force_stop_impact"),
+						Severity:     dialog.SeverityDanger,
+						ConfirmLabel: app.TP("vsphere.power_off"),
+						OnConfirm:    func() { app.runVSphereVMPowerAsync(tab, vm.RefID, vsphere.PowerOff) },
+					})
 				})
 			}
 		})
@@ -1116,11 +1124,25 @@ func renderVSphereVMDetail(app *AppState, tab *TabSession, st *VSphereStudioStat
 									ui.Text(fmt.Sprintf("%s · %s", sn.CreateTime.Format("2006-01-02 15:04"), sn.Description)).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted))
 								})
 								ui.Row().Style(s.Gap(6)).Children(func() {
-									renderVSphereActionBtn(app.T("vsphere.snap_revert"), s.Hex("#d97706"), func() {
-										app.revertVSphereSnapshotAsync(tab, vm.RefID, sn.RefID)
+									VirtPowerActionBtn(app.T("vsphere.snap_revert"), false, false, accent, func() {
+										app.RequestConfirmDialog(ConfirmRequest{
+											Title:        app.TP("vsphere.snap_revert") + " · " + sn.Name,
+											Message:      fmt.Sprintf("Revert %q to snapshot %q?", vm.Name, sn.Name),
+											Impact:       app.TP("confirm.snap_rollback_impact"),
+											Severity:     dialog.SeverityWarning,
+											ConfirmLabel: app.TP("vsphere.snap_revert"),
+											OnConfirm:    func() { app.revertVSphereSnapshotAsync(tab, vm.RefID, sn.RefID) },
+										})
 									})
-									renderVSphereActionBtn(app.T("vsphere.snap_delete"), s.Hex("#dc2626"), func() {
-										app.removeVSphereSnapshotAsync(tab, vm.RefID, sn.RefID)
+									VirtPowerActionBtn(app.T("vsphere.snap_delete"), false, true, accent, func() {
+										app.RequestConfirmDialog(ConfirmRequest{
+											Title:        app.TP("vsphere.snap_delete") + " · " + sn.Name,
+											Message:      fmt.Sprintf("Permanently delete snapshot %q from %q?", sn.Name, vm.Name),
+											Impact:       app.TP("confirm.snap_delete_impact"),
+											Severity:     dialog.SeverityDanger,
+											ConfirmLabel: app.TP("vsphere.snap_delete"),
+											OnConfirm:    func() { app.removeVSphereSnapshotAsync(tab, vm.RefID, sn.RefID) },
+										})
 									})
 								})
 							})
@@ -1131,11 +1153,11 @@ func renderVSphereVMDetail(app *AppState, tab *TabSession, st *VSphereStudioStat
 
 		default: // summary
 			ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Wrap(true)).Children(func() {
 					renderVSphereKPICard("vCPU", strconv.Itoa(int(vm.NumCPU)), fmt.Sprintf("%d MHz", vm.CPUUsageMHz), accent)
 					renderVSphereKPICard("Memory", fmt.Sprintf("%d MB", vm.MemoryMB), fmt.Sprintf("Active %d MB", vm.HostMemUsageMB), s.Hex("#8b5cf6"))
 					renderVSphereKPICard("Guest IP", fallbackDash(vm.GuestIP), fallbackDash(vm.HostName), s.Hex("#10b981"))
-					renderVSphereKPICard("VMware Tools", fallbackDash(vm.ToolsStatus), vm.UUID, s.Hex("#f59e0b"))
+					renderVSphereKPICard("VMware Tools", formatVSphereToolsStatus(app, vm.ToolsStatus), vm.UUID, s.Hex("#f59e0b"))
 				})
 
 				// Clone & Delete bar
@@ -1154,11 +1176,25 @@ func renderVSphereVMDetail(app *AppState, tab *TabSession, st *VSphereStudioStat
 							app.cloneVSphereVMAsync(tab, vm.RefID)
 						})
 					})
-					if vm.PowerState != "poweredOn" {
-						renderVSphereActionBtn(app.T("vsphere.delete_vm"), s.Hex("#dc2626"), func() {
-							app.deleteVSphereVMAsync(tab, vm.RefID)
-						})
-					}
+					VirtPowerActionBtnState(
+						app.T("vsphere.delete_vm"),
+						false,
+						true,
+						vm.PowerState == "poweredOn",
+						app.TP("confirm.vm_must_stop_first"),
+						accent,
+						func() {
+							app.RequestConfirmDialog(ConfirmRequest{
+								Title:            app.TP("vsphere.delete_vm") + " · " + vm.Name,
+								Message:          fmt.Sprintf(app.TP("vsphere.confirm_delete_msg"), vm.Name),
+								Impact:           app.TP("confirm.destroy_vm_impact"),
+								Severity:         dialog.SeverityDanger,
+								ConfirmLabel:     app.TP("vsphere.delete_vm"),
+								RequireTypedText: vm.Name,
+								OnConfirm:        func() { app.deleteVSphereVMAsync(tab, vm.RefID) },
+							})
+						},
+					)
 				})
 			})
 		}
@@ -1389,7 +1425,9 @@ func (a *AppState) cloneVSphereVMAsync(tab *TabSession, vmRef string) {
 	}
 	target := strings.TrimSpace(st.CloneName.Peek())
 	if target == "" {
-		st.ErrorText.Set("Clone target name is required")
+		msg := a.TP("vsphere.clone_name_required")
+		st.ErrorText.Set(msg)
+		a.ToastWarn("vSphere / ESXi", msg)
 		return
 	}
 	st.mu.Lock()
@@ -1461,4 +1499,19 @@ func countHostVMs(inv vsphere.Inventory, hostRef string) int {
 		}
 	}
 	return n
+}
+
+func formatVSphereToolsStatus(app *AppState, raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "toolsOk":
+		return app.T("vsphere.tools_ok")
+	case "toolsOld":
+		return app.T("vsphere.tools_old")
+	case "toolsNotRunning":
+		return app.T("vsphere.tools_not_running")
+	case "toolsNotInstalled":
+		return app.T("vsphere.tools_not_installed")
+	default:
+		return fallbackDash(raw)
+	}
 }

@@ -14,7 +14,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 func TestEmbeddedAppIconsAndMyGoVectorSVGCompatibility(t *testing.T) {

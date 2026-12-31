@@ -7,8 +7,8 @@ package vtterm
 
 import (
 	"myterm/pkg/vtterm/internal/vt"
-	"github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // Theme is the colors of a terminal, which programs may change (OSC 4,

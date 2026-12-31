@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/egoist/mygo"
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	mygo "github.com/scriptk1d/nothing/desktop"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/appicon"
 	"myterm/pkg/protocol"
@@ -265,7 +265,8 @@ func (a *AppState) RequestApplicationClose() bool {
 		return true
 	}
 	sum := a.ActiveRemoteActivitySummary()
-	if !sum.HasActive() {
+	dirtyTabs := a.DirtyTabsSummaryPeek()
+	if !sum.HasActive() && len(dirtyTabs) == 0 {
 		a.confirmForceQuit.Store(true)
 		a.DestroySystemTray()
 		if a.OnQuitConfirmedHook != nil {
@@ -744,6 +745,17 @@ func RenderCloseGuardDialog(app *AppState) {
 					s.TextColor(s.Palette.TextMuted),
 					s.Width(s.Fill),
 				)
+				if dirtyList := app.DirtyTabsSummaryPeek(); len(dirtyList) > 0 {
+					ui.Box().Style(
+						s.Width(s.Fill), s.Padding(8, 10), s.Radius(5),
+						s.Background(s.Palette.Warning.Alpha(0.12)),
+						s.BorderWidth(1), s.BorderColor(s.Palette.Warning.Alpha(0.45)),
+					).Children(func() {
+						ui.Text(app.T("unsaved.window_close_banner") + " " + strings.Join(dirtyList, ", ")).Style(
+							s.FontSize(11), s.TextColor(s.Palette.Warning),
+						)
+					})
+				}
 			})
 
 			// 3. Active Remote Connections & Tunnels Summary Box

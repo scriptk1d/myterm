@@ -31,7 +31,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/ui"
 	"golang.org/x/text/encoding/simplifiedchinese"
 
 	"myterm/pkg/workbench"

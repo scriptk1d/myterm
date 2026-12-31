@@ -13,9 +13,9 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/egoist/mygo"
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	mygo "github.com/scriptk1d/nothing/desktop"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // RenderCustomTitleMenuBar draws a unified, clean 28px client-side title & menu bar:

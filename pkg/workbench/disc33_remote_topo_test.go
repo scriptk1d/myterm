@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/netdiag"
 	"myterm/pkg/nettopo"

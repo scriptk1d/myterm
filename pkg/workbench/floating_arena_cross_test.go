@@ -12,7 +12,7 @@ import (
 	"time"
 
 	terminal "myterm/pkg/vtterm"
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 type staticPromptStream struct {

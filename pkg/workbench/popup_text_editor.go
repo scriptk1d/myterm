@@ -15,9 +15,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
+	editor "github.com/scriptk1d/nothing/code"
 )
 
 const maxInlineSingleLinePreviewRunes = 420

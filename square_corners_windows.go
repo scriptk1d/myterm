@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/egoist/mygo"
+	mygo "github.com/scriptk1d/nothing/desktop"
 )
 
 var (

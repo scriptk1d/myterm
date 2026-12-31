@@ -24,8 +24,9 @@ import (
 	"sync"
 	"time"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/dialog"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/protocol"
 	"myterm/pkg/pve"
@@ -1102,59 +1103,38 @@ func renderPVEConnectionDrawer(app *AppState, tab *TabSession, st *PVEStudioStat
 func renderPVEInlineBanners(app *AppState, tab *TabSession, st *PVEStudioState) {
 	// Errors surface via bottom-right Toast (zero layout shift).
 
-	// Inline TLS TOFU prompt
+	// Inline TLS TOFU prompt (theme-adaptive across dark & light palettes and wrapping cleanly on narrow screens)
 	ui.Show(func() bool { return st.PendingTOFUFP.Get() != "" }, func() {
 		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(8, 12), s.Gap(10), s.Align(s.Center),
-			s.Background(s.Hex("#3b250a")), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Hex("#b45309")),
+			s.Width(s.Fill), s.Padding(8, 12), s.Gap(10), s.Align(s.Center), s.Wrap(true),
+			s.Background(s.Palette.Warning.Alpha(0.14)),
+			s.BorderWidth(0, 0, 1, 3), s.BorderColor(s.Palette.Warning),
 		).Children(func() {
-			ui.Column().Style(s.Gap(2), s.Grow(1)).Children(func() {
-				ui.Text(app.T("pve.tofu_title")).Style(s.FontSize(11.5), s.FontWeight(s.Bold), s.TextColor(s.Hex("#fde68a")))
+			ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(200)).Children(func() {
+				ui.Text(app.T("pve.tofu_title")).Style(s.FontSize(11.5), s.FontWeight(s.Bold), s.TextColor(s.Palette.Warning))
 				ui.Text(func() string {
 					return fmt.Sprintf("%s  SHA-256: %s", st.PendingTOFUHost.Get(), st.PendingTOFUFP.Get())
-				}).Style(s.FontSize(10.5), s.TextColor(s.Hex("#fcd34d")))
+				}).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.Text))
 			})
-			ui.ButtonBase().Label(app.T("pve.tofu_trust")).OnClick(func() {
+			ui.ButtonBase().Focusable().Label(app.T("pve.tofu_trust")).OnClick(func() {
 				st.PinnedFP.Set(st.PendingTOFUFP.Peek())
 				st.PendingTOFUFP.Set("")
 				st.PendingTOFUHost.Set("")
 				app.ConnectPVEStudioAsync(tab)
-			}).Style(s.Padding(5, 12), s.Radius(4), s.Background(s.Hex("#d97706")), s.Cursor(s.CursorPointer)).Children(func() {
-				ui.Text(app.T("pve.tofu_trust")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#ffffff")))
+			}).Style(s.MinHeight(26), s.Padding(4, 12), s.Radius(4), s.Align(s.Center), s.Background(s.Hex("#d97706")), s.Cursor(s.CursorPointer), s.Shrink(0)).Children(func() {
+				ui.Text(app.T("pve.tofu_trust")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#ffffff")), s.SingleLine(true))
 			})
 		})
 	})
 
 	// Privilege elevation for pvesh uses the unified modal (zero layout shift).
 
-	// Inline confirmation banner for destructive actions
-	ui.Show(func() bool { return st.ConfirmMsg.Get() != "" }, func() {
-		ui.Row().Style(
-			s.Width(s.Fill), s.Padding(8, 12), s.Gap(8), s.Align(s.Center),
-			s.Background(s.Hex("#451a03")), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Hex("#ea580c")),
-		).Children(func() {
-			ui.Text(func() string { return st.ConfirmMsg.Get() }).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#fed7aa")), s.Grow(1))
-			ui.ButtonBase().Label(app.T("pve.confirm_action")).OnClick(func() {
-				fn := st.confirmAction
-				st.confirmAction = nil
-				st.ConfirmMsg.Set("")
-				if fn != nil {
-					fn()
-				}
-			}).Style(s.Padding(4, 12), s.Radius(4), s.Background(s.Hex("#dc2626")), s.Cursor(s.CursorPointer)).Children(func() {
-				ui.Text(app.T("pve.confirm_action")).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Hex("#ffffff")))
-			})
-			GhostPillButton(app.T("pve.cancel"), app.TP("pve.cancel"), true, func() {
-				st.confirmAction = nil
-				st.ConfirmMsg.Set("")
-			})
-		})
-	})
+	// Destructive confirmations use nothing/dialog.Confirm (UI2, zero layout shift).
 }
 
 func renderPVESidebar(app *AppState, tab *TabSession, st *PVEStudioState) {
 	ui.Column().Style(
-		s.Width(VirtSidebarWidth),
+		s.Width(VirtSidebarWidth), s.Shrink(1), s.MinWidth(160),
 		s.Height(s.Fill),
 		s.Background(s.Palette.Surface),
 		s.BorderWidth(0, 1, 0, 0), s.BorderColor(s.Palette.Border),
@@ -1304,14 +1284,14 @@ func renderPVESidebar(app *AppState, tab *TabSession, st *PVEStudioState) {
 
 func renderPVEDetailPane(app *AppState, tab *TabSession, st *PVEStudioState) {
 	ui.Column().Style(
-		s.Grow(1), s.Basis(0), s.Height(s.Fill),
+		s.Grow(1), s.Basis(0), s.MinWidth(180), s.Height(s.Fill), s.MinHeight(0),
 		s.Padding(12, 16), s.Gap(10),
 	).Children(func() {
 		ui.Dynamic(func() {
 			resList := st.Resources.Get()
 			selID := st.SelectedID.Get()
 			if len(resList) == 0 {
-				ui.Column().Style(s.Gap(10), s.Padding(20, 8)).Children(func() {
+				ui.Column().Style(s.Gap(10), s.Padding(20, 8), s.Align(s.Start)).Children(func() {
 					ui.Text(app.T("pve.empty_hint")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 					GhostPillButton("+ "+app.T("pve.new_cluster"), app.TP("pve.new_cluster"), true, func() {
 						if app.DraftState != nil {
@@ -1390,10 +1370,10 @@ func renderPVEClusterOverview(app *AppState, tab *TabSession, st *PVEStudioState
 			ui.Text(app.T("pve.cluster_overview")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
 
 			ui.Row().Style(s.Gap(10), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-				pveMetricCard("Nodes", fmt.Sprintf("%d / %d Online", onlineNodes, totalNodes), "#10b981")
-				pveMetricCard("Cluster CPU", fmt.Sprintf("%.1f%% (%d cores)", avgCPU, totalCores), "#f97316")
-				pveMetricCard("Cluster RAM", fmt.Sprintf("%s / %s", formatPVEBytes(usedMem), formatPVEBytes(totalMem)), "#38bdf8")
-				pveMetricCard("QEMU / LXC", fmt.Sprintf("VM %d/%d · CT %d/%d", runningVMs, totalVMs, runningLXCs, totalLXCs), "#a855f7")
+				VirtKPICard("Nodes", fmt.Sprintf("%d / %d", onlineNodes, totalNodes), "Online", s.Hex("#10b981"))
+				VirtKPICard("Cluster CPU", fmt.Sprintf("%.1f%%", avgCPU), fmt.Sprintf("%d cores", totalCores), s.Hex("#f97316"))
+				VirtKPICard("Cluster RAM", formatPVEBytes(usedMem), "/ "+formatPVEBytes(totalMem), s.Hex("#38bdf8"))
+				VirtKPICard("QEMU / LXC", fmt.Sprintf("%d / %d", runningVMs+runningLXCs, totalVMs+totalLXCs), fmt.Sprintf("VM %d/%d · CT %d/%d", runningVMs, totalVMs, runningLXCs, totalLXCs), s.Hex("#a855f7"))
 			})
 
 			// Quick Guest Operations Table
@@ -1458,16 +1438,25 @@ func renderPVENodeDetail(app *AppState, tab *TabSession, st *PVEStudioState, nod
 			app.OpenProtocolSessionAsync("SSH · "+nodeRes.Node, "ssh://root@"+host+":22", "#10b981", ViewModeVT, nil, nil)
 		})
 		GhostPillButton(app.T("pve.reboot"), app.TP("pve.reboot"), true, func() {
-			st.confirmAction = func() {
-				app.runPVENodePowerAsync(tab, nodeRes.Node, "reboot")
-			}
-			st.ConfirmMsg.Set(fmt.Sprintf("Confirm reboot of PVE node %q?", nodeRes.Node))
+			app.RequestConfirmDialog(ConfirmRequest{
+				Title:        app.TP("pve.reboot") + " · " + nodeRes.Node,
+				Message:      fmt.Sprintf("Confirm reboot of Proxmox VE node %q?", nodeRes.Node),
+				Impact:       app.TP("confirm.node_power_impact"),
+				Severity:     dialog.SeverityDanger,
+				ConfirmLabel: app.TP("pve.reboot"),
+				OnConfirm:    func() { app.runPVENodePowerAsync(tab, nodeRes.Node, "reboot") },
+			})
 		})
 		GhostPillButton(app.T("pve.shutdown"), app.TP("pve.shutdown"), true, func() {
-			st.confirmAction = func() {
-				app.runPVENodePowerAsync(tab, nodeRes.Node, "shutdown")
-			}
-			st.ConfirmMsg.Set(fmt.Sprintf("Confirm shutdown of PVE node %q?", nodeRes.Node))
+			app.RequestConfirmDialog(ConfirmRequest{
+				Title:            app.TP("pve.shutdown") + " · " + nodeRes.Node,
+				Message:          fmt.Sprintf("Confirm full host shutdown of Proxmox VE node %q?", nodeRes.Node),
+				Impact:           app.TP("confirm.node_power_impact"),
+				Severity:         dialog.SeverityDanger,
+				ConfirmLabel:     app.TP("pve.shutdown"),
+				RequireTypedText: nodeRes.Node,
+				OnConfirm:        func() { app.runPVENodePowerAsync(tab, nodeRes.Node, "shutdown") },
+			})
 		})
 	})
 
@@ -1590,19 +1579,24 @@ func renderPVEGuestDetail(app *AppState, tab *TabSession, st *PVEStudioState, gu
 		}
 		pveStatusBadge(guest.Status, badgeColor)
 		ui.Box().Style(s.Grow(1))
-		GhostPillButton(app.T("pve.start"), app.TP("pve.start"), true, func() {
+		isRunning := guest.Status == "running"
+		VirtPowerActionBtnState(app.T("pve.start"), !isRunning, false, isRunning, app.TP("confirm.already_running_reason"), s.Hex(VirtAccentPVEHex), func() {
 			app.RunPVEGuestPowerAsync(tab, guest, pve.PowerStart)
 		})
-		GhostPillButton(app.T("pve.shutdown"), app.TP("pve.shutdown"), true, func() {
+		VirtPowerActionBtnState(app.T("pve.shutdown"), false, false, !isRunning, app.TP("confirm.already_stopped_reason"), s.Hex(VirtAccentPVEHex), func() {
 			app.RunPVEGuestPowerAsync(tab, guest, pve.PowerShutdown)
 		})
-		GhostPillButton(app.T("pve.stop"), app.TP("pve.stop"), true, func() {
-			st.confirmAction = func() {
-				app.RunPVEGuestPowerAsync(tab, guest, pve.PowerStop)
-			}
-			st.ConfirmMsg.Set(fmt.Sprintf("Force stop %s %d (%s)?", strings.ToUpper(guest.Type), guest.VMID, guest.DisplayName()))
+		VirtPowerActionBtnState(app.T("pve.stop"), false, true, !isRunning, app.TP("confirm.already_stopped_reason"), s.Hex(VirtAccentPVEHex), func() {
+			app.RequestConfirmDialog(ConfirmRequest{
+				Title:        app.TP("pve.stop") + fmt.Sprintf(" · %d (%s)", guest.VMID, guest.DisplayName()),
+				Message:      fmt.Sprintf("Immediately cut virtual power to %s %d (%s)?", strings.ToUpper(guest.Type), guest.VMID, guest.DisplayName()),
+				Impact:       app.TP("confirm.force_stop_impact"),
+				Severity:     dialog.SeverityDanger,
+				ConfirmLabel: app.TP("pve.stop"),
+				OnConfirm:    func() { app.RunPVEGuestPowerAsync(tab, guest, pve.PowerStop) },
+			})
 		})
-		GhostPillButton(app.T("pve.reboot"), app.TP("pve.reboot"), true, func() {
+		VirtPowerActionBtnState(app.T("pve.reboot"), false, false, !isRunning, app.TP("confirm.already_stopped_reason"), s.Hex(VirtAccentPVEHex), func() {
 			app.RunPVEGuestPowerAsync(tab, guest, pve.PowerReboot)
 		})
 		GhostPillButton(app.T("pve.clone"), app.TP("pve.clone"), true, func() {
@@ -1627,11 +1621,16 @@ func renderPVEGuestDetail(app *AppState, tab *TabSession, st *PVEStudioState, gu
 				}
 			}
 		})
-		GhostPillButton(app.T("pve.delete_guest"), app.TP("pve.delete_guest"), true, func() {
-			st.confirmAction = func() {
-				app.runPVEDeleteGuestAsync(tab, guest)
-			}
-			st.ConfirmMsg.Set(fmt.Sprintf("Permanently destroy %s %d (%s)?", strings.ToUpper(guest.Type), guest.VMID, guest.DisplayName()))
+		VirtPowerActionBtnState(app.T("pve.delete_guest"), false, true, guest.Status == "running", app.TP("confirm.vm_must_stop_first"), s.Hex(VirtAccentPVEHex), func() {
+			app.RequestConfirmDialog(ConfirmRequest{
+				Title:            app.TP("pve.delete_guest") + fmt.Sprintf(" · %d (%s)", guest.VMID, guest.DisplayName()),
+				Message:          fmt.Sprintf("Permanently destroy %s %d (%s) and its owned volumes?", strings.ToUpper(guest.Type), guest.VMID, guest.DisplayName()),
+				Impact:           app.TP("confirm.destroy_vm_impact"),
+				Severity:         dialog.SeverityDanger,
+				ConfirmLabel:     app.TP("pve.delete_guest"),
+				RequireTypedText: strconv.Itoa(guest.VMID),
+				OnConfirm:        func() { app.runPVEDeleteGuestAsync(tab, guest) },
+			})
 		})
 	})
 
@@ -1888,42 +1887,54 @@ func renderPVESnapshotsTab(app *AppState, tab *TabSession, st *PVEStudioState, g
 							}
 						})
 						GhostPillButton(app.T("pve.snap_rollback"), app.TP("pve.snap_rollback"), true, func() {
-							st.confirmAction = func() {
-								st.mu.Lock()
-								cli := st.client
-								st.mu.Unlock()
-								if cli == nil {
-									return
-								}
-								go func() {
-									ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-									defer cancel()
-									if _, err := cli.RollbackSnapshot(ctx, guest.Node, pve.GuestType(guest.Type), guest.VMID, snap.Name); err != nil {
-										app.PostUI(func() { st.ErrorText.Set(err.Error()) })
+							app.RequestConfirmDialog(ConfirmRequest{
+								Title:        app.TP("pve.snap_rollback") + " · " + snap.Name,
+								Message:      fmt.Sprintf("Revert %s %d to snapshot %q?", strings.ToUpper(guest.Type), guest.VMID, snap.Name),
+								Impact:       app.TP("confirm.snap_rollback_impact"),
+								Severity:     dialog.SeverityWarning,
+								ConfirmLabel: app.TP("pve.snap_rollback"),
+								OnConfirm: func() {
+									st.mu.Lock()
+									cli := st.client
+									st.mu.Unlock()
+									if cli == nil {
+										return
 									}
-									app.LoadPVEResourceDetailAsync(tab, guest.ID)
-								}()
-							}
-							st.ConfirmMsg.Set(fmt.Sprintf("Rollback %d to snapshot %q?", guest.VMID, snap.Name))
+									go func() {
+										ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+										defer cancel()
+										if _, err := cli.RollbackSnapshot(ctx, guest.Node, pve.GuestType(guest.Type), guest.VMID, snap.Name); err != nil {
+											app.PostUI(func() { st.ErrorText.Set(err.Error()); app.ToastError("Proxmox VE", err.Error()) })
+										}
+										app.LoadPVEResourceDetailAsync(tab, guest.ID)
+									}()
+								},
+							})
 						})
 						GhostPillButton(app.T("pve.snap_delete"), app.TP("pve.snap_delete"), true, func() {
-							st.confirmAction = func() {
-								st.mu.Lock()
-								cli := st.client
-								st.mu.Unlock()
-								if cli == nil {
-									return
-								}
-								go func() {
-									ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-									defer cancel()
-									if _, err := cli.DeleteSnapshot(ctx, guest.Node, pve.GuestType(guest.Type), guest.VMID, snap.Name); err != nil {
-										app.PostUI(func() { st.ErrorText.Set(err.Error()) })
+							app.RequestConfirmDialog(ConfirmRequest{
+								Title:        app.TP("pve.snap_delete") + " · " + snap.Name,
+								Message:      fmt.Sprintf("Permanently delete snapshot %q from %s %d?", snap.Name, strings.ToUpper(guest.Type), guest.VMID),
+								Impact:       app.TP("confirm.snap_delete_impact"),
+								Severity:     dialog.SeverityDanger,
+								ConfirmLabel: app.TP("pve.snap_delete"),
+								OnConfirm: func() {
+									st.mu.Lock()
+									cli := st.client
+									st.mu.Unlock()
+									if cli == nil {
+										return
 									}
-									app.LoadPVEResourceDetailAsync(tab, guest.ID)
-								}()
-							}
-							st.ConfirmMsg.Set(fmt.Sprintf("Delete snapshot %q?", snap.Name))
+									go func() {
+										ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+										defer cancel()
+										if _, err := cli.DeleteSnapshot(ctx, guest.Node, pve.GuestType(guest.Type), guest.VMID, snap.Name); err != nil {
+											app.PostUI(func() { st.ErrorText.Set(err.Error()); app.ToastError("Proxmox VE", err.Error()) })
+										}
+										app.LoadPVEResourceDetailAsync(tab, guest.ID)
+									}()
+								},
+							})
 						})
 					})
 				}
@@ -1973,10 +1984,15 @@ func renderPVEBackupsTab(app *AppState, tab *TabSession, st *PVEStudioState, gue
 						ui.Text(bk.VolID).Style(s.FontSize(11), s.TextColor(s.Palette.Text), s.Grow(1), s.SingleLine(true))
 						ui.Text(formatPVEBytes(bk.Size)).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
 						GhostPillButton(app.T("pve.delete_guest"), app.TP("pve.delete_guest"), true, func() {
-							st.confirmAction = func() {
-								app.runPVEDeleteStorageVolAsync(tab, guest.Node, st.BackupStorage.Peek(), bk.VolID, guest.ID)
-							}
-							st.ConfirmMsg.Set("Delete backup " + bk.VolID + "?")
+							app.RequestConfirmDialog(ConfirmRequest{
+								Title:    app.TP("pve.delete_guest"),
+								Message:  "Delete backup archive " + bk.VolID + "?",
+								Impact:   app.TP("confirm.vol_delete_impact"),
+								Severity: dialog.SeverityDanger,
+								OnConfirm: func() {
+									app.runPVEDeleteStorageVolAsync(tab, guest.Node, st.BackupStorage.Peek(), bk.VolID, guest.ID)
+								},
+							})
 						})
 					})
 				}
@@ -2017,10 +2033,15 @@ func renderPVEStorageTab(app *AppState, tab *TabSession, st *PVEStudioState, nod
 						ui.Text(vol.Content).Style(s.FontSize(10.5), s.TextColor(s.Hex("#38bdf8")), s.Shrink(0))
 						ui.Text(formatPVEBytes(vol.Size)).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
 						GhostPillButton(app.T("pve.delete_guest"), app.TP("pve.delete_guest"), true, func() {
-							st.confirmAction = func() {
-								app.runPVEDeleteStorageVolAsync(tab, node, st.SelectedStor.Peek(), vol.VolID, "node/"+node)
-							}
-							st.ConfirmMsg.Set("Delete volume " + vol.VolID + "?")
+							app.RequestConfirmDialog(ConfirmRequest{
+								Title:    app.TP("pve.delete_guest"),
+								Message:  "Delete storage volume " + vol.VolID + "?",
+								Impact:   app.TP("confirm.vol_delete_impact"),
+								Severity: dialog.SeverityDanger,
+								OnConfirm: func() {
+									app.runPVEDeleteStorageVolAsync(tab, node, st.SelectedStor.Peek(), vol.VolID, "node/"+node)
+								},
+							})
 						})
 					})
 				}

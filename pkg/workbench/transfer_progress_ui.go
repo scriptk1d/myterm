@@ -16,8 +16,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // LiveTransferUIState holds reactive progress signals for either the global status-bar progress indicator
@@ -314,9 +314,7 @@ func (a *AppState) CompleteLiveTransferProgress(
 	if err != nil {
 		finalPct = 0
 		finalDetail = err.Error()
-		if len(finalDetail) > 72 {
-			finalDetail = finalDetail[:72] + "…"
-		}
+		finalDetail = truncateUTF8Runes(finalDetail, 72)
 		finalLabel = "[ERR] " + label
 		holdDur = 3600 * time.Millisecond
 	} else if !strings.HasPrefix(finalLabel, "[OK]") {

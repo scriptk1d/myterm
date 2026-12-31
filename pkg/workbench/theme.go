@@ -9,8 +9,8 @@ import (
 	"math"
 
 	terminal "myterm/pkg/vtterm"
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // FeaturedThemes returns curated popular terminal themes shown directly in quick menus

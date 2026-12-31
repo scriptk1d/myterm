@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/vault"
 )
@@ -536,6 +536,8 @@ func (a *AppState) OpenNewConnectionDialogInFolderAndFamily(folderPath string, f
 		drv, sch = "serial", "serial"
 	case FamilyDesktop:
 		drv, sch = "mydesk", "mydesk"
+	case FamilyVirt:
+		drv, sch = "pve", "pve"
 	case FamilyVFS:
 		drv, sch = "sftp", "sftp"
 	case FamilyRaw:

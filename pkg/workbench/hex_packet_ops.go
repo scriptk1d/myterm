@@ -16,8 +16,8 @@ import (
 	"strconv"
 	"strings"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/framer"
 	"myterm/pkg/protocol"

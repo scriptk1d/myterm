@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/mydesk"
 	"myterm/pkg/opsprobe"

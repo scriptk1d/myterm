@@ -13,8 +13,8 @@ import (
 	"time"
 
 	terminal "myterm/pkg/vtterm"
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/protocol"
 	"myterm/pkg/remotedesk"
@@ -414,7 +414,7 @@ func renderTabStrip(app *AppState) {
 					isFloating := app.IsTabFloating(tab.ID) || isDetachedOS
 					isDisc := tab.Disconnected.Get()
 					isPinned := tab.Pinned != nil && tab.Pinned.Get()
-					isDirtyEd := tab.Kind == TabKindEditor && tab.EditorDirty != nil && tab.EditorDirty.Get()
+					isDirtyEd := app.IsTabDirtyReactive(tab)
 					badgeHex := tab.EffectiveBadgeHex()
 					tabBg := s.Transparent
 					fg := s.Palette.TextMuted
@@ -586,7 +586,7 @@ func renderTabStrip(app *AppState) {
 								Disabled(tab.IsPinnedPeek()).
 								Shortcut(ui.Cmd|ui.Shift, ui.KeyW).
 								OnClick(func() {
-									app.CloseTab(tab.ID)
+									app.RequestCloseTab(tab.ID)
 								})
 							m.Item(app.TP("menu.close_others")).OnClick(func() {
 								app.CloseOtherUnpinnedTabs(tab.ID)
@@ -639,8 +639,8 @@ func renderTabStrip(app *AppState) {
 										app.ReconnectTab(tab)
 									}).
 									Style(
-										s.Width(18),
-										s.Height(18),
+										s.Width(24),
+										s.Height(24),
 										s.Align(s.Center),
 										s.Justify(s.Center),
 										s.Radius(3),
@@ -673,7 +673,7 @@ func renderTabStrip(app *AppState) {
 										}
 									}).
 									Style(
-										s.Width(18), s.Height(18), s.Align(s.Center), s.Justify(s.Center), s.Radius(3),
+										s.Width(24), s.Height(24), s.Align(s.Center), s.Justify(s.Center), s.Radius(3),
 										s.TextColor(floatCol),
 										s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Accent)),
 									).
@@ -686,11 +686,11 @@ func renderTabStrip(app *AppState) {
 									Label("Close " + tab.Title.Peek()).
 									Tooltip(app.TP("menu.close_tab") + " (Ctrl+Shift+W)").
 									OnClick(func() {
-										app.CloseTab(tab.ID)
+										app.RequestCloseTab(tab.ID)
 									}).
 								Style(
-									s.Width(18),
-									s.Height(18),
+									s.Width(24),
+									s.Height(24),
 									s.Align(s.Center),
 									s.Justify(s.Center),
 									s.Radius(3),

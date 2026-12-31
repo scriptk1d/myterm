@@ -14,8 +14,8 @@ import (
 	"strconv"
 	"strings"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/framer"
 	"myterm/pkg/mydesk"
@@ -673,6 +673,18 @@ func RenderNewConnectionDialog(app *AppState) {
 				})
 			})
 
+			// Clear stale validation errors whenever the dialog closes via Escape or backdrop dismiss.
+			ui.Watch(app.NewConnOpen.Get, func(open, was bool) {
+				if was && !open {
+					d.ValidationErr.Set("")
+				}
+			})
+
+			// Elastic Scrollable Body: wraps protocol selector, section switcher, form fields, and URI preview
+			// so top header/category bar and bottom connect/cancel footer NEVER clip on small windows or 150% DPI zoom!
+			ui.ScrollView().KeepScrollbars(true).Style(s.Grow(1), s.Shrink(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
+			ui.Column().Style(s.Gap(8), s.Padding(2, 10, 10, 2), s.Width(s.Fill)).Children(func() {
+
 			// Smart Conditional Selector Row: hides redundant single-option `URI Scheme` or `Initial View` columns
 			ui.Dynamic(func() {
 				_ = app.Locale.Get()
@@ -768,9 +780,8 @@ func RenderNewConnectionDialog(app *AppState) {
 			// Pinned above-the-fold Active Tunnel Banner (visible on ALL tabs without scrolling; 1-click Clear Tunnel!)
 			RenderPinnedActiveRouteBanner(app, d)
 
-			// Active Tab Form Content (viewport-adaptive flex scroll so header & footer never clip on small windows or zoomed UI)
-			ui.ScrollView().KeepScrollbars(true).Style(s.Grow(1), s.Shrink(1), s.MinHeight(120), s.MaxHeight(520), s.Width(s.Fill)).Children(func() {
-				ui.Column().Style(s.Gap(8), s.Padding(2, 10, 14, 2), s.Width(s.Fill)).Children(func() {
+			// Active Tab Form Content
+			ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 					ui.Dynamic(func() {
 						lang := app.Locale.Get()
 						caps := d.activeCapabilities()
@@ -842,7 +853,6 @@ func RenderNewConnectionDialog(app *AppState) {
 						}
 					})
 				})
-			})
 
 			// Live Canonical Session URI Preview Bar
 			ui.Dynamic(func() {
@@ -942,6 +952,8 @@ func RenderNewConnectionDialog(app *AppState) {
 					ui.Text(previewURI).
 						Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(s.Palette.Accent), s.SingleLine(true))
 				})
+			})
+			})
 			})
 
 			ui.Show(func() bool { return d.ValidationErr.Get() != "" }, func() {
@@ -1270,7 +1282,7 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 		scheme, vsphereCanonicalURI = app.SyncVSphereNewConnIntoSnapshot(d, rawCfg)
 		if strings.TrimSpace(rawCfg.String("host")) == "" {
 			d.ActiveSection.Set("basic")
-			d.ValidationErr.Set("Please enter a vCenter Server or ESXi host")
+			d.ValidationErr.Set(app.TP("conn.err_vsphere_host_required"))
 			return
 		}
 	}
@@ -1278,7 +1290,7 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 		scheme, pveCanonicalURI, pveBoundSSHTab = app.SyncPVENewConnIntoSnapshot(d, rawCfg)
 		if pveCanonicalURI == "" && pveBoundSSHTab == nil {
 			d.ActiveSection.Set("basic")
-			d.ValidationErr.Set("Please enter a Proxmox VE host or select a saved SSH connection")
+			d.ValidationErr.Set(app.TP("conn.err_pve_host_required"))
 			return
 		}
 	}
@@ -1286,7 +1298,7 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 		scheme = app.SyncLibvirtNewConnIntoSnapshot(d, rawCfg)
 		if scheme == "libvirt+ssh" && strings.TrimSpace(rawCfg.String("host")) == "" && strings.TrimSpace(rawCfg.String("ssh_bookmark")) == "" {
 			d.ActiveSection.Set("basic")
-			d.ValidationErr.Set("Please specify an SSH hypervisor host or select a saved SSH bookmark")
+			d.ValidationErr.Set(app.TP("conn.err_kvm_host_required"))
 			return
 		}
 	}
@@ -1303,7 +1315,7 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 	normCfg, err := schema.ValidateAndNormalize(rawCfg)
 	if err != nil {
 		d.ActiveSection.Set("basic")
-		d.ValidationErr.Set(err.Error())
+		d.ValidationErr.Set(humanizeConnSchemaError(app, err))
 		return
 	}
 
@@ -1661,4 +1673,19 @@ func renderMyDeskLANDirectFormCompact(d *NewConnDialogState, schema protocol.Con
 			renderBoolFieldRow(d, "mydesk", f, lang)
 		}
 	})
+}
+
+func humanizeConnSchemaError(app *AppState, err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	low := strings.ToLower(msg)
+	if strings.Contains(low, `missing required field "host"`) {
+		return app.TP("conn.err_host_required")
+	}
+	if strings.Contains(low, `field "port"`) && (strings.Contains(low, "range") || strings.Contains(low, "integer") || strings.Contains(low, "65535") || strings.Contains(low, "invalid")) {
+		return app.TP("conn.err_port_invalid")
+	}
+	return strings.TrimPrefix(msg, "protocol config: ")
 }

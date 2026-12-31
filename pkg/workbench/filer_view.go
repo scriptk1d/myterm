@@ -20,9 +20,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	mygo "github.com/scriptk1d/nothing/desktop"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/protocol"
 	"myterm/pkg/remotedesk"
@@ -1038,11 +1038,14 @@ func RenderFilerPane(app *AppState) {
 		// =========================================================================
 		// Multi-Selection Batch Action Strip (appears automatically when >= 2 items selected!)
 		// =========================================================================
-		ui.Show(func() bool { return app.SelectedFiles.Len() >= 2 }, func() {
+		ui.Show(func() bool {
+			return app.SelectedFiles.Len() >= 2 || (app.SelectedFiles.Len() >= 1 && app.HiddenSelectedFilerCountReactive() > 0)
+		}, func() {
 			ui.Dynamic(func() {
 				_ = app.Locale.Get()
 				nSel := app.SelectedFiles.Len()
-				if nSel < 2 {
+				hiddenSel := app.HiddenSelectedFilerCountReactive()
+				if nSel < 2 && hiddenSel == 0 {
 					return
 				}
 				ui.Row().Style(
@@ -1061,6 +1064,17 @@ func RenderFilerPane(app *AppState) {
 						s.FontWeight(s.Bold),
 						s.TextColor(s.Palette.Accent),
 					)
+					if hiddenSel > 0 {
+						ui.Box().Style(
+							s.Padding(1, 6), s.Radius(4),
+							s.Background(s.Palette.Warning.Alpha(0.16)),
+							s.BorderWidth(1), s.BorderColor(s.Palette.Warning.Alpha(0.55)),
+						).Children(func() {
+							ui.Text(fmt.Sprintf(app.T("filer.hidden_sel_fmt"), hiddenSel)).Style(
+								s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Warning), s.SingleLine(true),
+							)
+						})
+					}
 					GhostIconTextPillButton(IconDownload, app.T("filer.batch_download"), app.TP("filer.batch_download"), true, func() {
 						triggerFilerDownload(app)
 					})
@@ -1196,7 +1210,7 @@ func RenderFilerPane(app *AppState) {
 						checked := f.Name != ".." && app.SelectedFiles.Has(itemPath)
 						fg := s.Palette.Text
 						if checked {
-							fg = s.Palette.AccentText
+							fg = s.Palette.Text
 						} else if IsHiddenFilerEntry(f.Name) {
 							fg = s.Palette.TextMuted
 						}
@@ -1216,7 +1230,7 @@ func RenderFilerPane(app *AppState) {
 								chkCol := s.Palette.TextMuted
 								if checked {
 									chkIcon = IconCheckSquare
-									chkCol = s.Palette.AccentText
+									chkCol = s.Palette.Accent
 								}
 								ui.ButtonBase().
 									Label("Toggle Select " + itemName).
@@ -1263,7 +1277,7 @@ func RenderFilerPane(app *AppState) {
 					ui.Dynamic(func() {
 						colFg := s.Palette.TextMuted
 						if f.Name != ".." && app.SelectedFiles.Has(itemPath) {
-							colFg = s.Palette.AccentText
+							colFg = s.Palette.Text
 						}
 						ui.Text(f.SizeStr).Style(
 							s.Font("monospace"),
@@ -1276,7 +1290,7 @@ func RenderFilerPane(app *AppState) {
 					ui.Dynamic(func() {
 						colFg := s.Palette.TextMuted
 						if f.Name != ".." && app.SelectedFiles.Has(itemPath) {
-							colFg = s.Palette.AccentText
+							colFg = s.Palette.Text
 						}
 						ui.Text(f.ModStr).Style(
 							s.Font("monospace"),

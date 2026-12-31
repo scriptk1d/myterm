@@ -11,7 +11,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/egoist/mygo/i18n"
 )
 
 // LangOption describes a supported workbench UI language.
@@ -49,7 +48,7 @@ func DetectSystemLanguage() string {
 			continue
 		}
 		first, _, _ := strings.Cut(raw, ":")
-		norm := i18n.Normalize(first)
+		norm := normalizeBCP47Tag(first)
 		if norm == "" {
 			continue
 		}
@@ -62,11 +61,11 @@ func DetectSystemLanguage() string {
 
 // NormalizeSupportedLanguage maps any BCP 47 / POSIX locale tag onto one of myterm's supported languages.
 func NormalizeSupportedLanguage(tag string) string {
-	norm := i18n.Normalize(tag)
+	norm := normalizeBCP47Tag(tag)
 	if norm == "" {
 		return "zh-CN"
 	}
-	if m := i18n.Match([]string{norm}, SupportedLanguageTags()); m != "" {
+	if m := matchSupportedBCP47Tag(norm, SupportedLanguageTags()); m != "" {
 		return m
 	}
 	low := strings.ToLower(norm)
@@ -910,4 +909,45 @@ var jaSchemaTerms = map[string]string{
 	"Password":       "パスワード",
 	"Baud Rate":      "ボーレート",
 	"Framer Mode":    "フレーム分割方式",
+}
+
+// normalizeBCP47Tag normalizes POSIX/BCP-47 locale strings (such as "zh_CN.UTF-8" or "zh-Hans")
+// into clean hyphenated BCP-47 tags without external locale dependencies.
+func normalizeBCP47Tag(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if idx := strings.IndexAny(s, ".@"); idx >= 0 {
+		s = s[:idx]
+	}
+	s = strings.ReplaceAll(s, "_", "-")
+	s = strings.Trim(s, "-")
+	if strings.EqualFold(s, "C") || strings.EqualFold(s, "POSIX") {
+		return "en"
+	}
+	return s
+}
+
+func matchSupportedBCP47Tag(norm string, supported []string) string {
+	low := strings.ToLower(strings.TrimSpace(norm))
+	if low == "" {
+		return ""
+	}
+	for _, sup := range supported {
+		if strings.EqualFold(sup, low) {
+			return sup
+		}
+	}
+	switch {
+	case strings.Contains(low, "hant") || strings.Contains(low, "tw") || strings.Contains(low, "hk") || strings.Contains(low, "mo"):
+		return "zh-TW"
+	case strings.Contains(low, "hans") || strings.HasPrefix(low, "zh"):
+		return "zh-CN"
+	case strings.HasPrefix(low, "ja"):
+		return "ja"
+	case strings.HasPrefix(low, "en"):
+		return "en"
+	}
+	return ""
 }

@@ -4,16 +4,18 @@
 /**
  * @file virt_studio_kit.go
  * @brief Unified Virtualization Studio Design System shared across KVM/libvirt, Proxmox VE,
- *        and VMware vSphere/ESXi studios so header bars, sidebars, filter strips, inventory
- *        tree rows, status badges, underline sub-tabs, KPI cards, and action toolbars share
- *        identical geometry, typography, and interaction affordances.
+ *        and VMware vSphere/ESXi studios aligned with nothing UI1-UI6 guidelines (>=24px hit
+ *        targets, disabled-reason tooltips, keyboard Enter/Space/Arrow navigation, and semantic
+ *        RoleTab/Checked accessibility states).
  * @ingroup workbench
  */
 package workbench
 
 import (
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/badge"
+	"github.com/scriptk1d/nothing/button"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 const (
@@ -50,6 +52,18 @@ type VirtTreeRowOptions struct {
 	ContextMenu func(m *ui.Menu)
 }
 
+// VirtContrastText picks WCAG-compliant high-contrast foreground text for a solid accent background.
+// When bg is the theme's dynamic Palette.Accent token, it delegates to Palette.AccentText; for explicit
+// RGB brand accents, it evaluates relative luminance so pastel accents never receive low-contrast white text.
+func VirtContrastText(bg s.Color) s.Color {
+	return s.ContrastText(bg)
+}
+
+// VirtToneBadge renders a semantic status pill via nothing/badge.
+func VirtToneBadge(label string, tone badge.Tone) ui.Element {
+	return badge.Pill(label, tone)
+}
+
 // VirtStatusBadge renders a unified compact outlined status/version badge.
 func VirtStatusBadge(label string, color s.Color) {
 	ui.Box().Style(
@@ -70,67 +84,106 @@ func VirtStatusBadge(label string, color s.Color) {
 	})
 }
 
-// VirtFilterBar renders a unified compact equal-width sidebar filter strip.
+// VirtFilterBar renders a unified compact equal-width sidebar filter strip with >=24px height,
+// keyboard focus + Enter/Space/Arrow navigation, and semantic RoleTab/Checked state (UI4).
 func VirtFilterBar(items []VirtFilterItem, activeID string, accent s.Color, onSelect func(string)) {
-	ui.Row().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-		for _, it := range items {
+	ui.Row().Role(ui.RoleTabList).Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+		for idx, it := range items {
+			i := idx
 			item := it
 			active := activeID == item.ID
 			bg := s.Palette.Background
 			fg := s.Palette.TextMuted
 			if active {
 				bg = accent
-				fg = s.Hex("#ffffff")
+				fg = VirtContrastText(accent)
 			}
-			ui.ButtonBase().Label(item.Label).OnClick(func() {
+			activate := func() {
 				if onSelect != nil {
 					onSelect(item.ID)
 				}
-			}).Style(
-				s.Grow(1), s.Basis(0),
-				s.Padding(4, 5), s.Radius(4),
-				s.Align(s.Center), s.Justify(s.Center),
-				s.Background(bg), s.Cursor(s.CursorPointer),
-			).Children(func() {
-				ui.Text(item.Label).Style(
-					s.FontSize(10.5),
-					s.FontWeight(s.Semibold),
-					s.TextColor(fg),
-					s.SingleLine(true),
-				)
-			})
+			}
+			ui.ButtonBase().
+				Role(ui.RoleTab).
+				Checked(active).
+				Focusable().
+				Label(item.Label).
+				OnClick(activate).
+				OnKey(func(ke ui.KeyEvent) bool {
+					if ke.Mods != 0 {
+						return false
+					}
+					switch ke.Key {
+					case ui.KeyEnter, ui.KeySpace:
+						activate()
+						return true
+					case ui.KeyRight:
+						if onSelect != nil && len(items) > 0 {
+							onSelect(items[(i+1)%len(items)].ID)
+							return true
+						}
+					case ui.KeyLeft:
+						if onSelect != nil && len(items) > 0 {
+							onSelect(items[(i-1+len(items))%len(items)].ID)
+							return true
+						}
+					}
+					return false
+				}).
+				Style(
+					s.Grow(1), s.Basis(0),
+					s.MinHeight(24),
+					s.Padding(3, 5), s.Radius(4),
+					s.Align(s.Center), s.Justify(s.Center),
+					s.Background(bg), s.Cursor(s.CursorPointer),
+				).
+				Children(func() {
+					ui.Text(item.Label).Style(
+						s.FontSize(10.5),
+						s.FontWeight(s.Semibold),
+						s.TextColor(fg),
+						s.SingleLine(true),
+					)
+				})
 		}
 	})
 }
 
-// VirtTreeOverviewRow renders the top Overview / Cluster Summary item in a studio sidebar.
+// VirtTreeOverviewRow renders the top Overview / Cluster Summary item in a studio sidebar (>=24px height).
 func VirtTreeOverviewRow(label string, active bool, accent s.Color, onClick func()) {
 	bg := s.Transparent
 	if active {
 		bg = s.Palette.SurfaceHover
 	}
-	ui.ButtonBase().Label(label).OnClick(onClick).Style(
-		s.Width(s.Fill),
-		s.Padding(6, 8),
-		s.Radius(4),
-		s.Background(bg),
-		s.Hover(s.Background(s.Palette.SurfaceHover)),
-		s.Align(s.Center),
-		s.Justify(s.Start),
-		s.Gap(6),
-		s.Cursor(s.CursorPointer),
-	).Children(func() {
-		ui.Icon(IconServer).Style(s.Width(13), s.Height(13), s.TextColor(accent), s.Shrink(0))
-		ui.Text(label).Style(
-			s.FontSize(11.5),
-			s.FontWeight(s.Semibold),
-			s.TextColor(s.Palette.Text),
-			s.SingleLine(true),
-		)
-	})
+	ui.ButtonBase().
+		Checked(active).
+		Focusable().
+		Label(label).
+		OnClick(onClick).
+		Style(
+			s.Width(s.Fill),
+			s.MinHeight(26),
+			s.Padding(5, 8),
+			s.Radius(4),
+			s.Background(bg),
+			s.Hover(s.Background(s.Palette.SurfaceHover)),
+			s.Align(s.Center),
+			s.Justify(s.Start),
+			s.Gap(6),
+			s.Cursor(s.CursorPointer),
+		).
+		Children(func() {
+			ui.Icon(IconServer).Style(s.Width(13), s.Height(13), s.TextColor(accent), s.Shrink(0))
+			ui.Text(label).Style(
+				s.FontSize(11.5),
+				s.FontWeight(s.Semibold),
+				s.TextColor(s.Palette.Text),
+				s.SingleLine(true),
+			)
+		})
 }
 
-// VirtTreeItemRow renders a clean flat inventory row (host, VM, or LXC) matching PVE's tree density.
+// VirtTreeItemRow renders a clean flat inventory row (host, VM, or LXC) with >=24px hit height.
 func VirtTreeItemRow(opts VirtTreeRowOptions) {
 	bg := s.Transparent
 	if opts.Active {
@@ -140,14 +193,15 @@ func VirtTreeItemRow(opts VirtTreeRowOptions) {
 	if accessLbl == "" {
 		accessLbl = opts.Label
 	}
-	leftPad := 8 + opts.Indent
-	btn := ui.ButtonBase().Label(accessLbl).OnClick(opts.OnClick)
+	leftPad := float32(8 + opts.Indent)
+	btn := ui.ButtonBase().Checked(opts.Active).Focusable().Label(accessLbl).OnClick(opts.OnClick)
 	if opts.ContextMenu != nil {
 		btn = btn.ContextMenu(opts.ContextMenu)
 	}
 	btn.Style(
 		s.Width(s.Fill),
-		s.Padding(5, 8, 5, float32(leftPad)),
+		s.MinHeight(26),
+		s.Padding(4, 8, 4, leftPad),
 		s.Radius(4),
 		s.Background(bg),
 		s.Hover(s.Background(s.Palette.SurfaceHover)),
@@ -182,15 +236,17 @@ func VirtTreeItemRow(opts VirtTreeRowOptions) {
 	})
 }
 
-// VirtSubTabBar renders a unified horizontal underline tab strip across KVM, PVE, and vSphere.
+// VirtSubTabBar renders a unified horizontal underline tab strip with >=28px hit height,
+// keyboard focus + Enter/Space/Arrow navigation, and semantic RoleTab/Checked state (UI4).
 func VirtSubTabBar(tabs []VirtTabItem, activeID string, accent s.Color, onSelect func(string)) {
-	ui.Row().Style(
+	ui.Row().Role(ui.RoleTabList).Style(
 		s.Width(s.Fill),
 		s.BorderWidth(0, 0, 1, 0),
 		s.BorderColor(s.Palette.Border),
 		s.Gap(4),
 	).Children(func() {
-		for _, t := range tabs {
+		for idx, t := range tabs {
+			i := idx
 			tabItem := t
 			active := activeID == tabItem.ID
 			fg := s.Palette.TextMuted
@@ -199,31 +255,62 @@ func VirtSubTabBar(tabs []VirtTabItem, activeID string, accent s.Color, onSelect
 				fg = accent
 				bdr = accent
 			}
-			ui.ButtonBase().Label(tabItem.Label).OnClick(func() {
+			activate := func() {
 				if onSelect != nil {
 					onSelect(tabItem.ID)
 				}
-			}).Style(
-				s.Padding(6, 12),
-				s.BorderWidth(0, 0, 2, 0),
-				s.BorderColor(bdr),
-				s.Cursor(s.CursorPointer),
-			).Children(func() {
-				ui.Text(tabItem.Label).Style(
-					s.FontSize(11.5),
-					s.FontWeight(s.Semibold),
-					s.TextColor(fg),
-					s.SingleLine(true),
-				)
-			})
+			}
+			ui.ButtonBase().
+				Role(ui.RoleTab).
+				Checked(active).
+				Focusable().
+				Label(tabItem.Label).
+				OnClick(activate).
+				OnKey(func(ke ui.KeyEvent) bool {
+					if ke.Mods != 0 {
+						return false
+					}
+					switch ke.Key {
+					case ui.KeyEnter, ui.KeySpace:
+						activate()
+						return true
+					case ui.KeyRight:
+						if onSelect != nil && len(tabs) > 0 {
+							onSelect(tabs[(i+1)%len(tabs)].ID)
+							return true
+						}
+					case ui.KeyLeft:
+						if onSelect != nil && len(tabs) > 0 {
+							onSelect(tabs[(i-1+len(tabs))%len(tabs)].ID)
+							return true
+						}
+					}
+					return false
+				}).
+				Style(
+					s.MinHeight(28),
+					s.Padding(5, 12),
+					s.Align(s.Center),
+					s.BorderWidth(0, 0, 2, 0),
+					s.BorderColor(bdr),
+					s.Cursor(s.CursorPointer),
+				).
+				Children(func() {
+					ui.Text(tabItem.Label).Style(
+						s.FontSize(11.5),
+						s.FontWeight(s.Semibold),
+						s.TextColor(fg),
+						s.SingleLine(true),
+					)
+				})
 		}
 	})
 }
 
-// VirtKPICard renders a unified dashboard KPI metric card.
+// VirtKPICard renders a unified dashboard KPI metric card that wraps cleanly instead of crushing on narrow viewports.
 func VirtKPICard(label, value, sub string, color s.Color) {
 	ui.Column().Style(
-		s.Grow(1), s.Basis(0),
+		s.Grow(1), s.Basis(135), s.MinWidth(130),
 		s.Padding(10, 12), s.Radius(6),
 		s.Background(s.Palette.Surface),
 		s.BorderWidth(1), s.BorderColor(s.Palette.Border),
@@ -237,52 +324,87 @@ func VirtKPICard(label, value, sub string, color s.Color) {
 	})
 }
 
-// VirtHeaderActionBtn renders a compact header/toolbar button matching GhostPillButton height.
+// VirtHeaderActionBtn renders a 24px header/toolbar button with optional disabled reason support.
 func VirtHeaderActionBtn(label, tooltip string, primary bool, accent s.Color, onClick func()) {
 	if !primary {
 		GhostPillButton(label, tooltip, true, onClick)
 		return
 	}
-	ui.ButtonBase().Label(label).Tooltip(tooltip).OnClick(onClick).Style(
-		s.Padding(3, 10),
-		s.Radius(4),
-		s.Background(accent),
-		s.Cursor(s.CursorPointer),
-		s.Shrink(0),
-	).Children(func() {
-		ui.Text(label).Style(
-			s.FontSize(11),
-			s.FontWeight(s.Semibold),
-			s.TextColor(s.Hex("#ffffff")),
-			s.SingleLine(true),
-		)
-	})
+	ui.ButtonBase().
+		Focusable().
+		Label(label).
+		Tooltip(tooltip).
+		OnClick(onClick).
+		Style(
+			s.MinHeight(24),
+			s.Padding(0, 10),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Radius(4),
+			s.Background(accent),
+			s.Hover(s.Opacity(0.90)),
+			s.Cursor(s.CursorPointer),
+			s.Shrink(0),
+		).
+		Children(func() {
+			ui.Text(label).Style(
+				s.FontSize(11),
+				s.FontWeight(s.Semibold),
+				s.TextColor(VirtContrastText(accent)),
+				s.SingleLine(true),
+			)
+		})
 }
 
-// VirtPowerActionBtn renders a clean VM lifecycle action button without garish rainbow fills.
+// VirtPowerActionBtn renders a 24px VM lifecycle action button with disabled-reason support (UI1 & UI4).
 func VirtPowerActionBtn(label string, primary bool, danger bool, accent s.Color, onClick func()) {
+	VirtPowerActionBtnState(label, primary, danger, false, "", accent, onClick)
+}
+
+// VirtPowerActionBtnState renders a 24px VM lifecycle action button that remains visible when
+// disabled and explains why via DisabledReason tooltip (UI1).
+func VirtPowerActionBtnState(label string, primary bool, danger bool, disabled bool, disabledReason string, accent s.Color, onClick func()) {
+	if disabled {
+		button.Render(button.Options{
+			Label:          label,
+			Variant:        button.VariantSecondary,
+			Size:           button.SizeSM,
+			Disabled:       true,
+			DisabledReason: disabledReason,
+		})
+		return
+	}
 	if primary {
 		VirtHeaderActionBtn(label, label, true, accent, onClick)
 		return
 	}
 	if danger {
-		ui.ButtonBase().Label(label).OnClick(onClick).Style(
-			s.Padding(3, 9),
-			s.Radius(4),
-			s.Background(s.Palette.Danger.Alpha(0.12)),
-			s.BorderWidth(1),
-			s.BorderColor(s.Palette.Danger.Alpha(0.45)),
-			s.Hover(s.Background(s.Palette.Danger.Alpha(0.22))),
-			s.Cursor(s.CursorPointer),
-			s.Shrink(0),
-		).Children(func() {
-			ui.Text(label).Style(
-				s.FontSize(11),
-				s.FontWeight(s.Semibold),
-				s.TextColor(s.Palette.Danger),
-				s.SingleLine(true),
-			)
-		})
+		ui.ButtonBase().
+			Focusable().
+			Label(label).
+			Tooltip(label).
+			OnClick(onClick).
+			Style(
+				s.MinHeight(24),
+				s.Padding(0, 9),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Radius(4),
+				s.Background(s.Palette.Danger.Alpha(0.12)),
+				s.BorderWidth(1),
+				s.BorderColor(s.Palette.Danger.Alpha(0.45)),
+				s.Hover(s.Background(s.Palette.Danger.Alpha(0.22))),
+				s.Cursor(s.CursorPointer),
+				s.Shrink(0),
+			).
+			Children(func() {
+				ui.Text(label).Style(
+					s.FontSize(11),
+					s.FontWeight(s.Semibold),
+					s.TextColor(s.Palette.Danger),
+					s.SingleLine(true),
+				)
+			})
 		return
 	}
 	GhostPillButton(label, label, true, onClick)

@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/transfer"
+	transfer "github.com/scriptk1d/nothing/desktop"
 
 	"myterm/pkg/cmdblock"
 )

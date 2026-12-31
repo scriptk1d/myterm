@@ -9,10 +9,11 @@ package workbench
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/cryptolab"
 )
@@ -290,6 +291,7 @@ func (a *AppState) SplitWorkspaceDirection(src *TabSession, dir SplitDirection) 
 		return src
 	}
 
+	a.PushSplitLayoutUndo()
 	root := a.SplitRoot.Peek()
 	if root == nil || root.isLeaf() {
 		// Top-level split shares WorkspaceSplitPct directly so drag-to-snap & legacy callers bind to the same signal!
@@ -443,8 +445,15 @@ func RenderSplitNodeTree(app *AppState, node *SplitNode, leafIndexMap map[string
 	firstChild := node.First
 	secondChild := node.Second
 
+	splitterPointerDown := false
+	splitterDragged := false
+	origPct := pctSig.Peek()
+
 	ui.Effect(func() {
 		p := pctSig.Get()
+		if splitterPointerDown {
+			return
+		}
 		if p <= 14.0 {
 			app.collapseSplitBranchByDrag(branchID, true)
 		} else if p >= 86.0 {
@@ -452,21 +461,63 @@ func RenderSplitNodeTree(app *AppState, node *SplitNode, leafIndexMap map[string
 		}
 	})
 
+	var sp *ui.SplitElement
 	if node.Axis == "vertical" {
-		ui.SplitVerticalPercent(pctSig,
+		sp = ui.SplitVerticalPercent(pctSig,
 			func() { RenderSplitNodeTree(app, firstChild, leafIndexMap) },
 			func() { RenderSplitNodeTree(app, secondChild, leafIndexMap) },
-		).Limits(ui.SplitLimits{FirstMin: 0, SecondMin: 0}).
-			Reset(50).
-			Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1))
+		)
 	} else {
-		ui.SplitPercent(pctSig,
+		sp = ui.SplitPercent(pctSig,
 			func() { RenderSplitNodeTree(app, firstChild, leafIndexMap) },
 			func() { RenderSplitNodeTree(app, secondChild, leafIndexMap) },
-		).Limits(ui.SplitLimits{FirstMin: 0, SecondMin: 0}).
-			Reset(50).
-			Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1))
+		)
 	}
+	sp.Limits(ui.SplitLimits{FirstMin: 0, SecondMin: 0}).
+		Reset(50).
+		OnChange(func() {
+			splitterDragged = true
+		}).
+		OnPointer(func(pe ui.PointerEvent) {
+			if pe.Kind == ui.PointerCancel {
+				if splitterDragged {
+					pctSig.Set(origPct)
+				}
+				splitterPointerDown = false
+				splitterDragged = false
+			}
+		}).
+		ObserveInput(func(ev ui.InputEvent) {
+			switch ev.Kind {
+			case ui.InputPointerDown:
+				splitterPointerDown = true
+				splitterDragged = false
+				origPct = pctSig.Peek()
+
+			case ui.InputKeyDown:
+				if (splitterPointerDown || splitterDragged) && ev.Key == ui.KeyEscape {
+					pctSig.Set(origPct)
+					splitterPointerDown = false
+					splitterDragged = false
+				}
+			case ui.InputPointerUp:
+				wasDragged := splitterDragged
+				splitterPointerDown = false
+				splitterDragged = false
+				if wasDragged {
+					p := pctSig.Peek()
+					if p != origPct {
+						app.PushExplicitSplitRatioUndo(branchID, origPct)
+					}
+					if p <= 14.0 {
+						app.collapseSplitBranchByDrag(branchID, true)
+					} else if p >= 86.0 {
+						app.collapseSplitBranchByDrag(branchID, false)
+					}
+				}
+			}
+		}).
+		Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1))
 }
 
 // PopulateTerminalContextMenu builds the rich right-click context menu for interactive terminal panes
@@ -685,4 +736,267 @@ func (a *AppState) SplitRightWithTab(leftTabID, rightTabID string) {
 	}
 	a.ActiveTabID.Set(rightTabID)
 	a.syncLegacySplitSignals()
+}
+
+type splitSnapshotNode struct {
+	ID     string
+	TabID  string
+	Axis   string
+	PctVal float32
+	First  *splitSnapshotNode
+	Second *splitSnapshotNode
+}
+
+type splitLayoutHistory struct {
+	mu   sync.Mutex
+	undo []*splitSnapshotNode
+	redo []*splitSnapshotNode
+}
+
+var splitHistoryStore sync.Map // map[*AppState]*splitLayoutHistory
+
+func (a *AppState) ensureSplitHistory() *splitLayoutHistory {
+	if a == nil {
+		return nil
+	}
+	if v, ok := splitHistoryStore.Load(a); ok {
+		return v.(*splitLayoutHistory)
+	}
+	h := &splitLayoutHistory{}
+	actual, _ := splitHistoryStore.LoadOrStore(a, h)
+	return actual.(*splitLayoutHistory)
+}
+
+func captureSplitSnapshot(n *SplitNode) *splitSnapshotNode {
+	if n == nil {
+		return nil
+	}
+	pct := float32(50)
+	if n.Pct != nil {
+		pct = n.Pct.Peek()
+	}
+	return &splitSnapshotNode{
+		ID:     n.ID,
+		TabID:  n.TabID,
+		Axis:   n.Axis,
+		PctVal: pct,
+		First:  captureSplitSnapshot(n.First),
+		Second: captureSplitSnapshot(n.Second),
+	}
+}
+
+func splitSnapshotsEqual(a, b *splitSnapshotNode) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if a.ID != b.ID || a.TabID != b.TabID || a.Axis != b.Axis || a.PctVal != b.PctVal {
+		return false
+	}
+	return splitSnapshotsEqual(a.First, b.First) && splitSnapshotsEqual(a.Second, b.Second)
+}
+
+func (a *AppState) materializeSplitSnapshot(sn *splitSnapshotNode, isRoot bool) *SplitNode {
+	if sn == nil {
+		return nil
+	}
+	if sn.First == nil && sn.Second == nil {
+		return &SplitNode{ID: sn.ID, TabID: sn.TabID}
+	}
+	var pctSig *ui.Signal[float32]
+	if isRoot && a != nil && a.WorkspaceSplitPct != nil {
+		a.WorkspaceSplitPct.Set(sn.PctVal)
+		pctSig = a.WorkspaceSplitPct
+	} else {
+		pctSig = ui.NewSignal[float32](sn.PctVal)
+	}
+	return &SplitNode{
+		ID:     sn.ID,
+		Axis:   sn.Axis,
+		Pct:    pctSig,
+		First:  a.materializeSplitSnapshot(sn.First, false),
+		Second: a.materializeSplitSnapshot(sn.Second, false),
+	}
+}
+
+// PushSplitLayoutUndo records the current SplitRoot snapshot onto the bounded Undo stack (skipping no-op duplicates).
+func (a *AppState) PushSplitLayoutUndo() {
+	if a == nil || a.SplitRoot == nil {
+		return
+	}
+	h := a.ensureSplitHistory()
+	snap := captureSplitSnapshot(a.SplitRoot.Peek())
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.undo) > 0 && splitSnapshotsEqual(h.undo[len(h.undo)-1], snap) {
+		return
+	}
+	h.undo = append(h.undo, snap)
+	if len(h.undo) > 32 {
+		h.undo = h.undo[len(h.undo)-32:]
+	}
+	h.redo = nil
+}
+
+// PushExplicitSplitRatioUndo records an explicit pre-drag ratio for branchID onto the Undo stack (UI6).
+func (a *AppState) PushExplicitSplitRatioUndo(branchID string, origPct float32) {
+	if a == nil || a.SplitRoot == nil {
+		return
+	}
+	snap := captureSplitSnapshot(a.SplitRoot.Peek())
+	var patchBranch func(sn *splitSnapshotNode)
+	patchBranch = func(sn *splitSnapshotNode) {
+		if sn == nil {
+			return
+		}
+		if sn.ID == branchID {
+			sn.PctVal = origPct
+		}
+		patchBranch(sn.First)
+		patchBranch(sn.Second)
+	}
+	patchBranch(snap)
+	cur := captureSplitSnapshot(a.SplitRoot.Peek())
+	if splitSnapshotsEqual(snap, cur) {
+		return
+	}
+	h := a.ensureSplitHistory()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.undo = append(h.undo, snap)
+	if len(h.undo) > 32 {
+		h.undo = h.undo[len(h.undo)-32:]
+	}
+	h.redo = nil
+}
+
+// CanUndoSplitLayout reports whether there is a previous split layout state to restore.
+func (a *AppState) CanUndoSplitLayout() bool {
+	h := a.ensureSplitHistory()
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.undo) > 0
+}
+
+// CanRedoSplitLayout reports whether there is an undone split layout state to re-apply.
+func (a *AppState) CanRedoSplitLayout() bool {
+	h := a.ensureSplitHistory()
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.redo) > 0
+}
+
+// UndoSplitLayout restores the previous split layout geometry and pane ratios (UI6).
+func (a *AppState) UndoSplitLayout() bool {
+	if a == nil || a.SplitRoot == nil {
+		return false
+	}
+	h := a.ensureSplitHistory()
+	h.mu.Lock()
+	if len(h.undo) == 0 {
+		h.mu.Unlock()
+		return false
+	}
+	prev := h.undo[len(h.undo)-1]
+	h.undo = h.undo[:len(h.undo)-1]
+	h.redo = append(h.redo, captureSplitSnapshot(a.SplitRoot.Peek()))
+	h.mu.Unlock()
+
+	a.SplitRoot.Set(a.materializeSplitSnapshot(prev, true))
+	a.syncLegacySplitSignals()
+	return true
+}
+
+// RedoSplitLayout re-applies the most recently undone split layout geometry and pane ratios (UI6).
+func (a *AppState) RedoSplitLayout() bool {
+	if a == nil || a.SplitRoot == nil {
+		return false
+	}
+	h := a.ensureSplitHistory()
+	h.mu.Lock()
+	if len(h.redo) == 0 {
+		h.mu.Unlock()
+		return false
+	}
+	next := h.redo[len(h.redo)-1]
+	h.redo = h.redo[:len(h.redo)-1]
+	h.undo = append(h.undo, captureSplitSnapshot(a.SplitRoot.Peek()))
+	h.mu.Unlock()
+
+	a.SplitRoot.Set(a.materializeSplitSnapshot(next, true))
+	a.syncLegacySplitSignals()
+	return true
+}
+
+// AdjustActiveSplitRatio shifts the split branch ratio containing the active pane by deltaPct (UI6 keyboard parity).
+func (a *AppState) AdjustActiveSplitRatio(deltaPct float32) bool {
+	if a == nil || a.SplitRoot == nil || deltaPct == 0 {
+		return false
+	}
+	root := a.SplitRoot.Peek()
+	if root == nil || root.isLeaf() || root.Pct == nil {
+		return false
+	}
+	cur := root.Pct.Peek()
+	next := cur + deltaPct
+	if next < 16 {
+		next = 16
+	} else if next > 84 {
+		next = 84
+	}
+	if next == cur {
+		return false
+	}
+	a.PushSplitLayoutUndo()
+	root.Pct.Set(next)
+	return true
+}
+
+// EqualizeSplitRatios resets all split branches in SplitRoot to 50% (recording Undo state).
+func (a *AppState) EqualizeSplitRatios() bool {
+	if a == nil || a.SplitRoot == nil {
+		return false
+	}
+	root := a.SplitRoot.Peek()
+	if root == nil || root.isLeaf() {
+		return false
+	}
+	changed := false
+	var checkChanged func(n *SplitNode)
+	checkChanged = func(n *SplitNode) {
+		if n == nil || n.isLeaf() {
+			return
+		}
+		if n.Pct != nil && n.Pct.Peek() != 50 {
+			changed = true
+		}
+		checkChanged(n.First)
+		checkChanged(n.Second)
+	}
+	checkChanged(root)
+	if !changed {
+		return false
+	}
+	a.PushSplitLayoutUndo()
+	var resetFn func(n *SplitNode)
+	resetFn = func(n *SplitNode) {
+		if n == nil || n.isLeaf() {
+			return
+		}
+		if n.Pct != nil {
+			n.Pct.Set(50)
+		}
+		resetFn(n.First)
+		resetFn(n.Second)
+	}
+	resetFn(root)
+	return true
 }

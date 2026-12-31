@@ -20,8 +20,8 @@ import (
 	"sync"
 	"time"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 	"golang.org/x/crypto/ssh"
 
 	"myterm/pkg/playbook"

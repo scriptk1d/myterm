@@ -13,9 +13,9 @@ import (
 	"time"
 
 	terminal "myterm/pkg/vtterm"
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/command"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
+	command "github.com/scriptk1d/nothing/palette"
 
 	"myterm/pkg/protocol"
 	"myterm/pkg/relay"
@@ -39,8 +39,17 @@ func RenderRootView(app *AppState) {
 		ctx.SetZoom(app.CurrentUIZoomFactor())
 	})
 
-	// Global keyboard shortcuts
-	ui.Shortcut(ui.Cmd, ui.KeyK, func() { app.CommandPalette.Open.Set(true) })
+	// Global keyboard shortcuts (guard Ctrl+K when a blocking modal or lockscreen is active)
+	ui.Shortcut(ui.Cmd, ui.KeyK, func() {
+		if app.ScreenLocked.Peek() || app.NewConnOpen.Peek() ||
+			(app.Settings != nil && app.Settings.DialogOpen.Peek()) ||
+			(app.SudoUI != nil && app.SudoUI.Open.Peek()) ||
+			app.ConfirmDialogOpenPeek() ||
+			(app.HasKeyringState() && app.KeyringState().Open.Peek()) {
+			return
+		}
+		app.CommandPalette.Open.Set(true)
+	})
 	ui.Shortcut(ui.Cmd, ui.KeyComma, func() { app.OpenSettingsDialog("general") })
 	ui.Shortcut(ui.Cmd, ui.KeyN, func() {
 		if app.HasAnyConnectionDrivers() {
@@ -361,6 +370,7 @@ func RenderRootView(app *AppState) {
 					}
 					RenderVisualFilePickerModal(app)
 					RenderSudoPromptDialog(app)
+					RenderWorkbenchConfirmDialog(app)
 					RenderToastOverlay(app)
 					RenderPopupTextEditorModal(app)
 
@@ -429,12 +439,24 @@ func RenderRootView(app *AppState) {
 								},
 							).Second().
 								Collapsed(rightCollapsed).
-								Limits(ui.SplitLimits{FirstMin: 360, SecondMin: 0, SecondMax: 500}).
+								Limits(func() ui.SplitLimits {
+									 dipW := ctx.Size().Get().Width
+									 if dipW > 0 && dipW < 920 {
+										 return ui.SplitLimits{FirstMin: 200, SecondMin: 155, SecondMax: max(180, dipW*0.32)}
+									 }
+									 return ui.SplitLimits{FirstMin: 320, SecondMin: 0, SecondMax: 500}
+								}()).
 								Reset(296).
 								Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1))
 						},
 					).Collapsed(leftCollapsed).
-						Limits(ui.SplitLimits{FirstMin: 0, FirstMax: 480, SecondMin: 400}).
+						Limits(func() ui.SplitLimits {
+							 dipW := ctx.Size().Get().Width
+							 if dipW > 0 && dipW < 920 {
+								 return ui.SplitLimits{FirstMin: 160, FirstMax: max(185, dipW*0.28), SecondMin: 360}
+							 }
+							 return ui.SplitLimits{FirstMin: 0, FirstMax: 480, SecondMin: 400}
+						}()).
 						Reset(284).
 						Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1))
 
@@ -803,6 +825,8 @@ func renderStatusBar(app *AppState) {
 			}
 		})
 
+		RenderStatusBarToastHistoryPill(app)
+
 		ui.ButtonBase().
 			Label("UI Zoom Multiplier").
 			Tooltip(app.TP("zoom.tooltip")).
@@ -958,7 +982,7 @@ func renderStatusBar(app *AppState) {
 }
 
 func mountCommandPalette(app *AppState) {
-	commands := ui.NewMemoFunc(func() []command.Item {
+	commandsFn := func() []command.Entry {
 		if !app.CommandPalette.Open.Get() {
 			return nil
 		}
@@ -978,7 +1002,7 @@ func mountCommandPalette(app *AppState) {
 			relayDetail = "SOCKS5/HTTP proxy, multi-node load-balanced port forwarder, multi-hop chains & cross-protocol bridges"
 			relayKw = "proxy socks5 http chain hop relay bridge tunnel forward tcp udp serial 转发 隧道 代理 跳板 桥接"
 		}
-		items := []command.Item{
+		items := []command.Entry{
 			{
 				ID:       "settings.open",
 				Title:    app.T("menu.settings"),
@@ -1152,7 +1176,7 @@ func mountCommandPalette(app *AppState) {
 		}
 
 		for _, langOpt := range SupportedLanguages() {
-			items = append(items, command.Item{
+			items = append(items, command.Entry{
 				ID:       "lang:" + langOpt.Tag,
 				Title:    app.TP("cmd.switch_lang_prefix") + langOpt.NativeName,
 				Detail:   "Switch myterm UI language (" + langOpt.Tag + ")",
@@ -1161,171 +1185,189 @@ func mountCommandPalette(app *AppState) {
 		}
 
 		items = append(items,
-			command.Item{
+			command.Entry{
 				ID:       "ops.containers",
 				Title:    app.T("menu.containers_vms"),
 				Detail:   "Graphically manage Docker/Podman containers & KVM/PVE/VirtualBox VMs on connected server",
 				Keywords: "docker podman container vm kvm virsh proxmox 容器 虚拟机",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "fileshare.toggle",
 				Title:    app.T("menu.file_share"),
 				Detail:   app.T("fileshare.desc"),
 				Keywords: "http web file share upload download zip 文件 共享 上传 下载",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "terminal.selection_crypto",
 				Title:    app.T("clab.quick_title"),
 				Detail:   app.T("clab.quick_subtitle"),
 				Keywords: "selection terminal crypto base64 hex jwt aes decode 选中 片段 加解密 编码",
 				Shortcut: command.Shortcut{Mods: ui.Ctrl | ui.Alt, Key: ui.KeyC},
 			},
-			command.Item{
+			command.Entry{
 				ID:       "tools.cryptolab",
 				Title:    app.T("menu.cryptolab_studio"),
 				Detail:   app.T("clab.subtitle"),
 				Keywords: "cryptolab pipeline crypto aes chacha20 rsa ed25519 sha256 sha3 base64 hex jwt kdf argon2 密码学 加密 解密 编码 解码 哈希",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "tools.keyring",
 				Title:    app.T("menu.keyring_studio"),
 				Detail:   app.T("sshcenter.subtitle"),
 				Keywords: "keyring keepass kdbx password generator passphrase ssh key totp credential 密钥环 密码库 凭证 生成器",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "ssh.key_manager",
 				Title:    app.T("menu.ssh_key_mgr"),
 				Detail:   app.T("sshkey.subtitle"),
 				Keywords: "ssh key keygen ed25519 rsa authorized_keys deploy 密钥 公钥 免密 生成 部署",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "ssh.import_config",
 				Title:    app.T("menu.import_ssh_config"),
 				Detail:   "Parse ~/.ssh/config (Host, HostName, IdentityFile, ProxyJump, ForwardAgent) into Session Manager",
 				Keywords: "ssh config openssh import proxyjump 导入 配置 跳板",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "term.keyword_highlight",
 				Title:    app.T("menu.keyword_highlight"),
 				Detail:   app.T("settings.keyword_hl"),
 				Keywords: "highlight keyword color log error warn ipv4 高亮 关键字 日志",
 				Shortcut: command.Shortcut{Mods: ui.Ctrl | ui.Shift, Key: ui.KeyK},
 			},
-			command.Item{
+			command.Entry{
 				ID:       "zmodem.send",
 				Title:    app.T("menu.zmodem_send"),
 				Detail:   "Upload local file over active terminal stream via ZMODEM (rz)",
 				Keywords: "zmodem rz upload send 上传 发送 文件",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "zmodem.recv",
 				Title:    app.T("menu.zmodem_recv"),
 				Detail:   "Receive remote file over active terminal stream via ZMODEM (sz)",
 				Keywords: "zmodem sz download receive 下载 接收 文件",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "rsync.open",
 				Title:    app.T("rsync.menu"),
 				Detail:   app.T("rsync.subtitle"),
 				Keywords: "rsync sync mirror delta push pull ssh 增量 同步 镜像 备份",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "tmux.open",
 				Title:    app.T("tmux.menu"),
 				Detail:   app.T("tmux.subtitle"),
 				Keywords: "tmux session window pane attach multiplexer 远程 会话 窗口 分屏 接入",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "netdiag.tcpdump",
 				Title:    app.T("menu.remote_tcpdump"),
 				Detail:   app.T("netdiag.subtitle"),
 				Keywords: "tcpdump network diagnostic header port syn rst icmp 远程 网络 诊断 连通性",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "xfer.queue",
 				Title:    app.T("menu.xfer_queue"),
 				Detail:   app.T("xfer.subtitle"),
 				Keywords: "sftp vfs transfer queue resume pause external editor sync 传输 队列 断点续传 外部编辑器 自动回传",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "ssh.known_hosts",
 				Title:    app.T("menu.known_hosts"),
 				Detail:   app.T("hostkey.mgr_subtitle"),
 				Keywords: "ssh known_hosts host key fingerprint tofu mitm 主机 指纹 公钥 校验",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "workspace.profiles",
 				Title:    app.T("menu.workspace_profiles"),
 				Detail:   app.T("wprof.subtitle"),
 				Keywords: "workspace profile session group split layout restore 工作区 快照 会话组 分屏 布局",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "term.expect_rules",
 				Title:    app.T("menu.expect_rules"),
 				Detail:   app.T("expect.subtitle"),
 				Keywords: "expect send trigger prompt uboot login more 交互 提示符 触发器 自动应答",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "proc.manager",
 				Title:    app.T("menu.proc_manager"),
 				Detail:   app.T("proc.subtitle"),
 				Keywords: "process ps top kill port listen ss netstat forward 进程 监听 端口 转发 信号",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "session.notes",
 				Title:    app.T("menu.session_notes"),
 				Detail:   app.T("notes.subtitle"),
 				Keywords: "notes memo runbook scratchpad host 笔记 备忘录 运维 手册",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "term.cmd_blocks",
 				Title:    app.T("cmdblk.menu"),
 				Detail:   app.T("cmdblk.title"),
 				Keywords: "osc 133 command blocks exit code clean output 语义 命令块 纯净输出 退出码",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "cluster.batch_runner",
 				Title:    app.T("batch.menu"),
 				Detail:   app.T("batch.title"),
 				Keywords: "batch cluster parallel multi-host ssh audit 集群 批量 并发 多主机 巡检",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "session.migration_wizard",
 				Title:    app.T("mig.menu"),
 				Detail:   app.T("mig.title"),
 				Keywords: "import migrate openssh putty mobaxterm securecrt ansible csv 导入 迁移 会话 主机清单",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "tools.topology",
 				Title:    app.T("topo.tab_title"),
 				Detail:   app.T("topo.subtitle"),
 				Keywords: "topology wireguard mesh relay bastion jump chain 拓扑 中继 组网 跳板 转发链",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "tools.remote_topo",
 				Title:    app.T("rtopo.menu_item"),
 				Detail:   app.T("rtopo.subtitle"),
 				Keywords: "remote host nic route gateway topology tcpdump capture 远端 网卡 路由 网关 拓扑 抓包",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "netdiag.path_tls_ssh_audit",
 				Title:    app.T("pdiag.menu"),
 				Detail:   app.T("pdiag.title"),
 				Keywords: "tcping port scan tls x509 certificate expiry ssh kex cipher audit 延迟 抖动 端口 证书 过期 加密 审计",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "s3.manager",
 				Title:    app.T("s3mgr.menu"),
 				Detail:   app.T("s3mgr.title"),
 				Keywords: "s3 r2 oss cos gcs spaces hetzner b2 wasabi minio bucket object storage presign 对象存储 存储桶 阿里云 腾讯云",
 			},
-			command.Item{
+			command.Entry{
 				ID:       "ops.playbook_studio",
 				Title:    app.T("pb.menu"),
 				Detail:   app.T("pb.title"),
 				Keywords: "playbook runbook automation deploy steps upload exec 多步 运维 剧本 自动化 编排",
 			},
-			command.Item{
+			command.Entry{
+				ID:       "split.undo",
+				Title:    app.T("split.undo"),
+				Keywords: "split undo layout pane ratio",
+				OnSelect: func() { app.UndoSplitLayout() },
+			},
+			command.Entry{
+				ID:       "split.redo",
+				Title:    app.T("split.redo"),
+				Keywords: "split redo layout pane ratio",
+				OnSelect: func() { app.RedoSplitLayout() },
+			},
+			command.Entry{
+				ID:       "split.equalize",
+				Title:    app.T("split.equalize"),
+				Keywords: "split equalize 50 balance pane ratio",
+				OnSelect: func() { app.EqualizeSplitRatios() },
+			},
+			command.Entry{
 				ID:       "split.zoom",
 				Title:    app.T("split.zoom_pane") + " / " + app.T("split.unzoom_pane"),
 				Detail:   "Temporarily expand active split pane to 100% workspace without losing split tree",
@@ -1334,7 +1376,7 @@ func mountCommandPalette(app *AppState) {
 			},
 		)
 
-		filtered := make([]command.Item, 0, len(items))
+		filtered := make([]command.Entry, 0, len(items))
 		for _, it := range items {
 			if app.IsCommandPaletteItemEnabled(it.ID) {
 				filtered = append(filtered, it)
@@ -1344,13 +1386,13 @@ func mountCommandPalette(app *AppState) {
 
 		for _, pid := range app.EffectivePanelIDs() {
 			pTitle := app.PanelTitle(pid)
-			items = append(items, command.Item{
+			items = append(items, command.Entry{
 				ID:       "panel.show:" + string(pid),
 				Title:    "Panel: " + pTitle,
 				Detail:   "Focus " + pTitle,
 				Keywords: "panel show " + pTitle + " " + string(pid),
 			})
-			items = append(items, command.Item{
+			items = append(items, command.Entry{
 				ID:       "panel.float:" + string(pid),
 				Title:    pTitle + " → " + app.T("zone.floating"),
 				Detail:   app.T("float.popout_menu"),
@@ -1358,7 +1400,7 @@ func mountCommandPalette(app *AppState) {
 			})
 			for _, z := range AllVisibleZones {
 				zTitle := app.ZoneTitle(z)
-				items = append(items, command.Item{
+				items = append(items, command.Entry{
 					ID:       "panel.move:" + string(pid) + ":" + string(z),
 					Title:    pTitle + " → " + zTitle,
 					Detail:   "Move tool panel to " + zTitle,
@@ -1368,7 +1410,7 @@ func mountCommandPalette(app *AppState) {
 		}
 
 		for _, th := range allBuiltinThemes {
-			items = append(items, command.Item{
+			items = append(items, command.Entry{
 				ID:       "theme:" + th,
 				Title:    "Theme: " + th,
 				Detail:   "Apply unified terminal & window color palette",
@@ -1380,7 +1422,7 @@ func mountCommandPalette(app *AppState) {
 			if !app.IsBookmarkVisible(bm) {
 				continue
 			}
-			items = append(items, command.Item{
+			items = append(items, command.Entry{
 				ID:       "bm:" + bm.ID,
 				Title:    "Connect: " + bm.Name,
 				Detail:   CompactEndpoint(bm.URI),
@@ -1400,7 +1442,7 @@ func mountCommandPalette(app *AppState) {
 			if e, ok := LookupBuiltInSnippet(qc.ID); ok {
 				kw += " " + e.LabelZH + " " + e.LabelEN + " " + e.FolderZH + " " + e.FolderEN + " " + e.DescZH + " " + e.DescEN
 			}
-			items = append(items, command.Item{
+			items = append(items, command.Entry{
 				ID:       "snip:" + qc.ID,
 				Title:    "[Run] " + ttl,
 				Detail:   qc.Payload,
@@ -1408,9 +1450,21 @@ func mountCommandPalette(app *AppState) {
 			})
 		}
 		return items
-	}, nil)
+	}
 
-	command.Palette(app.CommandPalette, commands, func(id string) {
+	if app.CommandPaletteCtrl == nil {
+		app.CommandPaletteCtrl = command.NewController()
+		if app.CommandPalette != nil {
+			*app.CommandPaletteCtrl.State() = *app.CommandPalette
+		}
+		app.CommandPalette = app.CommandPaletteCtrl.State()
+	}
+	command.MountWithOptions(app.CommandPaletteCtrl, command.Options{
+		Label:       func() string { _ = app.Locale.Get(); return app.TP("palette.search_ph") },
+		Placeholder: func() string { _ = app.Locale.Get(); return app.TP("palette.search_ph") },
+		EmptyText:   func() string { _ = app.Locale.Get(); return app.TP("palette.empty_text") },
+		Height:      336,
+	}, commandsFn, func(id string) {
 		switch id {
 		case "ops.containers":
 			app.RevealPanel(PanelContainers)

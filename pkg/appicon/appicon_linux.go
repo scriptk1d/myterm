@@ -22,7 +22,7 @@ import (
 	"syscall"
 
 	"github.com/ebitengine/purego"
-	"github.com/egoist/mygo"
+	mygo "github.com/scriptk1d/nothing/desktop"
 )
 
 const (

@@ -8,7 +8,7 @@ package vtterm
 import (
 	"runtime"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // Action is what a key bound to it does (Keybind), as an action of

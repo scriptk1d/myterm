@@ -19,9 +19,9 @@ import (
 	"time"
 
 	terminal "myterm/pkg/vtterm"
-	mygotransfer "github.com/egoist/mygo/transfer"
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	mygotransfer "github.com/scriptk1d/nothing/desktop"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/framer"
 	"myterm/pkg/mydesk"

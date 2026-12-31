@@ -9,7 +9,7 @@ package appicon
 import (
 	_ "embed"
 
-	"github.com/egoist/mygo"
+	mygo "github.com/scriptk1d/nothing/desktop"
 )
 
 //go:embed icon_256.png

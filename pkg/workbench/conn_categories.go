@@ -10,7 +10,7 @@ package workbench
 import (
 	"strings"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/protocol"
 )

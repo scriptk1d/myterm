@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
+	mygo "github.com/scriptk1d/nothing/desktop"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/workbench"
 	"myterm/pkg/vault"

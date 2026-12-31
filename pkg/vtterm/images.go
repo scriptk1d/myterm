@@ -10,7 +10,7 @@ import (
 	"slices"
 
 	"myterm/pkg/vtterm/internal/vt"
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // Layers of images (Kitty graphics), as modern terminal draws them, by their z.

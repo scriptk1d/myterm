@@ -47,8 +47,8 @@ import (
 	"myterm/pkg/flatpak"
 	"myterm/pkg/vtterm/pty"
 	"myterm/pkg/vtterm/internal/vt"
-	"github.com/egoist/mygo/transfer"
-	"github.com/egoist/mygo/ui"
+	transfer "github.com/scriptk1d/nothing/desktop"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // Padding is the room around a terminal's grid, in DIPs (Options.Padding).

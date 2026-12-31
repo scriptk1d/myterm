@@ -13,8 +13,8 @@ import (
 	"unicode/utf8"
 
 	terminal "myterm/pkg/vtterm"
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/dataprotect"
 	"myterm/pkg/vault"

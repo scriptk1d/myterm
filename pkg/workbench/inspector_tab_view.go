@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/kvtree"
 )
@@ -896,9 +896,7 @@ func renderSelectedNodeDetailFooter(
 				if val == "" {
 					val = `""`
 				}
-				if len(val) > 420 {
-					val = val[:420] + "…"
-				}
+				val = truncateUTF8Runes(val, 420)
 				ui.Row().Style(s.Gap(6), s.Align(s.Start), s.Grow(1), s.MinWidth(0)).Children(func() {
 					ui.Text(selNode.Key + " =").Style(
 						s.Font("monospace"),

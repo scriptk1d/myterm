@@ -19,8 +19,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/dataprotect"
 	"myterm/pkg/protocol"
@@ -794,11 +794,7 @@ func (a *AppState) OpenSnippetEditorModal(existing *vault.QuickCommand, defaultF
 			if nl := strings.IndexAny(firstLine, "\r\n"); nl >= 0 {
 				firstLine = strings.TrimSpace(firstLine[:nl])
 			}
-			if len(firstLine) > 28 {
-				suggestedName = firstLine[:28] + "…"
-			} else {
-				suggestedName = firstLine
-			}
+			suggestedName = truncateUTF8Runes(firstLine, 28)
 		}
 		d.EditLabel.Set(suggestedName)
 		d.EditFolder.Set(NormalizeFolderPath(defaultFolder))

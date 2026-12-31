@@ -12,11 +12,11 @@ require (
 	github.com/aws/smithy-go v1.32.1
 	github.com/coder/websocket v1.8.17
 	github.com/ebitengine/purego v0.11.3
-	github.com/egoist/mygo v1.0.0-beta.16
 	github.com/jlaffaye/ftp v0.2.4
 	github.com/klauspost/compress v1.21.0
 	github.com/pin/tftp/v3 v3.2.0
 	github.com/pkg/sftp v1.13.13
+	github.com/scriptk1d/nothing v0.9.1
 	github.com/ulikunitz/xz v0.5.18
 	github.com/vmware/govmomi v0.56.2
 	go.bug.st/serial v1.8.0
@@ -47,6 +47,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.3 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.3 // indirect
 	github.com/cloudflare/circl v1.6.5 // indirect
+	github.com/egoist/mygo v1.0.0-beta.17 // indirect
 	github.com/go-text/typesetting v0.3.5 // indirect
 	github.com/google/btree v1.1.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect

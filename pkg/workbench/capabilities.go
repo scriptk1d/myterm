@@ -103,6 +103,8 @@ func CapabilitiesForDriver(driverName, scheme string) SessionCapabilities {
 		return CapabilitiesForScheme("libvirt")
 	case "pve":
 		return CapabilitiesForScheme("pve")
+	case "vsphere", "esxi":
+		return CapabilitiesForScheme("vsphere")
 	case "sftp", "s3", "ftp", "tftp", "webdav", "rsync":
 		return CapabilitiesForScheme("sftp")
 	case "serial":
@@ -172,7 +174,7 @@ func CapabilitiesForScheme(scheme string) SessionCapabilities {
 			AllowFind:       true,
 		}
 
-	case "pve", "proxmox", "pve+ssh", "proxmox+ssh":
+	case "pve", "proxmox", "pve+ssh", "proxmox+ssh", "vsphere", "esxi":
 		return SessionCapabilities{
 			Scheme:      s,
 			DefaultView: ViewModeVT,

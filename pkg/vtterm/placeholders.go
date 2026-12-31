@@ -9,7 +9,7 @@ import (
 	"slices"
 
 	"myterm/pkg/vtterm/internal/vt"
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // placeholder is the character of a cell that shows part of an image

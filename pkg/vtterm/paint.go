@@ -14,8 +14,8 @@ import (
 	"unicode/utf8"
 
 	"myterm/pkg/vtterm/internal/vt"
-	"github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // The padding around the grid when Options.Padding leaves it zero, in

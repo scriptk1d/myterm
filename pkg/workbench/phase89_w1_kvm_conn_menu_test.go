@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 func TestPhase89_W1_HelpMenuHasNoStandaloneBetaCheckItem(t *testing.T) {

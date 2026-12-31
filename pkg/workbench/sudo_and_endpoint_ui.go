@@ -14,8 +14,8 @@ import (
 
 	"myterm/pkg/protocol"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // CompactEndpoint formats a connection URI into a short, human-friendly endpoint string (such as `r00t@172.16.7.205`
@@ -394,8 +394,8 @@ func (a *AppState) RequestPrivilegeModal(tab *TabSession, commandPreview, errDet
 	if IsSudoNotAllowedError(cleanErr) {
 		mode = "su"
 		cleanErr = a.TP("sudo.no_sudoers_hint")
-	} else if len(cleanErr) > 180 {
-		cleanErr = cleanErr[:180] + "…"
+	} else {
+		cleanErr = truncateUTF8Runes(cleanErr, 180)
 	}
 	st.Mode.Set(mode)
 	if strings.TrimSpace(st.AccountInput.Peek()) == "" {
@@ -561,7 +561,7 @@ func RenderSudoPromptDialogForHost(app *AppState, hostKey string) {
 							fg := s.Palette.TextMuted
 							if active {
 								bg = s.Palette.Accent
-								fg = s.Hex("#ffffff")
+								fg = s.Palette.AccentText
 							}
 							ui.ButtonBase().Label(m.label).OnClick(func() {
 								st.Mode.Set(m.id)

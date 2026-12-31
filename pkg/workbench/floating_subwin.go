@@ -10,8 +10,8 @@
 package workbench
 
 import (
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // ZoneFloating marks a tool panel that has been undocked into a free-floating, draggable, resizable sub-window.
@@ -165,7 +165,11 @@ func (a *AppState) computeMainArenaMetrics(reactive bool) (leftOffset, topOffset
 	leftCollapsed := focus || fs || (!dragging && (!leftOpen || !hasLeft))
 	remainW := midW
 	if !leftCollapsed {
-		lw := clampArenaSplitPane(leftW, midW, 1, 0, 480, 400)
+		fMin, fMax, sMin := float32(0), float32(480), float32(400)
+		if midW < 920 {
+			fMin, fMax, sMin = 160, max(185, midW*0.28), 360
+		}
+		lw := clampArenaSplitPane(leftW, midW, 1, fMin, fMax, sMin)
 		leftOffset = lw + 1
 		remainW = max(0, midW-leftOffset)
 	}
@@ -174,7 +178,11 @@ func (a *AppState) computeMainArenaMetrics(reactive bool) (leftOffset, topOffset
 	rightCollapsed := focus || fs || (!dragging && (!rightOpen || !hasRight))
 	arenaW = remainW
 	if !rightCollapsed {
-		rw := clampArenaSplitPane(rightW, remainW, 1, 0, 500, 360)
+		rMin, rMax, cMin := float32(0), float32(500), float32(320)
+		if midW < 920 {
+			rMin, rMax, cMin = 155, max(180, midW*0.32), 200
+		}
+		rw := clampArenaSplitPane(rightW, remainW, 1, rMin, rMax, cMin)
 		arenaW = max(0, remainW-(rw+1))
 	}
 
@@ -1875,7 +1883,7 @@ func RenderFloatingSubWindowsLayer(app *AppState) {
 					fw := app.FindFloatingWindow(pid)
 					if fw != nil {
 						ui.Show(func() bool {
-							return app.PanelZones.Get()[fw.Panel] == ZoneFloating && app.IsPanelSupportedForActiveTab(fw.Panel)
+							return app.PanelZones.Get()[fw.Panel] == ZoneFloating && app.IsPanelModuleEnabled(fw.Panel)
 						}, func() {
 							renderSingleFloatingWindow(app, fw, getArenaBounds)
 						})
@@ -2148,6 +2156,9 @@ func renderSingleFloatingWindow(app *AppState, fw *FloatingWindow, getArenaBound
 							} else {
 								fw.EdgePinMask = computeFloatingEdgePins(app, fw.X.Peek(), fw.Y.Peek(), fw.Width.Peek(), fw.Height.Peek(), fw.Shaded.Peek(), viewW, viewH)
 							}
+						} else if dragActive && ev.Kind == ui.PointerCancel {
+							fw.X.Set(dragOrigX)
+							fw.Y.Set(dragOrigY)
 						}
 						snapSig.Set(SnapNone)
 						dragActive = false

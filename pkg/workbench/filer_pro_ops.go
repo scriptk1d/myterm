@@ -27,8 +27,8 @@ import (
 	"sync"
 	"time"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/protocol"
 )
@@ -408,6 +408,61 @@ func (a *AppState) CreateEmptyFilerFile(fileName string, openInEditor bool) erro
 }
 
 // RequestFilerDelete arms the inline Delete Confirmation Guard for `items` (or current selection when nil).
+
+func (a *AppState) isFilerItemVisibleUnderFilter(it FilerItem, showHidden bool, filterQuery string) bool {
+	if it.Name == ".." {
+		return true
+	}
+	if !showHidden && IsHiddenFilerEntry(it.Name) {
+		return false
+	}
+	q := strings.ToLower(strings.TrimSpace(filterQuery))
+	return q == "" || ContainsFoldFast(it.Name, q)
+}
+
+// HiddenSelectedFilerCountPeek returns how many selected files in Filer are currently hidden
+// by the active filename filter or hidden-files toggle (UI1).
+func (a *AppState) HiddenSelectedFilerCountPeek() int {
+	if a == nil || a.FilerItems == nil || a.SelectedFiles == nil || a.SelectedFiles.PeekLen() == 0 {
+		return 0
+	}
+	showHidden := a.FilerShowHidden != nil && a.FilerShowHidden.Peek()
+	q := ""
+	if a.FilerFilter != nil {
+		q = a.FilerFilter.Peek()
+	}
+	cnt := 0
+	for _, it := range a.FilerItems.Peek() {
+		if it.Name != ".." && a.SelectedFiles.PeekHas(it.Path) {
+			if !a.isFilerItemVisibleUnderFilter(it, showHidden, q) {
+				cnt++
+			}
+		}
+	}
+	return cnt
+}
+
+// HiddenSelectedFilerCountReactive reactively computes how many selected files are hidden by filter (UI1).
+func (a *AppState) HiddenSelectedFilerCountReactive() int {
+	if a == nil || a.FilerItems == nil || a.SelectedFiles == nil || a.SelectedFiles.Len() == 0 {
+		return 0
+	}
+	showHidden := a.FilerShowHidden != nil && a.FilerShowHidden.Get()
+	q := ""
+	if a.FilerFilter != nil {
+		q = a.FilerFilter.Get()
+	}
+	cnt := 0
+	for _, it := range a.FilerItems.Get() {
+		if it.Name != ".." && a.SelectedFiles.Has(it.Path) {
+			if !a.isFilerItemVisibleUnderFilter(it, showHidden, q) {
+				cnt++
+			}
+		}
+	}
+	return cnt
+}
+
 func (a *AppState) RequestFilerDelete(items []FilerItem) {
 	if a == nil || a.FilerPro == nil {
 		return
@@ -416,14 +471,29 @@ func (a *AppState) RequestFilerDelete(items []FilerItem) {
 	if len(targets) == 0 {
 		targets = a.SelectedTargetFilerItems()
 	}
+	showHidden := a.FilerShowHidden != nil && a.FilerShowHidden.Peek()
+	q := ""
+	if a.FilerFilter != nil {
+		q = a.FilerFilter.Peek()
+	}
 	filtered := make([]FilerItem, 0, len(targets))
+	hiddenCnt := 0
 	for _, it := range targets {
 		if it.Name != "" && it.Name != ".." {
+			if !a.isFilerItemVisibleUnderFilter(it, showHidden, q) {
+				hiddenCnt++
+			}
 			filtered = append(filtered, it)
 		}
 	}
 	if len(filtered) == 0 {
 		a.StatusBanner.Set("Select one or more files/folders in Filer first")
+		return
+	}
+	if hiddenCnt > 0 {
+		msg := fmt.Sprintf(a.TP("filer.guard_hidden_del"), hiddenCnt)
+		a.StatusBanner.Set(msg)
+		a.ToastWarn(a.TP("panel.filer"), msg)
 		return
 	}
 	a.FilerPro.PendingDelete.Set(filtered)

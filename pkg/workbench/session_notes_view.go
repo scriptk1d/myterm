@@ -25,9 +25,9 @@ import (
 	"time"
 	"unicode"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
+	editor "github.com/scriptk1d/nothing/code"
 
 	"myterm/pkg/dataprotect"
 	"myterm/pkg/sysfallback"
@@ -1545,10 +1545,7 @@ func deriveNoteTitleFromContent(content, fallback string) string {
 		if _, hTxt, ok := parseMarkdownHeading(tr); ok && hTxt != "" {
 			return hTxt
 		}
-		if len(tr) > 42 {
-			return tr[:42] + "…"
-		}
-		return tr
+		return truncateUTF8Runes(tr, 42)
 	}
 	return fallback
 }
@@ -1557,10 +1554,7 @@ func firstNonEmptyPreviewLine(content string) string {
 	for _, ln := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
 		tr := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(ln), "#>-*+ "))
 		if tr != "" && !strings.HasPrefix(tr, "```") && !strings.HasPrefix(tr, "~~~") {
-			if len(tr) > 54 {
-				return tr[:54] + "…"
-			}
-			return tr
+			return truncateUTF8Runes(tr, 54)
 		}
 	}
 	return ""

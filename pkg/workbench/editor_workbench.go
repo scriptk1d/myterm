@@ -15,9 +15,9 @@ import (
 	"strconv"
 	"strings"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/ui"
+	editor "github.com/scriptk1d/nothing/code"
 
 	"myterm/pkg/protocol"
 )
@@ -292,16 +292,14 @@ func RenderBuiltInCodeEditorWorkbench(app *AppState, tab *TabSession) {
 					ui.Dynamic(func() {
 						_ = app.Locale.Get()
 						wrapOn := tab.EditorWrap.Get()
-						ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
-							GhostIconButton(IconSearch, app.TP("menu.find")+" (Ctrl+F)", tab.FindBarOpen.Get(), func() {
-								tab.FindBarOpen.Update(func(v bool) bool { return !v })
-							})
-							GhostPillButton(app.T("editor.wrap_btn"), app.TP("editor.wrap_btn"), wrapOn, func() {
-								next := !tab.EditorWrap.Peek()
-								tab.EditorState.SoftWrap = next
-								tab.EditorWrap.Set(next)
-								tab.EditorState.Refresh()
-							})
+						GhostIconButton(IconSearch, app.TP("menu.find")+" (Ctrl+F)", tab.FindBarOpen.Get(), func() {
+							tab.FindBarOpen.Update(func(v bool) bool { return !v })
+						})
+						GhostPillButton(app.T("editor.wrap_btn"), app.TP("editor.wrap_btn"), wrapOn, func() {
+							next := !tab.EditorWrap.Peek()
+							tab.EditorState.SoftWrap = next
+							tab.EditorWrap.Set(next)
+							tab.EditorState.Refresh()
 						})
 					})
 
@@ -347,7 +345,7 @@ func RenderBuiltInCodeEditorWorkbench(app *AppState, tab *TabSession) {
 				).Children(func() {
 					ui.Icon(IconSearch).Style(s.Width(12), s.Height(12), s.TextColor(s.Palette.TextMuted))
 					ui.TextInput(tab.FindQuery).
-						Placeholder(app.TP("workspace.find_ph")).
+						Placeholder(app.TP("editor.find_ph")).
 						OnSubmit(runFind).
 						Style(s.Width(220))
 					GhostPillButton(app.TP("workspace.next"), app.TP("workspace.next"), false, runFind)

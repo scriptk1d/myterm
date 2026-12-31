@@ -20,8 +20,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
-	mygotransfer "github.com/egoist/mygo/transfer"
+	mygo "github.com/scriptk1d/nothing/desktop"
+	mygotransfer "github.com/scriptk1d/nothing/desktop"
 
 	"myterm/pkg/mydesk"
 	"myterm/pkg/protocol"

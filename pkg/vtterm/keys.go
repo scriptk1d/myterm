@@ -9,7 +9,7 @@ import (
 	"unicode"
 
 	"myterm/pkg/vtterm/internal/vt"
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/ui"
 )
 
 // keys maps MyGo's keys to modern terminal, and to the character they type

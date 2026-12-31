@@ -29,8 +29,8 @@ import (
 	"testing"
 	"time"
 
-	mygotransfer "github.com/egoist/mygo/transfer"
-	"github.com/egoist/mygo/ui"
+	mygotransfer "github.com/scriptk1d/nothing/desktop"
+	"github.com/scriptk1d/nothing/ui"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"

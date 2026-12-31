@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/transfer"
-	"github.com/egoist/mygo/ui"
+	transfer "github.com/scriptk1d/nothing/desktop"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/mydesk"
 	"myterm/pkg/vault"

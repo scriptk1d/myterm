@@ -35,7 +35,7 @@ func init() {
 		"webshare.copy_link":         "Copy Share URL",
 		"webshare.pin_ph":            "Optional access PIN",
 		"welcome.card_conn_std_desc": "Connect via SSH, SFTP, Multi-Vendor S3, RDP/VNC, Serial, or WebDAV",
-		"workspace.welcome_sub_std":  "Pure-Go Multi-Protocol Terminal, Multi-Vendor S3, Rsync & Remote Tmux Workbench",
+		"workspace.welcome_sub_std":  "Zero-Dependency Multi-Protocol Terminal, Multi-Vendor S3, Rsync & Remote Tmux Workbench",
 		"lock.header_badge":          "Workspace Locked",
 		"lock.setup_pw_ph":           "Enter lock password or PIN…",
 		"lock.setup_confirm_ph":      "Confirm lock password or PIN…",
@@ -149,7 +149,7 @@ func init() {
 		"webshare.copy_link":         "复制分享链接",
 		"webshare.pin_ph":            "访问密码 PIN（可选）",
 		"welcome.card_conn_std_desc": "建立 SSH、SFTP、多云 S3、RDP/VNC、串口或 WebDAV 会话",
-		"workspace.welcome_sub_std":  "纯 Go 零外部依赖多协议终端、多云 S3、Rsync 增量同步与远程 Tmux 工作台",
+		"workspace.welcome_sub_std":  "零外部依赖多协议终端、多云 S3、Rsync 增量同步与远程 Tmux 工作台",
 
 		"sudo.title":         "需要 Sudo 提权密码验证",
 		"sudo.subtitle":      "当前特权操作需要输入目标主机的 sudo 口令，验证后将自动继续执行。",
@@ -243,7 +243,7 @@ func init() {
 		"webshare.copy_link":         "複製分享連結",
 		"webshare.pin_ph":            "存取密碼 PIN（選填）",
 		"welcome.card_conn_std_desc": "建立 SSH、SFTP、多雲 S3、RDP/VNC、序列埠或 WebDAV 工作階段",
-		"workspace.welcome_sub_std":  "純 Go 零外部相依多協定終端機、多雲 S3、Rsync 增量同步與遠端 Tmux 工作台",
+		"workspace.welcome_sub_std":  "零外部相依多協定終端機、多雲 S3、Rsync 增量同步與遠端 Tmux 工作台",
 
 		"sudo.title":         "需要 Sudo 提權密碼驗證",
 		"sudo.subtitle":      "此特權操作需要輸入目標主機的 sudo 密碼，驗證後將自動繼續執行。",
@@ -337,7 +337,7 @@ func init() {
 		"webshare.copy_link":         "共有リンクをコピー",
 		"webshare.pin_ph":            "アクセス PIN（任意）",
 		"welcome.card_conn_std_desc": "SSH、SFTP、マルチクラウド S3、RDP/VNC、シリアル、WebDAV で接続",
-		"workspace.welcome_sub_std":  "純 Go 単一バイナリ多プロトコル端末・S3・Rsync・リモート Tmux ワークベンチ",
+		"workspace.welcome_sub_std":  "単一バイナリ多プロトコル端末・S3・Rsync・リモート Tmux ワークベンチ",
 
 		"sudo.title":         "Sudo 権限昇格の認証が必要です",
 		"sudo.subtitle":      "この特権操作を続行するには対象ホストの sudo パスワードを入力してください。",

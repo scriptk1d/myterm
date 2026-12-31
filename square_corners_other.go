@@ -7,7 +7,7 @@
  */
 package main
 
-import "github.com/egoist/mygo"
+import mygo "github.com/scriptk1d/nothing/desktop"
 
 // enforceNativeSquareCorners is a no-op outside Windows (Linux uses Theme.SetGTKCSS at priorityUser=800).
 func enforceNativeSquareCorners(_ *mygo.Window) {}

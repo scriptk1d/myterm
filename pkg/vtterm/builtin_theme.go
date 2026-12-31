@@ -21,7 +21,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/egoist/mygo/style"
+	"github.com/scriptk1d/nothing/style"
 )
 
 // BuiltinTheme returns a theme of modern terminal by its name, as modern terminal

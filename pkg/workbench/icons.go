@@ -10,8 +10,9 @@ import (
 	"image"
 	"image/png"
 
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
+	s "github.com/scriptk1d/nothing/style"
+	"github.com/scriptk1d/nothing/button"
+	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/appicon"
 )
@@ -232,72 +233,30 @@ func AllIcons() []*ui.SVG {
 	}
 }
 
-// GhostIconButton renders a crisp, borderless 24x24 icon action button with tooltip.
+// GhostIconButton delegates to nothing/button.GhostIcon (24x24 minimum hit target per UI4).
 func GhostIconButton(icon *ui.SVG, labelAndTip string, active bool, onClick func()) ui.Element {
-	fg := s.Palette.TextMuted
-	bg := s.Transparent
-	if active {
-		fg = s.Palette.Accent
-		bg = s.Palette.SurfaceHover
-	}
-	btn := ui.ButtonBase().
-		Label(labelAndTip).
-		Tooltip(labelAndTip).
-		Style(
-			s.Width(24),
-			s.Height(24),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Radius(4),
-			s.Background(bg),
-			s.TextColor(fg),
-			s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
-			s.Cursor(s.CursorPointer),
-			s.Shrink(0),
-		)
-	if onClick != nil {
-		btn = btn.OnClick(onClick)
-	}
-	return btn.Children(func() {
-		ui.Icon(icon).Style(s.Width(13.5), s.Height(13.5))
-	})
+	return button.GhostIcon(icon, labelAndTip, active, onClick)
 }
 
-// GhostPillButton renders a compact borderless text/status pill without bulky native button outlines.
+// GhostPillButton delegates to nothing/button.GhostPill (>=24px ergonomic hit target per UI4).
 func GhostPillButton(text string, tip string, active bool, onClick func()) ui.Element {
-	fg := s.Palette.TextMuted
-	bg := s.Transparent
-	weight := s.Regular
-	if active {
-		fg = s.Palette.Accent
-		bg = s.Palette.SurfaceHover
-		weight = s.Semibold
+	return button.GhostPill(text, tip, active, onClick)
+}
+
+// GhostPillButtonState renders a compact ghost pill button that remains visible when disabled
+// and surfaces an explicit DisabledReason tooltip instead of silently swallowing clicks (UI1).
+func GhostPillButtonState(text, tip string, active, disabled bool, disabledReason string, onClick func()) ui.Element {
+	if disabled {
+		return button.Render(button.Options{
+			Label:          text,
+			Tooltip:        tip,
+			DisabledReason: disabledReason,
+			Variant:        button.VariantGhost,
+			Size:           button.SizeSM,
+			Disabled:       true,
+		})
 	}
-	btn := ui.ButtonBase().
-		Label(text).
-		Tooltip(tip).
-		Style(
-			s.Height(21),
-			s.Padding(0, 7),
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Radius(4),
-			s.Background(bg),
-			s.Hover(s.Background(s.Palette.SurfaceHover)),
-			s.Cursor(s.CursorPointer),
-			s.Shrink(0),
-		)
-	if onClick != nil {
-		btn = btn.OnClick(onClick)
-	}
-	return btn.Children(func() {
-		ui.Text(text).Style(
-			s.FontSize(11),
-			s.FontWeight(weight),
-			s.TextColor(fg),
-			s.SingleLine(true),
-		)
-	})
+	return button.GhostPill(text, tip, active, onClick)
 }
 
 // BorderedSecondaryButton renders a standard bordered secondary action button aligned with

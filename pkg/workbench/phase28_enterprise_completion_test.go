@@ -25,7 +25,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/scriptk1d/nothing/ui"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 
