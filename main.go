@@ -22,6 +22,7 @@ import (
 	"myterm/modules/nettopo"
 	"myterm/modules/opsmon"
 	"myterm/modules/pve"
+	"myterm/modules/vsphere"
 	"myterm/modules/quickcmd"
 	"myterm/modules/remote"
 	"myterm/modules/s3cloud"
@@ -48,6 +49,7 @@ func main() {
 			s3cloud.New(),
 			kvm.New(),
 			pve.New(),
+			vsphere.New(),
 			wireguard.New(),
 			cryptolab.New(),
 			serialpkt.New(),
