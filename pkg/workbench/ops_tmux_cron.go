@@ -243,8 +243,9 @@ func renderOpsTmuxList(app *AppState, tab *TabSession, ops *OpsManagerState) {
 		})
 	})
 
-	q := strings.ToLower(strings.TrimSpace(ops.Filter.Get()))
-	all := ops.TmuxSessions.Get()
+	ui.Dynamic(func() {
+		q := strings.ToLower(strings.TrimSpace(ops.Filter.Get()))
+		all := ops.TmuxSessions.Get()
 	var filtered []opsprobe.TmuxSession
 	for _, ts := range all {
 		if q != "" && !strings.Contains(strings.ToLower(ts.Name), q) {
@@ -295,6 +296,7 @@ func renderOpsTmuxList(app *AppState, tab *TabSession, ops *OpsManagerState) {
 			})
 		}
 	})
+	})
 }
 
 func renderOpsCrontabList(app *AppState, tab *TabSession, ops *OpsManagerState) {
@@ -307,8 +309,9 @@ func renderOpsCrontabList(app *AppState, tab *TabSession, ops *OpsManagerState) 
 		})
 	})
 
-	q := strings.ToLower(strings.TrimSpace(ops.Filter.Get()))
-	all := ops.CronJobs.Get()
+	ui.Dynamic(func() {
+		q := strings.ToLower(strings.TrimSpace(ops.Filter.Get()))
+		all := ops.CronJobs.Get()
 	var filtered []opsprobe.CronJob
 	for _, cj := range all {
 		if q != "" &&
@@ -346,6 +349,7 @@ func renderOpsCrontabList(app *AppState, tab *TabSession, ops *OpsManagerState) 
 				ui.Text(cj.Command).Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.Text), s.SingleLine(true))
 			})
 		}
+	})
 	})
 }
 

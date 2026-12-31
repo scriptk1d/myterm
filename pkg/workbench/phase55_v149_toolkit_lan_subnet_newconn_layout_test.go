@@ -45,8 +45,8 @@ func TestPhase55ToolkitRenameCollapseSwitchesAndUniformIcons(t *testing.T) {
 	tt.Advance(45 * time.Millisecond)
 
 	// 1. Panel title is now localized as Toolkit, and the 6 legacy filter selector blocks are completely gone
-	if !tt.HasText("工具集") {
-		t.Fatal("expected redesigned sidebar panel title '工具集' in zh-CN")
+	if !tt.HasText("服务管理") {
+		t.Fatal("expected redesigned sidebar panel title '服务管理' in zh-CN")
 	}
 	for _, legacyFilter := range []string{"全部服务", "远程控制", "CF 穿透", "屏幕共享", "文件共享", "端口与链转发"} {
 		if _, found := tt.Find(legacyFilter); found {
@@ -59,10 +59,10 @@ func TestPhase55ToolkitRenameCollapseSwitchesAndUniformIcons(t *testing.T) {
 		lang string
 		want string
 	}{
-		{"en", "Toolkit"},
-		{"zh-TW", "工具集"},
-		{"ja", "ツールキット"},
-		{"zh-CN", "工具集"},
+		{"en", "Service Manager"},
+		{"zh-TW", "服務管理"},
+		{"ja", "サービス管理"},
+		{"zh-CN", "服务管理"},
 	} {
 		app.SetLanguage(tc.lang)
 		tt.Advance(25 * time.Millisecond)

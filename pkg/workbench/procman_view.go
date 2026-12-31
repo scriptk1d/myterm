@@ -49,6 +49,7 @@ type ProcManUIState struct {
 	SelectedPID    *ui.Signal[string]
 	SelectedPortID *ui.Signal[string]
 	ForwardedMap   *ui.Signal[map[int]string] // remotePort -> localBindAddr
+	AutoRefresh    *ui.Signal[bool]
 }
 
 func NewProcManUIState() *ProcManUIState {
@@ -71,6 +72,7 @@ func NewProcManUIState() *ProcManUIState {
 		SelectedPID:    ui.NewSignal(""),
 		SelectedPortID: ui.NewSignal(""),
 		ForwardedMap:   ui.NewSignalFunc(map[int]string{}, nil),
+		AutoRefresh:    ui.NewSignal(true),
 	}
 }
 
@@ -192,10 +194,14 @@ func syncProcManForwardedPortsMap(tab *TabSession) map[int]string {
 // RefreshProcessManager asynchronously inspects all running processes and listening sockets on tab (SSH or Local),
 // automatically elevating via `sudo` (and prompting via `SudoUI` when required) if `UseSudo` is enabled.
 func (a *AppState) RefreshProcessManager(tab *TabSession) {
-	a.refreshProcessManagerWithPass(tab, "")
+	a.refreshProcessManagerWithPass(tab, "", false)
 }
 
-func (a *AppState) refreshProcessManagerWithPass(tab *TabSession, sudoPwOverride string) {
+func (a *AppState) RefreshProcessManagerSilent(tab *TabSession) {
+	a.refreshProcessManagerWithPass(tab, "", true)
+}
+
+func (a *AppState) refreshProcessManagerWithPass(tab *TabSession, sudoPwOverride string, silent bool) {
 	if a == nil || a.ProcMan == nil {
 		return
 	}
@@ -222,8 +228,10 @@ func (a *AppState) refreshProcessManagerWithPass(tab *TabSession, sudoPwOverride
 	st.TargetLabel.Set(label)
 	st.IsRemoteSSH.Set(isSSH)
 	st.ForwardedMap.Set(syncProcManForwardedPortsMap(tab))
-	st.Loading.Set(true)
-	st.ErrorText.Set("")
+	if !silent {
+		st.Loading.Set(true)
+		st.ErrorText.Set("")
+	}
 	sortBy := st.SortBy.Peek()
 	sortDesc := st.SortDesc.Peek()
 
@@ -288,20 +296,22 @@ func (a *AppState) refreshProcessManagerWithPass(tab *TabSession, sudoPwOverride
 			if (winMode || detectedWindowsFallback) && tab != nil && !IsTabWindowsTarget(tab) {
 				a.SetTabTargetOS(tab, "windows")
 			}
-			st.Loading.Set(false)
+			if !silent {
+				st.Loading.Set(false)
+			}
 			errPart := ""
 			if err != nil {
 				errPart = err.Error()
 			}
 			combined := strings.TrimSpace(out + " " + errPart)
 
-			if useSudo && !winMode && !strings.Contains(out, "@@PROCMAN_PS@@") &&
+			if !silent && useSudo && !winMode && !strings.Contains(out, "@@PROCMAN_PS@@") &&
 				(IsSudoPasswordRequiredError(combined) || procman.IsPrivilegeOrSudoError(combined)) {
 				a.SetCachedSessionSudoPassword(tab, "")
 				st.ErrorText.Set(app_TP(a, "proc.sudo_prompt_note"))
 				a.RequestSudoPasswordModal(tab, "sudo inspect /proc & listening sockets", combined, func(pw string) {
 					a.SetCachedSessionSudoPassword(tab, pw)
-					a.refreshProcessManagerWithPass(tab, pw)
+					a.refreshProcessManagerWithPass(tab, pw, false)
 				})
 				return
 			}
@@ -596,6 +606,13 @@ func RenderProcessManagerDialog(app *AppState) {
 	}, nil)
 
 	ui.DialogBase(st.Open, func(backdrop, panel ui.Element) {
+		MountAdaptiveAutoRefresh(nil, 3*time.Second, 1500*time.Millisecond, func() bool {
+			return st.Open != nil && st.Open.Peek() &&
+				st.AutoRefresh != nil && st.AutoRefresh.Peek() &&
+				!app.HasBlockingModalOpenPeek()
+		}, func() {
+			app.RefreshProcessManagerSilent(resolveTargetTab())
+		})
 		backdrop.Style(
 			s.Align(s.Center),
 			s.Justify(s.Center),
@@ -684,6 +701,9 @@ func RenderProcessManagerDialog(app *AppState) {
 								GhostPillButton("MEM%"+sortArrow("mem"), "Sort by MEM%", sortBy == "mem", func() { app.CycleProcManSort("mem") })
 								GhostPillButton("PID"+sortArrow("pid"), "Sort by PID", sortBy == "pid", func() { app.CycleProcManSort("pid") })
 							}
+							RenderVirtAutoRefreshToggle(app, st.AutoRefresh, s.Palette.Accent, func() {
+								app.RefreshProcessManagerSilent(resolveTargetTab())
+							})
 							refLbl := app.T("proc.refresh")
 							if loading {
 								refLbl += "..."

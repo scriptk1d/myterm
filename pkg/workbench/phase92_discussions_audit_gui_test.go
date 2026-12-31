@@ -93,8 +93,12 @@ func TestPhase92_DiscussionsSecurityInvariantsAndRealGUIClickThrough(t *testing.
 	app.RevealPanel(PanelTunnels)
 	tt.Advance(60 * time.Millisecond)
 
-	if err := tt.Click(app.T("topo.open_main_btn")); err != nil {
-		t.Fatalf("real GUI click on unified Toolkit topology launcher %q failed: %v", app.T("topo.open_main_btn"), err)
+	if err := tt.Click(app.T("menu.tools")); err != nil {
+		t.Fatalf("real GUI click on top menu %q failed: %v", app.T("menu.tools"), err)
+	}
+	tt.Advance(40 * time.Millisecond)
+	if err := tt.Click(app.TP("topo.title")); err != nil {
+		t.Fatalf("real GUI click on Tools -> %q failed: %v", app.TP("topo.title"), err)
 	}
 	tt.Advance(60 * time.Millisecond)
 	if cur := app.ActiveTab(); cur == nil || cur.Kind != TabKindTopology {

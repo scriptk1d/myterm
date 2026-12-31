@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	s "github.com/scriptk1d/nothing/style"
@@ -73,6 +74,11 @@ type VSphereStudioState struct {
 	SnapDesc    *ui.Signal[string]
 	Snapshots   *ui.Signal[*[]vsphere.SnapshotInfo]
 	SnapLoading *ui.Signal[bool]
+
+	// Seamless background auto-refresh state
+	AutoRefresh   *ui.Signal[bool]
+	pollBurst     AdaptivePollBurst
+	refreshFlight atomic.Bool
 }
 
 var vsphereStudioStore sync.Map // map[*TabSession]*VSphereStudioState
@@ -116,6 +122,7 @@ func getVSphereStudioForTab(tab *TabSession) *VSphereStudioState {
 		SnapDesc:    ui.NewSignal(""),
 		Snapshots:   ui.NewSignal(&[]vsphere.SnapshotInfo{}),
 		SnapLoading: ui.NewSignal(false),
+		AutoRefresh: ui.NewSignal(true),
 	}
 	actual, _ := vsphereStudioStore.LoadOrStore(tab, st)
 	return actual.(*VSphereStudioState)
@@ -352,8 +359,45 @@ func (a *AppState) DisconnectVSphereTabAsync(tab *TabSession) {
 	}
 }
 
+func vsphereInventoriesEqual(a, b *vsphere.Inventory) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if len(a.Datacenters) != len(b.Datacenters) || len(a.Hosts) != len(b.Hosts) ||
+		len(a.Datastores) != len(b.Datastores) || len(a.VMs) != len(b.VMs) {
+		return false
+	}
+	for i := range a.Hosts {
+		x, y := a.Hosts[i], b.Hosts[i]
+		if x.RefID != y.RefID || x.ConnectionState != y.ConnectionState || x.PowerState != y.PowerState ||
+			x.InMaintenanceMode != y.InMaintenanceMode || x.CPUMHzUsed != y.CPUMHzUsed || x.MemUsedMB != y.MemUsedMB {
+			return false
+		}
+	}
+	for i := range a.VMs {
+		x, y := a.VMs[i], b.VMs[i]
+		if x.RefID != y.RefID || x.Name != y.Name || x.PowerState != y.PowerState ||
+			x.NumCPU != y.NumCPU || x.MemoryMB != y.MemoryMB || x.CPUUsageMHz != y.CPUUsageMHz ||
+			x.HostMemUsageMB != y.HostMemUsageMB || x.GuestIP != y.GuestIP || x.ToolsStatus != y.ToolsStatus ||
+			x.Annotation != y.Annotation {
+			return false
+		}
+	}
+	return true
+}
+
 // RefreshVSphereInventoryAsync refreshes datacenters, hosts, datastores, and VMs.
 func (a *AppState) RefreshVSphereInventoryAsync(tab *TabSession) {
+	a.refreshVSphereInventoryInternal(tab, false)
+}
+
+// RefreshVSphereInventorySilentAsync performs a background auto-refresh without disrupting scroll,
+// form inputs, or spamming error banners.
+func (a *AppState) RefreshVSphereInventorySilentAsync(tab *TabSession) {
+	a.refreshVSphereInventoryInternal(tab, true)
+}
+
+func (a *AppState) refreshVSphereInventoryInternal(tab *TabSession, silent bool) {
 	st := getVSphereStudioForTab(tab)
 	if st == nil {
 		return
@@ -364,18 +408,44 @@ func (a *AppState) RefreshVSphereInventoryAsync(tab *TabSession) {
 	if cli == nil {
 		return
 	}
+	if !st.refreshFlight.CompareAndSwap(false, true) {
+		return
+	}
+	wantSnapsRef := ""
+	if st.SelectedKind.Peek() == "vm" && st.DetailTab.Peek() == "snapshots" {
+		wantSnapsRef = st.SelectedRef.Peek()
+	}
 	go func() {
+		defer st.refreshFlight.Store(false)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		inv, err := cli.Inventory(ctx)
+		var snaps []vsphere.SnapshotInfo
+		var hasSnaps bool
+		if err == nil && wantSnapsRef != "" {
+			if sn, sErr := cli.VMSnapshots(ctx, wantSnapsRef); sErr == nil {
+				snaps = sn
+				hasSnaps = true
+			}
+		}
 		a.PostUI(func() {
 			if err != nil {
-				st.ErrorText.Set(err.Error())
+				if !silent {
+					st.ErrorText.Set(err.Error())
+				}
 				return
 			}
 			if inv != nil {
-				st.Inventory.Set(inv)
-				st.ErrorText.Set("")
+				if !vsphereInventoriesEqual(st.Inventory.Peek(), inv) {
+					st.Inventory.Set(inv)
+				}
+				if st.ErrorText.Peek() != "" {
+					st.ErrorText.Set("")
+				}
+			}
+			if hasSnaps && st.SelectedKind.Peek() == "vm" && st.SelectedRef.Peek() == wantSnapsRef {
+				cp := append([]vsphere.SnapshotInfo(nil), snaps...)
+				st.Snapshots.Set(&cp)
 			}
 		})
 	}()
@@ -489,6 +559,14 @@ func RenderVSphereStudioTab(app *AppState, tab *TabSession) {
 		return
 	}
 	accent := s.Hex(vsphereAccentHex)
+	MountAdaptiveAutoRefresh(&st.pollBurst, 5*time.Second, 1500*time.Millisecond, func() bool {
+		return st.AutoRefresh != nil && st.AutoRefresh.Peek() &&
+			st.Connected != nil && st.Connected.Peek() &&
+			app.IsTabCurrentlyVisiblePeek(tab) &&
+			!app.HasBlockingModalOpenPeek()
+	}, func() {
+		app.RefreshVSphereInventorySilentAsync(tab)
+	})
 
 	ui.Column().Style(
 		s.Width(s.Fill), s.Height(s.Fill),
@@ -540,6 +618,9 @@ func RenderVSphereStudioTab(app *AppState, tab *TabSession) {
 
 				ui.Dynamic(func() {
 					if st.Connected.Get() {
+						RenderVirtAutoRefreshToggle(app, st.AutoRefresh, accent, func() {
+							app.RefreshVSphereInventorySilentAsync(tab)
+						})
 						VirtHeaderActionBtn(app.T("vsphere.refresh"), app.TP("vsphere.refresh"), false, accent, func() {
 							app.RefreshVSphereInventoryAsync(tab)
 						})
@@ -817,35 +898,71 @@ func renderVSphereSidebar(app *AppState, tab *TabSession, st *VSphereStudioState
 	})
 }
 
+func lookupVSphereHost(inv *vsphere.Inventory, ref string) (vsphere.HostSummary, bool) {
+	if inv != nil {
+		for _, h := range inv.Hosts {
+			if h.RefID == ref {
+				return h, true
+			}
+		}
+	}
+	return vsphere.HostSummary{}, false
+}
+
+func lookupVSphereVM(inv *vsphere.Inventory, ref string) (vsphere.VMSummary, bool) {
+	if inv != nil {
+		for _, vm := range inv.VMs {
+			if vm.RefID == ref {
+				return vm, true
+			}
+		}
+	}
+	return vsphere.VMSummary{}, false
+}
+
 func renderVSphereDetailPane(app *AppState, tab *TabSession, st *VSphereStudioState) {
+	routeMemo := ui.NewMemo(func() string {
+		inv := st.Inventory.Get()
+		selKind := st.SelectedKind.Get()
+		selRef := st.SelectedRef.Get()
+		switch selKind {
+		case "host":
+			if _, ok := lookupVSphereHost(inv, selRef); ok {
+				return "host:" + selRef
+			}
+		case "vm":
+			if _, ok := lookupVSphereVM(inv, selRef); ok {
+				return "vm:" + selRef
+			}
+		}
+		return "overview"
+	})
+
 	ui.ScrollView().Style(s.Grow(1), s.Height(s.Fill)).Children(func() {
 		ui.Column().Style(s.Width(s.Fill), s.Padding(16), s.Gap(14)).Children(func() {
 			ui.Dynamic(func() {
-				invPtr := st.Inventory.Get()
-				var inv vsphere.Inventory
-				if invPtr != nil {
-					inv = *invPtr
-				}
-				selKind := st.SelectedKind.Get()
-				selRef := st.SelectedRef.Get()
-
-				switch selKind {
-				case "host":
-					for _, h := range inv.Hosts {
-						if h.RefID == selRef {
-							renderVSphereHostDetail(app, tab, st, h, inv)
-							return
+				route := routeMemo.Get()
+				switch {
+				case strings.HasPrefix(route, "host:"):
+					ref := strings.TrimPrefix(route, "host:")
+					ui.Dynamic(func() {
+						invPtr := st.Inventory.Get()
+						if h, ok := lookupVSphereHost(invPtr, ref); ok {
+							renderVSphereHostDetail(app, tab, st, h, *invPtr)
 						}
-					}
-				case "vm":
-					for _, vm := range inv.VMs {
-						if vm.RefID == selRef {
-							renderVSphereVMDetail(app, tab, st, vm)
-							return
+					})
+				case strings.HasPrefix(route, "vm:"):
+					renderVSphereVMDetailByRef(app, tab, st, strings.TrimPrefix(route, "vm:"))
+				default:
+					ui.Dynamic(func() {
+						invPtr := st.Inventory.Get()
+						var inv vsphere.Inventory
+						if invPtr != nil {
+							inv = *invPtr
 						}
-					}
+						renderVSphereOverviewDashboard(app, st, inv)
+					})
 				}
-				renderVSphereOverviewDashboard(app, st, inv)
 			})
 		})
 	})
@@ -953,59 +1070,67 @@ func renderVSphereHostDetail(app *AppState, tab *TabSession, st *VSphereStudioSt
 	})
 }
 
-func renderVSphereVMDetail(app *AppState, tab *TabSession, st *VSphereStudioState, vm vsphere.VMSummary) {
+func renderVSphereVMDetailByRef(app *AppState, tab *TabSession, st *VSphereStudioState, vmRef string) {
 	accent := s.Hex(vsphereAccentHex)
 
-	// VM Header + Power Action Toolbar (two clean rows so action buttons never clip)
-	ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-		ui.Column().Style(s.Gap(2)).Children(func() {
-			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				ui.Text(vm.Name).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-				stBg := s.Hex("#6b7280")
-				if vm.PowerState == "poweredOn" {
-					stBg = s.Hex("#10b981")
-				} else if vm.PowerState == "suspended" {
-					stBg = s.Hex("#f59e0b")
-				}
-				VirtStatusBadge(vm.PowerState, stBg)
+	// 1. VM Header + Power Action Toolbar (updates live when power/IP changes without unmounting forms below)
+	ui.Dynamic(func() {
+		_ = app.Locale.Get()
+		vm, ok := lookupVSphereVM(st.Inventory.Get(), vmRef)
+		if !ok {
+			return
+		}
+		ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			ui.Column().Style(s.Gap(2)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+					ui.Text(vm.Name).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+					stBg := s.Hex("#6b7280")
+					if vm.PowerState == "poweredOn" {
+						stBg = s.Hex("#10b981")
+					} else if vm.PowerState == "suspended" {
+						stBg = s.Hex("#f59e0b")
+					}
+					VirtStatusBadge(vm.PowerState, stBg)
+				})
+				ui.Text(fmt.Sprintf("%d vCPU · %d MB RAM · %s · IP: %s", vm.NumCPU, vm.MemoryMB, vm.GuestOS, fallbackDash(vm.GuestIP))).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 			})
-			ui.Text(fmt.Sprintf("%d vCPU · %d MB RAM · %s · IP: %s", vm.NumCPU, vm.MemoryMB, vm.GuestOS, fallbackDash(vm.GuestIP))).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-		})
 
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
-			if vm.PowerState != "poweredOn" {
-				VirtPowerActionBtn(app.T("vsphere.power_on"), true, false, accent, func() {
-					app.runVSphereVMPowerAsync(tab, vm.RefID, vsphere.PowerOn)
-				})
-			} else {
-				VirtPowerActionBtn(app.T("vsphere.open_console"), true, false, accent, func() {
-					app.OpenVSphereWebMKSConsoleAsync(tab, vm)
-				})
-				VirtPowerActionBtn(app.T("vsphere.shutdown"), false, false, accent, func() {
-					app.runVSphereVMPowerAsync(tab, vm.RefID, vsphere.ShutdownGuest)
-				})
-				VirtPowerActionBtn(app.T("vsphere.reboot"), false, false, accent, func() {
-					app.runVSphereVMPowerAsync(tab, vm.RefID, vsphere.RebootGuest)
-				})
-				VirtPowerActionBtn(app.T("vsphere.suspend"), false, false, accent, func() {
-					app.runVSphereVMPowerAsync(tab, vm.RefID, vsphere.Suspend)
-				})
-				VirtPowerActionBtn(app.T("vsphere.power_off"), false, true, accent, func() {
-					app.RequestConfirmDialog(ConfirmRequest{
-						Title:        app.TP("vsphere.power_off") + " · " + vm.Name,
-						Message:      fmt.Sprintf("Immediately cut virtual power to %q?", vm.Name),
-						Impact:       app.TP("confirm.force_stop_impact"),
-						Severity:     dialog.SeverityDanger,
-						ConfirmLabel: app.TP("vsphere.power_off"),
-						OnConfirm:    func() { app.runVSphereVMPowerAsync(tab, vm.RefID, vsphere.PowerOff) },
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6), s.Wrap(true)).Children(func() {
+				if vm.PowerState != "poweredOn" {
+					VirtPowerActionBtn(app.T("vsphere.power_on"), true, false, accent, func() {
+						app.runVSphereVMPowerAsync(tab, vm.RefID, vsphere.PowerOn)
 					})
-				})
-			}
+				} else {
+					VirtPowerActionBtn(app.T("vsphere.open_console"), true, false, accent, func() {
+						app.OpenVSphereWebMKSConsoleAsync(tab, vm)
+					})
+					VirtPowerActionBtn(app.T("vsphere.shutdown"), false, false, accent, func() {
+						app.runVSphereVMPowerAsync(tab, vm.RefID, vsphere.ShutdownGuest)
+					})
+					VirtPowerActionBtn(app.T("vsphere.reboot"), false, false, accent, func() {
+						app.runVSphereVMPowerAsync(tab, vm.RefID, vsphere.RebootGuest)
+					})
+					VirtPowerActionBtn(app.T("vsphere.suspend"), false, false, accent, func() {
+						app.runVSphereVMPowerAsync(tab, vm.RefID, vsphere.Suspend)
+					})
+					VirtPowerActionBtn(app.T("vsphere.power_off"), false, true, accent, func() {
+						app.RequestConfirmDialog(ConfirmRequest{
+							Title:        app.TP("vsphere.power_off") + " · " + vm.Name,
+							Message:      fmt.Sprintf("Immediately cut virtual power to %q?", vm.Name),
+							Impact:       app.TP("confirm.force_stop_impact"),
+							Severity:     dialog.SeverityDanger,
+							ConfirmLabel: app.TP("vsphere.power_off"),
+							OnConfirm:    func() { app.runVSphereVMPowerAsync(tab, vm.RefID, vsphere.PowerOff) },
+						})
+					})
+				}
+			})
 		})
 	})
 
-	// Sub-tab bar: Summary | Console | Hardware & Config | Snapshots (unified VirtStudioKit)
+	// 2. Sub-tab bar: Summary | Console | Hardware & Config | Snapshots
 	ui.Dynamic(func() {
+		_ = app.Locale.Get()
 		VirtSubTabBar([]VirtTabItem{
 			{ID: "summary", Label: app.T("vsphere.tab_summary")},
 			{ID: "console", Label: app.T("vsphere.tab_console")},
@@ -1014,19 +1139,21 @@ func renderVSphereVMDetail(app *AppState, tab *TabSession, st *VSphereStudioStat
 		}, st.DetailTab.Get(), accent, func(id string) {
 			st.DetailTab.Set(id)
 			if id == "snapshots" {
-				app.loadVSphereSnapshotsAsync(tab, vm.RefID)
+				app.loadVSphereSnapshotsAsync(tab, vmRef)
 			}
 		})
 	})
 
-	// Active Sub-tab body
+	// 3. Active Sub-tab body: forms stay permanently mounted across background refreshes!
 	ui.Dynamic(func() {
 		switch st.DetailTab.Get() {
 		case "console":
 			ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
 					renderVSphereActionBtn(app.T("vsphere.open_console"), accent, func() {
-						app.OpenVSphereWebMKSConsoleAsync(tab, vm)
+						if vm, ok := lookupVSphereVM(st.Inventory.Peek(), vmRef); ok {
+							app.OpenVSphereWebMKSConsoleAsync(tab, vm)
+						}
 					})
 					ui.Text(func() string { return st.ConsoleInfo.Get() }).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 				})
@@ -1072,7 +1199,7 @@ func renderVSphereVMDetail(app *AppState, tab *TabSession, st *VSphereStudioStat
 				})
 				ui.Row().Children(func() {
 					renderVSphereActionBtn(app.T("vsphere.cfg_apply"), accent, func() {
-						app.applyVSphereVMConfigAsync(tab, vm.RefID)
+						app.applyVSphereVMConfigAsync(tab, vmRef)
 					})
 				})
 			})
@@ -1097,11 +1224,12 @@ func renderVSphereVMDetail(app *AppState, tab *TabSession, st *VSphereStudioStat
 						)
 					})
 					renderVSphereActionBtn(app.T("vsphere.snap_create"), accent, func() {
-						app.createVSphereSnapshotAsync(tab, vm.RefID)
+						app.createVSphereSnapshotAsync(tab, vmRef)
 					})
 				})
 
 				ui.Dynamic(func() {
+					_ = app.Locale.Get()
 					snapsPtr := st.Snapshots.Get()
 					var snaps []vsphere.SnapshotInfo
 					if snapsPtr != nil {
@@ -1110,6 +1238,10 @@ func renderVSphereVMDetail(app *AppState, tab *TabSession, st *VSphereStudioStat
 					if len(snaps) == 0 {
 						ui.Text(app.T("vsphere.snap_empty")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 						return
+					}
+					vmName := vmRef
+					if vm, ok := lookupVSphereVM(st.Inventory.Peek(), vmRef); ok {
+						vmName = vm.Name
 					}
 					ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 						for _, sn := range snaps {
@@ -1127,21 +1259,21 @@ func renderVSphereVMDetail(app *AppState, tab *TabSession, st *VSphereStudioStat
 									VirtPowerActionBtn(app.T("vsphere.snap_revert"), false, false, accent, func() {
 										app.RequestConfirmDialog(ConfirmRequest{
 											Title:        app.TP("vsphere.snap_revert") + " · " + sn.Name,
-											Message:      fmt.Sprintf("Revert %q to snapshot %q?", vm.Name, sn.Name),
+											Message:      fmt.Sprintf("Revert %q to snapshot %q?", vmName, sn.Name),
 											Impact:       app.TP("confirm.snap_rollback_impact"),
 											Severity:     dialog.SeverityWarning,
 											ConfirmLabel: app.TP("vsphere.snap_revert"),
-											OnConfirm:    func() { app.revertVSphereSnapshotAsync(tab, vm.RefID, sn.RefID) },
+											OnConfirm:    func() { app.revertVSphereSnapshotAsync(tab, vmRef, sn.RefID) },
 										})
 									})
 									VirtPowerActionBtn(app.T("vsphere.snap_delete"), false, true, accent, func() {
 										app.RequestConfirmDialog(ConfirmRequest{
 											Title:        app.TP("vsphere.snap_delete") + " · " + sn.Name,
-											Message:      fmt.Sprintf("Permanently delete snapshot %q from %q?", sn.Name, vm.Name),
+											Message:      fmt.Sprintf("Permanently delete snapshot %q from %q?", sn.Name, vmName),
 											Impact:       app.TP("confirm.snap_delete_impact"),
 											Severity:     dialog.SeverityDanger,
 											ConfirmLabel: app.TP("vsphere.snap_delete"),
-											OnConfirm:    func() { app.removeVSphereSnapshotAsync(tab, vm.RefID, sn.RefID) },
+											OnConfirm:    func() { app.removeVSphereSnapshotAsync(tab, vmRef, sn.RefID) },
 										})
 									})
 								})
@@ -1153,14 +1285,22 @@ func renderVSphereVMDetail(app *AppState, tab *TabSession, st *VSphereStudioStat
 
 		default: // summary
 			ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-				ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Wrap(true)).Children(func() {
-					renderVSphereKPICard("vCPU", strconv.Itoa(int(vm.NumCPU)), fmt.Sprintf("%d MHz", vm.CPUUsageMHz), accent)
-					renderVSphereKPICard("Memory", fmt.Sprintf("%d MB", vm.MemoryMB), fmt.Sprintf("Active %d MB", vm.HostMemUsageMB), s.Hex("#8b5cf6"))
-					renderVSphereKPICard("Guest IP", fallbackDash(vm.GuestIP), fallbackDash(vm.HostName), s.Hex("#10b981"))
-					renderVSphereKPICard("VMware Tools", formatVSphereToolsStatus(app, vm.ToolsStatus), vm.UUID, s.Hex("#f59e0b"))
+				// Live KPI cards re-render reactively without unmounting CloneName input below!
+				ui.Dynamic(func() {
+					_ = app.Locale.Get()
+					vm, ok := lookupVSphereVM(st.Inventory.Get(), vmRef)
+					if !ok {
+						return
+					}
+					ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Wrap(true)).Children(func() {
+						renderVSphereKPICard("vCPU", strconv.Itoa(int(vm.NumCPU)), fmt.Sprintf("%d MHz", vm.CPUUsageMHz), accent)
+						renderVSphereKPICard("Memory", fmt.Sprintf("%d MB", vm.MemoryMB), fmt.Sprintf("Active %d MB", vm.HostMemUsageMB), s.Hex("#8b5cf6"))
+						renderVSphereKPICard("Guest IP", fallbackDash(vm.GuestIP), fallbackDash(vm.HostName), s.Hex("#10b981"))
+						renderVSphereKPICard("VMware Tools", formatVSphereToolsStatus(app, vm.ToolsStatus), vm.UUID, s.Hex("#f59e0b"))
+					})
 				})
 
-				// Clone & Delete bar
+				// Clone & Delete bar (CloneName TextInput stays permanently mounted outside Inventory Dynamic!)
 				ui.Row().Style(
 					s.Width(s.Fill), s.Padding(12), s.Radius(8),
 					s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
@@ -1173,28 +1313,35 @@ func renderVSphereVMDetail(app *AppState, tab *TabSession, st *VSphereStudioStat
 							s.FontSize(11), s.TextColor(s.Palette.Text),
 						)
 						renderVSphereActionBtn(app.T("vsphere.clone_vm"), accent, func() {
-							app.cloneVSphereVMAsync(tab, vm.RefID)
+							app.cloneVSphereVMAsync(tab, vmRef)
 						})
 					})
-					VirtPowerActionBtnState(
-						app.T("vsphere.delete_vm"),
-						false,
-						true,
-						vm.PowerState == "poweredOn",
-						app.TP("confirm.vm_must_stop_first"),
-						accent,
-						func() {
-							app.RequestConfirmDialog(ConfirmRequest{
-								Title:            app.TP("vsphere.delete_vm") + " · " + vm.Name,
-								Message:          fmt.Sprintf(app.TP("vsphere.confirm_delete_msg"), vm.Name),
-								Impact:           app.TP("confirm.destroy_vm_impact"),
-								Severity:         dialog.SeverityDanger,
-								ConfirmLabel:     app.TP("vsphere.delete_vm"),
-								RequireTypedText: vm.Name,
-								OnConfirm:        func() { app.deleteVSphereVMAsync(tab, vm.RefID) },
-							})
-						},
-					)
+					ui.Dynamic(func() {
+						_ = app.Locale.Get()
+						vm, ok := lookupVSphereVM(st.Inventory.Get(), vmRef)
+						if !ok {
+							return
+						}
+						VirtPowerActionBtnState(
+							app.T("vsphere.delete_vm"),
+							false,
+							true,
+							vm.PowerState == "poweredOn",
+							app.TP("confirm.vm_must_stop_first"),
+							accent,
+							func() {
+								app.RequestConfirmDialog(ConfirmRequest{
+									Title:            app.TP("vsphere.delete_vm") + " · " + vm.Name,
+									Message:          fmt.Sprintf(app.TP("vsphere.confirm_delete_msg"), vm.Name),
+									Impact:           app.TP("confirm.destroy_vm_impact"),
+									Severity:         dialog.SeverityDanger,
+									ConfirmLabel:     app.TP("vsphere.delete_vm"),
+									RequireTypedText: vm.Name,
+									OnConfirm:        func() { app.deleteVSphereVMAsync(tab, vm.RefID) },
+								})
+							},
+						)
+					})
 				})
 			})
 		}
@@ -1239,6 +1386,7 @@ func (a *AppState) runVSphereVMPowerAsync(tab *TabSession, vmRef string, action 
 				return
 			}
 			st.ErrorText.Set("")
+			st.pollBurst.Trigger(18 * time.Second)
 			a.RefreshVSphereInventoryAsync(tab)
 		})
 	}()
@@ -1265,6 +1413,7 @@ func (a *AppState) runVSphereHostMaintenanceAsync(tab *TabSession, hostRef strin
 				return
 			}
 			st.ErrorText.Set("")
+			st.pollBurst.Trigger(18 * time.Second)
 			a.RefreshVSphereInventoryAsync(tab)
 		})
 	}()
@@ -1299,6 +1448,7 @@ func (a *AppState) applyVSphereVMConfigAsync(tab *TabSession, vmRef string) {
 				return
 			}
 			st.ErrorText.Set("")
+			st.pollBurst.Trigger(18 * time.Second)
 			a.RefreshVSphereInventoryAsync(tab)
 		})
 	}()
@@ -1361,6 +1511,7 @@ func (a *AppState) createVSphereSnapshotAsync(tab *TabSession, vmRef string) {
 			st.SnapName.Set("")
 			st.SnapDesc.Set("")
 			st.ErrorText.Set("")
+			st.pollBurst.Trigger(18 * time.Second)
 			a.loadVSphereSnapshotsAsync(tab, vmRef)
 		})
 	}()
@@ -1387,6 +1538,7 @@ func (a *AppState) revertVSphereSnapshotAsync(tab *TabSession, vmRef, snapRef st
 				return
 			}
 			st.ErrorText.Set("")
+			st.pollBurst.Trigger(18 * time.Second)
 			a.RefreshVSphereInventoryAsync(tab)
 		})
 	}()
@@ -1413,6 +1565,7 @@ func (a *AppState) removeVSphereSnapshotAsync(tab *TabSession, vmRef, snapRef st
 				return
 			}
 			st.ErrorText.Set("")
+			st.pollBurst.Trigger(18 * time.Second)
 			a.loadVSphereSnapshotsAsync(tab, vmRef)
 		})
 	}()
@@ -1446,6 +1599,7 @@ func (a *AppState) cloneVSphereVMAsync(tab *TabSession, vmRef string) {
 				return
 			}
 			st.ErrorText.Set("")
+			st.pollBurst.Trigger(18 * time.Second)
 			a.RefreshVSphereInventoryAsync(tab)
 		})
 	}()

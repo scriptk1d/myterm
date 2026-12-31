@@ -11,7 +11,7 @@ package workbench
 
 func init() {
 	rows := map[string][4]string{
-		"rsync.open_toolkit_server": {"打开工具集 Rsync 服务端", "開啟工具集 Rsync 伺服器", "Open Toolkit Rsync Server", "ツールキット Rsync サーバーを開く"},
+		"rsync.open_toolkit_server": {"打开服务管理 Rsync 服务端", "開啟服務管理 Rsync 伺服器", "Open Service Manager Rsync Server", "サービス管理 Rsync サーバーを開く"},
 		"rsync.srv_nic_lbl":         {"监听网卡 / 地址", "監聽網卡 / 位址", "Listen Interface / IP", "待受インターフェース / IP"},
 		"rsync.srv_nic_all":         {"0.0.0.0 (监听全部网卡)", "0.0.0.0 (監聽全部網卡)", "0.0.0.0 (All Interfaces)", "0.0.0.0 (全インターフェース)"},
 		"rsync.srv_nic_loopback":    {"127.0.0.1 (仅本机回环)", "127.0.0.1 (僅本機迴環)", "127.0.0.1 (Loopback Only)", "127.0.0.1 (ループバックのみ)"},

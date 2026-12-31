@@ -93,7 +93,7 @@ func PanelMetaFor(id PanelID) PanelMeta {
 	case PanelQuickBar:
 		return PanelMeta{ID: PanelQuickBar, TitleKey: "panel.quickbar", Fallback: "QuickBar", Icon: IconBolt}
 	case PanelTunnels:
-		return PanelMeta{ID: PanelTunnels, TitleKey: "panel.tunnels", Fallback: "Toolkit", Icon: IconTunnel}
+		return PanelMeta{ID: PanelTunnels, TitleKey: "panel.tunnels", Fallback: "Service Manager", Icon: IconTunnel}
 	case PanelPeers:
 		return PanelMeta{ID: PanelPeers, TitleKey: "panel.peers", Fallback: "Peers", Icon: IconPeers}
 	case PanelPacket:

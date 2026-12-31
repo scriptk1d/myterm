@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	s "github.com/scriptk1d/nothing/style"
@@ -110,6 +111,11 @@ type KVMStudioState struct {
 	EditRawXML      *ui.Signal[string]
 	OrigRawXML      *ui.Signal[string]
 	lastLoadedVMKey string
+
+	// Seamless background auto-refresh state
+	AutoRefresh   *ui.Signal[bool]
+	pollBurst     AdaptivePollBurst
+	refreshFlight atomic.Bool
 }
 
 // NewKVMStudioState constructs an isolated reactive model for a KVM Virtualization Workbench tab.
@@ -177,6 +183,7 @@ func NewKVMStudioState(initialURI string) *KVMStudioState {
 		NewSnapDesc:    ui.NewSignal(""),
 		EditRawXML:     ui.NewSignal(""),
 		OrigRawXML:     ui.NewSignal(""),
+		AutoRefresh:    ui.NewSignal(true),
 	}
 }
 
@@ -648,13 +655,45 @@ func (a *AppState) resolveHypervisorContextByURI(rawHypervisorURI string) (*TabS
 	return nil, nil, false, ""
 }
 
+func kvmDomainSummariesEqual(a, b []libvirt.DomainSummary) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := a[i], b[i]
+		if x.Ref.Name != y.Ref.Name || x.Ref.UUID != y.Ref.UUID || x.Ref.ID != y.Ref.ID ||
+			x.Info.State != y.Info.State || x.Info.NrVirtCPU != y.Info.NrVirtCPU ||
+			x.Info.MemoryKiB != y.Info.MemoryKiB || x.Info.MaxMemKiB != y.Info.MaxMemKiB ||
+			x.Autostart != y.Autostart || len(x.RawXML) != len(y.RawXML) ||
+			strings.Join(x.GuestIPs, ",") != strings.Join(y.GuestIPs, ",") {
+			return false
+		}
+	}
+	return true
+}
+
 // RefreshKVMStudio queries domains, hypervisor node info, storage pools, networks, and snapshots over pure-Go Libvirt XDR RPC.
 func (a *AppState) RefreshKVMStudio(studioTab *TabSession, st *KVMStudioState) {
-	if a == nil || st == nil || st.Loading.Peek() {
+	a.refreshKVMStudioInternal(studioTab, st, false)
+}
+
+// RefreshKVMStudioSilent performs a background auto-refresh without flashing Loading spinners,
+// overriding Host Overview selection, or spamming error/privilege modals.
+func (a *AppState) RefreshKVMStudioSilent(studioTab *TabSession, st *KVMStudioState) {
+	a.refreshKVMStudioInternal(studioTab, st, true)
+}
+
+func (a *AppState) refreshKVMStudioInternal(studioTab *TabSession, st *KVMStudioState, silent bool) {
+	if a == nil || st == nil {
 		return
 	}
-	st.Loading.Set(true)
-	st.ErrorText.Set("")
+	if !st.refreshFlight.CompareAndSwap(false, true) {
+		return
+	}
+	if !silent {
+		st.Loading.Set(true)
+		st.ErrorText.Set("")
+	}
 
 	targetURI := st.TargetURI.Peek()
 	useSudo := st.UseSudo.Peek()
@@ -663,13 +702,19 @@ func (a *AppState) RefreshKVMStudio(studioTab *TabSession, st *KVMStudioState) {
 	hostTab, boundSSH := a.resolveBoundHostTabForKVM(studioTab, st)
 
 	a.SafeGo("kvm-studio-refresh", func(appCtx context.Context) {
+		defer st.refreshFlight.Store(false)
 		ctx, cancel := context.WithTimeout(appCtx, 12*time.Second)
 		defer cancel()
 
 		handle, err := a.ConnectKVMHypervisor(ctx, targetURI, hostTab, boundSSH, nil, useSudo, sudoPW)
 		if err != nil {
 			a.PostUI(func() {
-				st.Loading.Set(false)
+				if !silent {
+					st.Loading.Set(false)
+				}
+				if silent {
+					return
+				}
 				if pe, isPerm := libvirt.AsPermissionDenied(err); isPerm {
 					st.PermDenied.Set(pe)
 					st.ErrorText.Set(pe.Error())
@@ -715,15 +760,21 @@ func (a *AppState) RefreshKVMStudio(studioTab *TabSession, st *KVMStudioState) {
 
 		curSel := initSel
 		var selRef *libvirt.DomainRef
-		for i := range doms {
-			if doms[i].Ref.Name == curSel {
-				selRef = &doms[i].Ref
-				break
+		if curSel != "__host__" {
+			for i := range doms {
+				if doms[i].Ref.Name == curSel {
+					selRef = &doms[i].Ref
+					break
+				}
 			}
-		}
-		if selRef == nil && len(doms) > 0 {
-			curSel = doms[0].Ref.Name
-			selRef = &doms[0].Ref
+			// Auto-select first VM only on initial load (curSel == "") or when previously selected VM was deleted.
+			// NEVER override an explicit Host Overview ("__host__") selection!
+			if selRef == nil && len(doms) > 0 && curSel == "" {
+				curSel = doms[0].Ref.Name
+				selRef = &doms[0].Ref
+			} else if selRef == nil && curSel != "" {
+				curSel = "__host__"
+			}
 		}
 		var snaps []libvirt.SnapshotInfo
 		if selRef != nil {
@@ -734,10 +785,16 @@ func (a *AppState) RefreshKVMStudio(studioTab *TabSession, st *KVMStudioState) {
 		hostName := handle.HostName
 
 		a.PostUI(func() {
-			st.Loading.Set(false)
-			st.PermDenied.Set(nil)
+			if !silent {
+				st.Loading.Set(false)
+			}
+			if st.PermDenied.Peek() != nil {
+				st.PermDenied.Set(nil)
+			}
 			if dErr != nil {
-				st.ErrorText.Set(dErr.Error())
+				if !silent {
+					st.ErrorText.Set(dErr.Error())
+				}
 				return
 			}
 			memGiB := float64(ni.MemoryKiB) / (1024.0 * 1024.0)
@@ -745,14 +802,21 @@ func (a *AppState) RefreshKVMStudio(studioTab *TabSession, st *KVMStudioState) {
 			if arch == "" {
 				arch = "x86_64"
 			}
-			st.HostArch.Set(arch)
+			if st.HostArch.Peek() != arch {
+				st.HostArch.Set(arch)
+			}
 			st.hostNodeName = hostName
 			st.hostCPUs = ni.CPUs
 			st.hostMemGiB = memGiB
 			st.hostSockPath = sockUsed
 			st.hasHostNode = true
-			st.HostSummary.Set(fmt.Sprintf(a.TP("kvm.host_summary_fmt"), hostName, arch, ni.CPUs, memGiB, sockUsed))
-			st.Domains.Set(doms)
+			nextHostSum := fmt.Sprintf(a.TP("kvm.host_summary_fmt"), hostName, arch, ni.CPUs, memGiB, sockUsed)
+			if st.HostSummary.Peek() != nextHostSum {
+				st.HostSummary.Set(nextHostSum)
+			}
+			if !kvmDomainSummariesEqual(st.Domains.Peek(), doms) {
+				st.Domains.Set(doms)
+			}
 			st.Pools.Set(pools)
 			st.Networks.Set(netNames)
 			st.NetworkDetails.Set(netInv.VirtualNetworks)
@@ -763,7 +827,7 @@ func (a *AppState) RefreshKVMStudio(studioTab *TabSession, st *KVMStudioState) {
 				st.NewVolPool.Set(pools[0].Ref.Name)
 			}
 			selChanged := false
-			if curSel != "" && st.SelectedVM.Peek() != curSel {
+			if curSel != "" && st.SelectedVM.Peek() == initSel && st.SelectedVM.Peek() != curSel {
 				st.SelectedVM.Set(curSel)
 				selChanged = true
 			}
@@ -1012,6 +1076,7 @@ func (a *AppState) RunKVMDomainActionAsync(
 			}
 			if st != nil {
 				st.lastLoadedVMKey = ""
+				st.pollBurst.Trigger(18 * time.Second)
 				a.RefreshKVMStudio(studioTab, st)
 			}
 			if hostTab != nil {
@@ -1416,6 +1481,14 @@ func kvmSectionCardStyle() s.Attr {
 // RenderKVMStudioTab renders the full full-featured KVM Virtualization Workbench inside a Main-View tab.
 func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 	st := getKVMStudioForTab(tab)
+	MountAdaptiveAutoRefresh(&st.pollBurst, 5*time.Second, 1500*time.Millisecond, func() bool {
+		return st != nil && st.AutoRefresh != nil && st.AutoRefresh.Peek() &&
+			st.PermDenied.Peek() == nil &&
+			app.IsTabCurrentlyVisiblePeek(tab) &&
+			!app.HasBlockingModalOpenPeek()
+	}, func() {
+		app.RefreshKVMStudioSilent(tab, st)
+	})
 
 	ui.Column().Style(
 		s.Width(s.Fill),
@@ -1580,6 +1653,9 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 						app.Bookmarks.Set(next)
 						_ = app.SaveVault()
 						app.StatusBanner.Set(app.TP("kvm.saved_bookmark_ok") + " (" + bmName + ")")
+					})
+					RenderVirtAutoRefreshToggle(app, st.AutoRefresh, s.Palette.Accent, func() {
+						app.RefreshKVMStudioSilent(tab, st)
 					})
 					refLbl := app.T("ui.refresh")
 					if loading {
@@ -1753,42 +1829,85 @@ func RenderKVMStudioTab(app *AppState, tab *TabSession) {
 					})
 				})
 
+				kvmRouteMemo := ui.NewMemo(func() string {
+					selName := st.SelectedVM.Get()
+					activeSection := st.InspectorTab.Get()
+					if selName == "" || selName == "__host__" {
+						return "host"
+					}
+					for _, d := range st.Domains.Get() {
+						if d.Ref.Name == selName {
+							return "vm:" + selName + ":" + activeSection
+						}
+					}
+					return "host"
+				})
+
 				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill), s.Height(0), s.MinHeight(0), s.PaddingRight(10)).Children(func() {
 					ui.Dynamic(func() {
 						_ = app.Locale.Get()
-						doms := st.Domains.Get()
-						selName := st.SelectedVM.Get()
-						activeSection := st.InspectorTab.Get()
-
-						var cur *libvirt.DomainSummary
-						for i := range doms {
-							if doms[i].Ref.Name == selName {
-								cur = &doms[i]
-								break
-							}
-						}
-						if cur == nil {
-							renderKVMHostOverviewDashboard(app, tab, st, doms)
+						route := kvmRouteMemo.Get()
+						if route == "host" {
+							ui.Dynamic(func() {
+								renderKVMHostOverviewDashboard(app, tab, st, st.Domains.Get())
+							})
 							return
 						}
-						d := *cur
+						selName := st.SelectedVM.Peek()
+						activeSection := st.InspectorTab.Peek()
 						ht, _ := app.resolveBoundHostTabForKVM(tab, st)
+						lookupCur := func(reactive bool) (libvirt.DomainSummary, bool) {
+							var list []libvirt.DomainSummary
+							if reactive {
+								list = st.Domains.Get()
+							} else {
+								list = st.Domains.Peek()
+							}
+							for _, item := range list {
+								if item.Ref.Name == selName {
+									return item, true
+								}
+							}
+							return libvirt.DomainSummary{}, false
+						}
 
 						switch activeSection {
 						case "compute":
-							renderKVMComputeInspector(app, tab, st, ht, d)
-						case "storage":
-							renderKVMStorageAndISOInspector(app, tab, st, ht, d)
-						case "network":
-							renderKVMNetworkInspector(app, tab, st, ht, d)
-						case "display":
-							renderKVMDisplayInspector(app, tab, st, ht, d)
-						case "snapshots":
-							renderKVMSnapshotsInspector(app, tab, st, ht, d)
+							if d, ok := lookupCur(false); ok {
+								renderKVMComputeInspector(app, tab, st, ht, d)
+							}
 						case "xml":
-							renderKVMRawXMLInspector(app, tab, st, ht, d)
+							if d, ok := lookupCur(false); ok {
+								renderKVMRawXMLInspector(app, tab, st, ht, d)
+							}
+						case "snapshots":
+							if d, ok := lookupCur(false); ok {
+								renderKVMSnapshotsInspector(app, tab, st, ht, d)
+							}
+						case "storage":
+							ui.Dynamic(func() {
+								if d, ok := lookupCur(true); ok {
+									renderKVMStorageAndISOInspector(app, tab, st, ht, d)
+								}
+							})
+						case "network":
+							ui.Dynamic(func() {
+								if d, ok := lookupCur(true); ok {
+									renderKVMNetworkInspector(app, tab, st, ht, d)
+								}
+							})
+						case "display":
+							ui.Dynamic(func() {
+								if d, ok := lookupCur(true); ok {
+									renderKVMDisplayInspector(app, tab, st, ht, d)
+								}
+							})
 						default:
-							renderKVMOverviewInspector(app, tab, st, ht, d)
+							ui.Dynamic(func() {
+								if d, ok := lookupCur(true); ok {
+									renderKVMOverviewInspector(app, tab, st, ht, d)
+								}
+							})
 						}
 					})
 				})
@@ -3523,7 +3642,6 @@ func renderKVMDisplayInspector(app *AppState, studioTab *TabSession, st *KVMStud
 
 func renderKVMSnapshotsInspector(app *AppState, studioTab *TabSession, st *KVMStudioState, hostTab *TabSession, d libvirt.DomainSummary) {
 	hostURI := st.TargetURI.Peek()
-	snaps := st.Snapshots.Get()
 
 	ui.Column().Style(kvmSectionCardStyle()).Children(func() {
 		ui.Text(app.T("kvm.tab_snapshots")).Style(s.FontSize(12.5), s.FontWeight(s.Bold))
@@ -3546,7 +3664,9 @@ func renderKVMSnapshotsInspector(app *AppState, studioTab *TabSession, st *KVMSt
 			})
 		})
 
-		if len(snaps) == 0 {
+		ui.Dynamic(func() {
+			snaps := st.Snapshots.Get()
+			if len(snaps) == 0 {
 			ui.Row().Style(
 				s.Width(s.Fill),
 				s.Padding(12, 12),
@@ -3614,7 +3734,8 @@ func renderKVMSnapshotsInspector(app *AppState, studioTab *TabSession, st *KVMSt
 					})
 				})
 			})
-		}
+			}
+		})
 	})
 }
 

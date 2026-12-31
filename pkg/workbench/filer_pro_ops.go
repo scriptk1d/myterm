@@ -252,11 +252,7 @@ func (a *AppState) ClearFilerSelection() {
 
 // PruneFilerSelectionToCurrentItems drops any selected keys that are no longer present in `items` (or equal to `".."`).
 func (a *AppState) PruneFilerSelectionToCurrentItems(items []FilerItem) {
-	if a == nil || a.SelectedFiles == nil {
-		return
-	}
-	keys := a.SelectedFiles.PeekKeys()
-	if len(keys) == 0 {
+	if a == nil {
 		return
 	}
 	valid := make(map[string]bool, len(items))
@@ -265,14 +261,24 @@ func (a *AppState) PruneFilerSelectionToCurrentItems(items []FilerItem) {
 			valid[it.Path] = true
 		}
 	}
-	var kept []string
-	for _, k := range keys {
-		if valid[k] {
-			kept = append(kept, k)
+	if a.SelectedFiles != nil {
+		keys := a.SelectedFiles.PeekKeys()
+		if len(keys) > 0 {
+			var kept []string
+			for _, k := range keys {
+				if valid[k] {
+					kept = append(kept, k)
+				}
+			}
+			if len(kept) != len(keys) {
+				a.SelectedFiles.Replace(kept...)
+			}
 		}
 	}
-	if len(kept) != len(keys) {
-		a.SelectedFiles.Replace(kept...)
+	if a.SelectedFile != nil {
+		if cur := a.SelectedFile.Peek(); cur != "" && !valid[cur] {
+			a.SelectedFile.Set("")
+		}
 	}
 }
 

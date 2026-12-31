@@ -128,6 +128,39 @@ func NewMockServer() *MockServer {
 }
 
 // Close shuts down the mock server.
+
+
+// SeedResource appends or updates a ClusterResource in the mock cluster for testing large inventories.
+func (m *MockServer) SeedResource(res ClusterResource) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.resources {
+		if m.resources[i].ID == res.ID {
+			m.resources[i] = res
+			return
+		}
+	}
+	m.resources = append(m.resources, res)
+}
+
+// SetGuestTelemetry mutates a mock guest's live status and CPU/RAM telemetry to test background auto-refresh.
+func (m *MockServer) SetGuestTelemetry(id, status string, cpu float64, mem int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.resources {
+		if m.resources[i].ID == id {
+			if status != "" {
+				m.resources[i].Status = status
+			}
+			m.resources[i].CPU = cpu
+			if mem > 0 {
+				m.resources[i].Mem = mem
+			}
+			break
+		}
+	}
+}
+
 func (m *MockServer) Close() {
 	if m != nil && m.Server != nil {
 		m.Server.Close()

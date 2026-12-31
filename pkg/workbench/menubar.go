@@ -752,7 +752,10 @@ func PopulateToolsMenu(m *ui.Menu, app *AppState) {
 	// Top-level Quick Studio Launchers (filtered dynamically to mounted modules)
 	hasStudioLaunchers := false
 	if app.HasFeature(FeatNetTopo) {
-		m.Item(app.TP("topo.tab_title")).OnClick(func() {
+		m.Item(app.TP("topo.title")).OnClick(func() {
+			app.OpenNetworkTopology(TopoScopeAll)
+		})
+		m.Item(app.TP("rtopo.menu_item")).OnClick(func() {
 			app.OpenRemoteHostTopology(opsTarget)
 		})
 		hasStudioLaunchers = true
@@ -772,6 +775,12 @@ func PopulateToolsMenu(m *ui.Menu, app *AppState) {
 	if app.HasFeature(FeatCryptoLab) {
 		m.Item(app.TP("menu.cryptolab_studio")).OnClick(func() {
 			app.OpenCryptoLabStudio("")
+		})
+		hasStudioLaunchers = true
+	}
+	if app.HasFeature(FeatKeePass) {
+		m.Item(app.TP("menu.keyring_studio")).OnClick(func() {
+			app.OpenKeyringStudio("vaults")
 		})
 		hasStudioLaunchers = true
 	}
@@ -944,7 +953,10 @@ func PopulateToolsMenu(m *ui.Menu, app *AppState) {
 	if app.HasFeature(FeatNetTopo) || app.HasFeature(FeatSerialPkt) || app.HasFeature(FeatTunnels) || app.HasFeature(FeatMyDesk) || app.HasFeature(FeatWireGuard) {
 		m.Submenu(app.TP("tools.cat_net"), func(sub *ui.Menu) {
 			if app.HasFeature(FeatNetTopo) {
-				sub.Item(app.TP("topo.tab_title")).OnClick(func() {
+				sub.Item(app.TP("topo.title")).OnClick(func() {
+					app.OpenNetworkTopology(TopoScopeAll)
+				})
+				sub.Item(app.TP("rtopo.menu_item")).OnClick(func() {
 					app.OpenRemoteHostTopology(opsTarget)
 				})
 			}

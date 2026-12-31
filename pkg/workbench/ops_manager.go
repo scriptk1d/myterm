@@ -83,6 +83,8 @@ type OpsManagerState struct {
 	Filter           *ui.Signal[string]
 	StateFilter      *ui.Signal[string]
 	ToolbarExpanded  *ui.Signal[bool]
+	AutoRefresh      *ui.Signal[bool]
+	pollBurst        AdaptivePollBurst
 	SortAlpha        *ui.Signal[bool]
 	ShowSystemTasks  *ui.Signal[bool] // "all", "active", "attention" 
 	Items            *ui.Signal[[]ServerWorkloadItem]
@@ -193,6 +195,7 @@ func NewOpsManagerState() *OpsManagerState {
 		Filter:           ui.NewSignal(""),
 		StateFilter:      ui.NewSignal("all"),
 		ToolbarExpanded:  ui.NewSignal(false),
+		AutoRefresh:      ui.NewSignal(true),
 		SortAlpha:        ui.NewSignal(false),
 		ShowSystemTasks:  ui.NewSignal(false),
 		Items:            ui.NewSignalFunc([]ServerWorkloadItem{}, nil),
@@ -720,10 +723,18 @@ func (a *AppState) refreshServerWorkloadsInternal(tab *TabSession, quietBanner b
 				ops.LastUpdated.Set(time.Now().Format("15:04:05"))
 				return
 			}
-			ops.Endpoint.Set(ep)
-			ops.ContainerRuntime.Set(string(ep.Kind))
-			ops.VMRuntime.Set(vRT)
-			ops.Items.Set(merged)
+			if ops.Endpoint.Peek() != ep {
+				ops.Endpoint.Set(ep)
+			}
+			if ops.ContainerRuntime.Peek() != string(ep.Kind) {
+				ops.ContainerRuntime.Set(string(ep.Kind))
+			}
+			if ops.VMRuntime.Peek() != vRT {
+				ops.VMRuntime.Set(vRT)
+			}
+			if !serverWorkloadSlicesEqual(ops.Items.Peek(), merged) {
+				ops.Items.Set(merged)
+			}
 			ops.LastUpdated.Set(time.Now().Format("15:04:05"))
 		})
 	}()
@@ -1729,8 +1740,73 @@ func (a *AppState) OpenWorkloadInteractiveTerminal(srcTab *TabSession, item Serv
 	return newTab
 }
 
+func serverWorkloadSlicesEqual(a, b []ServerWorkloadItem) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// RefreshOpsActiveSubTabSilent refreshes only the currently selected Ops Manager category silently
+// so visible Containers, KVM/PVE-SSH VMs, Systemd, K8s, Tmux, or Cron views stay live without full-host probe storms.
+func (a *AppState) RefreshOpsActiveSubTabSilent(tab *TabSession) {
+	if a == nil || tab == nil || !tab.CapabilitiesPeek().AllowOpsManager {
+		return
+	}
+	if tab.OpsState == nil {
+		return
+	}
+	ops := tab.OpsState
+	if ops.Probing.Peek() || ops.PermDenied.Peek() != nil {
+		return
+	}
+	if !tab.IsLocalTerm && tab.Session() == nil && a.OpsExecHook == nil {
+		return
+	}
+	sub := SanitizeOpsSubTabForOS(ops.SubTab.Peek(), ResolveTabTargetOS(tab))
+	switch sub {
+	case "containers", "vms":
+		a.refreshServerWorkloadsInternal(tab, true)
+	case "systemd":
+		a.RefreshTabSystemdUnits(tab)
+	case "k8s":
+		a.RefreshTabK8sPods(tab)
+	case "tmux":
+		a.RefreshTabTmuxSessions(tab)
+	case "cron":
+		a.RefreshTabCrontabs(tab)
+	case "win_services":
+		a.RefreshTabWindowsServices(tab)
+	case "win_tasks":
+		a.RefreshTabWindowsTasks(tab)
+	case "wsl":
+		a.RefreshTabWSLDistros(tab)
+	case "launchd":
+		a.RefreshTabLaunchdServices(tab)
+	}
+}
+
 // renderContainersAndVMsPanelBody renders the Multi-Runtime Container (Docker/Podman/nerdctl/crictl/Incus/LXC) & VM Manager.
 func renderContainersAndVMsPanelBody(app *AppState) {
+	MountAdaptiveAutoRefresh(nil, 6*time.Second, 2*time.Second, func() bool {
+		if !app.IsPanelCurrentlyVisiblePeek(PanelContainers) || app.HasBlockingModalOpenPeek() {
+			return false
+		}
+		tab := app.ResolveOpsTargetTabPeek()
+		if tab == nil || tab.OpsState == nil || tab.OpsState.AutoRefresh == nil {
+			return false
+		}
+		return tab.OpsState.AutoRefresh.Peek()
+	}, func() {
+		if tab := app.ResolveOpsTargetTabPeek(); tab != nil {
+			app.RefreshOpsActiveSubTabSilent(tab)
+		}
+	})
 	ui.Dynamic(func() {
 		_ = app.Locale.Get()
 		_ = app.ActiveTabID.Get()
@@ -2297,6 +2373,15 @@ func renderContainersAndVMsPanelBody(app *AppState) {
 									})
 								}
 								m.Separator()
+								if ops.AutoRefresh != nil {
+									m.Item(app.TP("virt.auto_refresh")).Checked(ops.AutoRefresh.Peek()).OnClick(func() {
+										next := !ops.AutoRefresh.Peek()
+										ops.AutoRefresh.Set(next)
+										if next {
+											app.RefreshOpsActiveSubTabSilent(tab)
+										}
+									})
+								}
 								m.Item(app.TP("insp.refresh_btn")).OnClick(func() {
 									app.RefreshServerWorkloads(tab)
 								})

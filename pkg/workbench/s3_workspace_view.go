@@ -224,10 +224,24 @@ func refreshS3WorkbenchTab(app *AppState, st *S3WorkbenchTabState, vfs protocol.
 				st.ErrorText.Set(rErr.Error())
 				return
 			}
+			sameDir := st.CurrentDir.Peek() == normDir
+			prevSel := st.SelectedPath.Peek()
 			st.CurrentDir.Set(normDir)
 			st.PathInput.Set(normDir)
 			st.Entries.Set(items)
-			st.SelectedPath.Set("")
+			keepSel := false
+			if sameDir && prevSel != "" {
+				for _, entry := range items {
+					entryPath := path.Join(normDir, entry.Name)
+					if entryPath == prevSel || entry.Name == prevSel {
+						keepSel = true
+						break
+					}
+				}
+			}
+			if !keepSel && prevSel != "" {
+				st.SelectedPath.Set("")
+			}
 		})
 	}()
 }

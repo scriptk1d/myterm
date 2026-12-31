@@ -166,14 +166,17 @@ func RenderFilerPane(app *AppState) {
 	})
 
 	// Keep single-item `app.SelectedFile` synchronized with multi-select `app.SelectedFiles`
+	var prevMultiCount int
 	ui.Effect(func() {
 		keys := app.SelectedFiles.Keys()
 		if len(keys) == 0 {
-			if app.SelectedFile.Peek() != "" {
+			if prevMultiCount > 0 && app.SelectedFile.Peek() != "" {
 				app.SelectedFile.Set("")
 			}
+			prevMultiCount = 0
 			return
 		}
+		prevMultiCount = len(keys)
 		// Never keep ".." inside multi-selection if other real items exist
 		var realKeys []string
 		for _, k := range keys {

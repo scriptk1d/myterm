@@ -21,9 +21,9 @@ func init() {
 	}
 
 	mergeV149("en", map[string]string{
-		"header.tunnels":            "Toolkit",
-		"panel.tunnels":             "Toolkit",
-		"menu.tunnels_tftp":         "Toolkit (Local Sharing, Host Services, LAN Scanner & Tunnels)",
+		"header.tunnels":            "Service Manager",
+		"panel.tunnels":             "Service Manager",
+		"menu.tunnels_tftp":         "Service Manager (Sharing, Host Services & Tunnels)",
 		"toolkit.lan_title":         "LAN & Subnet Host Discovery",
 		"toolkit.lan_subnet_ph":     "Blank = local broadcast, or enter CIDR / range / IP (e.g. 172.20.5.0/24, 172.20.5.1-254, 172.20.5.150)",
 		"toolkit.lan_local_bcast":   "Local Broadcast",
@@ -45,9 +45,9 @@ func init() {
 	})
 
 	mergeV149("zh-CN", map[string]string{
-		"header.tunnels":            "工具集",
-		"panel.tunnels":             "工具集",
-		"menu.tunnels_tftp":         "工具集（本地共享、被控服务、网段探测与穿透转发）",
+		"header.tunnels":            "服务管理",
+		"panel.tunnels":             "服务管理",
+		"menu.tunnels_tftp":         "服务管理（本地共享、被控服务与穿透转发）",
 		"toolkit.lan_title":         "局域网与指定网段设备探测",
 		"toolkit.lan_subnet_ph":     "留空广播本机网段，或输入网段/IP（如 172.20.5.0/24、172.20.5.1-254、172.20.5.150）",
 		"toolkit.lan_local_bcast":   "本机广播",
@@ -69,9 +69,9 @@ func init() {
 	})
 
 	mergeV149("zh-TW", map[string]string{
-		"header.tunnels":            "工具集",
-		"panel.tunnels":             "工具集",
-		"menu.tunnels_tftp":         "工具集（本機分享、被控服務、網段探測與穿透轉發）",
+		"header.tunnels":            "服務管理",
+		"panel.tunnels":             "服務管理",
+		"menu.tunnels_tftp":         "服務管理（本機分享、被控服務與穿透轉發）",
 		"toolkit.lan_title":         "區域網路與指定網段設備探測",
 		"toolkit.lan_subnet_ph":     "留空廣播本機網段，或輸入網段/IP（如 172.20.5.0/24、172.20.5.1-254、172.20.5.150）",
 		"toolkit.lan_local_bcast":   "本機廣播",
@@ -93,9 +93,9 @@ func init() {
 	})
 
 	mergeV149("ja", map[string]string{
-		"header.tunnels":            "ツールキット",
-		"panel.tunnels":             "ツールキット",
-		"menu.tunnels_tftp":         "ツールキット（共有・ホスト・LANスキャン・トンネル）",
+		"header.tunnels":            "サービス管理",
+		"panel.tunnels":             "サービス管理",
+		"menu.tunnels_tftp":         "サービス管理（共有・ホスト・トンネル）",
 		"toolkit.lan_title":         "LAN・指定サブネット機器探索",
 		"toolkit.lan_subnet_ph":     "空欄でローカルブロードキャスト、または CIDR/範囲/IP（例: 172.20.5.0/24, 172.20.5.150）",
 		"toolkit.lan_local_bcast":   "ローカル探索",

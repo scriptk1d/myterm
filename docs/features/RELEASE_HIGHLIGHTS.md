@@ -4,6 +4,13 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.4.2 -- Unified Virtualization Studios (PVE / vSphere / KVM), Nothing UI Architecture, Seamless Auto-Refresh & Service Manager
+
+- **Proxmox VE (PVE) & VMware vSphere / ESXi Cluster Studios**: Added full multi-cluster Proxmox VE management (Direct HTTPS API Token / Ticket+CSRF, saved SSH Tunnel `:8006`, passwordless SSH `pvesh` JSON mode, and SSH right-sidebar VM/LXC auto-discovery) and VMware vCenter / ESXi management alongside KVM/Libvirt—unified under a shared Virtualization design system (`VirtStudioKit`) with consistent KPI dashboards, power lifecycle controls, hardware/config editors, snapshots, backups, clone/migrate actions, and embedded VNC / WebMKS remote consoles.
+- **UI1–UI6 Direct-Manipulation & `nothing v0.9.1` Upstream Migration**: Migrated the entire UI layer exclusively onto `nothing v0.9.1` with WCAG-compliant dark/light theme contrast, consequence-aware typed-phrase confirmation modals, top-layer non-blocking bottom-right Toast notifications with 3-tier priority eviction and notification history, and a 3-tier smart privilege escalation modal (session auth password auto-attempt -> `sudo` modal -> `root`/`su` account fallback).
+- **Seamless Background Auto-Refresh & State Preservation**: Added visibility-gated adaptive background polling (5s steady + 1.5s post-action fast burst) with one-click Auto-Refresh toggles across PVE, KVM, vSphere, Ops Sidebar, Process & Port Manager, and WireGuard Telemetry—preserving outer `ScrollView` positions, active Host Overview / guest selections, sub-tabs, Filer/S3 file selections, and half-typed form drafts without jumping or focus loss.
+- **Service Manager & Top Tools Menu Reorganization**: Renamed the background service dock panel to **Service Manager** (`服务管理`) dedicated purely to toggleable local/tunnel services, and promoted **Unified Network Topology**, **Remote Host NIC & Route Topology**, **Cryptography & Encoding Workbench**, and **Keyring & KeePass Credential Vault** directly into the top **Tools** menu.
+
 ## v2.4.2-beta.6 (2026-12-31)
 - **Unified KVM & PVE Virtualization Visual Language (`beta.6`)**: Aligned KVM Studio and New Connection -> Virtualization -> KVM with Proxmox VE Cluster Studio—adding a full-width segmented mode selector in New Connection, a unified header bar with transport badge, `+ New KVM`, and `Save Bookmark` actions, a 3-segment inventory filter bar, a clickable **Host Overview** entry, and a 4-KPI Host Overview dashboard with quick VM power/VNC controls.
 

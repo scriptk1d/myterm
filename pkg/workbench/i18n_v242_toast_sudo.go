@@ -71,6 +71,8 @@ func init() {
 		"vsphere.confirm_delete_msg":     "Permanently destroy virtual machine %q and its virtual disks?",
 		"palette.search_ph":              "Search commands, sessions, panels, or themes...",
 		"palette.empty_text":             "No matching commands found",
+		"virt.auto_refresh":              "Auto",
+		"virt.auto_refresh_tip":          "Automatically refresh live state in background without resetting scroll or selection",
 	})
 
 	merge("zh-CN", map[string]string{
@@ -122,6 +124,8 @@ func init() {
 		"vsphere.confirm_delete_msg":     "确认从数据存储中永久销毁虚拟机 %q 及其虚拟磁盘？",
 		"palette.search_ph":              "搜索命令、会话、面板或配色主题…",
 		"palette.empty_text":             "未找到匹配的命令或会话",
+		"virt.auto_refresh":              "自动刷新",
+		"virt.auto_refresh_tip":          "后台静默刷新实时状态，保持当前滚动位置、页签与表单输入不跳变",
 	})
 
 	merge("zh-TW", map[string]string{
@@ -173,6 +177,8 @@ func init() {
 		"vsphere.confirm_delete_msg":     "確認從資料存放區永久銷毀虛擬機 %q 及其虛擬磁碟？",
 		"palette.search_ph":              "搜尋指令、連線、面板或配色主題…",
 		"palette.empty_text":             "找不到符合的指令或連線",
+		"virt.auto_refresh":              "自動重新整理",
+		"virt.auto_refresh_tip":          "背景靜默重新整理即時狀態，保持目前捲動位置、分頁與表單輸入不跳變",
 	})
 
 	merge("ja", map[string]string{
@@ -224,5 +230,7 @@ func init() {
 		"vsphere.confirm_delete_msg":     "仮想マシン %q と仮想ディスクを完全に削除しますか？",
 		"palette.search_ph":              "コマンド・セッション・パネル・テーマを検索…",
 		"palette.empty_text":             "一致するコマンドが見つかりません",
+		"virt.auto_refresh":              "自動更新",
+		"virt.auto_refresh_tip":          "スクロール位置・選択状態・入力フォームを保持したままバックグラウンドで自動更新します",
 	})
 }

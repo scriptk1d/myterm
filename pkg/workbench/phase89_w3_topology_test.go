@@ -181,12 +181,19 @@ func TestTopologyFullRootViewUnifiedEntryAndNoCrash(t *testing.T) {
 		t.Fatalf("expected zero per-item %q buttons cluttering individual Toolkit service rows", app.T("topo.entry_btn"))
 	}
 
-	// Verify the single unified entry exists in Toolkit and clicking it expands into Main View without crashing.
-	if _, ok := tt.Find(app.T("topo.title")); !ok {
-		t.Fatalf("expected single unified %q launcher row in Toolkit", app.T("topo.title"))
+	// Verify Unified Network Topology & Crypto/KeePass launchers were migrated OUT of Service Manager into Top Menu -> Tools!
+	if _, openBtnInPanel := tt.Find(app.T("topo.open_main_btn")); openBtnInPanel {
+		t.Fatalf("expected %q migrated out of Service Manager panel into Tools menu", app.T("topo.open_main_btn"))
 	}
-	if err := tt.Click(app.T("topo.open_main_btn")); err != nil {
-		t.Fatalf("clicking unified topology launcher %q failed: %v", app.T("topo.open_main_btn"), err)
+	if _, cryptoInPanel := tt.Find(app.T("toolkit.sec_crypto_kr")); cryptoInPanel {
+		t.Fatalf("expected %q migrated out of Service Manager panel into Tools menu", app.T("toolkit.sec_crypto_kr"))
+	}
+	if err := tt.Click(app.T("menu.tools")); err != nil {
+		t.Fatalf("clicking top menu %q failed: %v", app.T("menu.tools"), err)
+	}
+	tt.Advance(40 * time.Millisecond)
+	if err := tt.Click(app.TP("topo.title")); err != nil {
+		t.Fatalf("clicking Tools -> %q failed: %v", app.TP("topo.title"), err)
 	}
 	tt.Advance(80 * time.Millisecond)
 

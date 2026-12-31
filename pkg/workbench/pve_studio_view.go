@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	s "github.com/scriptk1d/nothing/style"
@@ -122,6 +123,13 @@ type PVEStudioState struct {
 	VNCSession *ui.Signal[remotedesk.DesktopSession]
 	VNCStatus  *ui.Signal[string]
 
+	// Seamless background auto-refresh state
+	AutoRefresh      *ui.Signal[bool]
+	pollBurst        AdaptivePollBurst
+	refreshFlight    atomic.Bool
+	detailFlight     atomic.Bool
+	lastCfgLoadedKey string
+
 	mu       sync.Mutex
 	client   *pve.Client
 	ownedSSH *protocol.SSHSession
@@ -190,6 +198,7 @@ func NewPVEStudioState(rawURI string) *PVEStudioState {
 		ConfirmMsg:         ui.NewSignal(""),
 		VNCSession:         ui.NewSignal[remotedesk.DesktopSession](nil),
 		VNCStatus:          ui.NewSignal(""),
+		AutoRefresh:        ui.NewSignal(true),
 	}
 	if strings.TrimSpace(rawURI) != "" {
 		if parsed, err := pve.ParseURI(rawURI); err == nil {
@@ -603,8 +612,36 @@ func (a *AppState) ConnectPVEStudioAsync(tab *TabSession) {
 	}()
 }
 
+func pveClusterResourcesEqual(a, b []pve.ClusterResource) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := a[i], b[i]
+		if x.ID != y.ID || x.Type != y.Type || x.Node != y.Node || x.VMID != y.VMID ||
+			x.Name != y.Name || x.Status != y.Status || x.MaxCPU != y.MaxCPU ||
+			x.Mem != y.Mem || x.MaxMem != y.MaxMem || x.Disk != y.Disk || x.MaxDisk != y.MaxDisk ||
+			x.Uptime != y.Uptime || x.NetIn != y.NetIn || x.NetOut != y.NetOut ||
+			x.DiskRead != y.DiskRead || x.DiskWrite != y.DiskWrite || x.Storage != y.Storage ||
+			x.Content != y.Content || int(x.CPU*1000) != int(y.CPU*1000) {
+			return false
+		}
+	}
+	return true
+}
+
 // RefreshPVEClusterAsync reloads the cluster resource list and currently selected detail view.
 func (a *AppState) RefreshPVEClusterAsync(tab *TabSession) {
+	a.refreshPVEClusterInternal(tab, false)
+}
+
+// RefreshPVEClusterSilentAsync performs a background auto-refresh without flashing Loading spinners,
+// resetting scroll positions, overwriting form inputs, or spamming error Toasts.
+func (a *AppState) RefreshPVEClusterSilentAsync(tab *TabSession) {
+	a.refreshPVEClusterInternal(tab, true)
+}
+
+func (a *AppState) refreshPVEClusterInternal(tab *TabSession, silent bool) {
 	st := getPVEStudioForTab(tab)
 	if st == nil {
 		return
@@ -613,29 +650,48 @@ func (a *AppState) RefreshPVEClusterAsync(tab *TabSession) {
 	cli := st.client
 	st.mu.Unlock()
 	if cli == nil {
-		a.ConnectPVEStudioAsync(tab)
+		if !silent {
+			a.ConnectPVEStudioAsync(tab)
+		}
 		return
 	}
-	st.Loading.Set(true)
+	if !st.refreshFlight.CompareAndSwap(false, true) {
+		return
+	}
+	if !silent {
+		st.Loading.Set(true)
+	}
 	go func() {
+		defer st.refreshFlight.Store(false)
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
 		resources, err := cli.ClusterResources(ctx, "")
 		if err != nil {
 			a.PostUI(func() {
-				st.Loading.Set(false)
-				st.ErrorText.Set(err.Error())
+				if !silent {
+					st.Loading.Set(false)
+					st.ErrorText.Set(err.Error())
+				}
 			})
 			return
 		}
 		sortClusterResources(resources)
 		a.PostUI(func() {
-			st.Loading.Set(false)
-			st.ErrorText.Set("")
-			st.Resources.Set(resources)
-			st.StatusText.Set(fmt.Sprintf("%s · %d resources", cli.Mode(), len(resources)))
+			if !silent {
+				st.Loading.Set(false)
+			}
+			if st.ErrorText.Peek() != "" {
+				st.ErrorText.Set("")
+			}
+			if !pveClusterResourcesEqual(st.Resources.Peek(), resources) {
+				st.Resources.Set(resources)
+			}
+			nextStatus := fmt.Sprintf("%s · %d resources", cli.Mode(), len(resources))
+			if st.StatusText.Peek() != nextStatus {
+				st.StatusText.Set(nextStatus)
+			}
 			if sel := st.SelectedID.Peek(); sel != "" && sel != "cluster" {
-				a.LoadPVEResourceDetailAsync(tab, sel)
+				a.loadPVEResourceDetailInternal(tab, sel, silent)
 			}
 		})
 	}()
@@ -643,6 +699,10 @@ func (a *AppState) RefreshPVEClusterAsync(tab *TabSession) {
 
 // LoadPVEResourceDetailAsync loads node status/services/storage/tasks or guest config/snapshots/backups/tasks.
 func (a *AppState) LoadPVEResourceDetailAsync(tab *TabSession, resID string) {
+	a.loadPVEResourceDetailInternal(tab, resID, false)
+}
+
+func (a *AppState) loadPVEResourceDetailInternal(tab *TabSession, resID string, silent bool) {
 	st := getPVEStudioForTab(tab)
 	if st == nil || resID == "" || resID == "cluster" {
 		return
@@ -664,6 +724,9 @@ func (a *AppState) LoadPVEResourceDetailAsync(tab *TabSession, resID string) {
 	if target == nil {
 		return
 	}
+	if silent && !st.detailFlight.CompareAndSwap(false, true) {
+		return
+	}
 
 	// Find first storage that supports backups for this node.
 	backupStor := st.BackupStorage.Peek()
@@ -678,6 +741,9 @@ func (a *AppState) LoadPVEResourceDetailAsync(tab *TabSession, resID string) {
 	}
 
 	go func() {
+		if silent {
+			defer st.detailFlight.Store(false)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
 		if target.Type == "node" {
@@ -692,12 +758,25 @@ func (a *AppState) LoadPVEResourceDetailAsync(tab *TabSession, resID string) {
 				storName = "local"
 			}
 			items, _ := cli.StorageContent(ctx, target.Node, storName, "")
+			var activeLog []pve.TaskLogLine
+			savedUPID := st.SelectedUPID.Peek()
+			if savedUPID != "" && st.DetailTab.Peek() == "tasks" {
+				activeLog, _ = cli.TaskLog(ctx, target.Node, savedUPID, 0, 200)
+			}
 			a.PostUI(func() {
+				if st.SelectedID.Peek() != resID {
+					return
+				}
 				st.NodeDetail.Set(ns)
 				st.NodeServices.Set(svcs)
 				st.Tasks.Set(tasks)
-				st.SelectedStor.Set(storName)
+				if st.SelectedStor.Peek() != storName {
+					st.SelectedStor.Set(storName)
+				}
 				st.StorageItems.Set(items)
+				if savedUPID != "" && activeLog != nil && st.SelectedUPID.Peek() == savedUPID {
+					st.TaskLogLines.Set(activeLog)
+				}
 			})
 			return
 		}
@@ -713,7 +792,6 @@ func (a *AppState) LoadPVEResourceDetailAsync(tab *TabSession, resID string) {
 					filteredTasks = append(filteredTasks, tk)
 				}
 			}
-			// Load existing backups for this VMID from backupStor
 			var backups []pve.StorageContent
 			if backupStor != "" {
 				if allBk, err := cli.StorageContent(ctx, target.Node, backupStor, "backup"); err == nil {
@@ -724,31 +802,49 @@ func (a *AppState) LoadPVEResourceDetailAsync(tab *TabSession, resID string) {
 					}
 				}
 			}
+			var activeLog []pve.TaskLogLine
+			savedUPID := st.SelectedUPID.Peek()
+			if savedUPID != "" && st.DetailTab.Peek() == "tasks" {
+				activeLog, _ = cli.TaskLog(ctx, target.Node, savedUPID, 0, 200)
+			}
 			a.PostUI(func() {
+				if st.SelectedID.Peek() != resID {
+					return
+				}
 				st.GuestDetail.Set(cfg)
 				st.Snapshots.Set(snaps)
 				st.Tasks.Set(filteredTasks)
-				st.BackupStorage.Set(backupStor)
+				if st.BackupStorage.Peek() != backupStor {
+					st.BackupStorage.Set(backupStor)
+				}
 				st.BackupItems.Set(backups)
+				if savedUPID != "" && activeLog != nil && st.SelectedUPID.Peek() == savedUPID {
+					st.TaskLogLines.Set(activeLog)
+				}
 				if cfg != nil {
 					nm := cfg.Name
 					if nm == "" {
 						nm = cfg.Hostname
 					}
-					st.CfgName.Set(nm)
-					if cfg.Cores > 0 {
-						st.CfgCores.Set(strconv.Itoa(cfg.Cores))
-					} else {
-						st.CfgCores.Set("")
+					cfgKey := fmt.Sprintf("%s|%s|%d|%d|%d|%s|%s", resID, nm, cfg.Cores, cfg.Memory, cfg.OnBoot, cfg.Tags, cfg.Description)
+					// Never overwrite in-progress user edits during silent background polling unless selected guest or server config changed!
+					if !silent || st.lastCfgLoadedKey != cfgKey {
+						st.lastCfgLoadedKey = cfgKey
+						st.CfgName.Set(nm)
+						if cfg.Cores > 0 {
+							st.CfgCores.Set(strconv.Itoa(cfg.Cores))
+						} else {
+							st.CfgCores.Set("")
+						}
+						if cfg.Memory > 0 {
+							st.CfgMemory.Set(strconv.FormatInt(cfg.Memory, 10))
+						} else {
+							st.CfgMemory.Set("")
+						}
+						st.CfgOnBoot.Set(cfg.OnBoot == 1)
+						st.CfgTags.Set(cfg.Tags)
+						st.CfgDesc.Set(cfg.Description)
 					}
-					if cfg.Memory > 0 {
-						st.CfgMemory.Set(strconv.FormatInt(cfg.Memory, 10))
-					} else {
-						st.CfgMemory.Set("")
-					}
-					st.CfgOnBoot.Set(cfg.OnBoot == 1)
-					st.CfgTags.Set(cfg.Tags)
-					st.CfgDesc.Set(cfg.Description)
 				}
 			})
 		}
@@ -781,7 +877,8 @@ func (a *AppState) RunPVEGuestPowerAsync(tab *TabSession, res pve.ClusterResourc
 			st.StatusText.Set(fmt.Sprintf("%s OK (%s)", action, upid))
 		})
 		if err == nil {
-			a.RefreshPVEClusterAsync(tab)
+			st.pollBurst.Trigger(18 * time.Second)
+			a.RefreshPVEClusterSilentAsync(tab)
 		}
 	}()
 }
@@ -889,6 +986,14 @@ func RenderPVEStudioTab(app *AppState, tab *TabSession) {
 	if st == nil {
 		return
 	}
+	MountAdaptiveAutoRefresh(&st.pollBurst, 5*time.Second, 1500*time.Millisecond, func() bool {
+		return st.AutoRefresh != nil && st.AutoRefresh.Peek() &&
+			st.Connected != nil && st.Connected.Peek() &&
+			app.IsTabCurrentlyVisiblePeek(tab) &&
+			!app.HasBlockingModalOpenPeek()
+	}, func() {
+		app.RefreshPVEClusterSilentAsync(tab)
+	})
 
 	ui.Column().Style(
 		s.Width(s.Fill),
@@ -1008,6 +1113,9 @@ func renderPVEHeaderBar(app *AppState, tab *TabSession, st *PVEStudioState) {
 					if _, err := app.SavePVEStudioAsBookmark(st); err != nil {
 						st.ErrorText.Set(err.Error())
 					}
+				})
+				RenderVirtAutoRefreshToggle(app, st.AutoRefresh, s.Hex(VirtAccentPVEHex), func() {
+					app.RefreshPVEClusterSilentAsync(tab)
 				})
 				GhostPillButton(app.T("pve.refresh"), app.TP("pve.refresh"), true, func() {
 					app.RefreshPVEClusterAsync(tab)
@@ -1282,15 +1390,48 @@ func renderPVESidebar(app *AppState, tab *TabSession, st *PVEStudioState) {
 	})
 }
 
+func lookupPVEResource(list []pve.ClusterResource, id string) (pve.ClusterResource, bool) {
+	for _, r := range list {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return pve.ClusterResource{}, false
+}
+
 func renderPVEDetailPane(app *AppState, tab *TabSession, st *PVEStudioState) {
+	// Derive structural route mode ("empty", "cluster", "node:<id>", "guest:<id>") via memo so
+	// live CPU/RAM/status updates in st.Resources NEVER tear down the outer ScrollView or form inputs!
+	routeMode := ui.NewMemo(func() string {
+		resList := st.Resources.Get()
+		if len(resList) == 0 {
+			return "empty"
+		}
+		selID := st.SelectedID.Get()
+		if selID == "" || selID == "cluster" {
+			return "cluster"
+		}
+		sel, ok := lookupPVEResource(resList, selID)
+		if !ok {
+			return "cluster"
+		}
+		if sel.Type == "node" {
+			return "node:" + sel.ID
+		}
+		if sel.IsGuest() {
+			return "guest:" + sel.ID
+		}
+		return "cluster"
+	})
+
 	ui.Column().Style(
 		s.Grow(1), s.Basis(0), s.MinWidth(180), s.Height(s.Fill), s.MinHeight(0),
 		s.Padding(12, 16), s.Gap(10),
 	).Children(func() {
 		ui.Dynamic(func() {
-			resList := st.Resources.Get()
-			selID := st.SelectedID.Get()
-			if len(resList) == 0 {
+			mode := routeMode.Get()
+			switch {
+			case mode == "empty":
 				ui.Column().Style(s.Gap(10), s.Padding(20, 8), s.Align(s.Start)).Children(func() {
 					ui.Text(app.T("pve.empty_hint")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 					GhostPillButton("+ "+app.T("pve.new_cluster"), app.TP("pve.new_cluster"), true, func() {
@@ -1303,415 +1444,458 @@ func renderPVEDetailPane(app *AppState, tab *TabSession, st *PVEStudioState) {
 						app.NewConnOpen.Set(true)
 					})
 				})
-				return
-			}
-
-			if selID == "" || selID == "cluster" {
-				renderPVEClusterOverview(app, tab, st, resList)
-				return
-			}
-
-			var sel *pve.ClusterResource
-			for _, r := range resList {
-				if r.ID == selID {
-					cp := r
-					sel = &cp
-					break
-				}
-			}
-			if sel == nil {
-				renderPVEClusterOverview(app, tab, st, resList)
-				return
-			}
-
-			if sel.Type == "node" {
-				renderPVENodeDetail(app, tab, st, *sel, resList)
-			} else if sel.IsGuest() {
-				renderPVEGuestDetail(app, tab, st, *sel, resList)
+			case strings.HasPrefix(mode, "node:"):
+				renderPVENodeDetail(app, tab, st, strings.TrimPrefix(mode, "node:"))
+			case strings.HasPrefix(mode, "guest:"):
+				renderPVEGuestDetail(app, tab, st, strings.TrimPrefix(mode, "guest:"))
+			default:
+				renderPVEClusterOverview(app, tab, st)
 			}
 		})
 	})
 }
 
-func renderPVEClusterOverview(app *AppState, tab *TabSession, st *PVEStudioState, resList []pve.ClusterResource) {
-	var totalNodes, onlineNodes, totalVMs, runningVMs, totalLXCs, runningLXCs, totalCores int
-	var totalMem, usedMem int64
-	var cpuWeighted float64
-	for _, r := range resList {
-		switch r.Type {
-		case "node":
-			totalNodes++
-			if r.Status == "online" {
-				onlineNodes++
-			}
-			totalCores += r.MaxCPU
-			cpuWeighted += r.CPU * float64(r.MaxCPU)
-			totalMem += r.MaxMem
-			usedMem += r.Mem
-		case "qemu":
-			totalVMs++
-			if r.Status == "running" {
-				runningVMs++
-			}
-		case "lxc":
-			totalLXCs++
-			if r.Status == "running" {
-				runningLXCs++
-			}
-		}
-	}
-	avgCPU := 0.0
-	if totalCores > 0 {
-		avgCPU = (cpuWeighted / float64(totalCores)) * 100
-	}
-
+func renderPVEClusterOverview(app *AppState, tab *TabSession, st *PVEStudioState) {
+	// Outer ScrollView stays permanently mounted outside ui.Dynamic so background refreshes never reset scroll offset!
 	ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.Width(s.Fill)).Children(func() {
-		ui.Column().Style(s.Gap(12), s.Width(s.Fill)).Children(func() {
-			ui.Text(app.T("pve.cluster_overview")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-
-			ui.Row().Style(s.Gap(10), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-				VirtKPICard("Nodes", fmt.Sprintf("%d / %d", onlineNodes, totalNodes), "Online", s.Hex("#10b981"))
-				VirtKPICard("Cluster CPU", fmt.Sprintf("%.1f%%", avgCPU), fmt.Sprintf("%d cores", totalCores), s.Hex("#f97316"))
-				VirtKPICard("Cluster RAM", formatPVEBytes(usedMem), "/ "+formatPVEBytes(totalMem), s.Hex("#38bdf8"))
-				VirtKPICard("QEMU / LXC", fmt.Sprintf("%d / %d", runningVMs+runningLXCs, totalVMs+totalLXCs), fmt.Sprintf("VM %d/%d · CT %d/%d", runningVMs, totalVMs, runningLXCs, totalLXCs), s.Hex("#a855f7"))
-			})
-
-			// Quick Guest Operations Table
-			ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-				for _, r := range resList {
-					if !r.IsGuest() {
-						continue
+		ui.Dynamic(func() {
+			_ = app.Locale.Get()
+			resList := st.Resources.Get()
+			var totalNodes, onlineNodes, totalVMs, runningVMs, totalLXCs, runningLXCs, totalCores int
+			var totalMem, usedMem int64
+			var cpuWeighted float64
+			for _, r := range resList {
+				switch r.Type {
+				case "node":
+					totalNodes++
+					if r.Status == "online" {
+						onlineNodes++
 					}
-					item := r
-					ui.Row().Style(
-						s.Width(s.Fill), s.Padding(7, 10), s.Radius(5),
-						s.Background(s.Palette.Surface),
-						s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-						s.Gap(8), s.Align(s.Center),
-					).Children(func() {
-						dotColor := "#64748b"
-						if item.Status == "running" {
-							dotColor = "#10b981"
-						}
-						ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(s.Hex(dotColor)), s.Shrink(0))
-						ui.ButtonBase().Label(item.DisplayName()).OnClick(func() {
-							st.SelectedID.Set(item.ID)
-							st.DetailTab.Set("overview")
-							app.LoadPVEResourceDetailAsync(tab, item.ID)
-						}).Style(s.Grow(1), s.Justify(s.Start), s.Align(s.Center), s.Cursor(s.CursorPointer)).Children(func() {
-							ui.Text(fmt.Sprintf("%s %d · %s (%s)", strings.ToUpper(item.Type), item.VMID, item.DisplayName(), item.Node)).
-								Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true))
-						})
-						ui.Text(fmt.Sprintf("CPU %.1f%% · RAM %s", item.CPU*100, formatPVEBytes(item.Mem))).
-							Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
-						if item.Status != "running" {
-							GhostPillButton(app.T("pve.start"), app.TP("pve.start"), true, func() {
-								app.RunPVEGuestPowerAsync(tab, item, pve.PowerStart)
-							})
-						} else {
-							GhostPillButton(app.T("pve.shutdown"), app.TP("pve.shutdown"), true, func() {
-								app.RunPVEGuestPowerAsync(tab, item, pve.PowerShutdown)
-							})
-							GhostPillButton("VNC", app.TP("pve.open_vnc"), true, func() {
-								st.SelectedID.Set(item.ID)
-								app.OpenPVEVNCConsoleAsync(tab, item)
-							})
-						}
-					})
+					totalCores += r.MaxCPU
+					cpuWeighted += r.CPU * float64(r.MaxCPU)
+					totalMem += r.MaxMem
+					usedMem += r.Mem
+				case "qemu":
+					totalVMs++
+					if r.Status == "running" {
+						runningVMs++
+					}
+				case "lxc":
+					totalLXCs++
+					if r.Status == "running" {
+						runningLXCs++
+					}
 				}
+			}
+			avgCPU := 0.0
+			if totalCores > 0 {
+				avgCPU = (cpuWeighted / float64(totalCores)) * 100
+			}
+
+			ui.Column().Style(s.Gap(12), s.Width(s.Fill)).Children(func() {
+				ui.Text(app.T("pve.cluster_overview")).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+
+				ui.Row().Style(s.Gap(10), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+					VirtKPICard("Nodes", fmt.Sprintf("%d / %d", onlineNodes, totalNodes), "Online", s.Hex("#10b981"))
+					VirtKPICard("Cluster CPU", fmt.Sprintf("%.1f%%", avgCPU), fmt.Sprintf("%d cores", totalCores), s.Hex("#f97316"))
+					VirtKPICard("Cluster RAM", formatPVEBytes(usedMem), "/ "+formatPVEBytes(totalMem), s.Hex("#38bdf8"))
+					VirtKPICard("QEMU / LXC", fmt.Sprintf("%d / %d", runningVMs+runningLXCs, totalVMs+totalLXCs), fmt.Sprintf("VM %d/%d · CT %d/%d", runningVMs, totalVMs, runningLXCs, totalLXCs), s.Hex("#a855f7"))
+				})
+
+				ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+					for _, r := range resList {
+						if !r.IsGuest() {
+							continue
+						}
+						item := r
+						ui.Row().Style(
+							s.Width(s.Fill), s.Padding(7, 10), s.Radius(5),
+							s.Background(s.Palette.Surface),
+							s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+							s.Gap(8), s.Align(s.Center),
+						).Children(func() {
+							dotColor := "#64748b"
+							if item.Status == "running" {
+								dotColor = "#10b981"
+							}
+							ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(s.Hex(dotColor)), s.Shrink(0))
+							ui.ButtonBase().Label(item.DisplayName()).OnClick(func() {
+								st.SelectedID.Set(item.ID)
+								st.DetailTab.Set("overview")
+								app.LoadPVEResourceDetailAsync(tab, item.ID)
+							}).Style(s.Grow(1), s.Justify(s.Start), s.Align(s.Center), s.Cursor(s.CursorPointer)).Children(func() {
+								ui.Text(fmt.Sprintf("%s %d · %s (%s)", strings.ToUpper(item.Type), item.VMID, item.DisplayName(), item.Node)).
+									Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.SingleLine(true))
+							})
+							ui.Text(fmt.Sprintf("CPU %.1f%% · RAM %s", item.CPU*100, formatPVEBytes(item.Mem))).
+								Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
+							if item.Status != "running" {
+								GhostPillButton(app.T("pve.start"), app.TP("pve.start"), true, func() {
+									app.RunPVEGuestPowerAsync(tab, item, pve.PowerStart)
+								})
+							} else {
+								GhostPillButton(app.T("pve.shutdown"), app.TP("pve.shutdown"), true, func() {
+									app.RunPVEGuestPowerAsync(tab, item, pve.PowerShutdown)
+								})
+								GhostPillButton("VNC", app.TP("pve.open_vnc"), true, func() {
+									st.SelectedID.Set(item.ID)
+									app.OpenPVEVNCConsoleAsync(tab, item)
+								})
+							}
+						})
+					}
+				})
 			})
 		})
 	})
 }
 
-func renderPVENodeDetail(app *AppState, tab *TabSession, st *PVEStudioState, nodeRes pve.ClusterResource, resList []pve.ClusterResource) {
-	// Node header + actions
-	ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-		ui.Text("Node · " + nodeRes.Node).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-		pveStatusBadge(nodeRes.Status, "#10b981")
-		ui.Box().Style(s.Grow(1))
-		GhostPillButton(app.T("pve.open_ssh_node"), app.TP("pve.open_ssh_node"), true, func() {
-			host := strings.TrimSpace(st.Host.Peek())
-			if host == "" {
-				host = nodeRes.Node
-			}
-			app.OpenProtocolSessionAsync("SSH · "+nodeRes.Node, "ssh://root@"+host+":22", "#10b981", ViewModeVT, nil, nil)
-		})
-		GhostPillButton(app.T("pve.reboot"), app.TP("pve.reboot"), true, func() {
-			app.RequestConfirmDialog(ConfirmRequest{
-				Title:        app.TP("pve.reboot") + " · " + nodeRes.Node,
-				Message:      fmt.Sprintf("Confirm reboot of Proxmox VE node %q?", nodeRes.Node),
-				Impact:       app.TP("confirm.node_power_impact"),
-				Severity:     dialog.SeverityDanger,
-				ConfirmLabel: app.TP("pve.reboot"),
-				OnConfirm:    func() { app.runPVENodePowerAsync(tab, nodeRes.Node, "reboot") },
+func renderPVENodeDetail(app *AppState, tab *TabSession, st *PVEStudioState, nodeID string) {
+	// Node header updates reactively without disturbing sub-tabs or ScrollViews below
+	ui.Dynamic(func() {
+		_ = app.Locale.Get()
+		nodeRes, ok := lookupPVEResource(st.Resources.Get(), nodeID)
+		if !ok {
+			return
+		}
+		ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+			ui.Text("Node · " + nodeRes.Node).Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+			pveStatusBadge(nodeRes.Status, "#10b981")
+			ui.Box().Style(s.Grow(1))
+			GhostPillButton(app.T("pve.open_ssh_node"), app.TP("pve.open_ssh_node"), true, func() {
+				host := strings.TrimSpace(st.Host.Peek())
+				if host == "" {
+					host = nodeRes.Node
+				}
+				app.OpenProtocolSessionAsync("SSH · "+nodeRes.Node, "ssh://root@"+host+":22", "#10b981", ViewModeVT, nil, nil)
 			})
-		})
-		GhostPillButton(app.T("pve.shutdown"), app.TP("pve.shutdown"), true, func() {
-			app.RequestConfirmDialog(ConfirmRequest{
-				Title:            app.TP("pve.shutdown") + " · " + nodeRes.Node,
-				Message:          fmt.Sprintf("Confirm full host shutdown of Proxmox VE node %q?", nodeRes.Node),
-				Impact:           app.TP("confirm.node_power_impact"),
-				Severity:         dialog.SeverityDanger,
-				ConfirmLabel:     app.TP("pve.shutdown"),
-				RequireTypedText: nodeRes.Node,
-				OnConfirm:        func() { app.runPVENodePowerAsync(tab, nodeRes.Node, "shutdown") },
+			GhostPillButton(app.T("pve.reboot"), app.TP("pve.reboot"), true, func() {
+				app.RequestConfirmDialog(ConfirmRequest{
+					Title:        app.TP("pve.reboot") + " · " + nodeRes.Node,
+					Message:      fmt.Sprintf("Confirm reboot of Proxmox VE node %q?", nodeRes.Node),
+					Impact:       app.TP("confirm.node_power_impact"),
+					Severity:     dialog.SeverityDanger,
+					ConfirmLabel: app.TP("pve.reboot"),
+					OnConfirm:    func() { app.runPVENodePowerAsync(tab, nodeRes.Node, "reboot") },
+				})
+			})
+			GhostPillButton(app.T("pve.shutdown"), app.TP("pve.shutdown"), true, func() {
+				app.RequestConfirmDialog(ConfirmRequest{
+					Title:            app.TP("pve.shutdown") + " · " + nodeRes.Node,
+					Message:          fmt.Sprintf("Confirm full host shutdown of Proxmox VE node %q?", nodeRes.Node),
+					Impact:           app.TP("confirm.node_power_impact"),
+					Severity:         dialog.SeverityDanger,
+					ConfirmLabel:     app.TP("pve.shutdown"),
+					RequireTypedText: nodeRes.Node,
+					OnConfirm:        func() { app.runPVENodePowerAsync(tab, nodeRes.Node, "shutdown") },
+				})
 			})
 		})
 	})
 
 	// Node sub-tabs
-	curTab := st.DetailTab.Get()
-	ui.Row().Style(s.Gap(6), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border), s.Padding(0, 0, 6, 0), s.Width(s.Fill)).Children(func() {
-		for _, dt := range []struct{ id, key string }{
-			{"overview", "pve.tab_overview"},
-			{"services", "pve.tab_services"},
-			{"storage", "pve.tab_storage"},
-			{"tasks", "pve.tab_tasks"},
-		} {
-			dtID := dt.id
-			active := curTab == dtID
-			fg := s.Palette.TextMuted
-			if active {
-				fg = s.Hex("#f97316")
+	ui.Dynamic(func() {
+		_ = app.Locale.Get()
+		curTab := st.DetailTab.Get()
+		ui.Row().Style(s.Gap(6), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border), s.Padding(0, 0, 6, 0), s.Width(s.Fill)).Children(func() {
+			for _, dt := range []struct{ id, key string }{
+				{"overview", "pve.tab_overview"},
+				{"services", "pve.tab_services"},
+				{"storage", "pve.tab_storage"},
+				{"tasks", "pve.tab_tasks"},
+			} {
+				dtID := dt.id
+				active := curTab == dtID
+				fg := s.Palette.TextMuted
+				if active {
+					fg = s.Hex("#f97316")
+				}
+				ui.ButtonBase().Label(app.T(dt.key)).OnClick(func() {
+					st.DetailTab.Set(dtID)
+				}).Style(s.Padding(4, 10), s.Radius(4), s.Cursor(s.CursorPointer)).Children(func() {
+					ui.Text(app.T(dt.key)).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(fg))
+				})
 			}
-			ui.ButtonBase().Label(app.T(dt.key)).OnClick(func() {
-				st.DetailTab.Set(dtID)
-			}).Style(s.Padding(4, 10), s.Radius(4), s.Cursor(s.CursorPointer)).Children(func() {
-				ui.Text(app.T(dt.key)).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(fg))
+		})
+	})
+
+	// Active Node sub-tab body: only rebuilds when st.DetailTab changes, keeping ScrollViews persistent across refreshes!
+	ui.Dynamic(func() {
+		curTab := st.DetailTab.Get()
+		nodeRes, _ := lookupPVEResource(st.Resources.Peek(), nodeID)
+		nodeName := nodeRes.Node
+		if nodeName == "" {
+			nodeName = strings.TrimPrefix(nodeID, "node/")
+		}
+		switch curTab {
+		case "services":
+			renderPVENodeServicesTab(app, tab, st, nodeName)
+		case "storage":
+			renderPVEStorageTab(app, tab, st, nodeName)
+		case "tasks":
+			renderPVETasksTab(app, tab, st, nodeName)
+		default:
+			ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.Width(s.Fill)).Children(func() {
+				ui.Dynamic(func() {
+					nr, ok := lookupPVEResource(st.Resources.Get(), nodeID)
+					if !ok {
+						return
+					}
+					ns := st.NodeDetail.Get()
+					ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
+						ui.Row().Style(s.Gap(10), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+							pveMetricCard("CPU", fmt.Sprintf("%.1f%% (%d cores)", nr.CPU*100, nr.MaxCPU), "#f97316")
+							pveMetricCard("Memory", fmt.Sprintf("%s / %s", formatPVEBytes(nr.Mem), formatPVEBytes(nr.MaxMem)), "#38bdf8")
+							pveMetricCard("RootFS", fmt.Sprintf("%s / %s", formatPVEBytes(nr.Disk), formatPVEBytes(nr.MaxDisk)), "#a855f7")
+							pveMetricCard("Uptime", formatPVEUptime(nr.Uptime), "#10b981")
+						})
+						if ns != nil {
+							ui.Column().Style(
+								s.Padding(10, 12), s.Radius(6),
+								s.Background(s.Palette.Surface),
+								s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+								s.Gap(4), s.Width(s.Fill),
+							).Children(func() {
+								ui.Text("PVE: " + ns.PVEVersion).Style(s.FontSize(11), s.TextColor(s.Palette.Text))
+								ui.Text("Kernel: " + ns.KernelVersion).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+								if ns.CPUInfo.Model != "" {
+									ui.Text(fmt.Sprintf("CPU Model: %s (%d sockets / %d cores)", ns.CPUInfo.Model, ns.CPUInfo.Sockets, ns.CPUInfo.CPUs)).
+										Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+								}
+								if len(ns.LoadAvg) > 0 {
+									ui.Text("Load Average: " + strings.Join(ns.LoadAvg, ", ")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+								}
+							})
+						}
+					})
+				})
 			})
 		}
 	})
-
-	switch curTab {
-	case "services":
-		renderPVENodeServicesTab(app, tab, st, nodeRes.Node)
-	case "storage":
-		renderPVEStorageTab(app, tab, st, nodeRes.Node, resList)
-	case "tasks":
-		renderPVETasksTab(app, tab, st, nodeRes.Node)
-	default:
-		ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.Width(s.Fill)).Children(func() {
-			ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
-				ui.Row().Style(s.Gap(10), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-					pveMetricCard("CPU", fmt.Sprintf("%.1f%% (%d cores)", nodeRes.CPU*100, nodeRes.MaxCPU), "#f97316")
-					pveMetricCard("Memory", fmt.Sprintf("%s / %s", formatPVEBytes(nodeRes.Mem), formatPVEBytes(nodeRes.MaxMem)), "#38bdf8")
-					pveMetricCard("RootFS", fmt.Sprintf("%s / %s", formatPVEBytes(nodeRes.Disk), formatPVEBytes(nodeRes.MaxDisk)), "#a855f7")
-					pveMetricCard("Uptime", formatPVEUptime(nodeRes.Uptime), "#10b981")
-				})
-				if ns := st.NodeDetail.Get(); ns != nil {
-					ui.Column().Style(
-						s.Padding(10, 12), s.Radius(6),
-						s.Background(s.Palette.Surface),
-						s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-						s.Gap(4), s.Width(s.Fill),
-					).Children(func() {
-						ui.Text("PVE: " + ns.PVEVersion).Style(s.FontSize(11), s.TextColor(s.Palette.Text))
-						ui.Text("Kernel: " + ns.KernelVersion).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						if ns.CPUInfo.Model != "" {
-							ui.Text(fmt.Sprintf("CPU Model: %s (%d sockets / %d cores)", ns.CPUInfo.Model, ns.CPUInfo.Sockets, ns.CPUInfo.CPUs)).
-								Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						}
-						if len(ns.LoadAvg) > 0 {
-							ui.Text("Load Average: " + strings.Join(ns.LoadAvg, ", ")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						}
-					})
-				}
-			})
-		})
-	}
 }
 
 func renderPVENodeServicesTab(app *AppState, tab *TabSession, st *PVEStudioState, node string) {
 	ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.Width(s.Fill)).Children(func() {
-		svcs := st.NodeServices.Get()
-		if len(svcs) == 0 {
-			ui.Text("No services loaded.").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-			return
-		}
-		ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-			for _, sv := range svcs {
-				svc := sv
-				ui.Row().Style(
-					s.Width(s.Fill), s.Padding(6, 10), s.Radius(4),
-					s.Background(s.Palette.Surface),
-					s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-					s.Gap(8), s.Align(s.Center),
-				).Children(func() {
-					dot := "#64748b"
-					if svc.State == "running" || svc.ActiveState == "active" {
-						dot = "#10b981"
-					}
-					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(s.Hex(dot)), s.Shrink(0))
-					ui.Column().Style(s.Gap(1), s.Grow(1)).Children(func() {
-						ui.Text(svc.Name).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-						if svc.Desc != "" {
-							ui.Text(svc.Desc).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-						}
-					})
-					ui.Text(svc.State).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
-					GhostPillButton(app.T("pve.svc_restart"), app.TP("pve.svc_restart"), true, func() {
-						app.runPVEServiceActionAsync(tab, node, svc.Service, "restart")
-					})
-					if svc.State == "running" {
-						GhostPillButton(app.T("pve.svc_stop"), app.TP("pve.svc_stop"), true, func() {
-							app.runPVEServiceActionAsync(tab, node, svc.Service, "stop")
-						})
-					} else {
-						GhostPillButton(app.T("pve.svc_start"), app.TP("pve.svc_start"), true, func() {
-							app.runPVEServiceActionAsync(tab, node, svc.Service, "start")
-						})
-					}
-				})
-			}
-		})
-	})
-}
-
-func renderPVEGuestDetail(app *AppState, tab *TabSession, st *PVEStudioState, guest pve.ClusterResource, resList []pve.ClusterResource) {
-	// Guest header + power/lifecycle toolbar
-	ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-		ui.Text(fmt.Sprintf("%s %d · %s", strings.ToUpper(guest.Type), guest.VMID, guest.DisplayName())).
-			Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-		badgeColor := "#64748b"
-		if guest.Status == "running" {
-			badgeColor = "#10b981"
-		}
-		pveStatusBadge(guest.Status, badgeColor)
-		ui.Box().Style(s.Grow(1))
-		isRunning := guest.Status == "running"
-		VirtPowerActionBtnState(app.T("pve.start"), !isRunning, false, isRunning, app.TP("confirm.already_running_reason"), s.Hex(VirtAccentPVEHex), func() {
-			app.RunPVEGuestPowerAsync(tab, guest, pve.PowerStart)
-		})
-		VirtPowerActionBtnState(app.T("pve.shutdown"), false, false, !isRunning, app.TP("confirm.already_stopped_reason"), s.Hex(VirtAccentPVEHex), func() {
-			app.RunPVEGuestPowerAsync(tab, guest, pve.PowerShutdown)
-		})
-		VirtPowerActionBtnState(app.T("pve.stop"), false, true, !isRunning, app.TP("confirm.already_stopped_reason"), s.Hex(VirtAccentPVEHex), func() {
-			app.RequestConfirmDialog(ConfirmRequest{
-				Title:        app.TP("pve.stop") + fmt.Sprintf(" · %d (%s)", guest.VMID, guest.DisplayName()),
-				Message:      fmt.Sprintf("Immediately cut virtual power to %s %d (%s)?", strings.ToUpper(guest.Type), guest.VMID, guest.DisplayName()),
-				Impact:       app.TP("confirm.force_stop_impact"),
-				Severity:     dialog.SeverityDanger,
-				ConfirmLabel: app.TP("pve.stop"),
-				OnConfirm:    func() { app.RunPVEGuestPowerAsync(tab, guest, pve.PowerStop) },
-			})
-		})
-		VirtPowerActionBtnState(app.T("pve.reboot"), false, false, !isRunning, app.TP("confirm.already_stopped_reason"), s.Hex(VirtAccentPVEHex), func() {
-			app.RunPVEGuestPowerAsync(tab, guest, pve.PowerReboot)
-		})
-		GhostPillButton(app.T("pve.clone"), app.TP("pve.clone"), true, func() {
-			if st.ActionPanel.Peek() == "clone" {
-				st.ActionPanel.Set("")
+		ui.Dynamic(func() {
+			_ = app.Locale.Get()
+			svcs := st.NodeServices.Get()
+			if len(svcs) == 0 {
+				ui.Text("No services loaded.").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 				return
 			}
-			st.ActionPanel.Set("clone")
-			st.CloneName.Set(guest.DisplayName() + "-clone")
-			app.fetchNextVMIDAsync(tab)
-		})
-		GhostPillButton(app.T("pve.migrate"), app.TP("pve.migrate"), true, func() {
-			if st.ActionPanel.Peek() == "migrate" {
-				st.ActionPanel.Set("")
-				return
-			}
-			st.ActionPanel.Set("migrate")
-			for _, r := range resList {
-				if r.Type == "node" && r.Node != guest.Node {
-					st.MigrateTarget.Set(r.Node)
-					break
-				}
-			}
-		})
-		VirtPowerActionBtnState(app.T("pve.delete_guest"), false, true, guest.Status == "running", app.TP("confirm.vm_must_stop_first"), s.Hex(VirtAccentPVEHex), func() {
-			app.RequestConfirmDialog(ConfirmRequest{
-				Title:            app.TP("pve.delete_guest") + fmt.Sprintf(" · %d (%s)", guest.VMID, guest.DisplayName()),
-				Message:          fmt.Sprintf("Permanently destroy %s %d (%s) and its owned volumes?", strings.ToUpper(guest.Type), guest.VMID, guest.DisplayName()),
-				Impact:           app.TP("confirm.destroy_vm_impact"),
-				Severity:         dialog.SeverityDanger,
-				ConfirmLabel:     app.TP("pve.delete_guest"),
-				RequireTypedText: strconv.Itoa(guest.VMID),
-				OnConfirm:        func() { app.runPVEDeleteGuestAsync(tab, guest) },
-			})
-		})
-	})
-
-	// Inline Clone or Migrate panel when active
-	renderPVEGuestActionPanel(app, tab, st, guest, resList)
-
-	// Guest sub-tabs
-	curTab := st.DetailTab.Get()
-	ui.Row().Style(s.Gap(6), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border), s.Padding(0, 0, 6, 0), s.Width(s.Fill), s.Wrap(true)).Children(func() {
-		for _, dt := range []struct{ id, key string }{
-			{"overview", "pve.tab_overview"},
-			{"config", "pve.tab_config"},
-			{"snapshots", "pve.tab_snapshots"},
-			{"backups", "pve.tab_backups"},
-			{"console", "pve.tab_console"},
-			{"tasks", "pve.tab_tasks"},
-		} {
-			dtID := dt.id
-			active := curTab == dtID
-			fg := s.Palette.TextMuted
-			if active {
-				fg = s.Hex("#f97316")
-			}
-			ui.ButtonBase().Label(app.T(dt.key)).OnClick(func() {
-				st.DetailTab.Set(dtID)
-				if dtID == "console" && st.VNCSession.Peek() == nil {
-					app.OpenPVEVNCConsoleAsync(tab, guest)
-				}
-			}).Style(s.Padding(4, 10), s.Radius(4), s.Cursor(s.CursorPointer)).Children(func() {
-				ui.Text(app.T(dt.key)).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(fg))
-			})
-		}
-	})
-
-	switch curTab {
-	case "config":
-		renderPVEGuestConfigTab(app, tab, st, guest)
-	case "snapshots":
-		renderPVESnapshotsTab(app, tab, st, guest)
-	case "backups":
-		renderPVEBackupsTab(app, tab, st, guest, resList)
-	case "console":
-		renderPVEConsoleTab(app, tab, st, guest)
-	case "tasks":
-		renderPVETasksTab(app, tab, st, guest.Node)
-	default:
-		ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.Width(s.Fill)).Children(func() {
-			ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
-				ui.Row().Style(s.Gap(10), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-					pveMetricCard("CPU", fmt.Sprintf("%.1f%% (%d vCPU)", guest.CPU*100, guest.MaxCPU), "#f97316")
-					pveMetricCard("Memory", fmt.Sprintf("%s / %s", formatPVEBytes(guest.Mem), formatPVEBytes(guest.MaxMem)), "#38bdf8")
-					pveMetricCard("Disk", formatPVEBytes(guest.MaxDisk), "#a855f7")
-					pveMetricCard("Uptime", formatPVEUptime(guest.Uptime), "#10b981")
-				})
-				ui.Row().Style(s.Gap(10), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-					pveMetricCard("Net In / Out", fmt.Sprintf("%s / %s", formatPVEBytes(guest.NetIn), formatPVEBytes(guest.NetOut)), "#06b6d4")
-					pveMetricCard("Disk Read / Write", fmt.Sprintf("%s / %s", formatPVEBytes(guest.DiskRead), formatPVEBytes(guest.DiskWrite)), "#eab308")
-				})
-				if cfg := st.GuestDetail.Get(); cfg != nil {
-					ui.Column().Style(
-						s.Padding(10, 12), s.Radius(6),
+			ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+				for _, sv := range svcs {
+					svc := sv
+					ui.Row().Style(
+						s.Width(s.Fill), s.Padding(6, 10), s.Radius(4),
 						s.Background(s.Palette.Surface),
 						s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-						s.Gap(4), s.Width(s.Fill),
+						s.Gap(8), s.Align(s.Center),
 					).Children(func() {
-						ui.Text(fmt.Sprintf("Node: %s  ·  OS: %s  ·  OnBoot: %v  ·  Tags: %s",
-							guest.Node, cfg.OSType, cfg.OnBoot == 1, cfg.Tags)).Style(s.FontSize(11), s.TextColor(s.Palette.Text))
-						if cfg.Description != "" {
-							ui.Text(cfg.Description).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+						dot := "#64748b"
+						if svc.State == "running" || svc.ActiveState == "active" {
+							dot = "#10b981"
+						}
+						ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(s.Hex(dot)), s.Shrink(0))
+						ui.Column().Style(s.Gap(1), s.Grow(1)).Children(func() {
+							ui.Text(svc.Name).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+							if svc.Desc != "" {
+								ui.Text(svc.Desc).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+							}
+						})
+						ui.Text(svc.State).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
+						GhostPillButton(app.T("pve.svc_restart"), app.TP("pve.svc_restart"), true, func() {
+							app.runPVEServiceActionAsync(tab, node, svc.Service, "restart")
+						})
+						if svc.State == "running" {
+							GhostPillButton(app.T("pve.svc_stop"), app.TP("pve.svc_stop"), true, func() {
+								app.runPVEServiceActionAsync(tab, node, svc.Service, "stop")
+							})
+						} else {
+							GhostPillButton(app.T("pve.svc_start"), app.TP("pve.svc_start"), true, func() {
+								app.runPVEServiceActionAsync(tab, node, svc.Service, "start")
+							})
 						}
 					})
 				}
 			})
 		})
-	}
+	})
 }
 
-func renderPVEGuestActionPanel(app *AppState, tab *TabSession, st *PVEStudioState, guest pve.ClusterResource, resList []pve.ClusterResource) {
+func renderPVEGuestDetail(app *AppState, tab *TabSession, st *PVEStudioState, guestID string) {
+	// 1. Guest header + power/lifecycle toolbar (re-renders live on power state changes without touching forms/scrolls below)
+	ui.Dynamic(func() {
+		_ = app.Locale.Get()
+		resList := st.Resources.Get()
+		guest, ok := lookupPVEResource(resList, guestID)
+		if !ok {
+			return
+		}
+		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+			ui.Text(fmt.Sprintf("%s %d · %s", strings.ToUpper(guest.Type), guest.VMID, guest.DisplayName())).
+				Style(s.FontSize(15), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
+			badgeColor := "#64748b"
+			if guest.Status == "running" {
+				badgeColor = "#10b981"
+			}
+			pveStatusBadge(guest.Status, badgeColor)
+			ui.Box().Style(s.Grow(1))
+			isRunning := guest.Status == "running"
+			VirtPowerActionBtnState(app.T("pve.start"), !isRunning, false, isRunning, app.TP("confirm.already_running_reason"), s.Hex(VirtAccentPVEHex), func() {
+				app.RunPVEGuestPowerAsync(tab, guest, pve.PowerStart)
+			})
+			VirtPowerActionBtnState(app.T("pve.shutdown"), false, false, !isRunning, app.TP("confirm.already_stopped_reason"), s.Hex(VirtAccentPVEHex), func() {
+				app.RunPVEGuestPowerAsync(tab, guest, pve.PowerShutdown)
+			})
+			VirtPowerActionBtnState(app.T("pve.stop"), false, true, !isRunning, app.TP("confirm.already_stopped_reason"), s.Hex(VirtAccentPVEHex), func() {
+				app.RequestConfirmDialog(ConfirmRequest{
+					Title:        app.TP("pve.stop") + fmt.Sprintf(" · %d (%s)", guest.VMID, guest.DisplayName()),
+					Message:      fmt.Sprintf("Immediately cut virtual power to %s %d (%s)?", strings.ToUpper(guest.Type), guest.VMID, guest.DisplayName()),
+					Impact:       app.TP("confirm.force_stop_impact"),
+					Severity:     dialog.SeverityDanger,
+					ConfirmLabel: app.TP("pve.stop"),
+					OnConfirm:    func() { app.RunPVEGuestPowerAsync(tab, guest, pve.PowerStop) },
+				})
+			})
+			VirtPowerActionBtnState(app.T("pve.reboot"), false, false, !isRunning, app.TP("confirm.already_stopped_reason"), s.Hex(VirtAccentPVEHex), func() {
+				app.RunPVEGuestPowerAsync(tab, guest, pve.PowerReboot)
+			})
+			GhostPillButton(app.T("pve.clone"), app.TP("pve.clone"), true, func() {
+				if st.ActionPanel.Peek() == "clone" {
+					st.ActionPanel.Set("")
+					return
+				}
+				st.ActionPanel.Set("clone")
+				st.CloneName.Set(guest.DisplayName() + "-clone")
+				app.fetchNextVMIDAsync(tab)
+			})
+			GhostPillButton(app.T("pve.migrate"), app.TP("pve.migrate"), true, func() {
+				if st.ActionPanel.Peek() == "migrate" {
+					st.ActionPanel.Set("")
+					return
+				}
+				st.ActionPanel.Set("migrate")
+				for _, r := range st.Resources.Peek() {
+					if r.Type == "node" && r.Node != guest.Node {
+						st.MigrateTarget.Set(r.Node)
+						break
+					}
+				}
+			})
+			VirtPowerActionBtnState(app.T("pve.delete_guest"), false, true, guest.Status == "running", app.TP("confirm.vm_must_stop_first"), s.Hex(VirtAccentPVEHex), func() {
+				app.RequestConfirmDialog(ConfirmRequest{
+					Title:            app.TP("pve.delete_guest") + fmt.Sprintf(" · %d (%s)", guest.VMID, guest.DisplayName()),
+					Message:          fmt.Sprintf("Permanently destroy %s %d (%s) and its owned volumes?", strings.ToUpper(guest.Type), guest.VMID, guest.DisplayName()),
+					Impact:           app.TP("confirm.destroy_vm_impact"),
+					Severity:         dialog.SeverityDanger,
+					ConfirmLabel:     app.TP("pve.delete_guest"),
+					RequireTypedText: strconv.Itoa(guest.VMID),
+					OnConfirm:        func() { app.runPVEDeleteGuestAsync(tab, guest) },
+				})
+			})
+		})
+	})
+
+	// 2. Inline Clone or Migrate panel (isolated from st.Resources.Get() so typing Clone Name/VMID never loses focus!)
+	renderPVEGuestActionPanel(app, tab, st, guestID)
+
+	// 3. Guest sub-tabs
+	ui.Dynamic(func() {
+		_ = app.Locale.Get()
+		curTab := st.DetailTab.Get()
+		ui.Row().Style(s.Gap(6), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border), s.Padding(0, 0, 6, 0), s.Width(s.Fill), s.Wrap(true)).Children(func() {
+			for _, dt := range []struct{ id, key string }{
+				{"overview", "pve.tab_overview"},
+				{"config", "pve.tab_config"},
+				{"snapshots", "pve.tab_snapshots"},
+				{"backups", "pve.tab_backups"},
+				{"console", "pve.tab_console"},
+				{"tasks", "pve.tab_tasks"},
+			} {
+				dtID := dt.id
+				active := curTab == dtID
+				fg := s.Palette.TextMuted
+				if active {
+					fg = s.Hex("#f97316")
+				}
+				ui.ButtonBase().Label(app.T(dt.key)).OnClick(func() {
+					st.DetailTab.Set(dtID)
+					if dtID == "console" && st.VNCSession.Peek() == nil {
+						if g, ok := lookupPVEResource(st.Resources.Peek(), guestID); ok {
+							app.OpenPVEVNCConsoleAsync(tab, g)
+						}
+					}
+				}).Style(s.Padding(4, 10), s.Radius(4), s.Cursor(s.CursorPointer)).Children(func() {
+					ui.Text(app.T(dt.key)).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(fg))
+				})
+			}
+		})
+	})
+
+	// 4. Active Guest sub-tab body: outer ScrollViews and form inputs stay mounted across background refreshes!
+	ui.Dynamic(func() {
+		curTab := st.DetailTab.Get()
+		guestSnap, _ := lookupPVEResource(st.Resources.Peek(), guestID)
+		switch curTab {
+		case "config":
+			renderPVEGuestConfigTab(app, tab, st, guestID)
+		case "snapshots":
+			renderPVESnapshotsTab(app, tab, st, guestID)
+		case "backups":
+			renderPVEBackupsTab(app, tab, st, guestID)
+		case "console":
+			renderPVEConsoleTab(app, tab, st, guestID)
+		case "tasks":
+			renderPVETasksTab(app, tab, st, guestSnap.Node)
+		default:
+			ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.Width(s.Fill)).Children(func() {
+				ui.Dynamic(func() {
+					guest, ok := lookupPVEResource(st.Resources.Get(), guestID)
+					if !ok {
+						return
+					}
+					cfg := st.GuestDetail.Get()
+					ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
+						ui.Row().Style(s.Gap(10), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+							pveMetricCard("CPU", fmt.Sprintf("%.1f%% (%d vCPU)", guest.CPU*100, guest.MaxCPU), "#f97316")
+							pveMetricCard("Memory", fmt.Sprintf("%s / %s", formatPVEBytes(guest.Mem), formatPVEBytes(guest.MaxMem)), "#38bdf8")
+							pveMetricCard("Disk", formatPVEBytes(guest.MaxDisk), "#a855f7")
+							pveMetricCard("Uptime", formatPVEUptime(guest.Uptime), "#10b981")
+						})
+						ui.Row().Style(s.Gap(10), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+							pveMetricCard("Net In / Out", fmt.Sprintf("%s / %s", formatPVEBytes(guest.NetIn), formatPVEBytes(guest.NetOut)), "#06b6d4")
+							pveMetricCard("Disk Read / Write", fmt.Sprintf("%s / %s", formatPVEBytes(guest.DiskRead), formatPVEBytes(guest.DiskWrite)), "#eab308")
+						})
+						if cfg != nil {
+							ui.Column().Style(
+								s.Padding(10, 12), s.Radius(6),
+								s.Background(s.Palette.Surface),
+								s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+								s.Gap(4), s.Width(s.Fill),
+							).Children(func() {
+								ui.Text(fmt.Sprintf("Node: %s  ·  OS: %s  ·  OnBoot: %v  ·  Tags: %s",
+									guest.Node, cfg.OSType, cfg.OnBoot == 1, cfg.Tags)).Style(s.FontSize(11), s.TextColor(s.Palette.Text))
+								if cfg.Description != "" {
+									ui.Text(cfg.Description).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+								}
+							})
+						}
+					})
+				})
+			})
+		}
+	})
+}
+
+func renderPVEGuestActionPanel(app *AppState, tab *TabSession, st *PVEStudioState, guestID string) {
 	ui.Dynamic(func() {
 		ap := st.ActionPanel.Get()
 		if ap == "" {
+			return
+		}
+		guest, ok := lookupPVEResource(st.Resources.Peek(), guestID)
+		if !ok {
 			return
 		}
 		ui.Row().Style(
@@ -1726,7 +1910,9 @@ func renderPVEGuestActionPanel(app *AppState, tab *TabSession, st *PVEStudioStat
 				ui.TextInput(st.CloneName).Placeholder(app.T("pve.clone_name")).Style(s.Width(170))
 				ui.Checkbox(st.CloneFull, app.T("pve.clone_full"))
 				ui.ButtonBase().Label(app.T("pve.clone_run")).OnClick(func() {
-					app.runPVECloneGuestAsync(tab, guest)
+					if g, ok := lookupPVEResource(st.Resources.Peek(), guestID); ok {
+						app.runPVECloneGuestAsync(tab, g)
+					}
 				}).Style(s.Padding(4, 12), s.Radius(4), s.Background(s.Hex("#f97316")), s.Cursor(s.CursorPointer)).Children(func() {
 					ui.Text(app.T("pve.clone_run")).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Hex("#ffffff")))
 				})
@@ -1734,7 +1920,7 @@ func renderPVEGuestActionPanel(app *AppState, tab *TabSession, st *PVEStudioStat
 			} else if ap == "migrate" {
 				ui.Text(app.T("pve.migrate")).Style(s.FontSize(11.5), s.FontWeight(s.Bold), s.TextColor(s.Hex("#f97316")))
 				var targetNodes []string
-				for _, r := range resList {
+				for _, r := range st.Resources.Peek() {
 					if r.Type == "node" && r.Node != guest.Node {
 						targetNodes = append(targetNodes, r.Node)
 					}
@@ -1746,7 +1932,9 @@ func renderPVEGuestActionPanel(app *AppState, tab *TabSession, st *PVEStudioStat
 				}
 				ui.Checkbox(st.MigrateOnline, app.T("pve.migrate_online"))
 				ui.ButtonBase().Label(app.T("pve.migrate_run")).OnClick(func() {
-					app.runPVEMigrateGuestAsync(tab, guest)
+					if g, ok := lookupPVEResource(st.Resources.Peek(), guestID); ok {
+						app.runPVEMigrateGuestAsync(tab, g)
+					}
 				}).Style(s.Padding(4, 12), s.Radius(4), s.Background(s.Hex("#f97316")), s.Cursor(s.CursorPointer)).Children(func() {
 					ui.Text(app.T("pve.migrate_run")).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Hex("#ffffff")))
 				})
@@ -1756,10 +1944,10 @@ func renderPVEGuestActionPanel(app *AppState, tab *TabSession, st *PVEStudioStat
 	})
 }
 
-func renderPVEGuestConfigTab(app *AppState, tab *TabSession, st *PVEStudioState, guest pve.ClusterResource) {
+func renderPVEGuestConfigTab(app *AppState, tab *TabSession, st *PVEStudioState, guestID string) {
 	ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.Width(s.Fill)).Children(func() {
 		ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
-			// Inline Config Editor
+			// Inline Config Editor stays permanently mounted outside ui.Dynamic so typing never loses focus on poll!
 			ui.Column().Style(
 				s.Padding(10, 12), s.Radius(6),
 				s.Background(s.Palette.Surface),
@@ -1794,15 +1982,21 @@ func renderPVEGuestConfigTab(app *AppState, tab *TabSession, st *PVEStudioState,
 					ui.Checkbox(st.CfgOnBoot, app.T("pve.cfg_onboot"))
 					ui.Box().Style(s.Grow(1))
 					ui.ButtonBase().Label(app.T("pve.cfg_apply")).OnClick(func() {
-						app.applyPVEGuestConfigAsync(tab, guest)
+						if g, ok := lookupPVEResource(st.Resources.Peek(), guestID); ok {
+							app.applyPVEGuestConfigAsync(tab, g)
+						}
 					}).Style(s.Padding(5, 14), s.Radius(4), s.Background(s.Hex("#f97316")), s.Cursor(s.CursorPointer)).Children(func() {
 						ui.Text(app.T("pve.cfg_apply")).Style(s.FontSize(11), s.FontWeight(s.Bold), s.TextColor(s.Hex("#ffffff")))
 					})
 				})
 			})
 
-			// Full Read-Only Hardware & Config Key-Value Table
-			if cfg := st.GuestDetail.Get(); cfg != nil && len(cfg.Raw) > 0 {
+			// Full Read-Only Hardware & Config Key-Value Table refreshes reactively below the editor
+			ui.Dynamic(func() {
+				cfg := st.GuestDetail.Get()
+				if cfg == nil || len(cfg.Raw) == 0 {
+					return
+				}
 				keys := make([]string, 0, len(cfg.Raw))
 				for k := range cfg.Raw {
 					keys = append(keys, k)
@@ -1820,20 +2014,25 @@ func renderPVEGuestConfigTab(app *AppState, tab *TabSession, st *PVEStudioState,
 						})
 					}
 				})
-			}
+			})
 		})
 	})
 }
 
-func renderPVESnapshotsTab(app *AppState, tab *TabSession, st *PVEStudioState, guest pve.ClusterResource) {
+func renderPVESnapshotsTab(app *AppState, tab *TabSession, st *PVEStudioState, guestID string) {
+	guestSnap, _ := lookupPVEResource(st.Resources.Peek(), guestID)
 	ui.Column().Style(s.Gap(8), s.Grow(1), s.Width(s.Fill)).Children(func() {
 		ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
 			ui.TextInput(st.SnapName).Placeholder(app.T("pve.snap_name_ph")).Style(s.Width(150))
 			ui.TextInput(st.SnapDesc).Placeholder(app.T("pve.snap_desc_ph")).Style(s.Width(200))
-			if guest.Type == string(pve.GuestQEMU) {
+			if guestSnap.Type == string(pve.GuestQEMU) {
 				ui.Checkbox(st.SnapWithRAM, app.T("pve.snap_ram"))
 			}
 			ui.ButtonBase().Label(app.T("pve.snap_create")).OnClick(func() {
+				guest, ok := lookupPVEResource(st.Resources.Peek(), guestID)
+				if !ok {
+					return
+				}
 				name := strings.TrimSpace(st.SnapName.Peek())
 				desc := strings.TrimSpace(st.SnapDesc.Peek())
 				ram := st.SnapWithRAM.Peek()
@@ -1859,6 +2058,7 @@ func renderPVESnapshotsTab(app *AppState, tab *TabSession, st *PVEStudioState, g
 						st.SnapDesc.Set("")
 					})
 					if err == nil {
+						st.pollBurst.Trigger(18 * time.Second)
 						app.LoadPVEResourceDetailAsync(tab, guest.ID)
 					}
 				}()
@@ -1868,85 +2068,92 @@ func renderPVESnapshotsTab(app *AppState, tab *TabSession, st *PVEStudioState, g
 		})
 
 		ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.Width(s.Fill)).Children(func() {
-			snaps := st.Snapshots.Get()
-			ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-				for _, sn := range snaps {
-					snap := sn
-					if snap.Name == "current" {
-						continue
+			ui.Dynamic(func() {
+				_ = app.Locale.Get()
+				snaps := st.Snapshots.Get()
+				guest, _ := lookupPVEResource(st.Resources.Peek(), guestID)
+				ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+					for _, sn := range snaps {
+						snap := sn
+						if snap.Name == "current" {
+							continue
+						}
+						ui.Row().Style(
+							s.Width(s.Fill), s.Padding(6, 10), s.Radius(4),
+							s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+							s.Gap(8), s.Align(s.Center),
+						).Children(func() {
+							ui.Column().Style(s.Gap(2), s.Grow(1)).Children(func() {
+								ui.Text(snap.Name).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
+								if snap.Description != "" {
+									ui.Text(snap.Description).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+								}
+							})
+							GhostPillButton(app.T("pve.snap_rollback"), app.TP("pve.snap_rollback"), true, func() {
+								app.RequestConfirmDialog(ConfirmRequest{
+									Title:        app.TP("pve.snap_rollback") + " · " + snap.Name,
+									Message:      fmt.Sprintf("Revert %s %d to snapshot %q?", strings.ToUpper(guest.Type), guest.VMID, snap.Name),
+									Impact:       app.TP("confirm.snap_rollback_impact"),
+									Severity:     dialog.SeverityWarning,
+									ConfirmLabel: app.TP("pve.snap_rollback"),
+									OnConfirm: func() {
+										st.mu.Lock()
+										cli := st.client
+										st.mu.Unlock()
+										if cli == nil {
+											return
+										}
+										go func() {
+											ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+											defer cancel()
+											if _, err := cli.RollbackSnapshot(ctx, guest.Node, pve.GuestType(guest.Type), guest.VMID, snap.Name); err != nil {
+												app.PostUI(func() { st.ErrorText.Set(err.Error()); app.ToastError("Proxmox VE", err.Error()) })
+											}
+											st.pollBurst.Trigger(18 * time.Second)
+											app.LoadPVEResourceDetailAsync(tab, guest.ID)
+										}()
+									},
+								})
+							})
+							GhostPillButton(app.T("pve.snap_delete"), app.TP("pve.snap_delete"), true, func() {
+								app.RequestConfirmDialog(ConfirmRequest{
+									Title:        app.TP("pve.snap_delete") + " · " + snap.Name,
+									Message:      fmt.Sprintf("Permanently delete snapshot %q from %s %d?", snap.Name, strings.ToUpper(guest.Type), guest.VMID),
+									Impact:       app.TP("confirm.snap_delete_impact"),
+									Severity:     dialog.SeverityDanger,
+									ConfirmLabel: app.TP("pve.snap_delete"),
+									OnConfirm: func() {
+										st.mu.Lock()
+										cli := st.client
+										st.mu.Unlock()
+										if cli == nil {
+											return
+										}
+										go func() {
+											ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+											defer cancel()
+											if _, err := cli.DeleteSnapshot(ctx, guest.Node, pve.GuestType(guest.Type), guest.VMID, snap.Name); err != nil {
+												app.PostUI(func() { st.ErrorText.Set(err.Error()); app.ToastError("Proxmox VE", err.Error()) })
+											}
+											st.pollBurst.Trigger(18 * time.Second)
+											app.LoadPVEResourceDetailAsync(tab, guest.ID)
+										}()
+									},
+								})
+							})
+						})
 					}
-					ui.Row().Style(
-						s.Width(s.Fill), s.Padding(6, 10), s.Radius(4),
-						s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-						s.Gap(8), s.Align(s.Center),
-					).Children(func() {
-						ui.Column().Style(s.Gap(2), s.Grow(1)).Children(func() {
-							ui.Text(snap.Name).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text))
-							if snap.Description != "" {
-								ui.Text(snap.Description).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
-							}
-						})
-						GhostPillButton(app.T("pve.snap_rollback"), app.TP("pve.snap_rollback"), true, func() {
-							app.RequestConfirmDialog(ConfirmRequest{
-								Title:        app.TP("pve.snap_rollback") + " · " + snap.Name,
-								Message:      fmt.Sprintf("Revert %s %d to snapshot %q?", strings.ToUpper(guest.Type), guest.VMID, snap.Name),
-								Impact:       app.TP("confirm.snap_rollback_impact"),
-								Severity:     dialog.SeverityWarning,
-								ConfirmLabel: app.TP("pve.snap_rollback"),
-								OnConfirm: func() {
-									st.mu.Lock()
-									cli := st.client
-									st.mu.Unlock()
-									if cli == nil {
-										return
-									}
-									go func() {
-										ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-										defer cancel()
-										if _, err := cli.RollbackSnapshot(ctx, guest.Node, pve.GuestType(guest.Type), guest.VMID, snap.Name); err != nil {
-											app.PostUI(func() { st.ErrorText.Set(err.Error()); app.ToastError("Proxmox VE", err.Error()) })
-										}
-										app.LoadPVEResourceDetailAsync(tab, guest.ID)
-									}()
-								},
-							})
-						})
-						GhostPillButton(app.T("pve.snap_delete"), app.TP("pve.snap_delete"), true, func() {
-							app.RequestConfirmDialog(ConfirmRequest{
-								Title:        app.TP("pve.snap_delete") + " · " + snap.Name,
-								Message:      fmt.Sprintf("Permanently delete snapshot %q from %s %d?", snap.Name, strings.ToUpper(guest.Type), guest.VMID),
-								Impact:       app.TP("confirm.snap_delete_impact"),
-								Severity:     dialog.SeverityDanger,
-								ConfirmLabel: app.TP("pve.snap_delete"),
-								OnConfirm: func() {
-									st.mu.Lock()
-									cli := st.client
-									st.mu.Unlock()
-									if cli == nil {
-										return
-									}
-									go func() {
-										ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-										defer cancel()
-										if _, err := cli.DeleteSnapshot(ctx, guest.Node, pve.GuestType(guest.Type), guest.VMID, snap.Name); err != nil {
-											app.PostUI(func() { st.ErrorText.Set(err.Error()); app.ToastError("Proxmox VE", err.Error()) })
-										}
-										app.LoadPVEResourceDetailAsync(tab, guest.ID)
-									}()
-								},
-							})
-						})
-					})
-				}
+				})
 			})
 		})
 	})
 }
 
-func renderPVEBackupsTab(app *AppState, tab *TabSession, st *PVEStudioState, guest pve.ClusterResource, resList []pve.ClusterResource) {
+func renderPVEBackupsTab(app *AppState, tab *TabSession, st *PVEStudioState, guestID string) {
+	guestSnap, _ := lookupPVEResource(st.Resources.Peek(), guestID)
 	var backupStores []string
-	for _, r := range resList {
-		if r.Type == "storage" && r.Node == guest.Node && (strings.Contains(r.Content, "backup") || r.Content == "") {
+	for _, r := range st.Resources.Peek() {
+		if r.Type == "storage" && r.Node == guestSnap.Node && (strings.Contains(r.Content, "backup") || r.Content == "") {
 			backupStores = append(backupStores, r.Storage)
 		}
 	}
@@ -1961,49 +2168,55 @@ func renderPVEBackupsTab(app *AppState, tab *TabSession, st *PVEStudioState, gue
 			ui.Text(app.T("pve.backup_mode")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 			ui.SelectNamed(st.BackupMode, []string{"snapshot", "suspend", "stop"}, func(v string) string { return v }).Style(s.Width(110))
 			ui.ButtonBase().Label(app.T("pve.backup_run")).OnClick(func() {
-				app.runPVEBackupGuestAsync(tab, guest)
+				if g, ok := lookupPVEResource(st.Resources.Peek(), guestID); ok {
+					app.runPVEBackupGuestAsync(tab, g)
+				}
 			}).Style(s.Padding(5, 12), s.Radius(4), s.Background(s.Hex("#f97316")), s.Cursor(s.CursorPointer)).Children(func() {
 				ui.Text(app.T("pve.backup_run")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#ffffff")))
 			})
 		})
 
 		ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.Width(s.Fill)).Children(func() {
-			items := st.BackupItems.Get()
-			if len(items) == 0 {
-				ui.Text("No backups found for this VMID on selected storage.").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-				return
-			}
-			ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-				for _, it := range items {
-					bk := it
-					ui.Row().Style(
-						s.Width(s.Fill), s.Padding(6, 10), s.Radius(4),
-						s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-						s.Gap(8), s.Align(s.Center),
-					).Children(func() {
-						ui.Text(bk.VolID).Style(s.FontSize(11), s.TextColor(s.Palette.Text), s.Grow(1), s.SingleLine(true))
-						ui.Text(formatPVEBytes(bk.Size)).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
-						GhostPillButton(app.T("pve.delete_guest"), app.TP("pve.delete_guest"), true, func() {
-							app.RequestConfirmDialog(ConfirmRequest{
-								Title:    app.TP("pve.delete_guest"),
-								Message:  "Delete backup archive " + bk.VolID + "?",
-								Impact:   app.TP("confirm.vol_delete_impact"),
-								Severity: dialog.SeverityDanger,
-								OnConfirm: func() {
-									app.runPVEDeleteStorageVolAsync(tab, guest.Node, st.BackupStorage.Peek(), bk.VolID, guest.ID)
-								},
+			ui.Dynamic(func() {
+				_ = app.Locale.Get()
+				items := st.BackupItems.Get()
+				guest, _ := lookupPVEResource(st.Resources.Peek(), guestID)
+				if len(items) == 0 {
+					ui.Text("No backups found for this VMID on selected storage.").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+					return
+				}
+				ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+					for _, it := range items {
+						bk := it
+						ui.Row().Style(
+							s.Width(s.Fill), s.Padding(6, 10), s.Radius(4),
+							s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+							s.Gap(8), s.Align(s.Center),
+						).Children(func() {
+							ui.Text(bk.VolID).Style(s.FontSize(11), s.TextColor(s.Palette.Text), s.Grow(1), s.SingleLine(true))
+							ui.Text(formatPVEBytes(bk.Size)).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
+							GhostPillButton(app.T("pve.delete_guest"), app.TP("pve.delete_guest"), true, func() {
+								app.RequestConfirmDialog(ConfirmRequest{
+									Title:    app.TP("pve.delete_guest"),
+									Message:  "Delete backup archive " + bk.VolID + "?",
+									Impact:   app.TP("confirm.vol_delete_impact"),
+									Severity: dialog.SeverityDanger,
+									OnConfirm: func() {
+										app.runPVEDeleteStorageVolAsync(tab, guest.Node, st.BackupStorage.Peek(), bk.VolID, guest.ID)
+									},
+								})
 							})
 						})
-					})
-				}
+					}
+				})
 			})
 		})
 	})
 }
 
-func renderPVEStorageTab(app *AppState, tab *TabSession, st *PVEStudioState, node string, resList []pve.ClusterResource) {
+func renderPVEStorageTab(app *AppState, tab *TabSession, st *PVEStudioState, node string) {
 	var storNames []string
-	for _, r := range resList {
+	for _, r := range st.Resources.Peek() {
 		if r.Type == "storage" && r.Node == node {
 			storNames = append(storNames, r.Storage)
 		}
@@ -2020,31 +2233,34 @@ func renderPVEStorageTab(app *AppState, tab *TabSession, st *PVEStudioState, nod
 			})
 		})
 		ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.Width(s.Fill)).Children(func() {
-			items := st.StorageItems.Get()
-			ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-				for _, it := range items {
-					vol := it
-					ui.Row().Style(
-						s.Width(s.Fill), s.Padding(6, 10), s.Radius(4),
-						s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-						s.Gap(8), s.Align(s.Center),
-					).Children(func() {
-						ui.Text(vol.VolID).Style(s.FontSize(11), s.TextColor(s.Palette.Text), s.Grow(1), s.SingleLine(true))
-						ui.Text(vol.Content).Style(s.FontSize(10.5), s.TextColor(s.Hex("#38bdf8")), s.Shrink(0))
-						ui.Text(formatPVEBytes(vol.Size)).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
-						GhostPillButton(app.T("pve.delete_guest"), app.TP("pve.delete_guest"), true, func() {
-							app.RequestConfirmDialog(ConfirmRequest{
-								Title:    app.TP("pve.delete_guest"),
-								Message:  "Delete storage volume " + vol.VolID + "?",
-								Impact:   app.TP("confirm.vol_delete_impact"),
-								Severity: dialog.SeverityDanger,
-								OnConfirm: func() {
-									app.runPVEDeleteStorageVolAsync(tab, node, st.SelectedStor.Peek(), vol.VolID, "node/"+node)
-								},
+			ui.Dynamic(func() {
+				_ = app.Locale.Get()
+				items := st.StorageItems.Get()
+				ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+					for _, it := range items {
+						vol := it
+						ui.Row().Style(
+							s.Width(s.Fill), s.Padding(6, 10), s.Radius(4),
+							s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+							s.Gap(8), s.Align(s.Center),
+						).Children(func() {
+							ui.Text(vol.VolID).Style(s.FontSize(11), s.TextColor(s.Palette.Text), s.Grow(1), s.SingleLine(true))
+							ui.Text(vol.Content).Style(s.FontSize(10.5), s.TextColor(s.Hex("#38bdf8")), s.Shrink(0))
+							ui.Text(formatPVEBytes(vol.Size)).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
+							GhostPillButton(app.T("pve.delete_guest"), app.TP("pve.delete_guest"), true, func() {
+								app.RequestConfirmDialog(ConfirmRequest{
+									Title:    app.TP("pve.delete_guest"),
+									Message:  "Delete storage volume " + vol.VolID + "?",
+									Impact:   app.TP("confirm.vol_delete_impact"),
+									Severity: dialog.SeverityDanger,
+									OnConfirm: func() {
+										app.runPVEDeleteStorageVolAsync(tab, node, st.SelectedStor.Peek(), vol.VolID, "node/"+node)
+									},
+								})
 							})
 						})
-					})
-				}
+					}
+				})
 			})
 		})
 	})
@@ -2053,34 +2269,36 @@ func renderPVEStorageTab(app *AppState, tab *TabSession, st *PVEStudioState, nod
 func renderPVETasksTab(app *AppState, tab *TabSession, st *PVEStudioState, node string) {
 	ui.Column().Style(s.Gap(8), s.Grow(1), s.Width(s.Fill)).Children(func() {
 		ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.Width(s.Fill)).Children(func() {
-			tasks := st.Tasks.Get()
-			selUPID := st.SelectedUPID.Get()
-			ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-				for _, tk := range tasks {
-					tItem := tk
-					bg := s.Palette.Surface
-					if tItem.UPID == selUPID {
-						bg = s.Palette.SurfaceHover
-					}
-					ui.ButtonBase().Label(tItem.Type).OnClick(func() {
-						st.SelectedUPID.Set(tItem.UPID)
-						app.loadPVETaskLogAsync(tab, node, tItem.UPID)
-					}).Style(
-						s.Width(s.Fill), s.Padding(6, 10), s.Radius(4),
-						s.Background(bg), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-						s.Cursor(s.CursorPointer),
-					).Children(func() {
-						ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-							ui.Text(tItem.Type).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.Width(110))
-							ui.Text(tItem.User).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Width(120))
-							statusColor := "#10b981"
-							if tItem.Status != "" && tItem.Status != "OK" {
-								statusColor = "#f59e0b"
-							}
-							ui.Text(tItem.Status).Style(s.FontSize(10.5), s.TextColor(s.Hex(statusColor)), s.Grow(1))
+			ui.Dynamic(func() {
+				tasks := st.Tasks.Get()
+				selUPID := st.SelectedUPID.Get()
+				ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+					for _, tk := range tasks {
+						tItem := tk
+						bg := s.Palette.Surface
+						if tItem.UPID == selUPID {
+							bg = s.Palette.SurfaceHover
+						}
+						ui.ButtonBase().Label(tItem.Type).OnClick(func() {
+							st.SelectedUPID.Set(tItem.UPID)
+							app.loadPVETaskLogAsync(tab, node, tItem.UPID)
+						}).Style(
+							s.Width(s.Fill), s.Padding(6, 10), s.Radius(4),
+							s.Background(bg), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+							s.Cursor(s.CursorPointer),
+						).Children(func() {
+							ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+								ui.Text(tItem.Type).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Text), s.Width(110))
+								ui.Text(tItem.User).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Width(120))
+								statusColor := "#10b981"
+								if tItem.Status != "" && tItem.Status != "OK" {
+									statusColor = "#f59e0b"
+								}
+								ui.Text(tItem.Status).Style(s.FontSize(10.5), s.TextColor(s.Hex(statusColor)), s.Grow(1))
+							})
 						})
-					})
-				}
+					}
+				})
 			})
 		})
 
@@ -2099,11 +2317,13 @@ func renderPVETasksTab(app *AppState, tab *TabSession, st *PVEStudioState, node 
 					})
 				})
 				ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.Width(s.Fill)).Children(func() {
-					lines := st.TaskLogLines.Get()
-					ui.Column().Style(s.Gap(2), s.Width(s.Fill)).Children(func() {
-						for _, ln := range lines {
-							ui.Text(ln.T).Style(s.FontSize(10), s.TextColor(s.Hex("#e2e8f0")))
-						}
+					ui.Dynamic(func() {
+						lines := st.TaskLogLines.Get()
+						ui.Column().Style(s.Gap(2), s.Width(s.Fill)).Children(func() {
+							for _, ln := range lines {
+								ui.Text(ln.T).Style(s.FontSize(10), s.TextColor(s.Hex("#e2e8f0")))
+							}
+						})
 					})
 				})
 			})
@@ -2111,11 +2331,13 @@ func renderPVETasksTab(app *AppState, tab *TabSession, st *PVEStudioState, node 
 	})
 }
 
-func renderPVEConsoleTab(app *AppState, tab *TabSession, st *PVEStudioState, guest pve.ClusterResource) {
+func renderPVEConsoleTab(app *AppState, tab *TabSession, st *PVEStudioState, guestID string) {
 	ui.Column().Style(s.Gap(8), s.Grow(1), s.Width(s.Fill)).Children(func() {
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.ButtonBase().Label(app.T("pve.open_vnc")).OnClick(func() {
-				app.OpenPVEVNCConsoleAsync(tab, guest)
+				if g, ok := lookupPVEResource(st.Resources.Peek(), guestID); ok {
+					app.OpenPVEVNCConsoleAsync(tab, g)
+				}
 			}).Style(s.Padding(5, 12), s.Radius(4), s.Background(s.Hex("#f97316")), s.Cursor(s.CursorPointer)).Children(func() {
 				ui.Text(app.T("pve.open_vnc")).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Hex("#ffffff")))
 			})
@@ -2232,7 +2454,8 @@ func (a *AppState) applyPVEGuestConfigAsync(tab *TabSession, guest pve.ClusterRe
 			st.StatusText.Set(fmt.Sprintf("Updated config for %d", guest.VMID))
 		})
 		if err == nil {
-			a.RefreshPVEClusterAsync(tab)
+			st.pollBurst.Trigger(18 * time.Second)
+			a.RefreshPVEClusterSilentAsync(tab)
 		}
 	}()
 }
@@ -2290,7 +2513,8 @@ func (a *AppState) runPVECloneGuestAsync(tab *TabSession, guest pve.ClusterResou
 			st.StatusText.Set(fmt.Sprintf("Clone -> %d started (%s)", newID, upid))
 		})
 		if cErr == nil {
-			a.RefreshPVEClusterAsync(tab)
+			st.pollBurst.Trigger(18 * time.Second)
+			a.RefreshPVEClusterSilentAsync(tab)
 		}
 	}()
 }
@@ -2325,7 +2549,8 @@ func (a *AppState) runPVEMigrateGuestAsync(tab *TabSession, guest pve.ClusterRes
 			st.StatusText.Set(fmt.Sprintf("Migrate -> %s started (%s)", target, upid))
 		})
 		if mErr == nil {
-			a.RefreshPVEClusterAsync(tab)
+			st.pollBurst.Trigger(18 * time.Second)
+			a.RefreshPVEClusterSilentAsync(tab)
 		}
 	}()
 }
@@ -2384,6 +2609,7 @@ func (a *AppState) runPVEBackupGuestAsync(tab *TabSession, guest pve.ClusterReso
 			st.StatusText.Set(fmt.Sprintf("Backup %d -> %s started (%s)", guest.VMID, stor, upid))
 		})
 		if bErr == nil {
+			st.pollBurst.Trigger(18 * time.Second)
 			a.LoadPVEResourceDetailAsync(tab, guest.ID)
 		}
 	}()

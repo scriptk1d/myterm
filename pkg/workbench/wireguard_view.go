@@ -937,6 +937,12 @@ func RenderWireGuardStudioModal(app *AppState) {
 
 	ui.DialogBase(st.StudioOpen, func(backdrop, panel ui.Element) {
 		st.EnsureNICsProbed()
+		MountAdaptiveAutoRefresh(nil, 3*time.Second, 1500*time.Millisecond, func() bool {
+			return st.StudioOpen != nil && st.StudioOpen.Peek() &&
+				st.ActiveTab != nil && st.ActiveTab.Peek() == "status"
+		}, func() {
+			st.bump()
+		})
 		backdrop.Style(s.Align(s.Center), s.Justify(s.Center), s.Padding(16), s.Background(StudioModalBackdropColor()))
 		ApplyResizableStudioPanelStyle(app, panel, "wg.title", 900, 620)
 		panel.Style(s.Overflow(s.Clip)).Children(func() {
