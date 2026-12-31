@@ -288,6 +288,9 @@ func TestExhaustiveProtocolErrorBranchesAndVerboseDebugTraces(t *testing.T) {
 			}
 		}
 	})
+	for i := 0; i < 40 && hostSrv.activeViewers.Load() == 0; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
 	hostSrv.Stop()
 	select {
 	case dErr := <-discStateCh:

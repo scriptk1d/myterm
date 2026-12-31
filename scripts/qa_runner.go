@@ -607,10 +607,7 @@ func runStaticHygieneCases(ctx context.Context, repoRoot, absOut string, zeroCGO
 	t3 := time.Now()
 	mygoImportViolations := scanDirectMyGoImports(repoRoot)
 	if len(mygoImportViolations) > 0 {
-		logBuf.WriteString("Direct mygo import violations:
-" + strings.Join(mygoImportViolations, "
-") + "
-")
+		logBuf.WriteString("Direct mygo import violations:\n" + strings.Join(mygoImportViolations, "\n") + "\n")
 		cases = append(cases, qatrace.CaseRecord{
 			Name:       "nothing_sole_ui_upstream",
 			Status:     qatrace.StatusFailed,

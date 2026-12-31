@@ -638,6 +638,10 @@ func (s *HostServer) Stop() {
 			if v.encConn != nil {
 				_ = v.encConn.SetWriteDeadline(time.Now().Add(150 * time.Millisecond))
 				_ = v.encConn.WriteMessage(MsgDisconnect, []byte("remote host service stopped"))
+				if cw, ok := v.encConn.raw.(interface{ CloseWrite() error }); ok {
+					_ = cw.CloseWrite()
+				}
+				time.Sleep(25 * time.Millisecond)
 				_ = v.encConn.Close()
 			}
 		}
@@ -2030,6 +2034,10 @@ func (s *HostServer) serveConnWithTransport(ctx context.Context, rawConn net.Con
 		if !wasClosed && ctx.Err() != nil {
 			_ = encConn.SetWriteDeadline(time.Now().Add(150 * time.Millisecond))
 			_ = encConn.WriteMessage(MsgDisconnect, []byte("remote host service stopped"))
+			if cw, ok := encConn.raw.(interface{ CloseWrite() error }); ok {
+				_ = cw.CloseWrite()
+			}
+			time.Sleep(25 * time.Millisecond)
 		}
 		_ = encConn.Close()
 		pipeWG.Wait()
