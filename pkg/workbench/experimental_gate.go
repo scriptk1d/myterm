@@ -89,6 +89,7 @@ var CoreConnFamilies = []ConnFamily{
 	FamilyShell,
 	FamilySerial,
 	FamilyDesktop,
+	FamilyVirt,
 	FamilyVFS,
 	FamilyRaw,
 }
@@ -99,6 +100,7 @@ var CoreExplorerFilterFamilies = []ConnFamily{
 	FamilyShell,
 	FamilySerial,
 	FamilyDesktop,
+	FamilyVirt,
 	FamilyVFS,
 	FamilyRaw,
 }

@@ -25,6 +25,7 @@ const (
 	FamilyShell   ConnFamily = "shell"   // SSH, Telnet, Local Shell
 	FamilySerial  ConnFamily = "serial"  // Hardware UART / RS-232 / RS-485 / COM / ttyUSB / Serial-over-SSH
 	FamilyDesktop ConnFamily = "desktop" // MyDesk (MRDP E2EE), RDP (X.224/MCS), VNC (RFB 3.8)
+	FamilyVirt    ConnFamily = "virt"    // Proxmox VE (PVE), KVM / Libvirt Virtualization
 	FamilyVFS     ConnFamily = "vfs"     // SFTP, Multi-Vendor S3, FTP/FTPS, TFTP, WebDAV
 	FamilyRaw     ConnFamily = "raw"     // Raw TCP, Raw UDP, WebSocket, Unix Domain Socket
 )
@@ -34,6 +35,7 @@ var AllConnFamilies = []ConnFamily{
 	FamilyShell,
 	FamilySerial,
 	FamilyDesktop,
+	FamilyVirt,
 	FamilyVFS,
 	FamilyRaw,
 }
@@ -44,6 +46,7 @@ var ExplorerFilterFamilies = []ConnFamily{
 	FamilyShell,
 	FamilySerial,
 	FamilyDesktop,
+	FamilyVirt,
 	FamilyVFS,
 	FamilyRaw,
 }
@@ -57,6 +60,8 @@ func FamilyTitleKey(f ConnFamily) string {
 		return "cat.serial_full"
 	case FamilyDesktop:
 		return "cat.desk_full"
+	case FamilyVirt:
+		return "cat.virt_full"
 	case FamilyVFS:
 		return "cat.vfs_full"
 	case FamilyRaw:
@@ -75,6 +80,8 @@ func FamilyShortKey(f ConnFamily) string {
 		return "cat.serial_short"
 	case FamilyDesktop:
 		return "cat.desk_short"
+	case FamilyVirt:
+		return "cat.virt_short"
 	case FamilyVFS:
 		return "cat.vfs_short"
 	case FamilyRaw:
@@ -93,6 +100,8 @@ func FamilyBadgeHex(f ConnFamily) string {
 		return "#a855f7" // Violet Hardware UART / Serial
 	case FamilyDesktop:
 		return "#06b6d4" // Cyan Graphical Desktop
+	case FamilyVirt:
+		return "#f97316" // Virtualization Orange
 	case FamilyVFS:
 		return "#f59e0b" // Amber
 	case FamilyRaw:
@@ -109,8 +118,10 @@ func FamilyForDriver(driverName string) ConnFamily {
 		return FamilyShell
 	case "serial":
 		return FamilySerial
-	case "mydesk", "vnc", "rdp", "libvirt", "pve":
+	case "mydesk", "vnc", "rdp":
 		return FamilyDesktop
+	case "pve", "libvirt":
+		return FamilyVirt
 	case "sftp", "s3", "ftp", "tftp", "webdav", "rsync":
 		return FamilyVFS
 	default:
@@ -125,8 +136,10 @@ func FamilyForScheme(scheme string) ConnFamily {
 		return FamilyShell
 	case "serial", "serial-ssh":
 		return FamilySerial
-	case "mydesk", "vnc", "vncs", "rdp", "rdps", "libvirt", "libvirt+ssh", "pve", "proxmox", "pve+ssh", "proxmox+ssh":
+	case "mydesk", "vnc", "vncs", "rdp", "rdps":
 		return FamilyDesktop
+	case "pve", "proxmox", "pve+ssh", "proxmox+ssh", "libvirt", "libvirt+ssh":
+		return FamilyVirt
 	case "sftp", "s3", "s3s", "ftp", "ftps", "tftp", "webdav", "webdavs", "rsync", "rsync+ssh":
 		return FamilyVFS
 	default:
@@ -144,7 +157,8 @@ func DriversInFamily(reg *protocol.ProtocolRegistry, fam ConnFamily) []string {
 	preferred := map[ConnFamily][]string{
 		FamilyShell:   {"ssh", "telnet"},
 		FamilySerial:  {"serial"},
-		FamilyDesktop: {"mydesk", "rdp", "vnc", "libvirt", "pve"},
+		FamilyDesktop: {"mydesk", "rdp", "vnc"},
+		FamilyVirt:    {"pve", "libvirt"},
 		FamilyVFS:     {"sftp", "rsync", "s3", "ftp", "tftp", "webdav"},
 		FamilyRaw:     {"raw-tcp", "raw-udp", "websocket", "unix-socket"},
 	}
@@ -383,6 +397,8 @@ func TabProtocolIcon(tab *TabSession) *ui.SVG {
 		return IconCpu
 	case TabKindCrypto:
 		return IconCrypto
+	case TabKindPVE, TabKindKVM:
+		return IconServer
 	case TabKindTopology, TabKindRemoteTopo:
 		return IconRelay
 	default:
@@ -402,6 +418,8 @@ func FamilyMiniKey(f ConnFamily) string {
 		return "cat.serial_mini"
 	case FamilyDesktop:
 		return "cat.desk_mini"
+	case FamilyVirt:
+		return "cat.virt_mini"
 	case FamilyVFS:
 		return "cat.vfs_mini"
 	case FamilyRaw:

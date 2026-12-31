@@ -303,7 +303,7 @@ func (a *AppState) OpenNewConnectionForDiscoveredMyDeskPeer(peer mydesk.LANPeer)
 	}
 	d := a.DraftState
 	d.ResetForNewConnection("")
-	d.SelectCategory(FamilyDesktop)
+	d.SelectCategory(FamilyVirt)
 	d.SelectedDriver.Set("mydesk")
 	d.SelectedScheme.Set("mydesk")
 	a.ensureMyDeskRelayMgr().NewConnMode.Set(myDeskModeLANDirect)

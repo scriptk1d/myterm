@@ -258,3 +258,60 @@ func TestPVEShellTransportAndElevation(t *testing.T) {
 		t.Fatalf("DetectPVEOverSSH = (%v, %q)", ok, verStr)
 	}
 }
+
+func TestPVEShellTrailingTextAndNewAPIs(t *testing.T) {
+	ctx := context.Background()
+
+	// Regression: pvesh output with trailing informational text ("info: ...") after JSON must decode cleanly.
+	cli, err := NewClient(ConnectionConfig{
+		AuthMode: AuthSSHPvesh,
+		SSHExec: func(_ context.Context, cmd string) (string, error) {
+			if strings.Contains(cmd, "/version") {
+				return "Welcome to Proxmox VE\n{\"version\":\"8.3.2\",\"release\":\"8.3\",\"repoid\":\"abc\"}\ninfo: trailing notice after json\n", nil
+			}
+			return "[]", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	ver, err := cli.Version(ctx)
+	if err != nil || ver.Version != "8.3.2" {
+		t.Fatalf("Version with trailing text failed: ver=%+v err=%v", ver, err)
+	}
+
+	// Test new management APIs against MockServer
+	mock := NewMockServer()
+	defer mock.Close()
+	apiCli, err := NewClient(mock.TokenConfig())
+	if err != nil {
+		t.Fatalf("NewClient(mock): %v", err)
+	}
+	defer apiCli.Close()
+
+	svcs, err := apiCli.NodeServices(ctx, "pve-node1")
+	if err != nil || len(svcs) < 2 {
+		t.Fatalf("NodeServices() = %+v, %v", svcs, err)
+	}
+	if upid, err := apiCli.NodeServiceAction(ctx, "pve-node1", "pveproxy", "restart"); err != nil || upid == "" {
+		t.Fatalf("NodeServiceAction() = %q, %v", upid, err)
+	}
+	if nextID, err := apiCli.NextVMID(ctx); err != nil || nextID != 105 {
+		t.Fatalf("NextVMID() = %d, %v", nextID, err)
+	}
+	if err := apiCli.UpdateGuestConfig(ctx, "pve-node1", GuestQEMU, 100, map[string]string{"name": "prod-web-01-renamed", "cores": "4"}); err != nil {
+		t.Fatalf("UpdateGuestConfig: %v", err)
+	}
+	if upid, err := apiCli.CloneGuest(ctx, "pve-node1", GuestQEMU, 100, 105, "web-clone", true); err != nil || upid == "" {
+		t.Fatalf("CloneGuest() = %q, %v", upid, err)
+	}
+	if upid, err := apiCli.MigrateGuest(ctx, "pve-node1", GuestQEMU, 100, "pve-node2", true); err != nil || upid == "" {
+		t.Fatalf("MigrateGuest() = %q, %v", upid, err)
+	}
+	if upid, err := apiCli.BackupGuest(ctx, "pve-node1", 100, "local", "snapshot", "zstd"); err != nil || upid == "" {
+		t.Fatalf("BackupGuest() = %q, %v", upid, err)
+	}
+	if upid, err := apiCli.DeleteStorageVolume(ctx, "pve-node1", "local", "local:iso/ubuntu.iso"); err != nil || upid == "" {
+		t.Fatalf("DeleteStorageVolume() = %q, %v", upid, err)
+	}
+}

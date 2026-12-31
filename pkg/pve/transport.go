@@ -418,11 +418,7 @@ func (t *PVEShellTransport) Do(ctx context.Context, method, path string, params 
 	if out == nil {
 		return nil
 	}
-	trimmed := extractJSONPayload(rawOut)
-	if trimmed == "" || trimmed == "null" {
-		return nil
-	}
-	if err := json.Unmarshal([]byte(trimmed), out); err != nil {
+	if err := decodeFirstJSONValue(rawOut, out); err != nil {
 		// pvesh create/delete may return a bare UPID string without JSON quotes.
 		if sp, ok := out.(*string); ok {
 			*sp = strings.TrimSpace(rawOut)
@@ -506,4 +502,31 @@ func extractJSONPayload(raw string) string {
 		return strings.TrimSpace(s[start:])
 	}
 	return s
+}
+
+// decodeFirstJSONValue decodes the first valid top-level JSON value from raw
+// while safely ignoring non-JSON preamble lines (MOTD, sudo prompts) and any
+// trailing informational lines (such as "info: ..." or "200 OK") emitted by pvesh.
+func decodeFirstJSONValue(raw string, out any) error {
+	trimmed := extractJSONPayload(raw)
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	if err := dec.Decode(out); err == nil {
+		return nil
+	} else {
+		// Retry from subsequent JSON object/array starts in case preamble contained '{' or '['.
+		for offset := 1; offset < len(trimmed); offset++ {
+			ch := trimmed[offset]
+			if ch != '{' && ch != '[' {
+				continue
+			}
+			subDec := json.NewDecoder(strings.NewReader(trimmed[offset:]))
+			if subErr := subDec.Decode(out); subErr == nil {
+				return nil
+			}
+		}
+		return err
+	}
 }

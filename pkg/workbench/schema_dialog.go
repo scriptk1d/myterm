@@ -371,6 +371,21 @@ func (a *AppState) OpenEditConnectionDialog(bm Bookmark) bool {
 		return false
 	}
 	d := a.DraftState
+	if IsPVEScheme(bm.URI) && a.LoadPVEBookmarkIntoDialog(bm) {
+		scheme := ExtractURIScheme(bm.URI)
+		d.SelectedCategory.Set(string(FamilyVirt))
+		d.SelectedDriver.Set("pve")
+		d.SelectedScheme.Set(scheme)
+		d.InitialView.Set(string(ViewModeVT))
+		d.SessionTitle.Set(bm.Name)
+		d.TargetFolder.Set(NormalizeFolderPath(bm.Folder))
+		d.SaveBookmark.Set(true)
+		d.EditingBookmarkID.Set(bm.ID)
+		d.ValidationErr.Set("")
+		d.ActiveSection.Set("basic")
+		a.NewConnOpen.Set(true)
+		return true
+	}
 	scheme, parsedCfg, err := protocol.ParseURI(bm.URI)
 	if err != nil {
 		a.StatusBanner.Set("Cannot parse saved connection URI: " + err.Error())
@@ -781,6 +796,10 @@ func RenderNewConnectionDialog(app *AppState) {
 								RenderNewConnLibvirtSection(app, d)
 								return
 							}
+							if drvName == "pve" {
+								RenderNewConnPVESection(app, d)
+								return
+							}
 							if drvName == "s3" {
 								RenderNewConnS3PresetHelper(app, d)
 							}
@@ -849,8 +868,28 @@ func RenderNewConnectionDialog(app *AppState) {
 					_ = aux.ConnGuestUser.Get()
 					scheme = app.SyncLibvirtNewConnIntoSnapshot(d, snap)
 				}
+				var pvePreviewURI string
+				if drvName == "pve" {
+					uiSt := app.ensurePVENewConnUI()
+					_ = uiSt.ConnMode.Get()
+					_ = uiSt.AuthMode.Get()
+					_ = uiSt.SSHSubMode.Get()
+					_ = uiSt.Host.Get()
+					_ = uiSt.Port.Get()
+					_ = uiSt.TokenID.Get()
+					_ = uiSt.Username.Get()
+					_ = uiSt.SavedSSHID.Get()
+					_ = uiSt.SSHHost.Get()
+					_ = uiSt.SSHPort.Get()
+					_ = uiSt.SSHUser.Get()
+					_ = uiSt.Insecure.Get()
+					scheme, pvePreviewURI, _ = app.SyncPVENewConnIntoSnapshot(d, snap)
+				}
 				d.ApplyUnifiedRouteToConfig(scheme, snap, false)
 				previewURI := formatConnectionPreviewURI(scheme, snap, &schema)
+				if drvName == "pve" && pvePreviewURI != "" {
+					previewURI = pvePreviewURI
+				}
 
 				ui.Column().Style(
 					s.Padding(7, 12),
@@ -1193,6 +1232,16 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 			return
 		}
 	}
+	var pveCanonicalURI string
+	var pveBoundSSHTab *TabSession
+	if drvName == "pve" {
+		scheme, pveCanonicalURI, pveBoundSSHTab = app.SyncPVENewConnIntoSnapshot(d, rawCfg)
+		if pveCanonicalURI == "" && pveBoundSSHTab == nil {
+			d.ActiveSection.Set("basic")
+			d.ValidationErr.Set("Please enter a Proxmox VE host or select a saved SSH connection")
+			return
+		}
+	}
 	if drvName == "libvirt" {
 		scheme = app.SyncLibvirtNewConnIntoSnapshot(d, rawCfg)
 		if scheme == "libvirt+ssh" && strings.TrimSpace(rawCfg.String("host")) == "" && strings.TrimSpace(rawCfg.String("ssh_bookmark")) == "" {
@@ -1258,6 +1307,9 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 	}
 	d.ApplyUnifiedRouteToConfig(scheme, normCfg, true)
 	uri := protocol.FormatURI(scheme, normCfg, true, &schema)
+	if drvName == "pve" && pveCanonicalURI != "" {
+		uri = pveCanonicalURI
+	}
 	title := strings.TrimSpace(d.SessionTitle.Peek())
 	editIDPreview := strings.TrimSpace(d.EditingBookmarkID.Peek())
 	if editIDPreview == "" && title != "" {
@@ -1334,6 +1386,9 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 		_ = app.SaveVault()
 	}
 
+	if d.App != nil {
+		d.App.resetPVENewConnUI()
+	}
 	d.ValidationErr.Set("")
 	d.EditingBookmarkID.Set("")
 	app.NewConnOpen.Set(false)
@@ -1343,6 +1398,10 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 
 
 
+	if drvName == "pve" {
+		app.OpenPVEWorkbenchTab(uri, pveBoundSSHTab)
+		return
+	}
 	app.OpenProtocolSessionWithBoundSSHAsync(title, uri, badgeHex, mode, framerRaw, mws, boundSerialSSH)
 }
 

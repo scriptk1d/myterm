@@ -318,3 +318,13 @@ type RRDPoint struct {
 	DiskRead  float64 `json:"diskread"`
 	DiskWrite float64 `json:"diskwrite"`
 }
+
+// NodeService represents a system daemon returned by GET /nodes/{node}/services.
+type NodeService struct {
+	Service     string `json:"service"`
+	Name        string `json:"name,omitempty"`
+	Desc        string `json:"desc,omitempty"`
+	State       string `json:"state,omitempty"`
+	ActiveState string `json:"active-state,omitempty"`
+	UnitState   string `json:"unit-state,omitempty"`
+}

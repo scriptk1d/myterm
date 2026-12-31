@@ -4,6 +4,11 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.4.2-beta.3 (2026-12-31)
+- **Unified Virtualization Category & Native PVE New Connection**: Added a dedicated **Virtualization (`FamilyVirt`)** category tab in New Connection and Explorer grouping Proxmox VE (`pve`) and KVM (`libvirt`). Proxmox VE connections now support Direct HTTPS API, referencing existing saved SSH bookmarks or open SSH sessions (`pve+ssh://...?ssh_bookmark=<id>`), and creating new SSH connections, with full Vault bookmark save/edit round-trip and independent multi-cluster tabs.
+- **Full Proxmox VE Cluster Operations**: Added Cluster Overview dashboard, Node Services (`start`/`stop`/`restart`), Node SSH & power actions, Storage volume deletion, live clickable Task Log viewer, Guest Hardware & Config inline editor (`PUT /config`), Guest Clone (`nextid`), Migrate, Backup (`vzdump`), Snapshots (with optional RAM state), Delete, and native VNC Console tab launch.
+- **Fixes (`beta.3`)**: Fixed `pvesh` JSON decoding when trailing text (`info:` / `200 OK`) follows the JSON payload, and fixed `TabKindPVE` tab icon rendering so PVE tabs always display the server icon consistently across the tab strip, Explorer, and Toolkit.
+
 ## v2.4.2-beta.2 (2026-12-31)
 - **SSH PVE Probe Hardening (`beta.2`)**: Skip POSIX PVE auto-detection on Windows and macOS SSH hosts and avoid unquoted `||` shell syntax for clean PowerShell DefaultShell compatibility.
 

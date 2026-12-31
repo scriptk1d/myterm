@@ -2914,6 +2914,11 @@ func (a *AppState) CloseTab(tabID string) {
 					return
 				}
 			}
+			if t.Kind == TabKindPVE {
+				if v, ok := pveTabState.LoadAndDelete(t); ok {
+					v.(*PVEStudioState).closeResources()
+				}
+			}
 			if t.Kind == TabKindPacket && a.NetDiag != nil {
 				a.RequestClosePacketAnalyzer(func() {
 					a.closeTabImmediate(tabID)

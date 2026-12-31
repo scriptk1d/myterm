@@ -274,7 +274,7 @@ func TestKVMFourFixesEndToEndRealGUIAndScreenshots(t *testing.T) {
 	// =========================================================================
 	app.OpenNewConnectionDialog()
 	tt.Advance(60 * time.Millisecond)
-	app.DraftState.SelectCategory(FamilyDesktop)
+	app.DraftState.SelectCategory(FamilyVirt)
 	app.DraftState.SelectedDriver.Set("libvirt")
 	app.DraftState.SelectedScheme.Set("libvirt")
 	tt.Advance(60 * time.Millisecond)

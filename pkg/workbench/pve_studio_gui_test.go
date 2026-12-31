@@ -19,8 +19,10 @@ func TestPVEStudioEndToEndRealGUIAndScreenshots(t *testing.T) {
 		shotDir = t.TempDir()
 	}
 
-	mock := pve.NewMockServer()
-	defer mock.Close()
+	mock1 := pve.NewMockServer()
+	defer mock1.Close()
+	mock2 := pve.NewMockServer()
+	defer mock2.Close()
 
 	app, tt := newIsolatedTestApp(t)
 	defer tt.Close()
@@ -39,44 +41,63 @@ func TestPVEStudioEndToEndRealGUIAndScreenshots(t *testing.T) {
 		t.Fatalf("timed out waiting for %s", desc)
 	}
 
-	// Verify PVE driver is registered for New Connection & Bookmarks
+	// 1. Verify Virtualization category (FamilyVirt) contains both pve and libvirt.
 	if _, ok := app.Registry.DriverByName("pve"); !ok {
 		t.Fatal("expected pve protocol driver to be registered")
 	}
-	desktopDrivers := DriversInFamily(app.Registry, FamilyDesktop)
-	foundPVEDriver := false
-	for _, d := range desktopDrivers {
+	virtDrivers := DriversInFamily(app.Registry, FamilyVirt)
+	hasPVE, hasLibvirt := false, false
+	for _, d := range virtDrivers {
 		if d == "pve" {
-			foundPVEDriver = true
-			break
+			hasPVE = true
+		}
+		if d == "libvirt" {
+			hasLibvirt = true
 		}
 	}
-	if !foundPVEDriver {
-		t.Fatalf("expected pve in FamilyDesktop drivers, got %v", desktopDrivers)
+	if !hasPVE || !hasLibvirt {
+		t.Fatalf("expected both pve and libvirt in FamilyVirt, got %v", virtDrivers)
 	}
 	if got := parseShortPVEVersion("pve-manager/8.3.2/3e76eec21c4a14a7"); got != "8.3.2" {
 		t.Fatalf("parseShortPVEVersion = %q, want 8.3.2", got)
 	}
 
-	host, port := mock.HostPort()
-	cfg := mock.TokenConfig()
-	rawURI := fmt.Sprintf("pve://%s:%s@%s:%d?fp=%s", cfg.TokenID, cfg.TokenSecret, host, port, cfg.PinnedFingerprintSHA256)
-
-	tab := app.OpenPVEWorkbenchTab(rawURI, nil)
-	if tab == nil || tab.Kind != TabKindPVE {
-		t.Fatalf("expected TabKindPVE tab, got %+v", tab)
+	// 2. Verify TabProtocolIcon returns IconServer for TabKindPVE even with empty RawURI.
+	emptyPVETab := &TabSession{Kind: TabKindPVE, RawURI: ""}
+	if gotIcon := TabProtocolIcon(emptyPVETab); gotIcon != IconServer {
+		t.Fatalf("expected IconServer for TabKindPVE with empty RawURI, got %v", gotIcon)
 	}
-	st := getPVEStudioForTab(tab)
-	if st == nil {
-		t.Fatal("missing PVEStudioState")
+
+	// 3. Seed a saved SSH bookmark so "Reference Existing SSH" can pick it.
+	app.Bookmarks.Set(append(app.Bookmarks.Peek(), Bookmark{
+		ID:    "bm-ssh-pve-host1",
+		Name:  "PVE Node1 SSH",
+		URI:   "ssh://root@10.0.0.10:22",
+	}))
+
+	// 4. Open first PVE cluster tab and wait for auto-connect + cluster inventory.
+	host1, port1 := mock1.HostPort()
+	cfg1 := mock1.TokenConfig()
+	rawURI1 := fmt.Sprintf("pve://%s:%s@%s:%d?fp=%s", cfg1.TokenID, cfg1.TokenSecret, host1, port1, cfg1.PinnedFingerprintSHA256)
+
+	tab1 := app.OpenPVEWorkbenchTab(rawURI1, nil)
+	if tab1 == nil || tab1.Kind != TabKindPVE {
+		t.Fatalf("expected TabKindPVE tab1, got %+v", tab1)
+	}
+	if TabProtocolIcon(tab1) != IconServer {
+		t.Fatalf("expected IconServer for connected PVE tab1")
+	}
+	st1 := getPVEStudioForTab(tab1)
+	if st1 == nil {
+		t.Fatal("missing PVEStudioState for tab1")
 	}
 
 	waitUntil(func() bool {
-		return st.Connected.Peek() && len(st.getResources(false)) >= 6 && st.SelectedGuestConfig.Peek() != nil
-	}, "PVE cluster auto-connect and initial guest selection")
+		return st1.Connected.Peek() && len(st1.Resources.Peek()) >= 6
+	}, "PVE cluster 1 auto-connect and inventory load")
 
-	// Save current PVE connection as a Vault bookmark and verify it appears in Bookmarks
-	savedBM, err := app.SavePVEStudioAsBookmark(st)
+	// Save PVE cluster 1 as Vault bookmark and verify it is stored.
+	savedBM, err := app.SavePVEStudioAsBookmark(st1)
 	if err != nil {
 		t.Fatalf("SavePVEStudioAsBookmark: %v", err)
 	}
@@ -94,41 +115,67 @@ func TestPVEStudioEndToEndRealGUIAndScreenshots(t *testing.T) {
 		t.Fatalf("saved PVE bookmark %q missing from app.Bookmarks", savedBM.ID)
 	}
 
-	tt.Advance(80 * time.Millisecond)
-	savePhase70Shot(t, tt, shotDir, "pve_01_overview.png")
-
-	// Switch to Snapshots sub-tab and verify snapshot list renders
-	st.ActiveSubTab.Set("snapshots")
-	tt.Advance(80 * time.Millisecond)
-	if len(st.getSnapshots()) < 2 {
-		t.Fatalf("expected >= 2 mock snapshots for qemu/100, got %d", len(st.getSnapshots()))
+	// 5. Open a SECOND independent PVE cluster tab to verify multi-PVE management.
+	host2, port2 := mock2.HostPort()
+	cfg2 := mock2.TokenConfig()
+	rawURI2 := fmt.Sprintf("pve://%s:%s@%s:%d?fp=%s", cfg2.TokenID, cfg2.TokenSecret, host2, port2, cfg2.PinnedFingerprintSHA256)
+	tab2 := app.OpenPVEWorkbenchTab(rawURI2, nil)
+	if tab2 == nil || tab2.ID == tab1.ID {
+		t.Fatalf("expected distinct second PVE tab, got %+v vs %+v", tab2, tab1)
 	}
-	savePhase70Shot(t, tt, shotDir, "pve_02_snapshots.png")
-
-	// Select storage resource and verify Storage volumes load
-	st.SelectedKey.Set("storage/pve-node1/local")
-	st.ActiveSubTab.Set("storage")
-	app.LoadPVESelectionDetails(tab, st, "storage/pve-node1/local")
+	st2 := getPVEStudioForTab(tab2)
+	if st2 == nil || st2 == st1 {
+		t.Fatalf("expected independent PVEStudioState for tab2")
+	}
 	waitUntil(func() bool {
-		return len(st.getStorageItems()) >= 2
-	}, "PVE storage content load")
-	tt.Advance(80 * time.Millisecond)
-	savePhase70Shot(t, tt, shotDir, "pve_03_storage.png")
+		return st2.Connected.Peek() && len(st2.Resources.Peek()) >= 6
+	}, "PVE cluster 2 auto-connect")
 
-	// Verify power action: start stopped VM 101
-	var vm101 pve.ClusterResource
-	for _, r := range st.getResources(false) {
+	// Switch back to tab1 for screenshots & detailed checks.
+	app.ActiveTabID.Set(tab1.ID)
+	st1.SelectedID.Set("cluster")
+	tt.Advance(80 * time.Millisecond)
+	savePhase70Shot(t, tt, shotDir, "pve_01_cluster_overview.png")
+
+	// 6. Select Node pve-node1 -> verify Node Services + Tasks load.
+	st1.SelectedID.Set("node/pve-node1")
+	st1.DetailTab.Set("services")
+	app.LoadPVEResourceDetailAsync(tab1, "node/pve-node1")
+	waitUntil(func() bool {
+		return len(st1.NodeServices.Peek()) >= 2 && len(st1.Tasks.Peek()) >= 1
+	}, "PVE node services and tasks load")
+	tt.Advance(80 * time.Millisecond)
+	savePhase70Shot(t, tt, shotDir, "pve_02_node_services.png")
+
+	// 7. Select VM qemu/100 -> verify Config + Config Editor + Snapshots.
+	var vm100, vm101 pve.ClusterResource
+	for _, r := range st1.Resources.Peek() {
+		if r.ID == "qemu/100" {
+			vm100 = r
+		}
 		if r.ID == "qemu/101" {
 			vm101 = r
-			break
 		}
 	}
+	if vm100.VMID != 100 || vm101.VMID != 101 {
+		t.Fatalf("expected mock qemu/100 and qemu/101, got %+v / %+v", vm100, vm101)
+	}
+	st1.SelectedID.Set("qemu/100")
+	st1.DetailTab.Set("config")
+	app.LoadPVEResourceDetailAsync(tab1, "qemu/100")
+	waitUntil(func() bool {
+		return st1.GuestDetail.Peek() != nil && len(st1.Snapshots.Peek()) >= 2
+	}, "PVE guest config and snapshots load")
+	tt.Advance(80 * time.Millisecond)
+	savePhase70Shot(t, tt, shotDir, "pve_03_guest_config.png")
+
+	// 8. Verify live power start on stopped VM 101.
 	if vm101.Status != "stopped" {
 		t.Fatalf("expected qemu/101 initially stopped, got %q", vm101.Status)
 	}
-	app.runPVEGuestPower(tab, st, vm101, pve.PowerStart)
+	app.RunPVEGuestPowerAsync(tab1, vm101, pve.PowerStart)
 	waitUntil(func() bool {
-		for _, r := range st.getResources(false) {
+		for _, r := range st1.Resources.Peek() {
 			if r.ID == "qemu/101" && r.Status == "running" {
 				return true
 			}
@@ -136,13 +183,33 @@ func TestPVEStudioEndToEndRealGUIAndScreenshots(t *testing.T) {
 		return false
 	}, "qemu/101 power start")
 
-	// Open New Connection dialog on FamilyDesktop and verify PVE driver shows up cleanly
-	app.OpenNewConnectionDialogInFolderAndFamily("", FamilyDesktop)
+	// 9. Open New Connection dialog on FamilyVirt -> Proxmox VE (HTTPS mode).
+	app.OpenNewConnectionDialogInFolderAndFamily("", FamilyVirt)
 	if app.DraftState != nil {
-		app.DraftState.SelectCategory(FamilyDesktop)
+		app.DraftState.SelectCategory(FamilyVirt)
 		app.DraftState.SelectedDriver.Set("pve")
 		app.DraftState.SelectedScheme.Set("pve")
 	}
+	pveUI := app.ensurePVENewConnUI()
+	pveUI.ConnMode.Set("https")
+	pveUI.Host.Set("10.0.0.10")
 	tt.Advance(80 * time.Millisecond)
-	savePhase70Shot(t, tt, shotDir, "pve_04_new_conn.png")
+	savePhase70Shot(t, tt, shotDir, "pve_04_new_conn_virt.png")
+
+	// 10. Switch New Connection PVE mode to "Reference Existing SSH" and verify canonical URI preview.
+	pveUI.ConnMode.Set("saved_ssh")
+	pveUI.SavedSSHID.Set("bm-ssh-pve-host1")
+	pveUI.SSHSubMode.Set("pvesh")
+	tt.Advance(80 * time.Millisecond)
+	savePhase70Shot(t, tt, shotDir, "pve_05_new_conn_ssh_ref.png")
+
+	// Verify editing saved PVE bookmark loads back into the PVE New Connection UI cleanly.
+	app.OpenEditConnectionDialog(savedBM)
+	tt.Advance(60 * time.Millisecond)
+	if app.DraftState == nil || app.DraftState.SelectedDriver.Peek() != "pve" {
+		t.Fatalf("expected editing saved PVE bookmark to select pve driver")
+	}
+	if pveUI.Host.Peek() != host1 {
+		t.Fatalf("expected editing saved PVE bookmark to populate Host=%q, got %q", host1, pveUI.Host.Peek())
+	}
 }

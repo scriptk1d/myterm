@@ -24,6 +24,7 @@ type ParsedURI struct {
 	InsecureSkipVerify      bool
 	PinnedFingerprintSHA256 string
 	SSHMode                 string // "pvesh" or "tunnel"
+	SSHBookmarkID           string // optional Vault SSH bookmark ID referenced by pve+ssh://
 	PVEPort                 int    // remote PVE API port when SSHMode=="tunnel" (default 8006)
 	Node                    string
 	VMID                    int
@@ -148,6 +149,9 @@ func ParseURI(raw string) (ParsedURI, error) {
 	}
 	if v := strings.ToLower(strings.TrimSpace(q.Get("insecure"))); v == "1" || v == "true" || v == "yes" {
 		out.InsecureSkipVerify = true
+	}
+	if v := strings.TrimSpace(q.Get("ssh_bookmark")); v != "" {
+		out.SSHBookmarkID = v
 	}
 	if v := strings.ToLower(strings.TrimSpace(q.Get("mode"))); v != "" {
 		out.SSHMode = v

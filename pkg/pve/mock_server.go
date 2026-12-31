@@ -229,6 +229,10 @@ func (m *MockServer) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		writePVEJSON(w, http.StatusOK, VersionInfo{Version: "8.3.2", Release: "8.3", RepoID: "mock832"})
 		return
 
+	case path == "/cluster/nextid" && r.Method == http.MethodGet:
+		writePVEJSON(w, http.StatusOK, "105")
+		return
+
 	case path == "/cluster/resources" && r.Method == http.MethodGet:
 		filter := r.URL.Query().Get("type")
 		m.mu.Lock()
@@ -264,6 +268,43 @@ func (m *MockServer) handleHTTP(w http.ResponseWriter, r *http.Request) {
 			Memory:        NodeMemoryInfo{Total: 64 << 30, Used: 22 << 30, Free: 42 << 30},
 			RootFS:        NodeMemoryInfo{Total: 500 << 30, Used: 180 << 30, Free: 320 << 30},
 		})
+		return
+	}
+
+	// POST /nodes/{node}/status (reboot / shutdown)
+	if len(parts) == 3 && parts[2] == "status" && r.Method == http.MethodPost {
+		writePVEJSON(w, http.StatusOK, nil)
+		return
+	}
+
+	// /nodes/{node}/services
+	if len(parts) == 3 && parts[2] == "services" && r.Method == http.MethodGet {
+		writePVEJSON(w, http.StatusOK, []NodeService{
+			{Service: "pveproxy", Name: "pveproxy", Desc: "PVE API Proxy Server", State: "running", ActiveState: "active", UnitState: "enabled"},
+			{Service: "pvedaemon", Name: "pvedaemon", Desc: "PVE API Daemon", State: "running", ActiveState: "active", UnitState: "enabled"},
+			{Service: "pvestatd", Name: "pvestatd", Desc: "PVE Status Daemon", State: "running", ActiveState: "active", UnitState: "enabled"},
+			{Service: "sshd", Name: "sshd", Desc: "OpenBSD Secure Shell server", State: "running", ActiveState: "active", UnitState: "enabled"},
+		})
+		return
+	}
+	if len(parts) == 5 && parts[2] == "services" && r.Method == http.MethodPost {
+		upid := fmt.Sprintf("UPID:%s:00003001:00000001:65E00001:srv%s:%s:root@pam:", node, parts[4], parts[3])
+		writePVEJSON(w, http.StatusOK, upid)
+		return
+	}
+
+	// POST /nodes/{node}/vzdump
+	if len(parts) == 3 && parts[2] == "vzdump" && r.Method == http.MethodPost {
+		_ = r.ParseForm()
+		upid := fmt.Sprintf("UPID:%s:00004001:00000001:65E00001:vzdump:%s:root@pam:", node, r.FormValue("vmid"))
+		writePVEJSON(w, http.StatusOK, upid)
+		return
+	}
+
+	// DELETE /nodes/{node}/storage/{storage}/content/{volid}
+	if len(parts) >= 6 && parts[2] == "storage" && parts[4] == "content" && r.Method == http.MethodDelete {
+		upid := fmt.Sprintf("UPID:%s:00004002:00000001:65E00001:imgdel:%s:root@pam:", node, parts[3])
+		writePVEJSON(w, http.StatusOK, upid)
 		return
 	}
 
@@ -304,6 +345,13 @@ func (m *MockServer) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// DELETE /nodes/{node}/{qemu|lxc}/{vmid}
+	if len(parts) == 4 && (parts[2] == "qemu" || parts[2] == "lxc") && r.Method == http.MethodDelete {
+		upid := fmt.Sprintf("UPID:%s:00005001:00000001:65E00001:qmdestroy:%s:root@pam:", node, parts[3])
+		writePVEJSON(w, http.StatusOK, upid)
+		return
+	}
+
 	// /nodes/{node}/{qemu|lxc}/{vmid}/...
 	if len(parts) >= 5 && (parts[2] == "qemu" || parts[2] == "lxc") {
 		gType := parts[2]
@@ -314,6 +362,36 @@ func (m *MockServer) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		sub := parts[4]
 
+		if sub == "clone" && r.Method == http.MethodPost {
+			upid := fmt.Sprintf("UPID:%s:00005002:00000001:65E00001:qmclone:%d:root@pam:", node, vmid)
+			writePVEJSON(w, http.StatusOK, upid)
+			return
+		}
+		if sub == "migrate" && r.Method == http.MethodPost {
+			upid := fmt.Sprintf("UPID:%s:00005003:00000001:65E00001:qmigrate:%d:root@pam:", node, vmid)
+			writePVEJSON(w, http.StatusOK, upid)
+			return
+		}
+		if sub == "config" && r.Method == http.MethodPut {
+			_ = r.ParseForm()
+			m.mu.Lock()
+			for i := range m.resources {
+				if m.resources[i].VMID == vmid {
+					if n := r.FormValue("name"); n != "" {
+						m.resources[i].Name = n
+					}
+					if h := r.FormValue("hostname"); h != "" {
+						m.resources[i].Name = h
+					}
+					if t := r.FormValue("tags"); t != "" {
+						m.resources[i].Tags = t
+					}
+				}
+			}
+			m.mu.Unlock()
+			writePVEJSON(w, http.StatusOK, nil)
+			return
+		}
 		if sub == "config" && r.Method == http.MethodGet {
 			writePVEJSON(w, http.StatusOK, map[string]any{
 				"name":        fmt.Sprintf("guest-%d", vmid),

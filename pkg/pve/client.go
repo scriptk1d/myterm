@@ -375,3 +375,181 @@ func (c *Client) DialVNCWebSocket(ctx context.Context, node string, gType GuestT
 	wsConn.SetReadLimit(-1)
 	return websocket.NetConn(ctx, wsConn, websocket.MessageBinary), nil
 }
+
+// NodeServices lists Proxmox and system services on a node (GET /nodes/{node}/services).
+func (c *Client) NodeServices(ctx context.Context, node string) ([]NodeService, error) {
+	path := fmt.Sprintf("/nodes/%s/services", url.PathEscape(node))
+	var svcs []NodeService
+	if err := c.transport.Do(ctx, http.MethodGet, path, nil, &svcs); err != nil {
+		return nil, err
+	}
+	return svcs, nil
+}
+
+// NodeServiceAction starts, stops, restarts, or reloads a node service and returns its UPID.
+func (c *Client) NodeServiceAction(ctx context.Context, node, service, action string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "start", "stop", "restart", "reload":
+	default:
+		return "", fmt.Errorf("pve: unsupported service action %q", action)
+	}
+	path := fmt.Sprintf("/nodes/%s/services/%s/%s", url.PathEscape(node), url.PathEscape(service), strings.ToLower(strings.TrimSpace(action)))
+	var upid string
+	if err := c.transport.Do(ctx, http.MethodPost, path, nil, &upid); err != nil {
+		return "", err
+	}
+	return upid, nil
+}
+
+// NodePower issues a node-level reboot or shutdown command (POST /nodes/{node}/status).
+func (c *Client) NodePower(ctx context.Context, node, command string) error {
+	cmd := strings.ToLower(strings.TrimSpace(command))
+	if cmd != "reboot" && cmd != "shutdown" {
+		return fmt.Errorf("pve: unsupported node power command %q", command)
+	}
+	path := fmt.Sprintf("/nodes/%s/status", url.PathEscape(node))
+	return c.transport.Do(ctx, http.MethodPost, path, map[string]string{"command": cmd}, nil)
+}
+
+// UpdateGuestConfig modifies QEMU VM or LXC container settings (PUT /nodes/{node}/{type}/{vmid}/config).
+func (c *Client) UpdateGuestConfig(ctx context.Context, node string, gType GuestType, vmid int, params map[string]string) error {
+	if len(params) == 0 {
+		return errors.New("pve: no config parameters provided")
+	}
+	path := fmt.Sprintf("/nodes/%s/%s/%d/config", url.PathEscape(node), gType, vmid)
+	return c.transport.Do(ctx, http.MethodPut, path, params, nil)
+}
+
+// CloneGuest clones an existing QEMU VM or LXC container to newID and returns the task UPID.
+func (c *Client) CloneGuest(ctx context.Context, node string, gType GuestType, vmid, newID int, name string, full bool) (string, error) {
+	if newID < 100 {
+		return "", errors.New("pve: target newid must be >= 100")
+	}
+	params := map[string]string{
+		"newid": strconv.Itoa(newID),
+	}
+	if n := strings.TrimSpace(name); n != "" {
+		if gType == GuestLXC {
+			params["hostname"] = n
+		} else {
+			params["name"] = n
+		}
+	}
+	if full {
+		params["full"] = "1"
+	} else {
+		params["full"] = "0"
+	}
+	path := fmt.Sprintf("/nodes/%s/%s/%d/clone", url.PathEscape(node), gType, vmid)
+	var upid string
+	if err := c.transport.Do(ctx, http.MethodPost, path, params, &upid); err != nil {
+		return "", err
+	}
+	return upid, nil
+}
+
+// MigrateGuest migrates a QEMU VM or LXC container to targetNode and returns the task UPID.
+func (c *Client) MigrateGuest(ctx context.Context, node string, gType GuestType, vmid int, targetNode string, online bool) (string, error) {
+	target := strings.TrimSpace(targetNode)
+	if target == "" {
+		return "", errors.New("pve: target node is required for migration")
+	}
+	params := map[string]string{
+		"target": target,
+	}
+	if online {
+		params["online"] = "1"
+	}
+	path := fmt.Sprintf("/nodes/%s/%s/%d/migrate", url.PathEscape(node), gType, vmid)
+	var upid string
+	if err := c.transport.Do(ctx, http.MethodPost, path, params, &upid); err != nil {
+		return "", err
+	}
+	return upid, nil
+}
+
+// DeleteGuest permanently destroys a stopped QEMU VM or LXC container and returns its UPID.
+func (c *Client) DeleteGuest(ctx context.Context, node string, gType GuestType, vmid int, purge bool) (string, error) {
+	params := map[string]string{}
+	if purge {
+		params["purge"] = "1"
+		params["destroy-unreferenced-disks"] = "1"
+	}
+	path := fmt.Sprintf("/nodes/%s/%s/%d", url.PathEscape(node), gType, vmid)
+	var upid string
+	if err := c.transport.Do(ctx, http.MethodDelete, path, params, &upid); err != nil {
+		return "", err
+	}
+	return upid, nil
+}
+
+// BackupGuest triggers a vzdump backup task for vmid on node and returns the UPID.
+func (c *Client) BackupGuest(ctx context.Context, node string, vmid int, storage, mode, compress string) (string, error) {
+	if strings.TrimSpace(storage) == "" {
+		return "", errors.New("pve: backup storage is required")
+	}
+	if strings.TrimSpace(mode) == "" {
+		mode = "snapshot"
+	}
+	if strings.TrimSpace(compress) == "" {
+		compress = "zstd"
+	}
+	params := map[string]string{
+		"vmid":     strconv.Itoa(vmid),
+		"storage":  strings.TrimSpace(storage),
+		"mode":     strings.TrimSpace(mode),
+		"compress": strings.TrimSpace(compress),
+	}
+	path := fmt.Sprintf("/nodes/%s/vzdump", url.PathEscape(node))
+	var upid string
+	if err := c.transport.Do(ctx, http.MethodPost, path, params, &upid); err != nil {
+		return "", err
+	}
+	return upid, nil
+}
+
+// DeleteStorageVolume deletes a volume (ISO, template, backup, disk) from node storage.
+func (c *Client) DeleteStorageVolume(ctx context.Context, node, storage, volid string) (string, error) {
+	if strings.TrimSpace(volid) == "" {
+		return "", errors.New("pve: volume ID is required")
+	}
+	path := fmt.Sprintf("/nodes/%s/storage/%s/content/%s", url.PathEscape(node), url.PathEscape(storage), url.PathEscape(volid))
+	var upid string
+	if err := c.transport.Do(ctx, http.MethodDelete, path, nil, &upid); err != nil {
+		return "", err
+	}
+	return upid, nil
+}
+
+// GuestRRD fetches historical RRD telemetry for a QEMU VM or LXC container.
+func (c *Client) GuestRRD(ctx context.Context, node string, gType GuestType, vmid int, timeframe string) ([]RRDPoint, error) {
+	if strings.TrimSpace(timeframe) == "" {
+		timeframe = "hour"
+	}
+	path := fmt.Sprintf("/nodes/%s/%s/%d/rrddata", url.PathEscape(node), gType, vmid)
+	var pts []RRDPoint
+	if err := c.transport.Do(ctx, http.MethodGet, path, map[string]string{"timeframe": timeframe}, &pts); err != nil {
+		return nil, err
+	}
+	return pts, nil
+}
+
+// NextVMID fetches the next available VMID in the cluster (GET /cluster/nextid).
+func (c *Client) NextVMID(ctx context.Context) (int, error) {
+	var raw any
+	if err := c.transport.Do(ctx, http.MethodGet, "/cluster/nextid", nil, &raw); err != nil {
+		return 0, err
+	}
+	switch v := raw.(type) {
+	case float64:
+		return int(v), nil
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return 0, fmt.Errorf("pve: invalid nextid %q: %w", v, err)
+		}
+		return n, nil
+	default:
+		return 0, fmt.Errorf("pve: unexpected nextid response %T", raw)
+	}
+}

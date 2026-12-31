@@ -443,8 +443,8 @@ func TestModularWorkbenchAssembliesEndToEndGUI(t *testing.T) {
 		if len(k.MountedModules()) != 17 || !k.App.HasAllBuiltinFeatures() {
 			t.Fatalf("expected all 17 builtin features active, got modules=%v all=%v", k.MountedModules(), k.App.HasAllBuiltinFeatures())
 		}
-		if len(k.App.VisibleConnFamiliesPeek()) != 5 {
-			t.Fatalf("expected all 5 connection families in full myterm, got %v", k.App.VisibleConnFamiliesPeek())
+		if len(k.App.VisibleConnFamiliesPeek()) != 6 {
+			t.Fatalf("expected all 6 connection families in full myterm, got %v", k.App.VisibleConnFamiliesPeek())
 		}
 
 		tt := ui.NewTester(func() {
