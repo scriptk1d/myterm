@@ -442,7 +442,7 @@ func DetectPVEOverSSH(ctx context.Context, execFn func(context.Context, string) 
 	if execFn == nil {
 		return false, ""
 	}
-	out, err := execFn(ctx, `if [ -x /usr/bin/pvesh ] && [ -d /etc/pve ]; then pveversion 2>/dev/null || echo "pve-detected"; fi`)
+	out, err := execFn(ctx, `if [ -x /usr/bin/pvesh ] && [ -d /etc/pve ]; then if command -v pveversion >/dev/null 2>&1; then pveversion 2>/dev/null; else echo "pve-detected"; fi; fi`)
 	if err != nil {
 		return false, ""
 	}

@@ -248,6 +248,13 @@ func (a *AppState) ProbeTabPVEAsync(tab *TabSession, sshSess *protocol.SSHSessio
 	if a == nil || tab == nil || sshSess == nil || tab.DetectedPVEVersion == nil {
 		return
 	}
+	// Proxmox VE only runs on Debian Linux; never emit POSIX probe commands to Windows or macOS SSH hosts.
+	if osHint := strings.ToLower(strings.TrimSpace(sshSess.DetectedServerOS())); osHint == "windows" || osHint == "darwin" {
+		return
+	}
+	if tabOS := strings.ToLower(strings.TrimSpace(PeekTabTargetOS(tab))); tabOS == "windows" || tabOS == "darwin" {
+		return
+	}
 	gen := tab.connGen.Load()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
