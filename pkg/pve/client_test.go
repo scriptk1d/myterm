@@ -315,3 +315,115 @@ func TestPVEShellTrailingTextAndNewAPIs(t *testing.T) {
 		t.Fatalf("DeleteStorageVolume() = %q, %v", upid, err)
 	}
 }
+
+func TestDialVNCWebSocketSurvivesDialContextCancel(t *testing.T) {
+	mock := NewMockServer()
+	defer mock.Close()
+
+	cli, err := NewClient(mock.TokenConfig())
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer cli.Close()
+
+	dialCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ticket, err := cli.CreateVNCProxy(dialCtx, "pve-node1", GuestQEMU, 100, true)
+	if err != nil {
+		cancel()
+		t.Fatalf("CreateVNCProxy: %v", err)
+	}
+	conn, err := cli.DialVNCWebSocket(dialCtx, "pve-node1", GuestQEMU, 100, ticket)
+	if err != nil {
+		cancel()
+		t.Fatalf("DialVNCWebSocket: %v", err)
+	}
+	defer conn.Close()
+
+	// Cancel the dial context immediately (simulating defer cancel() after DialVNC).
+	cancel()
+
+	// The WebSocket net.Conn MUST remain alive and readable after dialCtx is cancelled.
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 12)
+	n, err := conn.Read(buf)
+	if err != nil || n == 0 {
+		t.Fatalf("expected live VNC WebSocket read after dialCtx cancel, got n=%d err=%v", n, err)
+	}
+	if !strings.HasPrefix(string(buf[:n]), "RFB ") {
+		t.Fatalf("expected RFB banner over live VNC WebSocket, got %q", string(buf[:n]))
+	}
+}
+
+func TestPVEShellANSIPreambleAndErrorSnippet(t *testing.T) {
+	ctx := context.Background()
+	cli, err := NewClient(ConnectionConfig{
+		AuthMode: AuthSSHPvesh,
+		SSHExec: func(_ context.Context, cmd string) (string, error) {
+			if !strings.Contains(cmd, "LC_ALL=C") {
+				t.Errorf("expected LC_ALL=C in pvesh command, got %q", cmd)
+			}
+			return "\x1b[33minfo: checking cluster\x1b[0m\n{\"release\":\"8.3\",\"repoid\":\"abc123\",\"version\":\"8.3.2\"}\n200 OK\n", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	ver, err := cli.Version(ctx)
+	if err != nil || ver.Version != "8.3.2" {
+		t.Fatalf("Version() = %+v, %v", ver, err)
+	}
+
+	// Verify invalid output includes a readable raw snippet for diagnostics.
+	badCli, _ := NewClient(ConnectionConfig{
+		AuthMode: AuthSSHPvesh,
+		SSHExec: func(_ context.Context, _ string) (string, error) {
+			return "unexpected plain text failure", nil
+		},
+	})
+	_, err = badCli.Version(ctx)
+	if err == nil || !strings.Contains(err.Error(), `raw="unexpected plain text failure"`) {
+		t.Fatalf("expected raw snippet in decode error, got %v", err)
+	}
+}
+
+func TestPVEShellNonRootIPCCAutoSudoAndPrompt(t *testing.T) {
+	ctx := context.Background()
+
+	// Case 1: Non-root ipcc_send_rec error -> auto-retries with "sudo -n" and succeeds transparently.
+	calls := 0
+	autoCli, err := NewClient(ConnectionConfig{
+		AuthMode: AuthSSHPvesh,
+		SSHExec: func(_ context.Context, cmd string) (string, error) {
+			calls++
+			if strings.HasPrefix(cmd, "sudo -n ") {
+				return `{"release":"8.3","repoid":"abc","version":"8.3.2"}`, nil
+			}
+			return "ipcc_send_rec[1] failed: Permission denied\nUnable to load access control list: Connection refused\n", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	ver, err := autoCli.Version(ctx)
+	if err != nil || ver.Version != "8.3.2" {
+		t.Fatalf("expected transparent sudo -n fallback to succeed, got ver=%+v err=%v", ver, err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 SSH exec calls (unprivileged + sudo -n), got %d", calls)
+	}
+
+	// Case 2: Non-root ipcc_send_rec error + sudo -n requires password -> returns ErrElevationRequired.
+	promptCli, _ := NewClient(ConnectionConfig{
+		AuthMode: AuthSSHPvesh,
+		SSHExec: func(_ context.Context, cmd string) (string, error) {
+			if strings.HasPrefix(cmd, "sudo -n ") {
+				return "", errors.New("sudo: a password is required")
+			}
+			return "ipcc_send_rec[1] failed: Permission denied\n", nil
+		},
+	})
+	_, err = promptCli.Version(ctx)
+	if !errors.Is(err, ErrElevationRequired) {
+		t.Fatalf("expected ErrElevationRequired when sudo -n needs password, got %v", err)
+	}
+}

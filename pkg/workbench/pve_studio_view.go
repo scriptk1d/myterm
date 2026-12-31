@@ -422,7 +422,20 @@ func (a *AppState) ConnectPVEStudioAsync(tab *TabSession) {
 			if mode == "ssh-pvesh" {
 				cfg = pve.ConnectionConfig{
 					AuthMode: pve.AuthSSHPvesh,
-					SSHExec:  sshSess.ExecCommand,
+					SSHExec: func(execCtx context.Context, cmd string) (string, error) {
+						var stdout, stderr bytes.Buffer
+						err := sshSess.ExecStream(execCtx, cmd, nil, &stdout, &stderr)
+						if err != nil {
+							if stderr.Len() > 0 {
+								return stdout.String(), fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+							}
+							return stdout.String(), err
+						}
+						if strings.TrimSpace(stdout.String()) == "" && strings.TrimSpace(stderr.String()) != "" {
+							return "", errors.New(strings.TrimSpace(stderr.String()))
+						}
+						return stdout.String(), nil
+					},
 					SSHExecWithStdin: func(execCtx context.Context, cmd string, stdin string) (string, error) {
 						var stdout, stderr bytes.Buffer
 						err := sshSess.ExecStream(execCtx, cmd, strings.NewReader(stdin), &stdout, &stderr)
@@ -522,8 +535,13 @@ func (a *AppState) ConnectPVEStudioAsync(tab *TabSession) {
 			a.PostUI(func() {
 				st.Loading.Set(false)
 				st.Connected.Set(false)
-				st.ErrorText.Set(rErr.Error())
-				st.ConnDrawerOpen.Set(true)
+				if errors.Is(rErr, pve.ErrElevationRequired) {
+					st.SudoPromptOpen.Set(true)
+					st.ErrorText.Set(rErr.Error())
+				} else {
+					st.ErrorText.Set(rErr.Error())
+					st.ConnDrawerOpen.Set(true)
+				}
 			})
 			return
 		}
@@ -784,11 +802,14 @@ func (a *AppState) OpenPVEVNCConsoleAsync(tab *TabSession, res pve.ClusterResour
 		}
 		a.PostUI(func() {
 			vncTitle := fmt.Sprintf("VNC · %s (%d)", res.DisplayName(), res.VMID)
-			vncTab := a.newBlankTab(vncTitle, fmt.Sprintf("PVE %s/%s/%d", res.Node, res.Type, res.VMID), "", "#f97316", ViewModeDesktop)
+			vncURI := fmt.Sprintf("vnc://%s/%s/%d", res.Node, res.Type, res.VMID)
+			vncTab := a.newBlankTab(vncTitle, fmt.Sprintf("PVE %s/%s/%d", res.Node, res.Type, res.VMID), vncURI, "#f97316", ViewModeDesktop)
 			vncTab.sessMu.Lock()
 			vncTab.ProtoSess = vncSess
 			vncTab.sessMu.Unlock()
 			vncTab.EnsureDesktopView()
+			vncTab.Mode.Set(string(ViewModeDesktop))
+			vncTab.SessionRev.Update(func(v uint64) uint64 { return v + 1 })
 			vncTab.Connecting.Set(false)
 			vncTab.Disconnected.Set(false)
 			vncTab.StateText.Set("connected")

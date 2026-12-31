@@ -373,7 +373,10 @@ func (c *Client) DialVNCWebSocket(ctx context.Context, node string, gType GuestT
 		return nil, fmt.Errorf("pve: dial vncwebsocket: %w", err)
 	}
 	wsConn.SetReadLimit(-1)
-	return websocket.NetConn(ctx, wsConn, websocket.MessageBinary), nil
+	// Bind the WebSocket net.Conn lifetime to context.Background() instead of the
+	// short-lived dial ctx so defer cancel() after DialVNC does not immediately kill
+	// the stream before the first VNC framebuffer update arrives.
+	return websocket.NetConn(context.Background(), wsConn, websocket.MessageBinary), nil
 }
 
 // NodeServices lists Proxmox and system services on a node (GET /nodes/{node}/services).

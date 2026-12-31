@@ -4,6 +4,10 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.4.2-beta.4 (2026-12-31)
+- **PVE VNC Console Live Video Fix (`beta.4`)**: Fixed `DialVNCWebSocket` binding `websocket.NetConn` to the short-lived dial timeout context (which previously closed the WebSocket right after the RFB handshake finished, leaving the tab stuck at `connected` with a blank screen) and wired `vnc://` URI capabilities + `SessionRev` refresh on VNC tab mount.
+- **PVE Non-Root `pvesh` Auto-Sudo & Elevation Prompt (`beta.4`)**: Isolated `stdout` from `stderr` via `ExecStream` in `ssh-pvesh` mode, added `LC_ALL=C` and ANSI stripping, recognized Proxmox `ipcc_send_rec` / ACL privilege errors, transparently auto-tried passwordless `sudo -n` before opening the inline `sudo` password elevation bar, and surfaced sanitized raw output snippets on unexpected decode failures.
+
 ## v2.4.2-beta.3 (2026-12-31)
 - **Unified Virtualization Category & Native PVE New Connection**: Added a dedicated **Virtualization (`FamilyVirt`)** category tab in New Connection and Explorer grouping Proxmox VE (`pve`) and KVM (`libvirt`). Proxmox VE connections now support Direct HTTPS API, referencing existing saved SSH bookmarks or open SSH sessions (`pve+ssh://...?ssh_bookmark=<id>`), and creating new SSH connections, with full Vault bookmark save/edit round-trip and independent multi-cluster tabs.
 - **Full Proxmox VE Cluster Operations**: Added Cluster Overview dashboard, Node Services (`start`/`stop`/`restart`), Node SSH & power actions, Storage volume deletion, live clickable Task Log viewer, Guest Hardware & Config inline editor (`PUT /config`), Guest Clone (`nextid`), Migrate, Backup (`vzdump`), Snapshots (with optional RAM state), Delete, and native VNC Console tab launch.

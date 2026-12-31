@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -344,7 +345,9 @@ func (t *HTTPTransport) Close() error {
 // using "pvesh <verb> <path> --output-format json", requiring no API token or
 // port 8006 exposure.
 type PVEShellTransport struct {
-	cfg ConnectionConfig
+	cfg            ConnectionConfig
+	mu             sync.Mutex
+	autoSudoNoPass bool
 }
 
 // NewPVEShellTransport constructs an SSH pvesh transport.
@@ -358,21 +361,39 @@ func NewPVEShellTransport(cfg ConnectionConfig) (*PVEShellTransport, error) {
 // Mode returns "ssh-pvesh".
 func (t *PVEShellTransport) Mode() string { return "ssh-pvesh" }
 
-// Do maps an HTTP-style API call onto "pvesh <get|create|set|delete> <path> --output-format json".
-func (t *PVEShellTransport) Do(ctx context.Context, method, path string, params map[string]string, out any) error {
-	verb, err := httpMethodToPveshVerb(method)
-	if err != nil {
-		return err
+func isPVEElevationError(text string) bool {
+	lower := strings.ToLower(text)
+	for _, kw := range []string{
+		"ipcc_send_rec",
+		"permission denied",
+		"permission",
+		"403",
+		"401",
+		"must be root",
+		"not root",
+		"root privileges",
+		"a password is required",
+		"unable to load access control list",
+		"not in the sudoers",
+		"sudo:",
+	} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
 	}
-	cleanPath := "/" + strings.TrimPrefix(strings.TrimSpace(path), "/")
+	return false
+}
 
+func (t *PVEShellTransport) runOnce(ctx context.Context, verb, cleanPath string, params map[string]string, useSudo bool, sudoPass string) (string, error) {
 	var parts []string
-	if t.cfg.UseSudo {
-		if t.cfg.SudoPassword != "" && t.cfg.SSHExecWithStdin != nil {
+	if useSudo {
+		if sudoPass != "" && t.cfg.SSHExecWithStdin != nil {
 			parts = append(parts, "sudo", "-S", "-p", "''")
 		} else {
 			parts = append(parts, "sudo", "-n")
 		}
+	} else {
+		parts = append(parts, "LC_ALL=C")
 	}
 	parts = append(parts, "pvesh", verb, shellQuote(cleanPath), "--output-format", "json")
 
@@ -384,28 +405,71 @@ func (t *PVEShellTransport) Do(ctx context.Context, method, path string, params 
 		sort.Strings(keys)
 		for _, k := range keys {
 			if !isSafeParamKey(k) {
-				return fmt.Errorf("pve: invalid parameter key %q", k)
+				return "", fmt.Errorf("pve: invalid parameter key %q", k)
 			}
 			parts = append(parts, "--"+k, shellQuote(params[k]))
 		}
 	}
 
 	cmd := strings.Join(parts, " ")
-	var rawOut string
-	if t.cfg.UseSudo && t.cfg.SudoPassword != "" && t.cfg.SSHExecWithStdin != nil {
-		rawOut, err = t.cfg.SSHExecWithStdin(ctx, cmd, t.cfg.SudoPassword+"\n")
-	} else if t.cfg.SSHExec != nil {
-		rawOut, err = t.cfg.SSHExec(ctx, cmd)
-	} else {
-		rawOut, err = t.cfg.SSHExecWithStdin(ctx, cmd, "")
+	if useSudo && sudoPass != "" && t.cfg.SSHExecWithStdin != nil {
+		return t.cfg.SSHExecWithStdin(ctx, cmd, sudoPass+"\n")
+	}
+	if t.cfg.SSHExec != nil {
+		return t.cfg.SSHExec(ctx, cmd)
+	}
+	return t.cfg.SSHExecWithStdin(ctx, cmd, "")
+}
+
+// Do maps an HTTP-style API call onto "pvesh <get|create|set|delete> <path> --output-format json".
+// When a non-root SSH user encounters a Proxmox privilege error (such as ipcc_send_rec or
+// permission denied), Do automatically attempts passwordless "sudo -n" once before returning
+// ErrElevationRequired so the UI can prompt for a sudo password.
+func (t *PVEShellTransport) Do(ctx context.Context, method, path string, params map[string]string, out any) error {
+	verb, err := httpMethodToPveshVerb(method)
+	if err != nil {
+		return err
+	}
+	cleanPath := "/" + strings.TrimPrefix(strings.TrimSpace(path), "/")
+
+	t.mu.Lock()
+	useSudo := t.cfg.UseSudo || t.autoSudoNoPass
+	sudoPass := t.cfg.SudoPassword
+	t.mu.Unlock()
+
+	rawOut, err := t.runOnce(ctx, verb, cleanPath, params, useSudo, sudoPass)
+
+	needsElev := false
+	if err != nil && isPVEElevationError(err.Error()+" "+rawOut) {
+		needsElev = true
+	} else if err == nil && out != nil && isPVEElevationError(rawOut) {
+		// Non-root pvesh may print ipcc_send_rec/permission errors before exiting.
+		if decErr := decodeFirstJSONValue(rawOut, out); decErr != nil {
+			needsElev = true
+		}
+	}
+
+	if needsElev && !useSudo {
+		// Transparently try passwordless sudo (-n) once before prompting the user.
+		sudoOut, sudoErr := t.runOnce(ctx, verb, cleanPath, params, true, "")
+		if sudoErr == nil && (out == nil || decodeFirstJSONValue(sudoOut, out) == nil) {
+			t.mu.Lock()
+			t.autoSudoNoPass = true
+			t.mu.Unlock()
+			return nil
+		}
+		msg := truncateForError(rawOut, 180)
+		if err != nil {
+			msg = strings.TrimSpace(err.Error())
+		}
+		if sudoErr != nil && strings.TrimSpace(sudoErr.Error()) != "" {
+			msg = strings.TrimSpace(sudoErr.Error())
+		}
+		return fmt.Errorf("%w: %s", ErrElevationRequired, msg)
 	}
 
 	if err != nil {
-		combined := strings.ToLower(err.Error() + " " + rawOut)
-		if strings.Contains(combined, "permission") ||
-			strings.Contains(combined, "403") ||
-			strings.Contains(combined, "must be root") ||
-			strings.Contains(combined, "a password is required") {
+		if isPVEElevationError(err.Error() + " " + rawOut) {
 			return fmt.Errorf("%w: %v", ErrElevationRequired, err)
 		}
 		return &APIError{
@@ -419,12 +483,15 @@ func (t *PVEShellTransport) Do(ctx context.Context, method, path string, params 
 		return nil
 	}
 	if err := decodeFirstJSONValue(rawOut, out); err != nil {
+		if isPVEElevationError(rawOut) {
+			return fmt.Errorf("%w: %s", ErrElevationRequired, truncateForError(rawOut, 180))
+		}
 		// pvesh create/delete may return a bare UPID string without JSON quotes.
 		if sp, ok := out.(*string); ok {
 			*sp = strings.TrimSpace(rawOut)
 			return nil
 		}
-		return fmt.Errorf("pve: decode pvesh output for %s %s: %w", method, cleanPath, err)
+		return fmt.Errorf("pve: decode pvesh output for %s %s: %w (raw=%q)", method, cleanPath, err, truncateForError(rawOut, 180))
 	}
 	return nil
 }
@@ -482,8 +549,24 @@ func isSafeParamKey(k string) bool {
 
 // extractJSONPayload trims non-JSON preamble lines (such as MOTD or sudo prompts)
 // before the first JSON value token.
+var ansiEscapeRE = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+
+func stripANSI(s string) string {
+	return ansiEscapeRE.ReplaceAllString(s, "")
+}
+
+func truncateForError(s string, maxLen int) string {
+	s = strings.TrimSpace(stripANSI(s))
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	if len(s) > maxLen {
+		return s[:maxLen] + "..."
+	}
+	return s
+}
+
 func extractJSONPayload(raw string) string {
-	s := strings.TrimSpace(raw)
+	s := strings.TrimSpace(stripANSI(raw))
 	if s == "" {
 		return ""
 	}
