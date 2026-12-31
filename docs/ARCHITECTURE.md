@@ -1,6 +1,6 @@
 # myterm System Architecture & Composable Modular Engineering Design Guide
 
-`myterm` (`v2.4.2-beta.5`) is a **100% pure-Go, zero-CGO (`CGO_ENABLED=0`), zero-coupled composable native GPU workbench monorepo** built on **Go 1.27** and the **MyGo** retained-mode GPU UI engine (`github.com/egoist/mygo`).
+`myterm` (`v2.4.2-beta.6`) is a **100% pure-Go, zero-CGO (`CGO_ENABLED=0`), zero-coupled composable native GPU workbench monorepo** built on **Go 1.27** and the **MyGo** retained-mode GPU UI engine (`github.com/egoist/mygo`).
 
 Every capability—from the GPU virtual terminal (`pkg/vtterm`), SSHv2/SFTP/VNC/RDP (`pkg/protocol`, `pkg/remotedesk`), and zero-trust `MyDesk` E2EE remote desktop (`pkg/mydesk`) to multi-vendor S3 (`pkg/s3vendor`), KVM/Libvirt XDR RPC (`pkg/libvirt`), Proxmox VE HTTPS/SSH-Tunnel/`pvesh` (`pkg/pve`), Proxmox VE Cluster Studio (`pkg/pve`), userspace/TUN WireGuard (`pkg/wireguard`), live network topology & GeoIP (`pkg/nettopo`, `pkg/geoip`), L2–L7 `libpcap` packet dissection (`pkg/netdiag`), 82-operation CryptoLab pipelines (`pkg/cryptolab`), and native KeePass KDBX 3.1/4.x vaults (`pkg/keepass`, `pkg/keyring`)—is modularized so that:
 

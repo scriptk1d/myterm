@@ -239,6 +239,13 @@ func init() {
 		"kvm.serial_empty":            {"当前虚拟机未定义串口或控制台设备，点击右上方可一键添加。", "目前虛擬機未定義序列埠或主控台設備，點擊右上方可一鍵新增。", "No serial or console devices configured on this VM. Add one above.", "シリアル/コンソールデバイスがありません。上から追加できます。"},
 		"serial.switch_port_fmt":      {"端口: %s", "連接埠: %s", "Port: %s", "ポート: %s"},
 		"serial.switch_baud_fmt":      {"%d bps", "%d bps", "%d bps", "%d bps"},
+
+		// Unified Virtualization Studio (aligned with PVE Cluster Studio)
+		"kvm.studio_title_short": {"KVM 虚拟化", "KVM 虛擬化", "KVM Studio", "KVM 仮想化"},
+		"kvm.host_overview":      {"宿主机概览", "主機概覽", "Host Overview", "ホスト概要"},
+		"kvm.new_host":           {"新建 KVM", "新增 KVM", "New KVM", "新規 KVM"},
+		"kvm.save_bookmark":      {"保存书签", "儲存書籤", "Save Bookmark", "ブックマーク保存"},
+		"kvm.saved_bookmark_ok":  {"已保存到书签", "已儲存到書籤", "Saved to Bookmarks", "ブックマークに保存しました"},
 	}
 
 	for key, tuple := range rows {

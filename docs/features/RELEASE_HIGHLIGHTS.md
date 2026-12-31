@@ -4,6 +4,9 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.4.2-beta.6 (2026-12-31)
+- **Unified KVM & PVE Virtualization Visual Language (`beta.6`)**: Aligned KVM Studio and New Connection -> Virtualization -> KVM with Proxmox VE Cluster Studio—adding a full-width segmented mode selector in New Connection, a unified header bar with transport badge, `+ New KVM`, and `Save Bookmark` actions, a 3-segment inventory filter bar, a clickable **Host Overview** entry, and a 4-KPI Host Overview dashboard with quick VM power/VNC controls.
+
 ## v2.4.2-beta.5 (2026-12-31)
 - **PVE `ssh-pvesh` Direct SSH-Tunneled VNC Console (`beta.5`)**: Enabled native VNC console access in passwordless `ssh-pvesh` mode by tunneling directly over the active SSH session to the Proxmox node's local `127.0.0.1:<ticket.Port>` RFB proxy with automatic bind retry—no port 8006 exposure or API token required.
 - **Unified Virtualization Entry Cleanup (`beta.5`)**: Removed the duplicate KVM and Proxmox VE launcher rows from the Toolkit dock panel so virtualization connections live cleanly in New Connection -> Virtualization and Explorer bookmarks.

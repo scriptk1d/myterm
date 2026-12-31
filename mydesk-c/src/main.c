@@ -15,7 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MYDESKD_VERSION "2.4.2-beta.5"
+#define MYDESKD_VERSION "2.4.2-beta.6"
 
 typedef enum md_run_mode {
     MD_MODE_RELAY = 0,
