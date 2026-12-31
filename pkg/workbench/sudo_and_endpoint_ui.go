@@ -329,7 +329,7 @@ func NewSudoPromptUIState() *SudoPromptUIState {
 		CommandPreview:  ui.NewSignal(""),
 		ErrorBanner:     ui.NewSignal(""),
 		PasswordInput:   ui.NewSignal(""),
-		RememberSession: ui.NewSignal(true),
+		RememberSession: ui.NewSignal(false),
 		HostWindowKey:   ui.NewSignal(modalHostMain),
 	}
 }

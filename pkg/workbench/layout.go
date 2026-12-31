@@ -161,6 +161,19 @@ func RenderRootView(app *AppState) {
 		}
 	})
 	ui.Effect(func() {
+		dipW := ctx.Size().Get().Width
+		if dipW > 0 && dipW < 920 {
+			maxL := max(float32(185), dipW*0.28)
+			if app.LeftSidebarWidth != nil && app.LeftSidebarWidth.Peek() > maxL {
+				app.LeftSidebarWidth.Set(maxL)
+			}
+			maxR := max(float32(180), dipW*0.32)
+			if app.RightSidebarWidth != nil && app.RightSidebarWidth.Peek() > maxR {
+				app.RightSidebarWidth.Set(maxR)
+			}
+		}
+	})
+	ui.Effect(func() {
 		h := app.BottomDockHeight.Get()
 		if app.BottomDockOpen.Peek() && h > 0 && h <= 72 {
 			app.BottomDockHeight.Set(205)
@@ -439,24 +452,12 @@ func RenderRootView(app *AppState) {
 								},
 							).Second().
 								Collapsed(rightCollapsed).
-								Limits(func() ui.SplitLimits {
-									 dipW := ctx.Size().Get().Width
-									 if dipW > 0 && dipW < 920 {
-										 return ui.SplitLimits{FirstMin: 200, SecondMin: 155, SecondMax: max(180, dipW*0.32)}
-									 }
-									 return ui.SplitLimits{FirstMin: 320, SecondMin: 0, SecondMax: 500}
-								}()).
+								Limits(ui.SplitLimits{FirstMin: 200, SecondMin: 0, SecondMax: 500}).
 								Reset(296).
 								Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1))
 						},
 					).Collapsed(leftCollapsed).
-						Limits(func() ui.SplitLimits {
-							 dipW := ctx.Size().Get().Width
-							 if dipW > 0 && dipW < 920 {
-								 return ui.SplitLimits{FirstMin: 160, FirstMax: max(185, dipW*0.28), SecondMin: 360}
-							 }
-							 return ui.SplitLimits{FirstMin: 0, FirstMax: 480, SecondMin: 400}
-						}()).
+						Limits(ui.SplitLimits{FirstMin: 0, FirstMax: 480, SecondMin: 360}).
 						Reset(284).
 						Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1))
 

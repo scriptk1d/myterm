@@ -420,18 +420,26 @@ func TestPhase13CleanTabBar4WaySplitFoldersPodmanUnixSocketSudoTarAndDoxygen(t *
 	if _, ok := tt.Find("Unix 套接字权限不足"); !ok {
 		t.Fatal("expected inline 'Unix 套接字权限不足' prompt banner in Containers panel")
 	}
-	if _, ok := tt.Find("使用 sudo 提权连接"); !ok {
-		t.Fatal("expected '使用 sudo 提权连接' button in Containers panel")
+	if _, ok := tt.Find(app.TP("sudo.btn_open_modal")); !ok {
+		t.Fatal("expected '提权认证...' button in Containers panel")
 	}
 
 	if previewDir != "" {
 		saveTesterPNG(t, tt, filepath.Join(previewDir, "myterm_phase13_4way_split_and_sudo_prompt.png"))
 	}
 
-	// Stage B: Enter sudo password & click "Connect with sudo" -> connects via sudo Unix socket!
-	activeTab.OpsState.SudoPassword.Set("s3cr3t-sudo")
-	if err := tt.Click("使用 sudo 提权连接"); err != nil {
-		t.Fatalf("Click '使用 sudo 提权连接' failed: %v", err)
+	// Stage B: Click privilege modal button, enter sudo password & submit -> connects via sudo Unix socket!
+	if err := tt.Click(app.TP("sudo.btn_open_modal")); err != nil {
+		t.Fatalf("Click '提权认证...' failed: %v", err)
+	}
+	tt.Advance(30 * time.Millisecond)
+	if !app.SudoUI.Open.Peek() {
+		t.Fatal("expected unified privilege escalation modal to open")
+	}
+	app.SudoUI.PasswordInput.Set("s3cr3t-sudo")
+	tt.Advance(20 * time.Millisecond)
+	if err := tt.Click(app.TP("sudo.authorize")); err != nil {
+		t.Fatalf("Click '确认并提权执行' failed: %v", err)
 	}
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {

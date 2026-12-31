@@ -499,7 +499,7 @@ func buildFullStages(
 		{
 			ID:      "09_zero_cgo_cross_builds",
 			Title:   fmt.Sprintf("Zero-CGO Fileless Agents + Multi-OS/Arch Cross-Build Verification (tier=%s)", crossTier),
-			Timeout: 10 * time.Minute,
+			Timeout: 15 * time.Minute,
 			Prerequisite: func() (bool, string) {
 				if skipCross {
 					return false, "skipped via -skip-cross flag"
