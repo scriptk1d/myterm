@@ -132,9 +132,45 @@ type PortForwardInfo struct {
 }
 
 type activeK8sForward struct {
-	info  PortForwardInfo
-	ln    net.Listener
-	conns atomic.Int32
+	info   PortForwardInfo
+	ln     net.Listener
+	ctx    context.Context
+	cancel context.CancelFunc
+	conns  atomic.Int32
+	mu     sync.Mutex
+	active map[io.Closer]struct{}
+}
+
+func (af *activeK8sForward) trackCloser(cl io.Closer) bool {
+	af.mu.Lock()
+	defer af.mu.Unlock()
+	if af.ctx.Err() != nil {
+		return false
+	}
+	af.active[cl] = struct{}{}
+	return true
+}
+
+func (af *activeK8sForward) untrackCloser(cl io.Closer) {
+	af.mu.Lock()
+	delete(af.active, cl)
+	af.mu.Unlock()
+}
+
+func (af *activeK8sForward) closeAll() error {
+	af.cancel()
+	err := af.ln.Close()
+	af.mu.Lock()
+	closers := make([]io.Closer, 0, len(af.active))
+	for cl := range af.active {
+		closers = append(closers, cl)
+		delete(af.active, cl)
+	}
+	af.mu.Unlock()
+	for _, cl := range closers {
+		_ = cl.Close()
+	}
+	return err
 }
 
 // Client talks to a Kubernetes API server over HTTPS/HTTP and RFC 6455 WebSocket channels.
@@ -281,7 +317,7 @@ func (c *Client) ServerVersion(ctx context.Context) (gitVersion, platform string
 	return v.GitVersion, v.Platform, nil
 }
 
-// FetchInventory queries cluster version, namespaces, nodes, workloads, pods, services, and events.
+// FetchInventory queries cluster version, namespaces, nodes, workloads, pods, services, and events concurrently.
 func (c *Client) FetchInventory(ctx context.Context, namespace string) (*ClusterInventory, error) {
 	gitVer, plat, err := c.ServerVersion(ctx)
 	if err != nil {
@@ -294,30 +330,92 @@ func (c *Client) FetchInventory(ctx context.Context, namespace string) (*Cluster
 		SampledAt:      time.Now(),
 	}
 
-	if nsList, err := c.ListNamespaces(ctx); err == nil {
-		inv.Namespaces = nsList
-	}
-	if nodes, err := c.ListNodes(ctx); err == nil {
-		inv.Nodes = nodes
-	}
 	ns := strings.TrimSpace(namespace)
 	if ns == "all" || ns == "*" {
 		ns = ""
 	}
-	if wls, err := c.ListWorkloads(ctx, ns); err == nil {
+
+	var (
+		mu   sync.Mutex
+		errs []error
+		wg   sync.WaitGroup
+	)
+	recordErr := func(scope string, e error) {
+		if e != nil {
+			mu.Lock()
+			errs = append(errs, fmt.Errorf("%s: %w", scope, e))
+			mu.Unlock()
+		}
+	}
+
+	wg.Add(6)
+	go func() {
+		defer wg.Done()
+		nsList, e := c.ListNamespaces(ctx)
+		if e == nil {
+			mu.Lock()
+			inv.Namespaces = nsList
+			mu.Unlock()
+		} else {
+			recordErr("namespaces", e)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		nodes, e := c.ListNodes(ctx)
+		if e == nil {
+			mu.Lock()
+			inv.Nodes = nodes
+			mu.Unlock()
+		} else {
+			recordErr("nodes", e)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		wls, e := c.ListWorkloads(ctx, ns)
+		mu.Lock()
 		inv.Workloads = wls
-	}
-	if pods, err := c.ListPods(ctx, ns); err == nil {
-		inv.Pods = pods
-	}
-	if svcs, err := c.ListServices(ctx, ns); err == nil {
-		inv.Services = svcs
-	}
-	if evs, err := c.ListEvents(ctx, ns); err == nil {
-		inv.Events = evs
-	}
+		mu.Unlock()
+		recordErr("workloads", e)
+	}()
+	go func() {
+		defer wg.Done()
+		pods, e := c.ListPods(ctx, ns)
+		if e == nil {
+			mu.Lock()
+			inv.Pods = pods
+			mu.Unlock()
+		} else {
+			recordErr("pods", e)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		svcs, e := c.ListServices(ctx, ns)
+		if e == nil {
+			mu.Lock()
+			inv.Services = svcs
+			mu.Unlock()
+		} else {
+			recordErr("services", e)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		evs, e := c.ListEvents(ctx, ns)
+		if e == nil {
+			mu.Lock()
+			inv.Events = evs
+			mu.Unlock()
+		} else {
+			recordErr("events", e)
+		}
+	}()
+	wg.Wait()
+
 	inv.PortForwards = c.ListPortForwards()
-	return inv, nil
+	return inv, errors.Join(errs...)
 }
 
 func (c *Client) ListNamespaces(ctx context.Context) ([]string, error) {
@@ -470,44 +568,61 @@ func (c *Client) ListWorkloads(ctx context.Context, namespace string) ([]Workloa
 		{"DaemonSet", "daemonsets"},
 	}
 
-	var out []WorkloadSummary
+	var (
+		mu   sync.Mutex
+		out  []WorkloadSummary
+		errs []error
+		wg   sync.WaitGroup
+	)
 	for _, kd := range kinds {
-		apiPath := "/apis/apps/v1/" + kd.plural
-		if namespace != "" {
-			apiPath = "/apis/apps/v1/namespaces/" + url.PathEscape(namespace) + "/" + kd.plural
-		}
-		var wl workloadList
-		if err := c.doJSON(ctx, http.MethodGet, apiPath, "", nil, &wl); err != nil {
-			continue
-		}
-		for _, item := range wl.Items {
-			desired := 1
-			if item.Spec.Replicas != nil {
-				desired = *item.Spec.Replicas
+		wg.Add(1)
+		go func(kind, plural string) {
+			defer wg.Done()
+			apiPath := "/apis/apps/v1/" + plural
+			if namespace != "" {
+				apiPath = "/apis/apps/v1/namespaces/" + url.PathEscape(namespace) + "/" + plural
 			}
-			ready := item.Status.ReadyReplicas
-			if kd.kind == "DaemonSet" {
-				desired = item.Status.DesiredNumberScheduled
-				ready = item.Status.NumberReady
+			var wl workloadList
+			if err := c.doJSON(ctx, http.MethodGet, apiPath, "", nil, &wl); err != nil {
+				mu.Lock()
+				errs = append(errs, err)
+				mu.Unlock()
+				return
 			}
-			var imgs []string
-			for _, ct := range item.Spec.Template.Spec.Containers {
-				if ct.Image != "" {
-					imgs = append(imgs, ct.Image)
+			local := make([]WorkloadSummary, 0, len(wl.Items))
+			for _, item := range wl.Items {
+				desired := 1
+				if item.Spec.Replicas != nil {
+					desired = *item.Spec.Replicas
 				}
+				ready := item.Status.ReadyReplicas
+				if kind == "DaemonSet" {
+					desired = item.Status.DesiredNumberScheduled
+					ready = item.Status.NumberReady
+				}
+				var imgs []string
+				for _, ct := range item.Spec.Template.Spec.Containers {
+					if ct.Image != "" {
+						imgs = append(imgs, ct.Image)
+					}
+				}
+				local = append(local, WorkloadSummary{
+					Kind:            kind,
+					Namespace:       item.Metadata.Namespace,
+					Name:            item.Metadata.Name,
+					ReadyReplicas:   ready,
+					DesiredReplicas: desired,
+					UpdatedReplicas: item.Status.UpdatedReplicas,
+					Images:          strings.Join(imgs, ", "),
+					Age:             formatK8sAge(item.Metadata.CreationTimestamp),
+				})
 			}
-			out = append(out, WorkloadSummary{
-				Kind:            kd.kind,
-				Namespace:       item.Metadata.Namespace,
-				Name:            item.Metadata.Name,
-				ReadyReplicas:   ready,
-				DesiredReplicas: desired,
-				UpdatedReplicas: item.Status.UpdatedReplicas,
-				Images:          strings.Join(imgs, ", "),
-				Age:             formatK8sAge(item.Metadata.CreationTimestamp),
-			})
-		}
+			mu.Lock()
+			out = append(out, local...)
+			mu.Unlock()
+		}(kd.kind, kd.plural)
 	}
+	wg.Wait()
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Namespace != out[j].Namespace {
 			return out[i].Namespace < out[j].Namespace
@@ -517,7 +632,7 @@ func (c *Client) ListWorkloads(ctx context.Context, namespace string) ([]Workloa
 		}
 		return out[i].Name < out[j].Name
 	})
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 // ScaleWorkload updates the replica count of a Deployment or StatefulSet via PATCH /scale.
@@ -793,7 +908,11 @@ func (c *Client) ExecPodOneShot(ctx context.Context, namespace, pod, container, 
 	}
 	ch := make(chan res, 1)
 	go func() {
-		b, rErr := io.ReadAll(st)
+		const maxOneShotBytes = 32 * 1024 * 1024
+		b, rErr := io.ReadAll(io.LimitReader(st, maxOneShotBytes+1))
+		if len(b) > maxOneShotBytes && rErr == nil {
+			rErr = fmt.Errorf("k8s: exec output exceeded %d bytes", maxOneShotBytes)
+		}
 		ch <- res{b, rErr}
 	}()
 	select {
@@ -971,8 +1090,21 @@ func (c *Client) StartPortForward(ctx context.Context, namespace, pod string, lo
 		LocalAddr:  ln.Addr().String(),
 		RemotePort: remotePort,
 	}
-	af := &activeK8sForward{info: info, ln: ln}
+	fwdCtx, fwdCancel := context.WithCancel(context.Background())
+	af := &activeK8sForward{
+		info:   info,
+		ln:     ln,
+		ctx:    fwdCtx,
+		cancel: fwdCancel,
+		active: make(map[io.Closer]struct{}),
+	}
 	c.fwdMu.Lock()
+	if c.closed.Load() {
+		c.fwdMu.Unlock()
+		fwdCancel()
+		_ = ln.Close()
+		return PortForwardInfo{}, errors.New("k8s: client is closed")
+	}
 	c.forwards[id] = af
 	c.fwdMu.Unlock()
 
@@ -982,21 +1114,46 @@ func (c *Client) StartPortForward(ctx context.Context, namespace, pod string, lo
 			if aErr != nil {
 				return
 			}
+			if !af.trackCloser(cliConn) {
+				_ = cliConn.Close()
+				return
+			}
 			af.conns.Add(1)
 			go func(tcpConn net.Conn) {
 				defer func() {
+					af.untrackCloser(tcpConn)
 					af.conns.Add(-1)
 					_ = tcpConn.Close()
 				}()
-				wsConn, dErr := c.DialPodPortStream(context.Background(), namespace, pod, remotePort)
+				dialCtx, dialCancel := context.WithTimeout(af.ctx, 15*time.Second)
+				wsConn, dErr := c.DialPodPortStream(dialCtx, namespace, pod, remotePort)
+				dialCancel()
 				if dErr != nil {
 					return
 				}
-				defer wsConn.Close()
-				done := make(chan struct{}, 2)
-				go func() { _, _ = io.Copy(wsConn, tcpConn); done <- struct{}{} }()
-				go func() { _, _ = io.Copy(tcpConn, wsConn); done <- struct{}{} }()
-				<-done
+				if !af.trackCloser(wsConn) {
+					_ = wsConn.Close()
+					return
+				}
+				defer func() {
+					af.untrackCloser(wsConn)
+					_ = wsConn.Close()
+				}()
+				var copyWG sync.WaitGroup
+				copyWG.Add(2)
+				go func() {
+					defer copyWG.Done()
+					_, _ = io.Copy(wsConn, tcpConn)
+					_ = wsConn.Close()
+					_ = tcpConn.Close()
+				}()
+				go func() {
+					defer copyWG.Done()
+					_, _ = io.Copy(tcpConn, wsConn)
+					_ = tcpConn.Close()
+					_ = wsConn.Close()
+				}()
+				copyWG.Wait()
 			}(cliConn)
 		}
 	}()
@@ -1044,7 +1201,7 @@ func (c *Client) StopPortForward(id string) error {
 	if !ok {
 		return fmt.Errorf("k8s: port forward %q not found", id)
 	}
-	return af.ln.Close()
+	return af.closeAll()
 }
 
 func (c *Client) Close() error {
@@ -1052,11 +1209,15 @@ func (c *Client) Close() error {
 		return nil
 	}
 	c.fwdMu.Lock()
+	fwds := make([]*activeK8sForward, 0, len(c.forwards))
 	for id, af := range c.forwards {
-		_ = af.ln.Close()
+		fwds = append(fwds, af)
 		delete(c.forwards, id)
 	}
 	c.fwdMu.Unlock()
+	for _, af := range fwds {
+		_ = af.closeAll()
+	}
 	c.httpClient.CloseIdleConnections()
 	return nil
 }

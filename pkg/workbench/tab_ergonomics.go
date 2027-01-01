@@ -212,7 +212,7 @@ func (a *AppState) CloseOtherUnpinnedTabs(keepTabID string) {
 	}
 	for _, other := range a.Tabs.Peek() {
 		if other.ID != keepTabID && !other.IsPinnedPeek() {
-			a.CloseTab(other.ID)
+			a.RequestCloseTab(other.ID)
 		}
 	}
 }
@@ -229,7 +229,7 @@ func (a *AppState) CloseUnpinnedTabsToRight(tabID string) {
 			continue
 		}
 		if seen && !item.IsPinnedPeek() {
-			a.CloseTab(item.ID)
+			a.RequestCloseTab(item.ID)
 		}
 	}
 }
@@ -280,7 +280,7 @@ func (a *AppState) PopulateTabColorSubmenu(m *ui.Menu, tab *TabSession) {
 	curHex := strings.ToLower(tab.EffectiveBadgeHexPeek())
 	for _, preset := range BuiltInTabColorPresets {
 		p := preset
-		m.Item("● "+a.TP(p.LabelKey)).
+		m.Item("● " + a.TP(p.LabelKey)).
 			Subtitle(p.Hex).
 			Checked(curHex == strings.ToLower(p.Hex)).
 			OnClick(func() {

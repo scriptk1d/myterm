@@ -2005,7 +2005,7 @@ func dialSSHJumpChainWithClosers(
 	if resolved := sshconfig.ResolveProxyJumpFromFile(jumpSpec, ""); resolved != "" {
 		jumpSpec = resolved
 	}
-	hops := strings.Split(jumpSpec, ",")
+	hops := sshconfig.SplitProxyJumpHops(jumpSpec)
 	curTransport := baseTransport
 	var clients []*ssh.Client
 	var conns []net.Conn

@@ -29,6 +29,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const (
@@ -285,7 +286,9 @@ func (w *WSChannelConn) ReadChannel() (byte, []byte, error) {
 			}
 			plen = binary.BigEndian.Uint64(ext[:])
 		}
-		if plen > 32*1024*1024 {
+		const maxWSMessageBytes = 32 * 1024 * 1024
+		if plen > maxWSMessageBytes {
+			_ = w.Close()
 			return 0, nil, fmt.Errorf("k8s-ws: frame too large (%d bytes)", plen)
 		}
 
@@ -329,6 +332,10 @@ func (w *WSChannelConn) ReadChannel() (byte, []byte, error) {
 			return data[0], data[1:], nil
 		case wsOpCont:
 			if inFrag {
+				if uint64(fragBuf.Len())+uint64(len(data)) > maxWSMessageBytes {
+					_ = w.Close()
+					return 0, nil, fmt.Errorf("k8s-ws: fragmented message exceeded %d bytes", maxWSMessageBytes)
+				}
 				fragBuf.Write(data)
 				if fin {
 					inFrag = false
@@ -350,11 +357,12 @@ func (w *WSChannelConn) Close() error {
 		return nil
 	}
 	w.writeMu.Lock()
-	// Best-effort close frame
+	// Best-effort close frame with bounded write deadline so full pipes/sockets never deadlock Close()
 	hdr := []byte{0x88, 0x00}
 	if w.clientMask {
 		hdr = []byte{0x88, 0x80, 0, 0, 0, 0}
 	}
+	_ = w.conn.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
 	_, _ = w.conn.Write(hdr)
 	w.writeMu.Unlock()
 	return w.conn.Close()

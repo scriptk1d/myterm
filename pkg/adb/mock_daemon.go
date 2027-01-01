@@ -645,7 +645,10 @@ func (m *MockDevice) handlePairingConn(rawConn net.Conn) {
 
 	// Server message Y = y*G + w*N
 	yGx, yGy := curve.ScalarBaseMult(yScalar.Bytes())
-	nx, ny := curvePointOrBase(curve, spake2Nx, spake2Ny, 'N')
+	nx, ny, err := requireSPAKE2CurvePoint(curve, spake2Nx, spake2Ny, "N")
+	if err != nil {
+		return
+	}
 	wNx, wNy := curve.ScalarMult(nx, ny, wScalar.Bytes())
 	pubYx, pubYy := curve.Add(yGx, yGy, wNx, wNy)
 	serverMsg := elliptic.Marshal(curve, pubYx, pubYy)
@@ -655,7 +658,10 @@ func (m *MockDevice) handlePairingConn(rawConn net.Conn) {
 	}
 
 	// Shared point K = y * (X - w*M)
-	mx, my := curvePointOrBase(curve, spake2Mx, spake2My, 'M')
+	mx, my, err := requireSPAKE2CurvePoint(curve, spake2Mx, spake2My, "M")
+	if err != nil {
+		return
+	}
 	wMx, wMy := curve.ScalarMult(mx, my, wScalar.Bytes())
 	negWMy := new(big.Int).Sub(params.P, wMy)
 	negWMy.Mod(negWMy, params.P)

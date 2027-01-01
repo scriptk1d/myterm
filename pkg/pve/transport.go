@@ -366,16 +366,21 @@ func isPVEElevationError(text string) bool {
 	for _, kw := range []string{
 		"ipcc_send_rec",
 		"permission denied",
-		"permission",
-		"403",
-		"401",
+		"permission check failed",
+		"operation not permitted",
 		"must be root",
 		"not root",
 		"root privileges",
+		"requires root",
 		"a password is required",
+		"a terminal is required to read the password",
 		"unable to load access control list",
 		"not in the sudoers",
-		"sudo:",
+		"sudo: a password is required",
+		"sudo: a terminal is required",
+		"403 permission check failed",
+		"401 authentication failure",
+		"401 permission denied",
 	} {
 		if strings.Contains(lower, kw) {
 			return true
@@ -460,7 +465,15 @@ func (t *PVEShellTransport) Do(ctx context.Context, method, path string, params 
 	}
 
 	if needsElev && !useSudo {
-		// Transparently try passwordless sudo (-n) once before prompting the user.
+		// Never auto-retry mutating verbs (POST/create, PUT/set, DELETE/delete) without explicit user elevation.
+		if verb != "get" {
+			msg := truncateForError(rawOut, 180)
+			if err != nil && strings.TrimSpace(err.Error()) != "" {
+				msg = strings.TrimSpace(err.Error())
+			}
+			return fmt.Errorf("%w: %s", ErrElevationRequired, msg)
+		}
+		// Transparently try passwordless sudo (-n) once on idempotent GET requests before prompting the user.
 		sudoOut, sudoErr := t.runOnce(ctx, verb, cleanPath, params, true, "")
 		if sudoErr == nil && (out == nil || decodeFirstJSONValue(sudoOut, out) == nil) {
 			t.mu.Lock()
@@ -606,20 +619,32 @@ func decodeFirstJSONValue(raw string, out any) error {
 		return nil
 	}
 	dec := json.NewDecoder(strings.NewReader(trimmed))
-	if err := dec.Decode(out); err == nil {
+	err := dec.Decode(out)
+	if err == nil {
 		return nil
-	} else {
-		// Retry from subsequent JSON object/array starts in case preamble contained '{' or '['.
-		for offset := 1; offset < len(trimmed); offset++ {
-			ch := trimmed[offset]
-			if ch != '{' && ch != '[' {
-				continue
-			}
-			subDec := json.NewDecoder(strings.NewReader(trimmed[offset:]))
-			if subErr := subDec.Decode(out); subErr == nil {
-				return nil
+	}
+	// Retry at most 16 subsequent line-leading or token-start '{' / '[' offsets in linear time.
+	const maxFallbackAttempts = 16
+	attempts := 0
+	atLineLead := false
+	for offset := 1; offset < len(trimmed) && attempts < maxFallbackAttempts; offset++ {
+		ch := trimmed[offset]
+		if trimmed[offset-1] == '\n' || trimmed[offset-1] == '\r' {
+			atLineLead = true
+		}
+		if atLineLead && (ch == ' ' || ch == '\t') {
+			continue
+		}
+		if ch == '{' || ch == '[' {
+			if atLineLead || attempts < 4 {
+				attempts++
+				subDec := json.NewDecoder(strings.NewReader(trimmed[offset:]))
+				if subErr := subDec.Decode(out); subErr == nil {
+					return nil
+				}
 			}
 		}
-		return err
+		atLineLead = false
 	}
+	return err
 }

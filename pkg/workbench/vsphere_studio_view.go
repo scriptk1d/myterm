@@ -21,10 +21,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	s "github.com/scriptk1d/nothing/style"
 	"github.com/scriptk1d/nothing/dialog"
+	s "github.com/scriptk1d/nothing/style"
 	"github.com/scriptk1d/nothing/ui"
 
+	"myterm/pkg/protocol"
 	"myterm/pkg/remotedesk"
 	"myterm/pkg/vsphere"
 )
@@ -75,10 +76,31 @@ type VSphereStudioState struct {
 	Snapshots   *ui.Signal[*[]vsphere.SnapshotInfo]
 	SnapLoading *ui.Signal[bool]
 
+	// Fine-grained dirty badge memo (reactive value-equality cutoff) & concurrency/lifecycle guards
+	dirtyReactive   func() bool
+	EditNotesLoaded *ui.Signal[string]
+	closed        atomic.Bool
+	mutFlight     atomic.Bool
+	snapSeq       atomic.Uint64
+	webmksFlight  sync.Map // map[string]bool (vmRef -> WebMKS dial in flight)
+
 	// Seamless background auto-refresh state
 	AutoRefresh   *ui.Signal[bool]
 	pollBurst     AdaptivePollBurst
 	refreshFlight atomic.Bool
+}
+
+var vsphereSessionSecretStore sync.Map // map[string]string (canonical host key -> in-memory session password)
+
+func vsphereEndpointKey(scheme, host string, port int) string {
+	s := strings.ToLower(strings.TrimSpace(scheme))
+	if s != "esxi" {
+		s = "vsphere"
+	}
+	if port <= 0 {
+		port = 443
+	}
+	return fmt.Sprintf("%s://%s:%d", s, strings.ToLower(strings.TrimSpace(host)), port)
 }
 
 var vsphereStudioStore sync.Map // map[*TabSession]*VSphereStudioState
@@ -98,7 +120,7 @@ func getVSphereStudioForTab(tab *TabSession) *VSphereStudioState {
 		Username:     ui.NewSignal("administrator@vsphere.local"),
 		Password:     ui.NewSignal(""),
 		Datacenter:   ui.NewSignal(""),
-		Insecure:     ui.NewSignal(true),
+		Insecure:     ui.NewSignal(false),
 
 		Connected:   ui.NewSignal(false),
 		Connecting:  ui.NewSignal(false),
@@ -121,11 +143,31 @@ func getVSphereStudioForTab(tab *TabSession) *VSphereStudioState {
 		SnapName:    ui.NewSignal(""),
 		SnapDesc:    ui.NewSignal(""),
 		Snapshots:   ui.NewSignal(&[]vsphere.SnapshotInfo{}),
-		SnapLoading: ui.NewSignal(false),
-		AutoRefresh: ui.NewSignal(true),
+		SnapLoading:     ui.NewSignal(false),
+		EditNotesLoaded: ui.NewSignal(""),
+		AutoRefresh:     ui.NewSignal(true),
 	}
+	dirtyMemo := ui.NewMemo(func() bool {
+		return computeVSphereDirtyFromValues(
+			st.Inventory.Get(),
+			st.SelectedKind.Get(),
+			st.SelectedRef.Get(),
+			st.EditVCPU.Get(),
+			st.EditMemMB.Get(),
+			st.EditNotes.Get(),
+			st.EditNotesLoaded.Get(),
+		)
+	})
+	st.dirtyReactive = dirtyMemo.Get
 	actual, _ := vsphereStudioStore.LoadOrStore(tab, st)
 	return actual.(*VSphereStudioState)
+}
+
+func (a *AppState) isVSphereTabOpenPeek(tab *TabSession, st *VSphereStudioState) bool {
+	if a == nil || tab == nil || st == nil || st.closed.Load() {
+		return false
+	}
+	return a.findTabByIDPeek(tab.ID) == tab
 }
 
 func cleanupVSphereStudioForTab(tab *TabSession) {
@@ -134,6 +176,7 @@ func cleanupVSphereStudioForTab(tab *TabSession) {
 	}
 	if v, ok := vsphereStudioStore.LoadAndDelete(tab); ok {
 		st := v.(*VSphereStudioState)
+		st.closed.Store(true)
 		st.mu.Lock()
 		cli := st.client
 		st.client = nil
@@ -200,7 +243,27 @@ func (a *AppState) OpenVSphereWorkbenchTab(rawURI string) *TabSession {
 		sub = fmt.Sprintf("%s:%d", parsed.Host, parsed.Port)
 	}
 
-	tab := a.newBlankTab(title, sub, rawURI, vsphereAccentHex, ViewModeVT)
+	safeInitURI := rawURI
+	if hasParsed {
+		if parsed.Password != "" {
+			vsphereSessionSecretStore.Store(vsphereEndpointKey(parsed.Scheme, parsed.Host, parsed.Port), parsed.Password)
+		} else {
+			if v, ok := vsphereSessionSecretStore.Load(vsphereEndpointKey(parsed.Scheme, parsed.Host, parsed.Port)); ok {
+				parsed.Password = v.(string)
+			} else {
+				for _, bm := range a.Bookmarks.Peek() {
+					if bp, bErr := vsphere.ParseURI(bm.URI); bErr == nil && vsphereEndpointKey(bp.Scheme, bp.Host, bp.Port) == vsphereEndpointKey(parsed.Scheme, parsed.Host, parsed.Port) {
+						if bm.FramerCfg != nil && bm.FramerCfg.String("vsphere_secret") != "" {
+							parsed.Password = bm.FramerCfg.String("vsphere_secret")
+							break
+						}
+					}
+				}
+			}
+		}
+		safeInitURI = vsphere.FormatURI(parsed, true)
+	}
+	tab := a.newBlankTab(title, sub, safeInitURI, vsphereAccentHex, ViewModeVT)
 	tab.Kind = TabKindVSphere
 	tab.Connecting.Set(false)
 	tab.Disconnected.Set(false)
@@ -281,38 +344,57 @@ func (a *AppState) ConnectVSphereTabAsync(tab *TabSession) {
 	st.ErrorText.Set("")
 	st.StatusText.Set(a.TP("vsphere.connecting"))
 
+	if cfg.Password != "" {
+		vsphereSessionSecretStore.Store(vsphereEndpointKey(st.Mode.Peek(), host, port), cfg.Password)
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		cli, err := vsphere.Connect(ctx, cfg)
 		if err != nil {
 			a.PostUI(func() {
+				if !a.isVSphereTabOpenPeek(tab, st) {
+					return
+				}
 				st.Connecting.Set(false)
 				st.Connected.Set(false)
-				st.ErrorText.Set(err.Error()); a.ToastError("vSphere", err.Error())
+				st.ErrorText.Set(err.Error())
+				a.ToastError("vSphere", err.Error())
 				st.StatusText.Set(a.TP("vsphere.disconnected"))
 			})
 			return
 		}
+		if !a.isVSphereTabOpenPeek(tab, st) {
+			_ = cli.Close(ctx)
+			return
+		}
 		inv, invErr := cli.Inventory(ctx)
 		about := cli.About()
-
-		st.mu.Lock()
-		oldCli := st.client
-		st.client = cli
-		st.mu.Unlock()
-		if oldCli != nil {
-			_ = oldCli.Close(ctx)
+		if !a.isVSphereTabOpenPeek(tab, st) {
+			_ = cli.Close(ctx)
+			return
 		}
 
 		a.PostUI(func() {
+			if !a.isVSphereTabOpenPeek(tab, st) {
+				go func() { _ = cli.Close(context.Background()) }()
+				return
+			}
+			st.mu.Lock()
+			oldCli := st.client
+			st.client = cli
+			st.mu.Unlock()
+			if oldCli != nil {
+				go func() { _ = oldCli.Close(context.Background()) }()
+			}
+
 			st.Connecting.Set(false)
 			st.Connected.Set(true)
 			st.ConnExpanded.Set(false)
 			st.AboutText.Set(strings.TrimSpace(about.FullName))
 			st.StatusText.Set(a.TP("vsphere.connected"))
 			if tab != nil {
-				tab.RawURI = st.buildCurrentURI(false)
+				tab.RawURI = st.buildCurrentURI(true)
 				prefix := "vSphere"
 				if st.Mode.Peek() == "esxi" {
 					prefix = "ESXi"
@@ -326,10 +408,13 @@ func (a *AppState) ConnectVSphereTabAsync(tab *TabSession) {
 					return cp
 				})
 			}
+			if inv != nil {
+				st.Inventory.Set(inv)
+			}
 			if invErr != nil {
 				st.ErrorText.Set(invErr.Error())
-			} else if inv != nil {
-				st.Inventory.Set(inv)
+				a.ToastWarn("vSphere", invErr.Error())
+			} else {
 				st.ErrorText.Set("")
 			}
 		})
@@ -462,8 +547,20 @@ func (a *AppState) SaveVSphereBookmark(tab *TabSession) {
 		st.ErrorText.Set("Host is required")
 		return
 	}
-	uri := st.buildCurrentURI(false)
+	uri := st.buildCurrentURI(true)
 	mode := st.Mode.Peek()
+	portNum, _ := strconv.Atoi(strings.TrimSpace(st.Port.Peek()))
+	if portNum <= 0 {
+		portNum = 443
+	}
+	pw := st.Password.Peek()
+	if pw != "" {
+		vsphereSessionSecretStore.Store(vsphereEndpointKey(mode, host, portNum), pw)
+	}
+	fCfg := protocol.ConfigMap{}
+	if pw != "" {
+		fCfg["vsphere_secret"] = pw
+	}
 	name := "vSphere · " + host
 	if mode == "esxi" {
 		name = "ESXi · " + host
@@ -477,17 +574,21 @@ func (a *AppState) SaveVSphereBookmark(tab *TabSession) {
 		if next[i].URI == uri {
 			next[i].Name = name
 			next[i].BadgeHex = vsphereAccentHex
+			if len(fCfg) > 0 {
+				next[i].FramerCfg = fCfg
+			}
 			updated = true
 			break
 		}
 	}
 	if !updated {
 		next = append(next, Bookmark{
-			ID:       fmt.Sprintf("bm-vsphere-%d", time.Now().UnixNano()),
-			Name:     name,
-			Group:    "Virtualization",
-			URI:      uri,
-			BadgeHex: vsphereAccentHex,
+			ID:        fmt.Sprintf("bm-vsphere-%d", time.Now().UnixNano()),
+			Name:      name,
+			Group:     "Virtualization",
+			URI:       uri,
+			BadgeHex:  vsphereAccentHex,
+			FramerCfg: fCfg,
 		})
 	}
 	a.Bookmarks.Set(next)
@@ -495,10 +596,11 @@ func (a *AppState) SaveVSphereBookmark(tab *TabSession) {
 	st.StatusText.Set(a.TP("vsphere.saved_bookmark"))
 }
 
-// OpenVSphereWebMKSConsoleAsync acquires a WebMKS ticket and opens a dedicated VNC desktop tab.
+// OpenVSphereWebMKSConsoleAsync acquires a WebMKS ticket and opens a dedicated VNC desktop tab,
+// enforcing a per-VM in-flight guard and tearing down vncSess if the parent studio tab closed mid-dial.
 func (a *AppState) OpenVSphereWebMKSConsoleAsync(tab *TabSession, vm vsphere.VMSummary) {
 	st := getVSphereStudioForTab(tab)
-	if st == nil {
+	if st == nil || vm.RefID == "" || !a.isVSphereTabOpenPeek(tab, st) {
 		return
 	}
 	st.mu.Lock()
@@ -507,16 +609,26 @@ func (a *AppState) OpenVSphereWebMKSConsoleAsync(tab *TabSession, vm vsphere.VMS
 	if cli == nil {
 		return
 	}
+	if _, busy := st.webmksFlight.LoadOrStore(vm.RefID, true); busy {
+		return
+	}
 	st.DetailTab.Set("console")
 	st.ConsoleInfo.Set("Requesting remote console ticket...")
 	go func() {
+		defer st.webmksFlight.Delete(vm.RefID)
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		ticket, err := cli.AcquireWebMKSTicket(ctx, vm.RefID)
 		if err != nil {
 			a.PostUI(func() {
-				st.ConsoleInfo.Set("Console ticket error: " + err.Error())
+				if a.isVSphereTabOpenPeek(tab, st) {
+					st.ConsoleInfo.Set("Console ticket error: " + err.Error())
+					a.ToastError("vSphere", err.Error())
+				}
 			})
+			return
+		}
+		if !a.isVSphereTabOpenPeek(tab, st) {
 			return
 		}
 		dialFn := func(dialCtx context.Context, _, _ string) (net.Conn, error) {
@@ -529,11 +641,22 @@ func (a *AppState) OpenVSphereWebMKSConsoleAsync(tab *TabSession, vm vsphere.VMS
 		})
 		if err != nil {
 			a.PostUI(func() {
-				st.ConsoleInfo.Set("Console connection error: " + err.Error())
+				if a.isVSphereTabOpenPeek(tab, st) {
+					st.ConsoleInfo.Set("Console connection error: " + err.Error())
+					a.ToastError("vSphere", err.Error())
+				}
 			})
 			return
 		}
+		if !a.isVSphereTabOpenPeek(tab, st) {
+			_ = vncSess.Close()
+			return
+		}
 		a.PostUI(func() {
+			if !a.isVSphereTabOpenPeek(tab, st) {
+				_ = vncSess.Close()
+				return
+			}
 			vncTitle := fmt.Sprintf("Console · %s", vm.Name)
 			vncURI := fmt.Sprintf("vnc://%s:%d/%s", ticket.Host, ticket.Port, vm.RefID)
 			vncTab := a.newBlankTab(vncTitle, "vSphere "+vm.Name, vncURI, vsphereAccentHex, ViewModeDesktop)
@@ -817,29 +940,22 @@ func renderVSphereSidebar(app *AppState, tab *TabSession, st *VSphereStudioState
 								continue
 							}
 							active := selKind == "host" && selRef == h.RefID
-							bg := s.Transparent
-							if active {
-								bg = s.Palette.SurfaceHover
-							}
 							dotColor := s.Hex("#10b981")
 							if h.InMaintenanceMode {
 								dotColor = s.Hex("#f59e0b")
 							} else if h.ConnectionState != "connected" {
 								dotColor = s.Hex("#ef4444")
 							}
-							ui.ButtonBase().Label(h.Name).OnClick(func() {
-								st.SelectedKind.Set("host")
-								st.SelectedRef.Set(h.RefID)
-							}).Style(
-								s.Width(s.Fill), s.Padding(6, 8), s.Radius(5),
-								s.Background(bg), s.Align(s.Center), s.Justify(s.SpaceBetween),
-								s.Cursor(s.CursorPointer),
-							).Children(func() {
-								ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-									ui.Box().Style(s.Width(s.Px(7)), s.Height(s.Px(7)), s.Radius(4), s.Background(dotColor))
-									ui.Text(h.Name).Style(s.FontSize(11), s.TextColor(s.Palette.Text), s.SingleLine(true))
-								})
-								ui.Text(fmt.Sprintf("%dc", h.NumCPUCores)).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+							VirtTreeItemRow(VirtTreeRowOptions{
+								Label:       h.Name,
+								Meta:        fmt.Sprintf("%dc", h.NumCPUCores),
+								DotColor:    dotColor,
+								Active:      active,
+								AccessLabel: h.Name,
+								OnClick: func() {
+									st.SelectedKind.Set("host")
+									st.SelectedRef.Set(h.RefID)
+								},
 							})
 						}
 					}
@@ -860,36 +976,30 @@ func renderVSphereSidebar(app *AppState, tab *TabSession, st *VSphereStudioState
 							continue
 						}
 						active := selKind == "vm" && selRef == vm.RefID
-						bg := s.Transparent
-						if active {
-							bg = s.Palette.SurfaceHover
-						}
 						dotColor := s.Hex("#6b7280")
 						if vm.PowerState == "poweredOn" {
 							dotColor = s.Hex("#10b981")
 						} else if vm.PowerState == "suspended" {
 							dotColor = s.Hex("#f59e0b")
 						}
-						ui.ButtonBase().Label(vm.Name).OnClick(func() {
-							st.SelectedKind.Set("vm")
-							st.SelectedRef.Set(vm.RefID)
-							st.EditVCPU.Set(strconv.Itoa(int(vm.NumCPU)))
-							st.EditMemMB.Set(strconv.Itoa(int(vm.MemoryMB)))
-							st.EditNotes.Set(vm.Annotation)
-							st.CloneName.Set(vm.Name + "-clone")
-							if st.DetailTab.Peek() == "snapshots" {
-								app.loadVSphereSnapshotsAsync(tab, vm.RefID)
-							}
-						}).Style(
-							s.Width(s.Fill), s.Padding(6, 8), s.Radius(5),
-							s.Background(bg), s.Align(s.Center), s.Justify(s.SpaceBetween),
-							s.Cursor(s.CursorPointer),
-						).Children(func() {
-							ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-								ui.Box().Style(s.Width(s.Px(7)), s.Height(s.Px(7)), s.Radius(4), s.Background(dotColor))
-								ui.Text(vm.Name).Style(s.FontSize(11), s.TextColor(s.Palette.Text), s.SingleLine(true))
-							})
-							ui.Text(fmt.Sprintf("%dv·%dM", vm.NumCPU, vm.MemoryMB)).Style(s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+						VirtTreeItemRow(VirtTreeRowOptions{
+							Label:       vm.Name,
+							Meta:        fmt.Sprintf("%dv·%dM", vm.NumCPU, vm.MemoryMB),
+							DotColor:    dotColor,
+							Active:      active,
+							AccessLabel: vm.Name,
+							OnClick: func() {
+								st.SelectedKind.Set("vm")
+								st.SelectedRef.Set(vm.RefID)
+								st.EditVCPU.Set(strconv.Itoa(int(vm.NumCPU)))
+								st.EditMemMB.Set(strconv.Itoa(int(vm.MemoryMB)))
+								st.EditNotes.Set(vm.Annotation)
+								st.EditNotesLoaded.Set(vm.RefID)
+								st.CloneName.Set(vm.Name + "-clone")
+								if st.DetailTab.Peek() == "snapshots" {
+									app.loadVSphereSnapshotsAsync(tab, vm.RefID)
+								}
+							},
 						})
 					}
 				})
@@ -1065,7 +1175,7 @@ func renderVSphereHostDetail(app *AppState, tab *TabSession, st *VSphereStudioSt
 
 	ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Wrap(true)).Children(func() {
 		renderVSphereKPICard("CPU", fmt.Sprintf("%d Cores", h.NumCPUCores), fmt.Sprintf("%d / %d MHz", h.CPUMHzUsed, h.CPUMHzTotal), accent)
-		renderVSphereKPICard("Memory", fmt.Sprintf("%.1f GB", float64((h.MemUsedMB * 1024 * 1024))/(1024*1024*1024)), fmt.Sprintf("/ %.1f GB", float64((h.MemTotalMB * 1024 * 1024))/(1024*1024*1024)), s.Hex("#8b5cf6"))
+		renderVSphereKPICard("Memory", fmt.Sprintf("%.1f GB", float64((h.MemUsedMB*1024*1024))/(1024*1024*1024)), fmt.Sprintf("/ %.1f GB", float64((h.MemTotalMB*1024*1024))/(1024*1024*1024)), s.Hex("#8b5cf6"))
 		renderVSphereKPICard("VMs", strconv.Itoa(countHostVMs(inv, h.RefID)), h.PowerState, s.Hex("#10b981"))
 	})
 }
@@ -1230,10 +1340,15 @@ func renderVSphereVMDetailByRef(app *AppState, tab *TabSession, st *VSphereStudi
 
 				ui.Dynamic(func() {
 					_ = app.Locale.Get()
+					loading := st.SnapLoading.Get()
 					snapsPtr := st.Snapshots.Get()
 					var snaps []vsphere.SnapshotInfo
 					if snapsPtr != nil {
 						snaps = *snapsPtr
+					}
+					if loading {
+						ui.Text(app.T("vsphere.connecting")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+						return
 					}
 					if len(snaps) == 0 {
 						ui.Text(app.T("vsphere.snap_empty")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
@@ -1367,22 +1482,25 @@ func fallbackDash(v string) string {
 
 func (a *AppState) runVSphereVMPowerAsync(tab *TabSession, vmRef string, action vsphere.PowerAction) {
 	st := getVSphereStudioForTab(tab)
-	if st == nil {
+	if st == nil || !st.mutFlight.CompareAndSwap(false, true) {
 		return
 	}
 	st.mu.Lock()
 	cli := st.client
 	st.mu.Unlock()
 	if cli == nil {
+		st.mutFlight.Store(false)
 		return
 	}
 	go func() {
+		defer st.mutFlight.Store(false)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		err := cli.VMPower(ctx, vmRef, action)
 		a.PostUI(func() {
 			if err != nil {
 				st.ErrorText.Set(err.Error())
+				a.ToastError("vSphere", err.Error())
 				return
 			}
 			st.ErrorText.Set("")
@@ -1394,22 +1512,25 @@ func (a *AppState) runVSphereVMPowerAsync(tab *TabSession, vmRef string, action 
 
 func (a *AppState) runVSphereHostMaintenanceAsync(tab *TabSession, hostRef string, enter bool) {
 	st := getVSphereStudioForTab(tab)
-	if st == nil {
+	if st == nil || !st.mutFlight.CompareAndSwap(false, true) {
 		return
 	}
 	st.mu.Lock()
 	cli := st.client
 	st.mu.Unlock()
 	if cli == nil {
+		st.mutFlight.Store(false)
 		return
 	}
 	go func() {
+		defer st.mutFlight.Store(false)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		err := cli.SetHostMaintenance(ctx, hostRef, enter)
 		a.PostUI(func() {
 			if err != nil {
 				st.ErrorText.Set(err.Error())
+				a.ToastError("vSphere", err.Error())
 				return
 			}
 			st.ErrorText.Set("")
@@ -1421,13 +1542,14 @@ func (a *AppState) runVSphereHostMaintenanceAsync(tab *TabSession, hostRef strin
 
 func (a *AppState) applyVSphereVMConfigAsync(tab *TabSession, vmRef string) {
 	st := getVSphereStudioForTab(tab)
-	if st == nil {
+	if st == nil || !st.mutFlight.CompareAndSwap(false, true) {
 		return
 	}
 	st.mu.Lock()
 	cli := st.client
 	st.mu.Unlock()
 	if cli == nil {
+		st.mutFlight.Store(false)
 		return
 	}
 	vcpu, _ := strconv.Atoi(strings.TrimSpace(st.EditVCPU.Peek()))
@@ -1439,12 +1561,14 @@ func (a *AppState) applyVSphereVMConfigAsync(tab *TabSession, vmRef string) {
 		Annotation: &notes,
 	}
 	go func() {
+		defer st.mutFlight.Store(false)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		err := cli.UpdateVMConfig(ctx, vmRef, upd)
 		a.PostUI(func() {
 			if err != nil {
 				st.ErrorText.Set(err.Error())
+				a.ToastError("vSphere", err.Error())
 				return
 			}
 			st.ErrorText.Set("")
@@ -1465,15 +1589,24 @@ func (a *AppState) loadVSphereSnapshotsAsync(tab *TabSession, vmRef string) {
 	if cli == nil {
 		return
 	}
+	gen := st.snapSeq.Add(1)
 	st.SnapLoading.Set(true)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		snaps, err := cli.VMSnapshots(ctx, vmRef)
 		a.PostUI(func() {
+			if st.snapSeq.Load() != gen {
+				return
+			}
+			if st.SelectedKind.Peek() != "vm" || st.SelectedRef.Peek() != vmRef {
+				st.SnapLoading.Set(false)
+				return
+			}
 			st.SnapLoading.Set(false)
 			if err != nil {
 				st.ErrorText.Set(err.Error())
+				a.ToastError("vSphere", err.Error())
 				return
 			}
 			cp := append([]vsphere.SnapshotInfo(nil), snaps...)
@@ -1489,7 +1622,12 @@ func (a *AppState) createVSphereSnapshotAsync(tab *TabSession, vmRef string) {
 	}
 	name := strings.TrimSpace(st.SnapName.Peek())
 	if name == "" {
-		st.ErrorText.Set("Snapshot name is required")
+		msg := "Snapshot name is required"
+		st.ErrorText.Set(msg)
+		a.ToastWarn("vSphere", msg)
+		return
+	}
+	if !st.mutFlight.CompareAndSwap(false, true) {
 		return
 	}
 	desc := strings.TrimSpace(st.SnapDesc.Peek())
@@ -1497,15 +1635,18 @@ func (a *AppState) createVSphereSnapshotAsync(tab *TabSession, vmRef string) {
 	cli := st.client
 	st.mu.Unlock()
 	if cli == nil {
+		st.mutFlight.Store(false)
 		return
 	}
 	go func() {
+		defer st.mutFlight.Store(false)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		err := cli.CreateSnapshot(ctx, vmRef, name, desc, false, false)
 		a.PostUI(func() {
 			if err != nil {
 				st.ErrorText.Set(err.Error())
+				a.ToastError("vSphere", err.Error())
 				return
 			}
 			st.SnapName.Set("")
@@ -1519,22 +1660,25 @@ func (a *AppState) createVSphereSnapshotAsync(tab *TabSession, vmRef string) {
 
 func (a *AppState) revertVSphereSnapshotAsync(tab *TabSession, vmRef, snapRef string) {
 	st := getVSphereStudioForTab(tab)
-	if st == nil {
+	if st == nil || !st.mutFlight.CompareAndSwap(false, true) {
 		return
 	}
 	st.mu.Lock()
 	cli := st.client
 	st.mu.Unlock()
 	if cli == nil {
+		st.mutFlight.Store(false)
 		return
 	}
 	go func() {
+		defer st.mutFlight.Store(false)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		err := cli.RevertSnapshot(ctx, vmRef, snapRef)
 		a.PostUI(func() {
 			if err != nil {
 				st.ErrorText.Set(err.Error())
+				a.ToastError("vSphere", err.Error())
 				return
 			}
 			st.ErrorText.Set("")
@@ -1546,22 +1690,25 @@ func (a *AppState) revertVSphereSnapshotAsync(tab *TabSession, vmRef, snapRef st
 
 func (a *AppState) removeVSphereSnapshotAsync(tab *TabSession, vmRef, snapRef string) {
 	st := getVSphereStudioForTab(tab)
-	if st == nil {
+	if st == nil || !st.mutFlight.CompareAndSwap(false, true) {
 		return
 	}
 	st.mu.Lock()
 	cli := st.client
 	st.mu.Unlock()
 	if cli == nil {
+		st.mutFlight.Store(false)
 		return
 	}
 	go func() {
+		defer st.mutFlight.Store(false)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		err := cli.RemoveSnapshot(ctx, vmRef, snapRef, false)
 		a.PostUI(func() {
 			if err != nil {
 				st.ErrorText.Set(err.Error())
+				a.ToastError("vSphere", err.Error())
 				return
 			}
 			st.ErrorText.Set("")
@@ -1583,19 +1730,25 @@ func (a *AppState) cloneVSphereVMAsync(tab *TabSession, vmRef string) {
 		a.ToastWarn("vSphere / ESXi", msg)
 		return
 	}
+	if !st.mutFlight.CompareAndSwap(false, true) {
+		return
+	}
 	st.mu.Lock()
 	cli := st.client
 	st.mu.Unlock()
 	if cli == nil {
+		st.mutFlight.Store(false)
 		return
 	}
 	go func() {
+		defer st.mutFlight.Store(false)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		err := cli.CloneVM(ctx, vmRef, target, false)
 		a.PostUI(func() {
 			if err != nil {
 				st.ErrorText.Set(err.Error())
+				a.ToastError("vSphere", err.Error())
 				return
 			}
 			st.ErrorText.Set("")
@@ -1607,22 +1760,25 @@ func (a *AppState) cloneVSphereVMAsync(tab *TabSession, vmRef string) {
 
 func (a *AppState) deleteVSphereVMAsync(tab *TabSession, vmRef string) {
 	st := getVSphereStudioForTab(tab)
-	if st == nil {
+	if st == nil || !st.mutFlight.CompareAndSwap(false, true) {
 		return
 	}
 	st.mu.Lock()
 	cli := st.client
 	st.mu.Unlock()
 	if cli == nil {
+		st.mutFlight.Store(false)
 		return
 	}
 	go func() {
+		defer st.mutFlight.Store(false)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		err := cli.DeleteVM(ctx, vmRef)
 		a.PostUI(func() {
 			if err != nil {
 				st.ErrorText.Set(err.Error())
+				a.ToastError("vSphere", err.Error())
 				return
 			}
 			st.ErrorText.Set("")

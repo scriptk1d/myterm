@@ -31,8 +31,8 @@ import (
 )
 
 const (
-	rmcpVersion1        byte = 0x06
-	rmcpClassIPMI       byte = 0x07
+	rmcpVersion1         byte = 0x06
+	rmcpClassIPMI        byte = 0x07
 	ipmiAuthTypeRMCPPlus byte = 0x06
 
 	payloadIPMI         byte = 0x00
@@ -79,15 +79,16 @@ type RMCPPlusClient struct {
 	k1         []byte // 20-byte HMAC-SHA1-96 integrity key
 	k2         []byte // 16-byte AES-128-CBC confidentiality key
 
-	outSeq   atomic.Uint32
-	ipmbSeq  atomic.Uint32
-	solSeq   atomic.Uint32
+	outSeq  atomic.Uint32
+	ipmbSeq atomic.Uint32
+	solSeq  atomic.Uint32
 
-	writeMu  sync.Mutex
-	cmdCh    chan []byte
-	solRxCh  chan []byte
-	closed   atomic.Bool
-	stopCh   chan struct{}
+	writeMu   sync.Mutex
+	pendingMu sync.Mutex
+	pending   map[uint16]chan []byte
+	solRxCh   chan []byte
+	closed    atomic.Bool
+	stopCh    chan struct{}
 
 	solReadMu  sync.Mutex
 	solReadBuf bytes.Buffer
@@ -121,7 +122,7 @@ func DialRMCPPlus(ctx context.Context, host string, port int, username, password
 		username:   username,
 		password:   password,
 		consoleSID: cSID,
-		cmdCh:      make(chan []byte, 32),
+		pending:    make(map[uint16]chan []byte),
 		solRxCh:    make(chan []byte, 256),
 		stopCh:     make(chan struct{}),
 	}
@@ -361,23 +362,56 @@ func (c *RMCPPlusClient) readHandshakePacket() (byte, []byte, error) {
 
 func (c *RMCPPlusClient) rxLoop() {
 	buf := make([]byte, 4096)
+	consecErrs := 0
+	backoff := 5 * time.Millisecond
+	const maxConsecReadErrs = 10
 	for {
 		n, err := c.conn.Read(buf)
 		if err != nil {
 			if c.closed.Load() {
 				return
 			}
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				continue
+			}
+			consecErrs++
+			if consecErrs >= maxConsecReadErrs {
+				_ = c.Close()
+				return
+			}
+			select {
+			case <-c.stopCh:
+				return
+			case <-time.After(backoff):
+			}
+			backoff *= 2
+			if backoff > 200*time.Millisecond {
+				backoff = 200 * time.Millisecond
+			}
 			continue
 		}
+		consecErrs = 0
+		backoff = 5 * time.Millisecond
 		pt, payload, uErr := unwrapRMCPPacket(buf[:n], c.k1, c.k2)
 		if uErr != nil {
 			continue
 		}
 		switch pt {
 		case payloadIPMI:
-			select {
-			case c.cmdCh <- payload:
-			default:
+			if len(payload) >= 7 {
+				respSeq := payload[4] & 0xfc
+				respCmd := payload[5]
+				key := (uint16(respSeq) << 8) | uint16(respCmd)
+				c.pendingMu.Lock()
+				ch := c.pending[key]
+				c.pendingMu.Unlock()
+				if ch != nil {
+					cp := append([]byte(nil), payload...)
+					select {
+					case ch <- cp:
+					default:
+					}
+				}
 			}
 		case payloadSOL:
 			c.handleIncomingSOLFrame(payload)
@@ -409,6 +443,19 @@ func (c *RMCPPlusClient) handleIncomingSOLFrame(frame []byte) {
 // ExecIPMB sends an encrypted IPMI v2.0 command (NetFn, Cmd, Data) and returns (completionCode, respData).
 func (c *RMCPPlusClient) ExecIPMB(ctx context.Context, netFn, cmd byte, reqData []byte) (byte, []byte, error) {
 	seq := byte(c.ipmbSeq.Add(1)&0x3f) << 2
+	key := (uint16(seq) << 8) | uint16(cmd)
+	respCh := make(chan []byte, 1)
+	c.pendingMu.Lock()
+	c.pending[key] = respCh
+	c.pendingMu.Unlock()
+	defer func() {
+		c.pendingMu.Lock()
+		if c.pending[key] == respCh {
+			delete(c.pending, key)
+		}
+		c.pendingMu.Unlock()
+	}()
+
 	// IPMB LAN Message: rsAddr(0x20), netFn<<2, csum1, rqAddr(0x81), rqSeq, cmd, data..., csum2
 	msg := make([]byte, 6+len(reqData)+1)
 	msg[0] = 0x20
@@ -429,9 +476,11 @@ func (c *RMCPPlusClient) ExecIPMB(ctx context.Context, netFn, cmd byte, reqData 
 	select {
 	case <-ctx.Done():
 		return 0xff, nil, ctx.Err()
+	case <-c.stopCh:
+		return 0xff, nil, io.ErrClosedPipe
 	case <-timer.C:
 		return 0xff, nil, errors.New("ipmi: command response timeout")
-	case resp := <-c.cmdCh:
+	case resp := <-respCh:
 		if len(resp) < 8 {
 			return 0xff, nil, errors.New("ipmi: truncated IPMB response")
 		}

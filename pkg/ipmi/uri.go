@@ -76,7 +76,7 @@ func ParseURI(raw string) (EndpointConfig, error) {
 			Scheme:      "redfish",
 			IPMIPort:    DefaultIPMIPort,
 			RedfishPort: DefaultRedfishPort,
-			InsecureTLS: true,
+			InsecureTLS: false,
 		}, nil
 	}
 	if !strings.Contains(raw, "://") {
@@ -98,7 +98,7 @@ func ParseURI(raw string) (EndpointConfig, error) {
 		RedfishPort:   DefaultRedfishPort,
 		Username:      strings.TrimSpace(q.Get("user")),
 		Password:      q.Get("password"),
-		InsecureTLS:   q.Get("insecure") != "0" && !strings.EqualFold(q.Get("insecure"), "false"),
+		InsecureTLS:   parseIPMIInsecureFlag(q.Get("insecure")),
 		OpenSOL:       q.Get("sol") == "1" || strings.EqualFold(strings.Trim(u.Path, "/"), "sol"),
 		SSHBookmarkID: strings.TrimSpace(q.Get("ssh_bookmark")),
 	}
@@ -170,8 +170,8 @@ func (c EndpointConfig) FormatURI() string {
 		scheme = "redfish"
 	}
 	q := url.Values{}
-	if !c.InsecureTLS {
-		q.Set("insecure", "0")
+	if c.InsecureTLS {
+		q.Set("insecure", "1")
 	}
 	if c.OpenSOL {
 		q.Set("sol", "1")
@@ -273,4 +273,9 @@ func splitBMCHostPort(addr string, defPort int) (string, int) {
 		return h, defPort
 	}
 	return strings.Trim(addr, "[]"), defPort
+}
+
+func parseIPMIInsecureFlag(raw string) bool {
+	v := strings.TrimSpace(raw)
+	return v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
 }

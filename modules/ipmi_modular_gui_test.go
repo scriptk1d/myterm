@@ -226,6 +226,8 @@ func TestIPMIFullGUIAndOutOfOrderReliabilitySuite(t *testing.T) {
 	typeField("BMC IPMI Port", strconv.Itoa(mockBMC.IPMIPort()))
 	typeField("BMC Username", mockBMC.ValidUser)
 	typeField("BMC Password", mockBMC.ValidPass)
+	// Opt in to Skip TLS via real GUI switch for the ephemeral self-signed MockBMCServer (default is now secure verify-on).
+	clickTextCenter(t, tt, "BMC Skip TLS")
 	app.DraftState.SaveBookmark.Set(true)
 	tt.Advance(40 * time.Millisecond)
 	clickTextCenter(t, tt, app.T("conn.connect"))

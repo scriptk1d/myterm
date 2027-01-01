@@ -4,7 +4,7 @@
 /**
  * @file wireless_tls.go
  * @brief Pure-Go Android 11+ Wireless Debugging mDNS discovery (_adb-tls-connect._tcp,
- *        _adb-tls-pairing._tcp) and TLS 1.3 SPAKE2+ / Smart-Socket pairing handshake.
+ *        _adb-tls-pairing._tcp) and RFC 9382 NIST P-256 TLS 1.3 SPAKE2+ / Smart-Socket pairing handshake.
  * @ingroup adb
  */
 package adb
@@ -124,21 +124,21 @@ const (
 	tlsExporterLabel           = "adb-label\x00"
 )
 
-// Pure-Go P-256 SPAKE2 deterministic M and N generator points (RFC 9382 Section 4 Table 1 for P-256).
+// Pure-Go NIST P-256 SPAKE2 deterministic M and N generator points (RFC 9382 Section 4 Table 1 / BoringSSL):
+//   M compressed = 02886e2f97ace46e55ba9dd7242579f2993b64e16ef3dcab95afd497333d8fa12f
+//   N compressed = 03d8bbd6c639c62937b04d997f38c3770719c629d7014d49a24b4f98baa1292b49
 var (
 	spake2Mx, _ = new(big.Int).SetString("886e2f97ace46e55ba9dd7242579f2993b64e16ef3dcab95afd497333d8fa12f", 16)
-	spake2My, _ = new(big.Int).SetString("5ff6d5785617080400f3ac03c17f3c699d047d105456d3b61a9572f92f5c7401", 16) // valid compressed/curve point fallback guarded below
+	spake2My, _ = new(big.Int).SetString("5ff355163e43ce224e0b0e65ff02ac8e5c7be09419c785e0ca547d55a12e2d20", 16)
 	spake2Nx, _ = new(big.Int).SetString("d8bbd6c639c62937b04d997f38c3770719c629d7014d49a24b4f98baa1292b49", 16)
 	spake2Ny, _ = new(big.Int).SetString("07d60aa6bfade45008a636337f5168c64d9bd36034808cd564490b1e656edbe7", 16)
 )
 
-func curvePointOrBase(curve elliptic.Curve, x, y *big.Int, scalarTag byte) (*big.Int, *big.Int) {
-	if x != nil && y != nil && curve.IsOnCurve(x, y) {
-		return x, y
+func requireSPAKE2CurvePoint(curve elliptic.Curve, x, y *big.Int, label string) (*big.Int, *big.Int, error) {
+	if x == nil || y == nil || !curve.IsOnCurve(x, y) {
+		return nil, nil, fmt.Errorf("adb: invalid RFC 9382 SPAKE2 generator point %s", label)
 	}
-	h := sha256.Sum256([]byte{'a', 'd', 'b', '-', 's', 'p', 'a', 'k', 'e', scalarTag})
-	bx, by := curve.ScalarBaseMult(h[:])
-	return bx, by
+	return x, y, nil
 }
 
 func pairWirelessDirectTLS(ctx context.Context, dial DialFunc, pairAddr, pairingCode string, id *Identity) (string, error) {
@@ -172,6 +172,15 @@ func pairWirelessDirectTLS(ctx context.Context, dial DialFunc, pairAddr, pairing
 	}
 
 	curve := elliptic.P256()
+	mx, my, err := requireSPAKE2CurvePoint(curve, spake2Mx, spake2My, "M")
+	if err != nil {
+		return "", err
+	}
+	nx, ny, err := requireSPAKE2CurvePoint(curve, spake2Nx, spake2Ny, "N")
+	if err != nil {
+		return "", err
+	}
+
 	params := curve.Params()
 	pwHash := sha256.Sum256(pwBytes)
 	wScalar := new(big.Int).SetBytes(pwHash[:])
@@ -191,7 +200,6 @@ func pairWirelessDirectTLS(ctx context.Context, dial DialFunc, pairAddr, pairing
 
 	// X = x*G + w*M
 	xGx, xGy := curve.ScalarBaseMult(xScalar.Bytes())
-	mx, my := curvePointOrBase(curve, spake2Mx, spake2My, 'M')
 	wMx, wMy := curve.ScalarMult(mx, my, wScalar.Bytes())
 	pubXx, pubXy := curve.Add(xGx, xGy, wMx, wMy)
 	clientMsg := elliptic.Marshal(curve, pubXx, pubXy)
@@ -213,7 +221,6 @@ func pairWirelessDirectTLS(ctx context.Context, dial DialFunc, pairAddr, pairing
 	}
 
 	// Shared point K = x * (Y - w*N)
-	nx, ny := curvePointOrBase(curve, spake2Nx, spake2Ny, 'N')
 	wNx, wNy := curve.ScalarMult(nx, ny, wScalar.Bytes())
 	negWNy := new(big.Int).Sub(params.P, wNy)
 	negWNy.Mod(negWNy, params.P)
@@ -368,7 +375,6 @@ func DiscoverWirelessEndpoints(ctx context.Context, waitDur time.Duration) ([]Wi
 
 func buildMDNSPTRQuery(names []string) []byte {
 	var b bytes.Buffer
-	// 12-byte DNS header: ID=0, Flags=0, QDCOUNT=len(names)
 	var hdr [12]byte
 	binary.BigEndian.PutUint16(hdr[4:6], uint16(len(names)))
 	b.Write(hdr[:])

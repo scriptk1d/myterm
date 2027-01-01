@@ -3,24 +3,26 @@
 
 /**
  * @file h264_stream.go
- * @brief Zero-CGO H.264 Annex-B NAL scanner, ITU-T H.264 SPS Exp-Golomb resolution parser,
- *        zero-lookahead Access Unit splitter (using first_mb_in_slice boundary detection),
- *        SIMD-friendly integer I420/NV12/BGRA -> RGBA converters, and cross-platform
- *        H264Decoder factory for Android screenrecord --output-format=h264 live streaming.
+ * @brief Zero-CGO H.264 Annex-B NAL scanner, ITU-T H.264 SPS Exp-Golomb resolution parser
+ *        and zero-reorder VUI bitstream-restriction injector, burst-safe Access Unit splitter
+ *        (preventing TCP/USB mid-NAL truncation while flushing static frames within 10ms),
+ *        fast 2x2 integer I420/NV12/BGRA -> RGBA converters, and cross-platform H264Decoder factory.
  * @ingroup adb
  */
 package adb
 
 import (
-	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"image"
 	"io"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 )
 
@@ -32,7 +34,15 @@ const (
 	h264NALSPS         = 7
 	h264NALPPS         = 8
 	h264NALAUD         = 9
+
+	// h264BurstIdleFlush is the quiet gap with zero incoming TCP/USB bytes required
+	// before flushing the trailing NAL of a burst when no next start code has arrived yet.
+	// Mid-frame USB/TCP segments arrive within <1ms of each other, whereas a static Android
+	// screen goes silent after fflush(rawFp), avoiding mid-slice truncation at 60-120 Hz.
+	h264BurstIdleFlush = 10 * time.Millisecond
 )
+
+var h264TrailingAUD = []byte{0x00, 0x00, 0x00, 0x01, 0x09, 0xf0}
 
 // H264Decoder decodes complete H.264 Annex-B Access Units into an RGBA image buffer with zero lookahead delay.
 type H264Decoder interface {
@@ -44,12 +54,17 @@ type H264Decoder interface {
 // NewNativeH264Decoder opens the fastest zero-CGO H.264 decoder available on the host OS:
 //  1. Windows 10/11 built-in MediaFoundation CMSH264DecoderMFT (msmpeg2vdec.dll, zero external deps),
 //  2. macOS built-in VideoToolbox hardware H.264 decoder (zero external deps),
-//  3. Linux/Unix in-process purego libopenh264 (DecodeFrameNoDelay) or libavcodec,
+//  3. Linux/Unix in-process purego libavcodec or libopenh264,
 //  4. Cross-platform low-delay ffmpeg subprocess fallback if installed in PATH.
 func NewNativeH264Decoder() (H264Decoder, error) {
 	if dec, err := newPlatformH264Decoder(); err == nil && dec != nil {
 		return dec, nil
 	}
+	return newFFmpegPipeH264Decoder()
+}
+
+// NewFallbackFFmpegH264Decoder explicitly opens the subprocess ffmpeg decoder when available.
+func NewFallbackFFmpegH264Decoder() (H264Decoder, error) {
 	return newFFmpegPipeH264Decoder()
 }
 
@@ -73,127 +88,161 @@ func ensureRGBABuffer(dst *image.RGBA, w, h int) *image.RGBA {
 	return image.NewRGBA(image.Rect(0, 0, w, h))
 }
 
-// convertI420ToRGBA converts planar 8-bit YUV420P (I420) planes into dst (*image.RGBA) with zero heap allocations.
+func clampByteInt(v int) uint8 {
+	if uint(v) <= 255 {
+		return uint8(v)
+	}
+	if v < 0 {
+		return 0
+	}
+	return 255
+}
+
+func storeYUVPixel(pix []byte, di, yy, rAdd, gAdd, bAdd int) {
+	c := yy - 16
+	if c < 0 {
+		c = 0
+	}
+	c298 := 298*c + 128
+	pix[di] = clampByteInt((c298 + rAdd) >> 8)
+	pix[di+1] = clampByteInt((c298 - gAdd) >> 8)
+	pix[di+2] = clampByteInt((c298 + bAdd) >> 8)
+	pix[di+3] = 0xff
+}
+
+// convertI420ToRGBA converts planar 8-bit YUV420P (I420) planes into dst (*image.RGBA) using 2x2 chroma-shared quads
+// and hoisted row bounds checks with zero heap allocations.
 func convertI420ToRGBA(dst *image.RGBA, w, h int, yPlane, uPlane, vPlane []byte, yStride, uStride, vStride int) *image.RGBA {
 	dst = ensureRGBABuffer(dst, w, h)
+	if w <= 0 || h <= 0 {
+		return dst
+	}
 	pix := dst.Pix
 	dstStride := dst.Stride
+	evenW := w &^ 1
+	evenH := h &^ 1
 
-	for y := 0; y < h; y++ {
-		yRow := y * yStride
-		uvRow := (y >> 1) * uStride
-		vRow := (y >> 1) * vStride
-		dRow := y * dstStride
+	for y := 0; y < evenH; y += 2 {
+		yOff0 := y * yStride
+		yOff1 := yOff0 + yStride
+		uOff := (y >> 1) * uStride
+		vOff := (y >> 1) * vStride
+		dOff0 := y * dstStride
+		dOff1 := dOff0 + dstStride
+		uvCount := evenW >> 1
+		if yOff1+evenW > len(yPlane) || uOff+uvCount > len(uPlane) || vOff+uvCount > len(vPlane) || dOff1+evenW*4 > len(pix) {
+			break
+		}
+		yRow0 := yPlane[yOff0 : yOff0+evenW]
+		yRow1 := yPlane[yOff1 : yOff1+evenW]
+		uRow := uPlane[uOff : uOff+uvCount]
+		vRow := vPlane[vOff : vOff+uvCount]
+		dRow0 := pix[dOff0 : dOff0+evenW*4]
+		dRow1 := pix[dOff1 : dOff1+evenW*4]
 
-		for x := 0; x < w; x++ {
-			yi := yRow + x
-			uvi := x >> 1
-			if yi >= len(yPlane) || uvRow+uvi >= len(uPlane) || vRow+uvi >= len(vPlane) {
-				break
+		for uvIdx := 0; uvIdx < uvCount; uvIdx++ {
+			uu := int(uRow[uvIdx]) - 128
+			vv := int(vRow[uvIdx]) - 128
+			rAdd := 409 * vv
+			gAdd := 100*uu + 208*vv
+			bAdd := 516 * uu
+
+			x := uvIdx << 1
+			di := x << 2
+			storeYUVPixel(dRow0, di, int(yRow0[x]), rAdd, gAdd, bAdd)
+			storeYUVPixel(dRow0, di+4, int(yRow0[x+1]), rAdd, gAdd, bAdd)
+			storeYUVPixel(dRow1, di, int(yRow1[x]), rAdd, gAdd, bAdd)
+			storeYUVPixel(dRow1, di+4, int(yRow1[x+1]), rAdd, gAdd, bAdd)
+		}
+	}
+
+	// Handle odd trailing column or row if stream dimensions are non-even.
+	if evenW < w || evenH < h {
+		for y := 0; y < h; y++ {
+			xStart := 0
+			if y < evenH {
+				xStart = evenW
 			}
-			yy := int(yPlane[yi])
-			uu := int(uPlane[uvRow+uvi]) - 128
-			vv := int(vPlane[vRow+uvi]) - 128
-
-			// Integer BT.601 full/video fast approximation (256-scale)
-			c := yy - 16
-			if c < 0 {
-				c = 0
-			}
-			c298 := 298*c + 128
-			r := (c298 + 409*vv) >> 8
-			g := (c298 - 100*uu - 208*vv) >> 8
-			b := (c298 + 516*uu) >> 8
-
-			if uint(r) > 255 {
-				if r < 0 {
-					r = 0
-				} else {
-					r = 255
+			yRow := y * yStride
+			uRow := (y >> 1) * uStride
+			vRow := (y >> 1) * vStride
+			dRow := y * dstStride
+			for x := xStart; x < w; x++ {
+				yi := yRow + x
+				uvi := x >> 1
+				if yi >= len(yPlane) || uRow+uvi >= len(uPlane) || vRow+uvi >= len(vPlane) || dRow+x*4+3 >= len(pix) {
+					break
 				}
+				uu := int(uPlane[uRow+uvi]) - 128
+				vv := int(vPlane[vRow+uvi]) - 128
+				storeYUVPixel(pix, dRow+x*4, int(yPlane[yi]), 409*vv, 100*uu+208*vv, 516*uu)
 			}
-			if uint(g) > 255 {
-				if g < 0 {
-					g = 0
-				} else {
-					g = 255
-				}
-			}
-			if uint(b) > 255 {
-				if b < 0 {
-					b = 0
-				} else {
-					b = 255
-				}
-			}
-
-			di := dRow + (x << 2)
-			pix[di] = uint8(r)
-			pix[di+1] = uint8(g)
-			pix[di+2] = uint8(b)
-			pix[di+3] = 0xff
 		}
 	}
 	return dst
 }
 
-// convertNV12ToRGBA converts semi-planar 8-bit NV12 (Y + interleaved UV) into dst (*image.RGBA) with zero heap allocations.
+// convertNV12ToRGBA converts semi-planar 8-bit NV12 (Y + interleaved UV) into dst (*image.RGBA) using 2x2 quads
+// and hoisted row bounds checks with zero heap allocations.
 func convertNV12ToRGBA(dst *image.RGBA, w, h int, yPlane, uvPlane []byte, yStride, uvStride int) *image.RGBA {
 	dst = ensureRGBABuffer(dst, w, h)
+	if w <= 0 || h <= 0 {
+		return dst
+	}
 	pix := dst.Pix
 	dstStride := dst.Stride
+	evenW := w &^ 1
+	evenH := h &^ 1
 
-	for y := 0; y < h; y++ {
-		yRow := y * yStride
-		uvRow := (y >> 1) * uvStride
-		dRow := y * dstStride
+	for y := 0; y < evenH; y += 2 {
+		yOff0 := y * yStride
+		yOff1 := yOff0 + yStride
+		uvOff := (y >> 1) * uvStride
+		dOff0 := y * dstStride
+		dOff1 := dOff0 + dstStride
+		if yOff1+evenW > len(yPlane) || uvOff+evenW > len(uvPlane) || dOff1+evenW*4 > len(pix) {
+			break
+		}
+		yRow0 := yPlane[yOff0 : yOff0+evenW]
+		yRow1 := yPlane[yOff1 : yOff1+evenW]
+		uvRow := uvPlane[uvOff : uvOff+evenW]
+		dRow0 := pix[dOff0 : dOff0+evenW*4]
+		dRow1 := pix[dOff1 : dOff1+evenW*4]
 
-		for x := 0; x < w; x++ {
-			yi := yRow + x
-			uvi := uvRow + (x &^ 1)
-			if yi >= len(yPlane) || uvi+1 >= len(uvPlane) {
-				break
+		for x := 0; x < evenW; x += 2 {
+			uu := int(uvRow[x]) - 128
+			vv := int(uvRow[x+1]) - 128
+			rAdd := 409 * vv
+			gAdd := 100*uu + 208*vv
+			bAdd := 516 * uu
+
+			di := x << 2
+			storeYUVPixel(dRow0, di, int(yRow0[x]), rAdd, gAdd, bAdd)
+			storeYUVPixel(dRow0, di+4, int(yRow0[x+1]), rAdd, gAdd, bAdd)
+			storeYUVPixel(dRow1, di, int(yRow1[x]), rAdd, gAdd, bAdd)
+			storeYUVPixel(dRow1, di+4, int(yRow1[x+1]), rAdd, gAdd, bAdd)
+		}
+	}
+
+	if evenW < w || evenH < h {
+		for y := 0; y < h; y++ {
+			xStart := 0
+			if y < evenH {
+				xStart = evenW
 			}
-			yy := int(yPlane[yi])
-			uu := int(uvPlane[uvi]) - 128
-			vv := int(uvPlane[uvi+1]) - 128
-
-			c := yy - 16
-			if c < 0 {
-				c = 0
-			}
-			c298 := 298*c + 128
-			r := (c298 + 409*vv) >> 8
-			g := (c298 - 100*uu - 208*vv) >> 8
-			b := (c298 + 516*uu) >> 8
-
-			if uint(r) > 255 {
-				if r < 0 {
-					r = 0
-				} else {
-					r = 255
+			yRow := y * yStride
+			uvRow := (y >> 1) * uvStride
+			dRow := y * dstStride
+			for x := xStart; x < w; x++ {
+				yi := yRow + x
+				uvi := uvRow + (x &^ 1)
+				if yi >= len(yPlane) || uvi+1 >= len(uvPlane) || dRow+x*4+3 >= len(pix) {
+					break
 				}
+				uu := int(uvPlane[uvi]) - 128
+				vv := int(uvPlane[uvi+1]) - 128
+				storeYUVPixel(pix, dRow+x*4, int(yPlane[yi]), 409*vv, 100*uu+208*vv, 516*uu)
 			}
-			if uint(g) > 255 {
-				if g < 0 {
-					g = 0
-				} else {
-					g = 255
-				}
-			}
-			if uint(b) > 255 {
-				if b < 0 {
-					b = 0
-				} else {
-					b = 255
-				}
-			}
-
-			di := dRow + (x << 2)
-			pix[di] = uint8(r)
-			pix[di+1] = uint8(g)
-			pix[di+2] = uint8(b)
-			pix[di+3] = 0xff
 		}
 	}
 	return dst
@@ -207,7 +256,7 @@ func convertBGRAToRGBA(dst *image.RGBA, w, h int, src []byte, srcStride int) *im
 	for y := 0; y < h; y++ {
 		sOff := y * srcStride
 		dOff := y * dstStride
-		if sOff+w*4 > len(src) {
+		if sOff+w*4 > len(src) || dOff+w*4 > len(pix) {
 			break
 		}
 		sRow := src[sOff : sOff+w*4]
@@ -222,82 +271,171 @@ func convertBGRAToRGBA(dst *image.RGBA, w, h int, src []byte, srcStride int) *im
 	return dst
 }
 
+// ForEachAnnexBNAL iterates over every Annex-B NAL unit inside buf with zero slice allocations.
+// Each callback receives nal (including its 3- or 4-byte start code) and bodyOffset (3 or 4).
+func ForEachAnnexBNAL(buf []byte, fn func(nal []byte, bodyOffset int) bool) {
+	s0, p0 := findNextStartCode(buf, 0)
+	if s0 < 0 {
+		return
+	}
+	for s0 >= 0 {
+		s1, p1 := findNextStartCode(buf, s0+p0)
+		end := len(buf)
+		if s1 >= 0 {
+			end = s1
+		}
+		if end > s0+p0 {
+			if !fn(buf[s0:end], p0) {
+				return
+			}
+		}
+		s0, p0 = s1, p1
+	}
+}
+
 // SplitAnnexBNALs splits an Annex-B buffer into individual NAL slices (each retaining its 3- or 4-byte start code)
 // along with each NAL body offset (past the start code).
 func SplitAnnexBNALs(buf []byte) (nals [][]byte, bodyOffsets []int) {
-	n := len(buf)
-	var starts []int
-	var offs []int
-	i := 0
-	for i < n-3 {
-		if buf[i] == 0 && buf[i+1] == 0 {
-			if buf[i+2] == 1 {
-				starts = append(starts, i)
-				offs = append(offs, 3)
-				i += 3
-				continue
-			}
-			if i+3 < n && buf[i+2] == 0 && buf[i+3] == 1 {
-				starts = append(starts, i)
-				offs = append(offs, 4)
-				i += 4
-				continue
-			}
-		}
-		i++
-	}
-	for idx, s := range starts {
-		e := n
-		if idx+1 < len(starts) {
-			e = starts[idx+1]
-		}
-		if e > s+offs[idx] {
-			nals = append(nals, buf[s:e])
-			bodyOffsets = append(bodyOffsets, offs[idx])
-		}
-	}
+	ForEachAnnexBNAL(buf, func(nal []byte, bodyOffset int) bool {
+		nals = append(nals, nal)
+		bodyOffsets = append(bodyOffsets, bodyOffset)
+		return true
+	})
 	return nals, bodyOffsets
 }
 
 // findNextStartCode locates the earliest 00 00 01 or 00 00 00 01 start code at or after from.
 func findNextStartCode(buf []byte, from int) (pos int, prefixLen int) {
+	if from < 0 {
+		from = 0
+	}
 	n := len(buf)
-	for i := from; i < n-2; i++ {
-		if buf[i] != 0 || buf[i+1] != 0 {
+	for i := from; i < n-2; {
+		idx := bytes.IndexByte(buf[i:n-2], 0)
+		if idx < 0 {
+			return -1, 0
+		}
+		i += idx
+		if buf[i+1] != 0 {
+			i += 2
 			continue
 		}
 		if buf[i+2] == 1 {
+			if i > from && buf[i-1] == 0 {
+				return i - 1, 4
+			}
 			return i, 3
 		}
 		if i+3 < n && buf[i+2] == 0 && buf[i+3] == 1 {
 			return i, 4
 		}
+		i++
 	}
 	return -1, 0
 }
 
-// H264AccessUnitReader groups a live Annex-B byte stream (from Android screenrecord --output-format=h264 -)
-// into complete frame Access Units with zero lookahead buffering.
-type H264AccessUnitReader struct {
-	br        *bufio.Reader
-	readChunk []byte
-	pending   []byte
-	auBuf     []byte
-	hasSlice  bool
-
-	spsWidth  int
-	spsHeight int
-	rxBytes   atomic.Uint64
-	eof       bool
+type h264StreamChunk struct {
+	data []byte
+	err  error
 }
 
-// NewH264AccessUnitReader wraps r in a low-latency H.264 Annex-B Access Unit splitter.
+// H264AccessUnitReader groups a live Annex-B byte stream (from Android screenrecord --output-format=h264 -)
+// into complete frame Access Units without truncating multi-segment NALs across TCP/USB reads.
+type H264AccessUnitReader struct {
+	r         io.Reader
+	chunkCh   chan h264StreamChunk
+	poolCh    chan []byte
+	stopCh    chan struct{}
+	closeOnce sync.Once
+
+	pending   []byte
+	auBuf     []byte
+	emitRing  [2][]byte
+	emitIdx   int
+	hasSlice  bool
+	hasAUD    bool
+	readErr   error
+	eof       bool
+
+	spsWidth      int
+	spsHeight     int
+	rxBytes       atomic.Uint64
+	readBlockedAt atomic.Int64
+}
+
+// NewH264AccessUnitReader wraps r in a burst-safe, low-latency H.264 Annex-B Access Unit splitter.
 func NewH264AccessUnitReader(r io.Reader) *H264AccessUnitReader {
-	return &H264AccessUnitReader{
-		br:        bufio.NewReaderSize(r, 256*1024),
-		readChunk: make([]byte, 64*1024),
-		pending:   make([]byte, 0, 128*1024),
-		auBuf:     make([]byte, 0, 128*1024),
+	ar := &H264AccessUnitReader{
+		r:       r,
+		chunkCh: make(chan h264StreamChunk, 32),
+		poolCh:  make(chan []byte, 32),
+		stopCh:  make(chan struct{}),
+		pending: make([]byte, 0, 256*1024),
+		auBuf:   make([]byte, 0, 256*1024),
+		emitRing: [2][]byte{
+			make([]byte, 0, 256*1024),
+			make([]byte, 0, 256*1024),
+		},
+	}
+	go ar.readLoop()
+	return ar
+}
+
+func (ar *H264AccessUnitReader) readLoop() {
+	defer close(ar.chunkCh)
+	for {
+		select {
+		case <-ar.stopCh:
+			return
+		default:
+		}
+		var buf []byte
+		select {
+		case buf = <-ar.poolCh:
+			buf = buf[:cap(buf)]
+		default:
+			buf = make([]byte, 64*1024)
+		}
+		ar.readBlockedAt.Store(time.Now().UnixNano())
+		n, err := ar.r.Read(buf)
+		ar.readBlockedAt.Store(0)
+		if n > 0 {
+			ar.rxBytes.Add(uint64(n))
+			select {
+			case ar.chunkCh <- h264StreamChunk{data: buf[:n]}:
+			case <-ar.stopCh:
+				return
+			}
+		} else {
+			select {
+			case ar.poolCh <- buf:
+			default:
+			}
+		}
+		if err != nil {
+			select {
+			case ar.chunkCh <- h264StreamChunk{err: err}:
+			case <-ar.stopCh:
+			}
+			return
+		}
+	}
+}
+
+// Close stops the background chunk reader if the caller abandons the stream early.
+func (ar *H264AccessUnitReader) Close() error {
+	ar.closeOnce.Do(func() {
+		close(ar.stopCh)
+	})
+	return nil
+}
+
+func (ar *H264AccessUnitReader) recycleChunk(b []byte) {
+	if cap(b) >= 16*1024 {
+		select {
+		case ar.poolCh <- b[:cap(b)]:
+		default:
+		}
 	}
 }
 
@@ -311,6 +449,20 @@ func (ar *H264AccessUnitReader) SPSDimensions() (int, int) {
 	return ar.spsWidth, ar.spsHeight
 }
 
+func (ar *H264AccessUnitReader) finalizeCurrentAU() []byte {
+	if !ar.hasAUD {
+		ar.auBuf = append(ar.auBuf, h264TrailingAUD...)
+	}
+	dst := ar.emitRing[ar.emitIdx][:0]
+	dst = append(dst, ar.auBuf...)
+	ar.emitRing[ar.emitIdx] = dst
+	ar.emitIdx ^= 1
+	ar.auBuf = ar.auBuf[:0]
+	ar.hasSlice = false
+	ar.hasAUD = false
+	return dst
+}
+
 func (ar *H264AccessUnitReader) appendNALToAU(nal []byte, prefixLen int) ([]byte, bool) {
 	if len(nal) <= prefixLen {
 		return nil, false
@@ -322,6 +474,9 @@ func (ar *H264AccessUnitReader) appendNALToAU(nal []byte, prefixLen int) ([]byte
 			ar.spsWidth = w
 			ar.spsHeight = h
 		}
+		// Inject VUI bitstream_restriction (max_num_reorder_frames=0) so High/Main profile
+		// streams without B-frames emit Frame #1 immediately on every OS H.264 decoder.
+		body = PatchH264SPSZeroReorderVUI(body)
 	}
 
 	firstMBZero := len(body) > 1 && (body[1]&0x80) != 0
@@ -330,26 +485,77 @@ func (ar *H264AccessUnitReader) appendNALToAU(nal []byte, prefixLen int) ([]byte
 		isNewAU := nalType == h264NALSPS || nalType == h264NALPPS || nalType == h264NALSEI || nalType == h264NALAUD ||
 			((nalType == h264NALNonIDRSlice || nalType == h264NALIDRSlice) && firstMBZero)
 		if isNewAU {
-			completed = make([]byte, len(ar.auBuf))
-			copy(completed, ar.auBuf)
-			ar.auBuf = ar.auBuf[:0]
-			ar.hasSlice = false
+			completed = ar.finalizeCurrentAU()
 		}
 	}
 
-	// Ensure canonical 4-byte 00 00 00 01 start code on every emitted NAL unit.
+	// Skip input AUD before slice if we inject canonical trailing AUDs, or preserve cleanly.
+	if nalType == h264NALAUD && !ar.hasSlice && len(ar.auBuf) == 0 {
+		return completed, completed != nil
+	}
+
 	ar.auBuf = append(ar.auBuf, 0x00, 0x00, 0x00, 0x01)
 	ar.auBuf = append(ar.auBuf, body...)
 	if nalType == h264NALNonIDRSlice || nalType == h264NALIDRSlice {
 		ar.hasSlice = true
+		ar.hasAUD = false
+	} else if nalType == h264NALAUD {
+		ar.hasAUD = true
 	}
 	return completed, completed != nil
 }
 
-// NextAccessUnit reads and returns the next complete H.264 frame Access Unit without waiting for the subsequent frame.
+func (ar *H264AccessUnitReader) absorbChunk(ch h264StreamChunk, ok bool) error {
+	if !ok {
+		ar.eof = true
+		return nil
+	}
+	if len(ch.data) > 0 {
+		ar.pending = append(ar.pending, ch.data...)
+		ar.recycleChunk(ch.data)
+		if len(ar.pending) > 16*1024*1024 {
+			return errors.New("adb: invalid H.264 stream (exceeded 16 MiB without start code)")
+		}
+	}
+	if ch.err != nil {
+		if errors.Is(ch.err, io.EOF) {
+			ar.eof = true
+		} else {
+			ar.readErr = ch.err
+		}
+	}
+	return nil
+}
+
+func (ar *H264AccessUnitReader) drainAvailableChunksNonBlocking() error {
+	for !ar.eof && ar.readErr == nil {
+		select {
+		case ch, ok := <-ar.chunkCh:
+			if err := ar.absorbChunk(ch, ok); err != nil {
+				return err
+			}
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+// NextAccessUnit reads and returns the next complete H.264 frame Access Unit without truncating multi-chunk NALs.
 func (ar *H264AccessUnitReader) NextAccessUnit() ([]byte, error) {
+	var idleTimer *time.Timer
+	defer func() {
+		if idleTimer != nil {
+			idleTimer.Stop()
+		}
+	}()
+
 	for {
-		// Drain complete NALs already delimited inside ar.pending.
+		if err := ar.drainAvailableChunksNonBlocking(); err != nil {
+			return nil, err
+		}
+
+		// Drain all complete start-code-delimited NALs inside ar.pending.
 		for {
 			s0, p0 := findNextStartCode(ar.pending, 0)
 			if s0 < 0 {
@@ -378,69 +584,91 @@ func (ar *H264AccessUnitReader) NextAccessUnit() ([]byte, error) {
 			}
 		}
 
-		// Zero-lookahead flush: Android screenrecord writes each MediaCodec output frame atomically.
-		// When bufio.Reader has 0 additional bytes buffered, the trailing NAL in ar.pending is the end
-		// of the current burst — flush immediately if it completes a VCL slice so static screens never stall!
-		if ar.br.Buffered() == 0 && len(ar.pending) > 4 {
-			s0, p0 := findNextStartCode(ar.pending, 0)
-			if s0 == 0 && len(ar.pending) > p0 {
-				nalType := ar.pending[p0] & 0x1f
-				if nalType == h264NALNonIDRSlice || nalType == h264NALIDRSlice || ar.hasSlice {
+		if ar.readErr != nil {
+			err := ar.readErr
+			ar.readErr = nil
+			return nil, err
+		}
+
+		if ar.eof {
+			if len(ar.pending) > 3 {
+				if s0, p0 := findNextStartCode(ar.pending, 0); s0 == 0 && len(ar.pending) > p0 {
 					completed, ok := ar.appendNALToAU(ar.pending, p0)
 					ar.pending = ar.pending[:0]
 					if ok {
 						return completed, nil
 					}
-					if ar.hasSlice {
-						out := make([]byte, len(ar.auBuf))
-						copy(out, ar.auBuf)
-						ar.auBuf = ar.auBuf[:0]
-						ar.hasSlice = false
-						return out, nil
-					}
+				} else {
+					ar.pending = ar.pending[:0]
 				}
-			}
-		}
-
-		if ar.eof {
-			if len(ar.pending) > 3 {
-				if s0, p0 := findNextStartCode(ar.pending, 0); s0 == 0 {
-					if completed, ok := ar.appendNALToAU(ar.pending, p0); ok {
-						ar.pending = ar.pending[:0]
-						return completed, nil
-					}
-				}
-				ar.pending = ar.pending[:0]
 			}
 			if ar.hasSlice && len(ar.auBuf) > 0 {
-				out := make([]byte, len(ar.auBuf))
-				copy(out, ar.auBuf)
-				ar.auBuf = ar.auBuf[:0]
-				ar.hasSlice = false
-				return out, nil
+				return ar.finalizeCurrentAU(), nil
 			}
 			return nil, io.EOF
 		}
 
-		n, err := ar.br.Read(ar.readChunk)
-		if n > 0 {
-			ar.rxBytes.Add(uint64(n))
-			ar.pending = append(ar.pending, ar.readChunk[:n]...)
-			if len(ar.pending) > 8*1024*1024 {
-				return nil, errors.New("adb: invalid H.264 stream (exceeded 8 MiB without start code)")
+		// Determine if a VCL slice is currently waiting in ar.pending/ar.auBuf so an idle burst boundary can flush it.
+		canFlushOnIdle := ar.hasSlice
+		if !canFlushOnIdle && len(ar.pending) > 4 {
+			if s0, p0 := findNextStartCode(ar.pending, 0); s0 == 0 && len(ar.pending) > p0 {
+				nt := ar.pending[p0] & 0x1f
+				canFlushOnIdle = nt == h264NALNonIDRSlice || nt == h264NALIDRSlice
 			}
 		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				ar.eof = true
-				continue
+
+		if canFlushOnIdle {
+			if idleTimer == nil {
+				idleTimer = time.NewTimer(h264BurstIdleFlush)
+			} else {
+				if !idleTimer.Stop() {
+					select {
+					case <-idleTimer.C:
+					default:
+					}
+				}
+				idleTimer.Reset(h264BurstIdleFlush)
 			}
+			select {
+			case ch, ok := <-ar.chunkCh:
+				if err := ar.absorbChunk(ch, ok); err != nil {
+					return nil, err
+				}
+				continue
+			case <-idleTimer.C:
+				// Verify r.Read() itself has been continuously blocked for >= h264BurstIdleFlush with no queued chunks,
+				// preventing false mid-NAL flushes when the Go scheduler preempts readLoop between fast chunks.
+				if len(ar.chunkCh) > 0 {
+					continue
+				}
+				blockedAt := ar.readBlockedAt.Load()
+				if blockedAt == 0 || time.Since(time.Unix(0, blockedAt)) < h264BurstIdleFlush {
+					continue
+				}
+				// Full quiet window elapsed inside r.Read() with zero new bytes: device finished flushing the frame.
+				if s0, p0 := findNextStartCode(ar.pending, 0); s0 == 0 && len(ar.pending) > p0 {
+					completed, ok := ar.appendNALToAU(ar.pending, p0)
+					ar.pending = ar.pending[:0]
+					if ok {
+						return completed, nil
+					}
+				}
+				if ar.hasSlice && len(ar.auBuf) > 0 {
+					return ar.finalizeCurrentAU(), nil
+				}
+			}
+			continue
+		}
+
+		// Otherwise block normally until the next stream chunk arrives.
+		ch, ok := <-ar.chunkCh
+		if err := ar.absorbChunk(ch, ok); err != nil {
 			return nil, err
 		}
 	}
 }
 
-// --- Pure-Go ITU-T H.264 SPS (Sequence Parameter Set) Exp-Golomb Resolution Parser ---
+// --- Pure-Go ITU-T H.264 SPS Exp-Golomb Parser & Zero-Reorder VUI Patcher ---
 
 func unescapeRBSP(nalBody []byte) []byte {
 	out := make([]byte, 0, len(nalBody))
@@ -449,6 +677,24 @@ func unescapeRBSP(nalBody []byte) []byte {
 		if zeros >= 2 && b == 0x03 {
 			zeros = 0
 			continue
+		}
+		out = append(out, b)
+		if b == 0 {
+			zeros++
+		} else {
+			zeros = 0
+		}
+	}
+	return out
+}
+
+func escapeRBSP(rbsp []byte) []byte {
+	out := make([]byte, 0, len(rbsp)+8)
+	zeros := 0
+	for _, b := range rbsp {
+		if zeros == 2 && b <= 0x03 {
+			out = append(out, 0x03)
+			zeros = 0
 		}
 		out = append(out, b)
 		if b == 0 {
@@ -522,16 +768,92 @@ func (r *expGolombReader) skipScalingList(size int) {
 	}
 }
 
-// ParseH264SPSDimensions extracts the exact cropped display (width, height) from an H.264 SPS NAL body (starting at the 0x67/0x27/0x47 header byte).
-func ParseH264SPSDimensions(nalBody []byte) (width, height int, ok bool) {
-	if len(nalBody) < 4 || (nalBody[0]&0x1f) != h264NALSPS {
-		return 0, 0, false
+func (r *expGolombReader) skipHRDParameters() {
+	cpbCntMinus1 := r.readUE()
+	if cpbCntMinus1 > 32 {
+		r.err = true
+		return
 	}
-	rbsp := unescapeRBSP(nalBody[1:])
-	br := &expGolombReader{data: rbsp}
+	_ = r.readBits(4) // bit_rate_scale
+	_ = r.readBits(4) // cpb_size_scale
+	for i := uint32(0); i <= cpbCntMinus1 && !r.err; i++ {
+		_ = r.readUE()  // bit_rate_value_minus1
+		_ = r.readUE()  // cpb_size_value_minus1
+		_ = r.readBit() // cbr_flag
+	}
+	_ = r.readBits(5) // initial_cpb_removal_delay_length_minus1
+	_ = r.readBits(5) // cpb_removal_delay_length_minus1
+	_ = r.readBits(5) // dpb_output_delay_length_minus1
+	_ = r.readBits(5) // time_offset_length
+}
 
+type expGolombWriter struct {
+	buf    []byte
+	bitPos int
+}
+
+func (w *expGolombWriter) writeBit(b uint32) {
+	byteIdx := w.bitPos >> 3
+	if byteIdx >= len(w.buf) {
+		w.buf = append(w.buf, 0)
+	}
+	if (b & 1) != 0 {
+		shift := uint(7 - (w.bitPos & 7))
+		w.buf[byteIdx] |= 1 << shift
+	}
+	w.bitPos++
+}
+
+func (w *expGolombWriter) writeBitsFromSlice(src []byte, numBits int) {
+	fullBytes := numBits >> 3
+	if (w.bitPos & 7) == 0 && fullBytes > 0 {
+		w.buf = append(w.buf, src[:fullBytes]...)
+		w.bitPos += fullBytes << 3
+	} else {
+		for i := 0; i < fullBytes*8; i++ {
+			b := (src[i>>3] >> uint(7-(i&7))) & 1
+			w.writeBit(uint32(b))
+		}
+	}
+	for i := fullBytes * 8; i < numBits; i++ {
+		b := (src[i>>3] >> uint(7-(i&7))) & 1
+		w.writeBit(uint32(b))
+	}
+}
+
+func (w *expGolombWriter) writeUE(v uint32) {
+	vp1 := v + 1
+	bits := 0
+	for tmp := vp1; tmp > 1; tmp >>= 1 {
+		bits++
+	}
+	for i := 0; i < bits; i++ {
+		w.writeBit(0)
+	}
+	for i := bits; i >= 0; i-- {
+		w.writeBit((vp1 >> uint(i)) & 1)
+	}
+}
+
+func (w *expGolombWriter) finishRBSP() []byte {
+	w.writeBit(1) // rbsp_stop_one_bit
+	for (w.bitPos & 7) != 0 {
+		w.writeBit(0)
+	}
+	return w.buf
+}
+
+type parsedSPSInfo struct {
+	width           int
+	height          int
+	maxNumRefFrames uint32
+	preVUIBitPos    int
+}
+
+func parseSPSCore(rbsp []byte) (info parsedSPSInfo, br *expGolombReader, ok bool) {
+	br = &expGolombReader{data: rbsp}
 	profileIDC := br.readBits(8)
-	_ = br.readBits(8) // constraint_set0..5_flag + reserved_zero_2bits
+	_ = br.readBits(8) // constraint flags
 	_ = br.readBits(8) // level_idc
 	_ = br.readUE()    // seq_parameter_set_id
 
@@ -569,26 +891,26 @@ func ParseH264SPSDimensions(nalBody []byte) (width, height int, ok bool) {
 	if pocType == 0 {
 		_ = br.readUE() // log2_max_pic_order_cnt_lsb_minus4
 	} else if pocType == 1 {
-		_ = br.readBit() // delta_pic_order_always_zero_flag
-		_ = br.readSE()  // offset_for_non_ref_pic
-		_ = br.readSE()  // offset_for_top_to_bottom_field
+		_ = br.readBit()
+		_ = br.readSE()
+		_ = br.readSE()
 		numRef := br.readUE()
 		if numRef > 256 {
-			return 0, 0, false
+			return parsedSPSInfo{}, nil, false
 		}
 		for i := uint32(0); i < numRef; i++ {
 			_ = br.readSE()
 		}
 	}
 
-	_ = br.readUE()  // max_num_ref_frames
+	maxNumRefFrames := br.readUE()
 	_ = br.readBit() // gaps_in_frame_num_value_allowed_flag
 
 	picWidthInMBsMinus1 := br.readUE()
 	picHeightInMapUnitsMinus1 := br.readUE()
 	frameMBSOnlyFlag := br.readBit()
 	if frameMBSOnlyFlag == 0 {
-		_ = br.readBit() // mb_adaptive_frame_field_flag
+		_ = br.readBit()
 	}
 	_ = br.readBit() // direct_8x8_inference_flag
 
@@ -600,7 +922,7 @@ func ParseH264SPSDimensions(nalBody []byte) (width, height int, ok bool) {
 		cropBottom = br.readUE()
 	}
 	if br.err {
-		return 0, 0, false
+		return parsedSPSInfo{}, nil, false
 	}
 
 	rawW := int(picWidthInMBsMinus1+1) * 16
@@ -624,9 +946,136 @@ func ParseH264SPSDimensions(nalBody []byte) (width, height int, ok bool) {
 	w := rawW - int(cropLeft+cropRight)*cropUnitX
 	h := rawH - int(cropTop+cropBottom)*cropUnitY
 	if w <= 0 || h <= 0 || w > 8192 || h > 8192 {
+		return parsedSPSInfo{}, nil, false
+	}
+	return parsedSPSInfo{
+		width:           w,
+		height:          h,
+		maxNumRefFrames: maxNumRefFrames,
+		preVUIBitPos:    br.bitPos,
+	}, br, true
+}
+
+// ParseH264SPSDimensions extracts the exact cropped display (width, height) from an H.264 SPS NAL body (starting at the 0x67/0x27/0x47 header byte).
+func ParseH264SPSDimensions(nalBody []byte) (width, height int, ok bool) {
+	if len(nalBody) < 4 || (nalBody[0]&0x1f) != h264NALSPS {
 		return 0, 0, false
 	}
-	return w, h, true
+	rbsp := unescapeRBSP(nalBody[1:])
+	info, _, ok := parseSPSCore(rbsp)
+	if !ok {
+		return 0, 0, false
+	}
+	return info.width, info.height, true
+}
+
+// PatchH264SPSZeroReorderVUI rewrites an H.264 SPS NAL body so VUI bitstream_restriction_flag=1
+// specifies max_num_reorder_frames=0, eliminating multi-frame DPB reorder stalls on High/Main
+// profile hardware encoders (e.g. Qualcomm c2.qti.avc.encoder) during Android screenrecord streaming.
+func PatchH264SPSZeroReorderVUI(nalBody []byte) []byte {
+	if len(nalBody) < 4 || (nalBody[0]&0x1f) != h264NALSPS {
+		return nalBody
+	}
+	rbsp := unescapeRBSP(nalBody[1:])
+	info, br, ok := parseSPSCore(rbsp)
+	if !ok {
+		return nalBody
+	}
+
+	maxDecBuf := info.maxNumRefFrames
+	if maxDecBuf < 1 {
+		maxDecBuf = 1
+	}
+	if maxDecBuf > 16 {
+		maxDecBuf = 16
+	}
+
+	vuiPresent := br.readBit()
+	if br.err {
+		return nalBody
+	}
+
+	bw := &expGolombWriter{buf: make([]byte, 0, len(rbsp)+12)}
+	if vuiPresent == 0 {
+		bw.writeBitsFromSlice(rbsp, info.preVUIBitPos)
+		bw.writeBit(1) // vui_parameters_present_flag = 1
+		for i := 0; i < 8; i++ {
+			bw.writeBit(0) // aspect_ratio..pic_struct all 0
+		}
+	} else {
+		// Advance through existing VUI fields up to bitstream_restriction_flag, preserving color/range/SAR/timing/HRD.
+		if br.readBit() == 1 { // aspect_ratio_info_present_flag
+			idc := br.readBits(8)
+			if idc == 255 {
+				_ = br.readBits(16)
+				_ = br.readBits(16)
+			}
+		}
+		if br.readBit() == 1 { // overscan_info_present_flag
+			_ = br.readBit()
+		}
+		if br.readBit() == 1 { // video_signal_type_present_flag
+			_ = br.readBits(4)     // video_format(3) + video_full_range_flag(1)
+			if br.readBit() == 1 { // colour_description_present_flag
+				_ = br.readBits(24)
+			}
+		}
+		if br.readBit() == 1 { // chroma_loc_info_present_flag
+			_ = br.readUE()
+			_ = br.readUE()
+		}
+		if br.readBit() == 1 { // timing_info_present_flag
+			_ = br.readBits(32)
+			_ = br.readBits(32)
+			_ = br.readBit()
+		}
+		nalHRD := br.readBit()
+		if nalHRD == 1 {
+			br.skipHRDParameters()
+		}
+		vclHRD := br.readBit()
+		if vclHRD == 1 {
+			br.skipHRDParameters()
+		}
+		if nalHRD == 1 || vclHRD == 1 {
+			_ = br.readBit() // low_delay_hrd_flag
+		}
+		_ = br.readBit() // pic_struct_present_flag
+		preRestrictBitPos := br.bitPos
+		if br.readBit() == 1 {
+			// Check if bitstream_restriction already has max_num_reorder_frames == 0.
+			_ = br.readBit() // motion_vectors_over_pic_boundaries_flag
+			_ = br.readUE()  // max_bytes_per_pic_denom
+			_ = br.readUE()  // max_bits_per_mb_denom
+			_ = br.readUE()  // log2_max_mv_length_horizontal
+			_ = br.readUE()  // log2_max_mv_length_vertical
+			reorder := br.readUE()
+			if !br.err && reorder == 0 {
+				return nalBody
+			}
+		}
+		if br.err {
+			return nalBody
+		}
+		bw.writeBitsFromSlice(rbsp, preRestrictBitPos)
+	}
+
+	// Append bitstream_restriction_flag = 1 with max_num_reorder_frames = 0.
+	bw.writeBit(1)   // bitstream_restriction_flag
+	bw.writeBit(1)   // motion_vectors_over_pic_boundaries_flag
+	bw.writeUE(0)    // max_bytes_per_pic_denom
+	bw.writeUE(0)    // max_bits_per_mb_denom
+	bw.writeUE(16)   // log2_max_mv_length_horizontal
+	bw.writeUE(16)   // log2_max_mv_length_vertical
+	bw.writeUE(0)    // max_num_reorder_frames = 0 (zero reorder delay!)
+	bw.writeUE(maxDecBuf)
+
+	patchedRBSP := bw.finishRBSP()
+	escaped := escapeRBSP(patchedRBSP)
+	out := make([]byte, 1+len(escaped))
+	out[0] = nalBody[0]
+	copy(out[1:], escaped)
+	return out
 }
 
 // --- Cross-Platform Tier-2 Subprocess FFmpeg Pipe Fallback ---
@@ -638,8 +1087,8 @@ type ffmpegPipeH264Decoder struct {
 	stdin   io.WriteCloser
 	width   int
 	height  int
-	latest  atomic.Pointer[image.RGBA]
-	frameCh chan *image.RGBA
+	hasOut   atomic.Bool
+	frameCh  chan *image.RGBA
 }
 
 func findFFmpegBinary() string {
@@ -660,21 +1109,32 @@ func newFFmpegPipeH264Decoder() (H264Decoder, error) {
 	}
 	return &ffmpegPipeH264Decoder{
 		binPath: bin,
-		frameCh: make(chan *image.RGBA, 2),
+		frameCh: make(chan *image.RGBA, 6),
 	}, nil
 }
 
 func (d *ffmpegPipeH264Decoder) Name() string { return "h264-ffmpeg" }
 
-func (d *ffmpegPipeH264Decoder) startLocked(w, h int) error {
+func (d *ffmpegPipeH264Decoder) startLocked(w, h, probeBytes int) error {
+	if probeBytes < 8192 {
+		probeBytes = 8192
+	}
 	d.stopLocked()
+	d.hasOut.Store(false)
+	for len(d.frameCh) > 0 {
+		<-d.frameCh
+	}
 	cmd := exec.Command(
 		d.binPath,
+		"-nostdin",
 		"-hide_banner", "-loglevel", "error",
+		"-probesize", strconv.Itoa(probeBytes),
+		"-analyzeduration", "0",
+		"-fpsprobesize", "0",
 		"-flags", "low_delay",
-		"-fflags", "nobuffer",
 		"-threads", "1",
 		"-f", "h264", "-i", "pipe:0",
+		"-flush_packets", "1",
 		"-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
 	)
 	stdin, err := cmd.StdinPipe()
@@ -697,9 +1157,9 @@ func (d *ffmpegPipeH264Decoder) startLocked(w, h int) error {
 
 	go func(r io.Reader, fw, fh int, proc *exec.Cmd) {
 		frameSize := fw * fh * 4
-		ring := [2]*image.RGBA{
-			image.NewRGBA(image.Rect(0, 0, fw, fh)),
-			image.NewRGBA(image.Rect(0, 0, fw, fh)),
+		var ring [8]*image.RGBA
+		for i := range ring {
+			ring[i] = image.NewRGBA(image.Rect(0, 0, fw, fh))
 		}
 		idx := 0
 		for {
@@ -708,12 +1168,20 @@ func (d *ffmpegPipeH264Decoder) startLocked(w, h int) error {
 				_ = proc.Wait()
 				return
 			}
-			d.latest.Store(target)
+			d.hasOut.Store(true)
 			select {
 			case d.frameCh <- target:
 			default:
+				select {
+				case <-d.frameCh:
+				default:
+				}
+				select {
+				case d.frameCh <- target:
+				default:
+				}
 			}
-			idx ^= 1
+			idx = (idx + 1) & 7
 		}
 	}(stdout, w, h, cmd)
 	return nil
@@ -734,34 +1202,118 @@ func (d *ffmpegPipeH264Decoder) DecodeAccessUnit(annexB []byte, dst *image.RGBA)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	nals, offs := SplitAnnexBNALs(annexB)
 	spsW, spsH := d.width, d.height
-	for i, nal := range nals {
-		body := nal[offs[i]:]
-		if len(body) > 0 && (body[0]&0x1f) == h264NALSPS {
-			if w, h, ok := ParseH264SPSDimensions(body); ok {
-				spsW, spsH = w, h
+	hasVCL := false
+	hasIDR := false
+	ForEachAnnexBNAL(annexB, func(nal []byte, bodyOffset int) bool {
+		body := nal[bodyOffset:]
+		if len(body) > 0 {
+			nt := body[0] & 0x1f
+			if nt == h264NALSPS {
+				if w, h, ok := ParseH264SPSDimensions(body); ok {
+					spsW, spsH = w, h
+				}
+			} else if nt == h264NALIDRSlice {
+				hasVCL = true
+				hasIDR = true
+			} else if nt == h264NALNonIDRSlice {
+				hasVCL = true
 			}
 		}
-	}
+		return true
+	})
 	if spsW <= 0 || spsH <= 0 {
 		return nil, nil
 	}
+	patched := patchAnnexBAUForPipe(annexB)
 	if d.cmd == nil || spsW != d.width || spsH != d.height {
-		if err := d.startLocked(spsW, spsH); err != nil {
+		if err := d.startLocked(spsW, spsH, len(patched)+4096); err != nil {
 			return nil, fmt.Errorf("adb: start ffmpeg decoder: %w", err)
 		}
 	}
-	if _, err := d.stdin.Write(annexB); err != nil {
+	firstWarmup := !d.hasOut.Load() && hasIDR
+	if _, err := d.stdin.Write(patched); err != nil {
 		d.stopLocked()
 		return nil, err
 	}
+	if firstWarmup {
+		// Feed 1 identical IDR priming copy + 36 KiB filler so ffmpeg's avformat_find_stream_info & 1-packet demuxer
+		// lookahead flush Frame #1 immediately on a motionless 1-frame static screen with 1:1 output per AU.
+		_, _ = d.stdin.Write(patched)
+		filler := make([]byte, 36*1024+12)
+		copy(filler[0:5], []byte{0x00, 0x00, 0x00, 0x01, 0x0c})
+		for i := 5; i < 5+36*1024; i++ {
+			filler[i] = 0xff
+		}
+		filler[5+36*1024] = 0x80
+		copy(filler[6+36*1024:], h264TrailingAUD)
+		_, _ = d.stdin.Write(filler)
+	}
+	if !hasVCL {
+		return nil, nil
+	}
+
+	// Wait for one decoded frame; only drop queued frames if backlog exceeds 2 frames (overrun protection).
+	waitDur := 120 * time.Millisecond
+	if !d.hasOut.Load() {
+		waitDur = 450 * time.Millisecond
+	}
+	var out *image.RGBA
 	select {
 	case img := <-d.frameCh:
-		return img, nil
-	default:
-		return d.latest.Load(), nil
+		out = img
+	case <-time.After(waitDur):
 	}
+	for len(d.frameCh) > 2 {
+		select {
+		case newer := <-d.frameCh:
+			out = newer
+		default:
+		}
+	}
+	if out != nil && dst != nil {
+		dst = ensureRGBABuffer(dst, out.Bounds().Dx(), out.Bounds().Dy())
+		copy(dst.Pix, out.Pix)
+		return dst, nil
+	}
+	return out, nil
+}
+
+func patchAnnexBAUForPipe(annexB []byte) []byte {
+	hasAUD := false
+	needsSPSPatch := false
+	ForEachAnnexBNAL(annexB, func(nal []byte, bodyOffset int) bool {
+		body := nal[bodyOffset:]
+		if len(body) > 0 {
+			nt := body[0] & 0x1f
+			if nt == h264NALAUD {
+				hasAUD = true
+			} else if nt == h264NALSPS {
+				needsSPSPatch = true
+			}
+		}
+		return true
+	})
+	if !needsSPSPatch && hasAUD {
+		return annexB
+	}
+	out := make([]byte, 0, len(annexB)+32)
+	ForEachAnnexBNAL(annexB, func(nal []byte, bodyOffset int) bool {
+		body := nal[bodyOffset:]
+		if len(body) == 0 {
+			return true
+		}
+		if (body[0] & 0x1f) == h264NALSPS {
+			body = PatchH264SPSZeroReorderVUI(body)
+		}
+		out = append(out, 0x00, 0x00, 0x00, 0x01)
+		out = append(out, body...)
+		return true
+	})
+	if !hasAUD {
+		out = append(out, h264TrailingAUD...)
+	}
+	return out
 }
 
 func (d *ffmpegPipeH264Decoder) Close() error {

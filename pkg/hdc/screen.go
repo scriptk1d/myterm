@@ -4,9 +4,8 @@
 /**
  * @file screen.go
  * @brief Zero-CGO Pure-Go OpenHarmony remote screen capture pipeline (snapshot_display
- *        JPEG/PNG decoder with high-FPS 30/60/90/120 Hz pacing & double-buffered RGBA reuse)
- *        and low-latency persistent-shell uinput touch, gesture, HarmonyOS KeyCode, and
- *        clipboard controller satisfying remotedesk.DesktopSession.
+ *        JPEG/PNG decoder with high-FPS 30/60/90/120 Hz pacing, race-free immutable snapshots,
+ *        and producer scratch reuse) and low-latency persistent-shell uinput controller.
  * @ingroup hdc
  */
 package hdc
@@ -89,13 +88,15 @@ type ScreenController struct {
 	stopCh    chan struct{}
 	loopOnce  sync.Once
 
-	frameMu      sync.RWMutex
-	currentFrame *image.RGBA
-	width        int
-	height       int
-	frameSeq     atomic.Uint64
-	rgbaRing     [2]*image.RGBA
-	rgbaIdx      int
+	frameMu       sync.Mutex
+	currentFrame  *image.RGBA
+	publishedSnap *image.RGBA
+	publishedSeq  uint64
+	width         int
+	height        int
+	frameSeq      atomic.Uint64
+	rgbaRing      [2]*image.RGBA
+	rgbaIdx       int
 
 	statsMu         sync.Mutex
 	windowStart     time.Time
@@ -107,6 +108,9 @@ type ScreenController struct {
 	inputCh      chan string
 	inputShellMu sync.Mutex
 	inputShell   io.ReadWriteCloser
+
+	timerMu   sync.Mutex
+	wakeTimer *time.Timer
 
 	ptrMu        sync.Mutex
 	leftDown     bool
@@ -136,14 +140,16 @@ func NewScreenController(backend TransportBackend, maxFPS int) *ScreenController
 	draw.Draw(initImg, initImg.Bounds(), &image.Uniform{C: color.RGBA{R: 15, G: 23, B: 42, A: 255}}, image.Point{}, draw.Src)
 
 	sc := &ScreenController{
-		backend:      backend,
-		wakeCh:       make(chan struct{}, 1),
-		stopCh:       make(chan struct{}),
-		currentFrame: initImg,
-		width:        1080,
-		height:       2340,
-		windowStart:  time.Now(),
-		inputCh:      make(chan string, 128),
+		backend:       backend,
+		wakeCh:        make(chan struct{}, 1),
+		stopCh:        make(chan struct{}),
+		currentFrame:  initImg,
+		publishedSnap: initImg,
+		publishedSeq:  1,
+		width:         1080,
+		height:        2340,
+		windowStart:   time.Now(),
+		inputCh:       make(chan string, 128),
 	}
 	sc.targetFPS.Store(int32(fps))
 	sc.frameSeq.Store(1)
@@ -231,8 +237,8 @@ func (sc *ScreenController) IsActive() bool {
 }
 
 func (sc *ScreenController) Resolution() (int, int) {
-	sc.frameMu.RLock()
-	defer sc.frameMu.RUnlock()
+	sc.frameMu.Lock()
+	defer sc.frameMu.Unlock()
 	return sc.width, sc.height
 }
 
@@ -244,9 +250,25 @@ func (sc *ScreenController) SnapshotRGBA() *image.RGBA {
 	if !sc.active.Load() && !sc.closed.Load() {
 		sc.SetActive(true)
 	}
-	sc.frameMu.RLock()
-	defer sc.frameMu.RUnlock()
-	return sc.currentFrame
+	sc.frameMu.Lock()
+	defer sc.frameMu.Unlock()
+	if sc.currentFrame == nil {
+		return nil
+	}
+	seq := sc.frameSeq.Load()
+	if sc.publishedSnap != nil && sc.publishedSeq == seq {
+		return sc.publishedSnap
+	}
+	b := sc.currentFrame.Bounds()
+	snap := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	if sc.currentFrame.Stride == snap.Stride && len(sc.currentFrame.Pix) >= len(snap.Pix) {
+		copy(snap.Pix, sc.currentFrame.Pix[:len(snap.Pix)])
+	} else {
+		draw.Draw(snap, snap.Bounds(), sc.currentFrame, b.Min, draw.Src)
+	}
+	sc.publishedSnap = snap
+	sc.publishedSeq = seq
+	return snap
 }
 
 func (sc *ScreenController) RequestImmediateFrame() {
@@ -258,11 +280,11 @@ func (sc *ScreenController) RequestImmediateFrame() {
 
 func (sc *ScreenController) CaptureSinglePNG(ctx context.Context) ([]byte, error) {
 	if img, _, err := sc.captureOneFrame(ctx, nil); err == nil && img != nil {
-		sc.storeFrame(img)
 		var buf bytes.Buffer
 		if pErr := png.Encode(&buf, img); pErr != nil {
 			return nil, pErr
 		}
+		sc.storeFrame(img)
 		return buf.Bytes(), nil
 	}
 	img := sc.SnapshotRGBA()
@@ -288,8 +310,8 @@ func (sc *ScreenController) storeFrame(img *image.RGBA) {
 	sc.currentFrame = img
 	sc.width = b.Dx()
 	sc.height = b.Dy()
-	sc.frameMu.Unlock()
 	sc.frameSeq.Add(1)
+	sc.frameMu.Unlock()
 }
 
 func (sc *ScreenController) captureLoop() {
@@ -358,18 +380,43 @@ func (sc *ScreenController) captureOneFrame(ctx context.Context, dst *image.RGBA
 	if decErr != nil {
 		return nil, 0, decErr
 	}
-	if rgba, ok := decoded.(*image.RGBA); ok {
-		return rgba, len(data), nil
-	}
 	b := decoded.Bounds()
 	var rgba *image.RGBA
-	if dst != nil && dst.Bounds().Dx() == b.Dx() && dst.Bounds().Dy() == b.Dy() {
+	if dst != nil && dst.Bounds().Dx() == b.Dx() && dst.Bounds().Dy() == b.Dy() && dst.Stride == b.Dx()*4 {
 		rgba = dst
 	} else {
 		rgba = image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	}
 	draw.Draw(rgba, rgba.Bounds(), decoded, b.Min, draw.Src)
 	return rgba, len(data), nil
+}
+
+func (sc *ScreenController) scheduleWakeTimer(d time.Duration) {
+	if sc.closed.Load() {
+		return
+	}
+	sc.timerMu.Lock()
+	defer sc.timerMu.Unlock()
+	if sc.closed.Load() {
+		return
+	}
+	if sc.wakeTimer != nil {
+		sc.wakeTimer.Stop()
+	}
+	sc.wakeTimer = time.AfterFunc(d, func() {
+		if !sc.closed.Load() {
+			sc.RequestImmediateFrame()
+		}
+	})
+}
+
+func (sc *ScreenController) stopTimers() {
+	sc.timerMu.Lock()
+	if sc.wakeTimer != nil {
+		sc.wakeTimer.Stop()
+		sc.wakeTimer = nil
+	}
+	sc.timerMu.Unlock()
 }
 
 func (sc *ScreenController) enqueueInputCmd(cmd string) {
@@ -398,7 +445,7 @@ func (sc *ScreenController) inputLoop() {
 			return
 		case cmd := <-sc.inputCh:
 			sc.execInputFast(cmd)
-			time.AfterFunc(30*time.Millisecond, sc.RequestImmediateFrame)
+			sc.scheduleWakeTimer(30 * time.Millisecond)
 		}
 	}
 }
@@ -588,6 +635,7 @@ func (sc *ScreenController) Close() error {
 	if sc.closed.Swap(true) {
 		return nil
 	}
+	sc.stopTimers()
 	close(sc.stopCh)
 	sc.closeInputShell()
 	return nil

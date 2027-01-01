@@ -5,7 +5,12 @@ package vsphere
 
 import (
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -14,23 +19,31 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/vmware/govmomi"
 	"github.com/vmware/govmomi/object"
+	"github.com/vmware/govmomi/session"
 	"github.com/vmware/govmomi/view"
+	"github.com/vmware/govmomi/vim25"
 	"github.com/vmware/govmomi/vim25/mo"
+	"github.com/vmware/govmomi/vim25/soap"
 	"github.com/vmware/govmomi/vim25/types"
 )
 
+const maxVSphereWebMKSFrameBytes = 32 * 1024 * 1024
+
 // Client wraps a govmomi.Client to provide clean, race-safe vCenter / ESXi operations.
 type Client struct {
-	mu      sync.RWMutex
-	cfg     ConnectionConfig
-	raw     *govmomi.Client
-	sdkURL  *url.URL
-	about   AboutInfo
-	closed  bool
+	mu           sync.RWMutex
+	cfg          ConnectionConfig
+	raw          *govmomi.Client
+	sdkURL       *url.URL
+	about        AboutInfo
+	streamCtx    context.Context
+	streamCancel context.CancelFunc
+	closed       bool
 }
 
 // Connect authenticates against a VMware vCenter Server or standalone ESXi host.
@@ -61,9 +74,31 @@ func Connect(ctx context.Context, cfg ConnectionConfig) (*Client, error) {
 		}
 	}
 
-	raw, err := govmomi.NewClient(ctx, sdkURL, cfg.Insecure)
+	soapCli := soap.NewClient(sdkURL, cfg.Insecure)
+	soapCli.Timeout = 45 * time.Second
+	if tr := soapCli.DefaultTransport(); tr != nil {
+		tr.TLSHandshakeTimeout = 10 * time.Second
+		tr.ResponseHeaderTimeout = 30 * time.Second
+		tr.IdleConnTimeout = 60 * time.Second
+		if tr.TLSClientConfig == nil {
+			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: cfg.Insecure}
+		}
+		tr.TLSClientConfig.MinVersion = tls.VersionTLS12
+	}
+	vimCli, err := vim25.NewClient(ctx, soapCli)
 	if err != nil {
-		return nil, fmt.Errorf("vsphere: login failed: %w", err)
+		soapCli.CloseIdleConnections()
+		return nil, fmt.Errorf("vsphere: connect failed: %w", err)
+	}
+	raw := &govmomi.Client{
+		Client:         vimCli,
+		SessionManager: session.NewManager(vimCli),
+	}
+	if sdkURL.User != nil {
+		if err := raw.Login(ctx, sdkURL.User); err != nil {
+			soapCli.CloseIdleConnections()
+			return nil, fmt.Errorf("vsphere: login failed: %w", err)
+		}
 	}
 
 	sc := raw.ServiceContent.About
@@ -75,11 +110,14 @@ func Connect(ctx context.Context, cfg ConnectionConfig) (*Client, error) {
 		InstanceUUID: strings.TrimSpace(sc.InstanceUuid),
 	}
 
+	streamCtx, streamCancel := context.WithCancel(context.Background())
 	return &Client{
-		cfg:    cfg,
-		raw:    raw,
-		sdkURL: sdkURL,
-		about:  about,
+		cfg:          cfg,
+		raw:          raw,
+		sdkURL:       sdkURL,
+		about:        about,
+		streamCtx:    streamCtx,
+		streamCancel: streamCancel,
 	}, nil
 }
 
@@ -90,7 +128,7 @@ func (c *Client) About() AboutInfo {
 	return c.about
 }
 
-// Close logs out the vSphere session cleanly.
+// Close logs out the vSphere session cleanly and tears down active WebMKS streams and idle transports.
 func (c *Client) Close(ctx context.Context) error {
 	c.mu.Lock()
 	if c.closed {
@@ -99,12 +137,23 @@ func (c *Client) Close(ctx context.Context) error {
 	}
 	c.closed = true
 	raw := c.raw
+	cancelStreams := c.streamCancel
 	c.mu.Unlock()
+	if cancelStreams != nil {
+		cancelStreams()
+	}
 	if raw != nil {
-		if ctx == nil {
-			ctx = context.Background()
+		baseCtx := ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
 		}
-		return raw.Logout(ctx)
+		logoutCtx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), 3*time.Second)
+		defer cancel()
+		err := raw.Logout(logoutCtx)
+		if raw.Client != nil {
+			raw.Client.CloseIdleConnections()
+		}
+		return err
 	}
 	return nil
 }
@@ -118,7 +167,8 @@ func (c *Client) rawClient() (*govmomi.Client, error) {
 	return c.raw, nil
 }
 
-// Inventory fetches datacenters, ESXi hosts, datastores, and virtual machines in batched container views.
+// Inventory fetches datacenters, ESXi hosts, datastores, and virtual machines in batched container views,
+// propagating any partial view/retrieval errors via errors.Join instead of silently returning empty tables.
 func (c *Client) Inventory(ctx context.Context) (*Inventory, error) {
 	raw, err := c.rawClient()
 	if err != nil {
@@ -131,11 +181,17 @@ func (c *Client) Inventory(ctx context.Context) (*Inventory, error) {
 	inv := &Inventory{
 		About: c.About(),
 	}
+	var errs []error
 
 	// 1. Datacenters
-	if dcView, err := m.CreateContainerView(ctx, rootRef, []string{"Datacenter"}, true); err == nil {
+	dcView, err := m.CreateContainerView(ctx, rootRef, []string{"Datacenter"}, true)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("vsphere datacenters view: %w", err))
+	} else {
 		var dcs []mo.Datacenter
-		if rErr := dcView.Retrieve(ctx, []string{"Datacenter"}, []string{"name"}, &dcs); rErr == nil {
+		if rErr := dcView.Retrieve(ctx, []string{"Datacenter"}, []string{"name"}, &dcs); rErr != nil {
+			errs = append(errs, fmt.Errorf("vsphere datacenters retrieve: %w", rErr))
+		} else {
 			for _, dc := range dcs {
 				inv.Datacenters = append(inv.Datacenters, DatacenterSummary{
 					Name:  dc.Name,
@@ -154,10 +210,15 @@ func (c *Client) Inventory(ctx context.Context) (*Inventory, error) {
 
 	// 2. ESXi Hosts
 	hostNameByRef := make(map[string]string)
-	if hView, err := m.CreateContainerView(ctx, rootRef, []string{"HostSystem"}, true); err == nil {
+	hView, err := m.CreateContainerView(ctx, rootRef, []string{"HostSystem"}, true)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("vsphere hosts view: %w", err))
+	} else {
 		var hosts []mo.HostSystem
 		props := []string{"name", "summary", "runtime"}
-		if rErr := hView.Retrieve(ctx, []string{"HostSystem"}, props, &hosts); rErr == nil {
+		if rErr := hView.Retrieve(ctx, []string{"HostSystem"}, props, &hosts); rErr != nil {
+			errs = append(errs, fmt.Errorf("vsphere hosts retrieve: %w", rErr))
+		} else {
 			for _, h := range hosts {
 				hs := HostSummary{
 					Name:              h.Name,
@@ -187,9 +248,14 @@ func (c *Client) Inventory(ctx context.Context) (*Inventory, error) {
 	sort.Slice(inv.Hosts, func(i, j int) bool { return inv.Hosts[i].Name < inv.Hosts[j].Name })
 
 	// 3. Datastores
-	if dsView, err := m.CreateContainerView(ctx, rootRef, []string{"Datastore"}, true); err == nil {
+	dsView, err := m.CreateContainerView(ctx, rootRef, []string{"Datastore"}, true)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("vsphere datastores view: %w", err))
+	} else {
 		var dss []mo.Datastore
-		if rErr := dsView.Retrieve(ctx, []string{"Datastore"}, []string{"name", "summary"}, &dss); rErr == nil {
+		if rErr := dsView.Retrieve(ctx, []string{"Datastore"}, []string{"name", "summary"}, &dss); rErr != nil {
+			errs = append(errs, fmt.Errorf("vsphere datastores retrieve: %w", rErr))
+		} else {
 			for _, ds := range dss {
 				inv.Datastores = append(inv.Datastores, DatastoreSummary{
 					Name:          ds.Name,
@@ -207,10 +273,15 @@ func (c *Client) Inventory(ctx context.Context) (*Inventory, error) {
 	sort.Slice(inv.Datastores, func(i, j int) bool { return inv.Datastores[i].Name < inv.Datastores[j].Name })
 
 	// 4. Virtual Machines
-	if vmView, err := m.CreateContainerView(ctx, rootRef, []string{"VirtualMachine"}, true); err == nil {
+	vmView, err := m.CreateContainerView(ctx, rootRef, []string{"VirtualMachine"}, true)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("vsphere vms view: %w", err))
+	} else {
 		var vms []mo.VirtualMachine
 		props := []string{"name", "summary", "runtime", "guest", "config", "snapshot"}
-		if rErr := vmView.Retrieve(ctx, []string{"VirtualMachine"}, props, &vms); rErr == nil {
+		if rErr := vmView.Retrieve(ctx, []string{"VirtualMachine"}, props, &vms); rErr != nil {
+			errs = append(errs, fmt.Errorf("vsphere vms retrieve: %w", rErr))
+		} else {
 			for _, vm := range vms {
 				vs := VMSummary{
 					Name:           vm.Name,
@@ -243,7 +314,7 @@ func (c *Client) Inventory(ctx context.Context) (*Inventory, error) {
 	}
 	sort.Slice(inv.VMs, func(i, j int) bool { return inv.VMs[i].Name < inv.VMs[j].Name })
 
-	return inv, nil
+	return inv, errors.Join(errs...)
 }
 
 func (c *Client) vmByRef(vmRefID string) (*object.VirtualMachine, error) {
@@ -505,26 +576,119 @@ func (c *Client) AcquireWebMKSTicket(ctx context.Context, vmRefID string) (*WebM
 	}, nil
 }
 
-// DialWebMKSConsole opens a binary WebSocket stream to ESXi/vCenter's WebMKS RFB endpoint
-// and wraps it as a standard net.Conn with a background lifetime suitable for remotedesk.DialVNC.
+// DialWebMKSConsole opens a binary WebSocket stream to ESXi/vCenter's WebMKS RFB endpoint,
+// enforces TLS 1.2+, verifies ticket.SSLThumbprint when provided, bounds frame size, and ties
+// the net.Conn lifetime to Client.Close().
 func (c *Client) DialWebMKSConsole(ctx context.Context, ticket *WebMKSTicket) (net.Conn, error) {
 	if ticket == nil || ticket.WebSocketURL == "" {
 		return nil, errors.New("vsphere: valid WebMKSTicket is required")
 	}
-	httpClient := &http.Client{
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{
-				InsecureSkipVerify: c.cfg.Insecure,
-			},
-		},
+	c.mu.RLock()
+	if c.closed {
+		c.mu.RUnlock()
+		return nil, errors.New("vsphere: client is closed")
 	}
-	wsConn, _, err := websocket.Dial(ctx, ticket.WebSocketURL, &websocket.DialOptions{
+	parentStreamCtx := c.streamCtx
+	insecure := c.cfg.Insecure
+	c.mu.RUnlock()
+	if parentStreamCtx == nil {
+		parentStreamCtx = context.Background()
+	}
+
+	expectedTP := normalizeWebMKSThumbprint(ticket.SSLThumbprint)
+	tlsCfg := &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: insecure || expectedTP != "",
+	}
+	if expectedTP != "" {
+		tlsCfg.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			return verifyWebMKSLeafThumbprint(rawCerts, expectedTP)
+		}
+	}
+
+	tr := &http.Transport{
+		TLSClientConfig:       tlsCfg,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
+		IdleConnTimeout:       30 * time.Second,
+	}
+	httpClient := &http.Client{
+		Transport: tr,
+	}
+
+	dialCtx := ctx
+	if dialCtx == nil {
+		dialCtx = context.Background()
+	}
+	if _, hasDL := dialCtx.Deadline(); !hasDL {
+		var cancel context.CancelFunc
+		dialCtx, cancel = context.WithTimeout(dialCtx, 15*time.Second)
+		defer cancel()
+	}
+
+	wsConn, _, err := websocket.Dial(dialCtx, ticket.WebSocketURL, &websocket.DialOptions{
 		HTTPClient:   httpClient,
 		Subprotocols: []string{"binary"},
 	})
 	if err != nil {
+		tr.CloseIdleConnections()
 		return nil, fmt.Errorf("vsphere: dial webmks websocket: %w", err)
 	}
-	wsConn.SetReadLimit(-1)
-	return websocket.NetConn(context.Background(), wsConn, websocket.MessageBinary), nil
+	wsConn.SetReadLimit(maxVSphereWebMKSFrameBytes)
+	connCtx, connCancel := context.WithCancel(parentStreamCtx)
+	rawConn := websocket.NetConn(connCtx, wsConn, websocket.MessageBinary)
+	return &webMKSManagedConn{
+		Conn:   rawConn,
+		cancel: connCancel,
+		tr:     tr,
+	}, nil
+}
+
+type webMKSManagedConn struct {
+	net.Conn
+	once   sync.Once
+	cancel context.CancelFunc
+	tr     *http.Transport
+}
+
+func (m *webMKSManagedConn) Close() error {
+	err := m.Conn.Close()
+	m.once.Do(func() {
+		if m.cancel != nil {
+			m.cancel()
+		}
+		if m.tr != nil {
+			m.tr.CloseIdleConnections()
+		}
+	})
+	return err
+}
+
+func normalizeWebMKSThumbprint(tp string) string {
+	s := strings.ToLower(strings.TrimSpace(tp))
+	s = strings.ReplaceAll(s, ":", "")
+	s = strings.ReplaceAll(s, "-", "")
+	s = strings.ReplaceAll(s, " ", "")
+	return s
+}
+
+func verifyWebMKSLeafThumbprint(rawCerts [][]byte, expectedHex string) error {
+	if len(rawCerts) == 0 || len(rawCerts[0]) == 0 {
+		return errors.New("vsphere: WebMKS server presented no TLS certificate")
+	}
+	var actualHex string
+	switch len(expectedHex) {
+	case 40:
+		sum := sha1.Sum(rawCerts[0])
+		actualHex = hex.EncodeToString(sum[:])
+	case 64:
+		sum := sha256.Sum256(rawCerts[0])
+		actualHex = hex.EncodeToString(sum[:])
+	default:
+		return fmt.Errorf("vsphere: unsupported WebMKS SSLThumbprint format (%d hex chars)", len(expectedHex))
+	}
+	if subtle.ConstantTimeCompare([]byte(actualHex), []byte(expectedHex)) != 1 {
+		return fmt.Errorf("vsphere: WebMKS SSLThumbprint mismatch (got %s, expected %s)", actualHex, expectedHex)
+	}
+	return nil
 }

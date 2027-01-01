@@ -66,7 +66,7 @@ func ParseURI(raw string) (ParsedURI, error) {
 	}
 
 	q := u.Query()
-	insecure := true
+	insecure := false
 	if v := strings.TrimSpace(q.Get("insecure")); v != "" {
 		insecure = v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
 	}
@@ -109,12 +109,8 @@ func FormatURI(p ParsedURI, redactSecret bool) string {
 		Host:   hostPort,
 	}
 	if p.Username != "" {
-		if p.Password != "" {
-			if redactSecret {
-				u.User = url.UserPassword(p.Username, "****")
-			} else {
-				u.User = url.UserPassword(p.Username, p.Password)
-			}
+		if p.Password != "" && !redactSecret {
+			u.User = url.UserPassword(p.Username, p.Password)
 		} else {
 			u.User = url.User(p.Username)
 		}
@@ -123,9 +119,7 @@ func FormatURI(p ParsedURI, redactSecret bool) string {
 	if p.Datacenter != "" {
 		q.Set("datacenter", p.Datacenter)
 	}
-	if !p.Insecure {
-		q.Set("insecure", "0")
-	} else {
+	if p.Insecure {
 		q.Set("insecure", "1")
 	}
 	u.RawQuery = q.Encode()

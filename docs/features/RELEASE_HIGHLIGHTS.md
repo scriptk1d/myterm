@@ -4,6 +4,11 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.4.3-beta.6 (2027-01-01)
+- **Instant Static & High-Refresh Android Screen Display**: Eliminated blank/frozen screens on motionless devices and high-resolution hardware encoders by preventing cross-packet video frame truncation, disabling multi-frame decoder reorder buffering on static screens, fixing Windows hardware decoder bindings and Linux system video decoder discovery, validating wide-gamut capture formats, and adding a 2.5-second automatic stream recovery watchdog.
+- **Security, Transport & Pairing Hardening (Discussion #47)**: Fixed Android 11+ wireless pairing point derivation, keycode input validation, trust-on-first-use TLS certificate pinning, bounded per-stream flow-control backpressure, Redfish & vSphere default TLS verification, WebMKS thumbprint enforcement, and redacted credential URIs.
+- **Virtualization, Cluster & Workbench Reliability**: Added concurrent telemetry polling and partial error reporting across Redfish, Kubernetes, and vSphere; single-stream chunked file uploads for Kubernetes Pods and HarmonyOS devices; active port-forward and remote console stream teardown on close; and unsaved-edit guards, zero-plaintext privilege prompts, and nested split-pane ratio shortcuts.
+
 ## v2.4.3-beta.5 (2027-01-01)
 - **Zero-Implant High-Frame-Rate Android Screen Streaming (30/60/90/120 Hz)**: Replaced slow frame-by-frame capture with built-in device H.264 streaming (`/system/bin/screenrecord --output-format=h264 -`) requiring zero files pushed to `/data/local/tmp`, dramatically lowering latency and wireless bandwidth while supporting automatic 175s rollover and static-screen first-paint frames.
 - **Built-in OS Video Decoding & Faster Transport**: Added built-in low-latency H.264 decoding across Windows, macOS, and Linux (plus low-delay fallback), upgraded device transport buffers (`1 MiB` payload, `TCP_NODELAY`, `2 MiB` socket buffers, checksum skip when negotiated), and switched touch/drag/scroll injection to the low-latency Android 10+ `cmd input` path with accurate rotation coordinate scaling.

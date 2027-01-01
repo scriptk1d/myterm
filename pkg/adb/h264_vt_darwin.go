@@ -266,22 +266,17 @@ func (d *videoToolboxH264Decoder) DecodeAccessUnit(annexB []byte, dst *image.RGB
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	nals, offs := SplitAnnexBNALs(annexB)
-	if len(nals) == 0 {
-		return nil, nil
-	}
-
 	var newSPS, newPPS []byte
 	d.avccScratch = d.avccScratch[:0]
 
-	for i, nal := range nals {
-		body := nal[offs[i]:]
+	ForEachAnnexBNAL(annexB, func(nal []byte, bodyOffset int) bool {
+		body := nal[bodyOffset:]
 		if len(body) == 0 {
-			continue
+			return true
 		}
 		switch body[0] & 0x1f {
 		case h264NALSPS:
-			newSPS = body
+			newSPS = PatchH264SPSZeroReorderVUI(body)
 		case h264NALPPS:
 			newPPS = body
 		case h264NALNonIDRSlice, h264NALIDRSlice:
@@ -290,7 +285,8 @@ func (d *videoToolboxH264Decoder) DecodeAccessUnit(annexB []byte, dst *image.RGB
 			d.avccScratch = append(d.avccScratch, lenHdr[:]...)
 			d.avccScratch = append(d.avccScratch, body...)
 		}
-	}
+		return true
+	})
 
 	sps := d.lastSPS
 	if len(newSPS) > 0 {

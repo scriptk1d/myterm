@@ -59,16 +59,16 @@ type mockWorkloadState struct {
 }
 
 type mockPodState struct {
-	Namespace  string
-	Name       string
-	Phase      string
-	NodeName   string
-	PodIP      string
-	Containers []string
-	Restarts   int
-	CreatedAt  string
-	Files      map[string]*MockPodFile
-	Logs       []string
+	Namespace   string
+	Name        string
+	Phase       string
+	NodeName    string
+	PodIP       string
+	Containers  []string
+	Restarts    int
+	CreatedAt   string
+	Files       map[string]*MockPodFile
+	Logs        []string
 	Annotations map[string]string
 }
 
@@ -802,6 +802,38 @@ func (m *MockAPIServer) handlePodExecWS(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
+	// Non-TTY streaming `/bin/sh` stdin session (used by streaming PodVFSOpenWriter)
+	if !isTTY {
+		var lineBuf bytes.Buffer
+		for {
+			ch, data, rErr := ws.ReadChannel()
+			if rErr != nil {
+				return
+			}
+			if ch != k8sChanStdin {
+				continue
+			}
+			for _, b := range data {
+				if b == '\n' {
+					cmdLine := strings.TrimSpace(lineBuf.String())
+					lineBuf.Reset()
+					if cmdLine == "exit" {
+						_ = ws.WriteChannel(k8sChanError, []byte(`{"status":"Success"}`))
+						return
+					}
+					if cmdLine != "" {
+						out := m.evalPodShell(p, cmdLine)
+						if len(out) > 0 {
+							_ = ws.WriteChannel(k8sChanStdout, out)
+						}
+					}
+				} else if b != '\r' {
+					lineBuf.WriteByte(b)
+				}
+			}
+		}
+	}
+
 	// Interactive PTY shell inside Pod container
 	_ = ws.WriteChannel(k8sChanStdout, []byte(fmt.Sprintf("Connected to %s/%s (%s)\r\nroot@%s:/# ", ns, podName, p.PodIP, podName)))
 	var lineBuf bytes.Buffer
@@ -849,6 +881,21 @@ func (m *MockAPIServer) handlePodExecWS(w http.ResponseWriter, r *http.Request, 
 
 func (m *MockAPIServer) evalPodShell(p *mockPodState, rawCmd string) []byte {
 	cmd := strings.TrimSpace(rawCmd)
+	// Support `{ <inner>; } && echo <OK> || echo <ERR>` sentinel wrappers
+	if strings.HasPrefix(cmd, "{ ") && strings.Contains(cmd, "; } && echo ") && strings.Contains(cmd, " || echo ") {
+		endBrace := strings.Index(cmd, "; } && echo ")
+		inner := strings.TrimSpace(cmd[2:endBrace])
+		rest := cmd[endBrace+len("; } && echo "):]
+		parts := strings.SplitN(rest, " || echo ", 2)
+		okTok := strings.TrimSpace(parts[0])
+		errTok := strings.TrimSpace(parts[1])
+		res := m.evalPodShell(p, inner)
+		lower := strings.ToLower(string(res))
+		if strings.Contains(lower, "permission denied") || strings.Contains(lower, "no space left") || strings.Contains(lower, "error") {
+			return append(res, []byte(errTok+"\n")...)
+		}
+		return append(res, []byte(okTok+"\n")...)
+	}
 	if strings.HasPrefix(cmd, "echo ") {
 		return []byte(strings.Trim(strings.TrimPrefix(cmd, "echo "), "'\"") + "\n")
 	}
@@ -899,6 +946,25 @@ func (m *MockAPIServer) evalPodShell(p *mockPodState, rawCmd string) []byte {
 		target := cleanContainerPath(unquotePodArg(strings.TrimPrefix(cmd, "cat ")))
 		if f := p.Files[target]; f != nil && !f.IsDir {
 			return append([]byte(nil), f.Data...)
+		}
+		return []byte("No such file or directory\n")
+	}
+
+	if strings.HasPrefix(cmd, "tail -c +") {
+		toks := splitPodQuoted(strings.TrimPrefix(cmd, "tail -c +"))
+		if len(toks) >= 2 {
+			off1, _ := strconv.Atoi(toks[0])
+			target := cleanContainerPath(toks[1])
+			if f := p.Files[target]; f != nil && !f.IsDir {
+				off := off1 - 1
+				if off < 0 {
+					off = 0
+				}
+				if off >= len(f.Data) {
+					return nil
+				}
+				return append([]byte(nil), f.Data[off:]...)
+			}
 		}
 		return []byte("No such file or directory\n")
 	}
@@ -972,6 +1038,18 @@ func (m *MockAPIServer) evalPodShell(p *mockPodState, rawCmd string) []byte {
 	}
 
 	if strings.HasPrefix(cmd, "chmod ") {
+		toks := splitPodQuoted(strings.TrimPrefix(cmd, "chmod "))
+		if len(toks) >= 2 {
+			permVal, pErr := strconv.ParseUint(toks[0], 8, 32)
+			target := cleanContainerPath(toks[1])
+			f := p.Files[target]
+			if f == nil {
+				return []byte("chmod: No such file or directory\n")
+			}
+			if pErr == nil {
+				f.Mode = (f.Mode &^ 0o777) | uint32(permVal)
+			}
+		}
 		return nil
 	}
 	return []byte("ok: " + cmd + "\n")

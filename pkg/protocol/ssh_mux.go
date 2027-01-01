@@ -260,8 +260,8 @@ func computeSSHMuxKey(addr string, cfg ConfigMap, transport TransportDialer) str
 		expandHomePath(cfg.String("cert_path")),
 		cfg.String("identity_agent"),
 		cfg.Bool("forward_agent"),
-		sshconfig.ResolveProxyJumpFromFile(strings.TrimSpace(cfg.String("jump_host")), ""),
-		sshconfig.ResolveProxyJumpFromFile(strings.TrimSpace(cfg.String("proxy_url")), ""),
+		resolveMuxJumpCached(cfg.String("jump_host")),
+		resolveMuxJumpCached(cfg.String("proxy_url")),
 		tName,
 		cfg.String("password"),
 		cfg.String("passphrase"),
@@ -470,4 +470,12 @@ func acquireSSHMaster(ctx context.Context, req OpenRequest) (*sshMuxLease, error
 		}
 		return cli, rawConn, jumpClients, jumpConns, closers, nil
 	})
+}
+
+func resolveMuxJumpCached(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "none") {
+		return s
+	}
+	return sshconfig.ResolveProxyJumpFromFile(s, "")
 }

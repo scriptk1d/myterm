@@ -20,6 +20,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"myterm/pkg/protocol"
@@ -163,7 +165,7 @@ func PodVFSReadDir(ctx context.Context, cli *Client, ns, pod, container, dirPath
 	return entries, nil
 }
 
-// PodVFSOpenReader downloads a file from a Kubernetes Pod container.
+// PodVFSOpenReader streams a file from a Kubernetes Pod container over a single exec WebSocket stream without full-file buffering.
 func PodVFSOpenReader(ctx context.Context, cli *Client, ns, pod, container, targetPath string, offset int64) (io.ReadCloser, error) {
 	clean := cleanContainerPath(targetPath)
 	st, err := PodVFSStat(ctx, cli, ns, pod, container, clean)
@@ -177,88 +179,215 @@ func PodVFSOpenReader(ctx context.Context, cli *Client, ns, pod, container, targ
 	if offset > 0 {
 		cmd = fmt.Sprintf("tail -c +%d %s", offset+1, ShellQuote(clean))
 	}
-	raw, err := cli.ExecPodOneShot(ctx, ns, pod, container, cmd)
+	execSt, err := cli.ExecPodInteractive(ctx, ns, pod, container, []string{"/bin/sh", "-c", cmd}, false)
 	if err != nil {
 		return nil, err
 	}
-	return io.NopCloser(bytes.NewReader(raw)), nil
+	return &podStreamReader{ctx: ctx, st: execSt}, nil
 }
 
-// PodVFSOpenWriter uploads or overwrites a file inside a Kubernetes Pod container using chunked Base64 framing.
+type podStreamReader struct {
+	ctx        context.Context
+	st         *PodExecStream
+	closeOnce  sync.Once
+	closedFlag atomic.Bool
+}
+
+func (r *podStreamReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		_ = r.Close()
+		return 0, err
+	}
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-r.ctx.Done():
+			_ = r.Close()
+		case <-done:
+		}
+	}()
+	n, err := r.st.Read(p)
+	if r.ctx.Err() != nil && err != nil {
+		return n, r.ctx.Err()
+	}
+	return n, err
+}
+
+func (r *podStreamReader) Close() error {
+	var err error
+	r.closeOnce.Do(func() {
+		r.closedFlag.Store(true)
+		err = r.st.Close()
+	})
+	return err
+}
+
+const podVFSStreamChunkBytes = 24 * 1024
+
+// PodVFSOpenWriter uploads or overwrites a file inside a Kubernetes Pod container over a single
+// interactive non-TTY `/bin/sh` WebSocket channel using bounded 24 KiB chunks and exit verification.
 func PodVFSOpenWriter(ctx context.Context, cli *Client, ns, pod, container, targetPath string, opts protocol.WriteOptions) (io.WriteCloser, error) {
 	clean := cleanContainerPath(targetPath)
 	perm := opts.Perm.Perm()
 	if perm == 0 {
 		perm = 0o644
 	}
-	return &podFileWriter{
+	execSt, err := cli.ExecPodInteractive(ctx, ns, pod, container, []string{"/bin/sh"}, false)
+	if err != nil {
+		return nil, err
+	}
+	w := &podFileWriter{
 		ctx:       ctx,
 		cli:       cli,
-		ns:        ns,
-		pod:       pod,
-		container: container,
+		st:        execSt,
 		cleanPath: clean,
 		perm:      perm,
 		appendMod: opts.Append,
-	}, nil
+	}
+	parent := path.Dir(clean)
+	initOp := fmt.Sprintf("mkdir -p %s", ShellQuote(parent))
+	if !opts.Append {
+		initOp += " && : > " + ShellQuote(clean)
+	}
+	if err := w.execCheckedStep(initOp, "__MYTERM_VFS_INIT_OK__", "__MYTERM_VFS_INIT_ERR__"); err != nil {
+		_ = execSt.Close()
+		return nil, err
+	}
+	return w, nil
 }
 
 type podFileWriter struct {
+	mu        sync.Mutex
 	ctx       context.Context
 	cli       *Client
-	ns        string
-	pod       string
-	container string
+	st        *PodExecStream
 	cleanPath string
 	perm      fs.FileMode
 	appendMod bool
 	buf       bytes.Buffer
+	wsticky   error
 	closed    bool
 }
 
+func (w *podFileWriter) execCheckedStep(cmd, okToken, errToken string) error {
+	if err := w.ctx.Err(); err != nil {
+		_ = w.st.Close()
+		return err
+	}
+	line := fmt.Sprintf("{ %s; } && echo %s || echo %s\n", cmd, okToken, errToken)
+	if _, err := io.WriteString(w.st, line); err != nil {
+		return err
+	}
+	var out bytes.Buffer
+	tmp := make([]byte, 1024)
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-w.ctx.Done():
+			_ = w.st.Close()
+		case <-done:
+		}
+	}()
+	for {
+		n, err := w.st.Read(tmp)
+		if n > 0 {
+			out.Write(tmp[:n])
+			s := out.String()
+			if strings.Contains(s, errToken) || strings.Contains(strings.ToLower(s), "permission denied") || strings.Contains(strings.ToLower(s), "no space left") {
+				msg := strings.TrimSpace(strings.ReplaceAll(s, errToken, ""))
+				if msg == "" {
+					msg = "remote write command failed"
+				}
+				return fmt.Errorf("k8s vfs: %s: %s", w.cleanPath, msg)
+			}
+			if strings.Contains(s, okToken) {
+				return nil
+			}
+		}
+		if err != nil {
+			if cErr := w.ctx.Err(); cErr != nil {
+				return cErr
+			}
+			return fmt.Errorf("k8s vfs: stream terminated before %s confirmation: %w", w.cleanPath, err)
+		}
+	}
+}
+
+func (w *podFileWriter) flushChunkLocked(chunk []byte) error {
+	if len(chunk) == 0 {
+		return nil
+	}
+	b64 := base64.StdEncoding.EncodeToString(chunk)
+	chunkCmd := fmt.Sprintf("printf '%%s' '%s' | base64 -d >> %s", b64, ShellQuote(w.cleanPath))
+	return w.execCheckedStep(chunkCmd, "__MYTERM_VFS_CHK_OK__", "__MYTERM_VFS_CHK_ERR__")
+}
+
 func (w *podFileWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.closed {
 		return 0, io.ErrClosedPipe
 	}
-	return w.buf.Write(p)
+	if w.wsticky != nil {
+		return 0, w.wsticky
+	}
+	if err := w.ctx.Err(); err != nil {
+		w.wsticky = err
+		_ = w.st.Close()
+		return 0, err
+	}
+	written := 0
+	for len(p) > 0 {
+		space := podVFSStreamChunkBytes - w.buf.Len()
+		take := len(p)
+		if take > space {
+			take = space
+		}
+		_, _ = w.buf.Write(p[:take])
+		p = p[take:]
+		written += take
+		if w.buf.Len() >= podVFSStreamChunkBytes {
+			if err := w.flushChunkLocked(w.buf.Bytes()); err != nil {
+				w.wsticky = err
+				_ = w.st.Close()
+				return written, err
+			}
+			w.buf.Reset()
+		}
+	}
+	return written, nil
 }
 
 func (w *podFileWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.closed {
-		return nil
+		return w.wsticky
 	}
 	w.closed = true
-	data := w.buf.Bytes()
+	defer w.st.Close()
 
-	parent := path.Dir(w.cleanPath)
-	initOp := fmt.Sprintf("mkdir -p %s", ShellQuote(parent))
-	if !w.appendMod {
-		initOp += " && : > " + ShellQuote(w.cleanPath)
+	if w.wsticky != nil {
+		return w.wsticky
 	}
-	out, err := w.cli.ExecPodOneShot(w.ctx, w.ns, w.pod, w.container, initOp)
-	if err != nil {
+	if err := w.ctx.Err(); err != nil {
+		w.wsticky = err
 		return err
 	}
-	if strings.Contains(strings.ToLower(string(out)), "permission denied") {
-		return fmt.Errorf("k8s vfs: write %s: %s", w.cleanPath, strings.TrimSpace(string(out)))
+	if w.buf.Len() > 0 {
+		if err := w.flushChunkLocked(w.buf.Bytes()); err != nil {
+			w.wsticky = err
+			return err
+		}
+		w.buf.Reset()
 	}
-
-	const chunkBytes = 24 * 1024
-	for off := 0; off < len(data); off += chunkBytes {
-		end := off + chunkBytes
-		if end > len(data) {
-			end = len(data)
-		}
-		b64 := base64.StdEncoding.EncodeToString(data[off:end])
-		chunkCmd := fmt.Sprintf("printf '%%s' '%s' | base64 -d >> %s", b64, ShellQuote(w.cleanPath))
-		cOut, cErr := w.cli.ExecPodOneShot(w.ctx, w.ns, w.pod, w.container, chunkCmd)
-		if cErr != nil {
-			return cErr
-		}
-		if strings.Contains(strings.ToLower(string(cOut)), "permission denied") {
-			return fmt.Errorf("k8s vfs: write chunk %s: %s", w.cleanPath, strings.TrimSpace(string(cOut)))
-		}
+	chmodCmd := fmt.Sprintf("chmod %o %s", w.perm, ShellQuote(w.cleanPath))
+	if err := w.execCheckedStep(chmodCmd, "__MYTERM_VFS_END_OK__", "__MYTERM_VFS_END_ERR__"); err != nil {
+		w.wsticky = err
+		return err
 	}
-	_, _ = w.cli.ExecPodOneShot(w.ctx, w.ns, w.pod, w.container, fmt.Sprintf("chmod %o %s", w.perm, ShellQuote(w.cleanPath)))
+	_, _ = io.WriteString(w.st, "exit\n")
 	return nil
 }

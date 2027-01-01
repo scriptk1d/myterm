@@ -3,9 +3,9 @@
 
 /**
  * @file wire.go
- * @brief Pure-Go Direct ADB 24-byte wire protocol engine (CNXN, AUTH RSA-2048, STLS TLS 1.3,
- *        OPEN, OKAY, WRTE, CLSE) with 1 MiB max payload negotiation, skip-checksum fast path,
- *        TCP_NODELAY + 2 MiB socket buffers, and buffered zero-alloc stream demuxing.
+ * @brief Pure-Go Direct ADB 24-byte wire protocol engine (CNXN, AUTH RSA-2048, STLS TLS 1.3
+ *        with TOFU SPKI SHA-256 pinning, OPEN, OKAY, WRTE, CLSE) with 1 MiB max payload negotiation,
+ *        skip-checksum fast path, TCP_NODELAY + 2 MiB socket buffers, and bounded flow-controlled streams.
  * @ingroup adb
  */
 package adb
@@ -24,6 +24,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -56,7 +57,105 @@ const (
 	AuthTypeToken     uint32 = 1
 	AuthTypeSignature uint32 = 2
 	AuthTypeRSAPubKey uint32 = 3
+
+	// Per-stream receive buffer flow-control watermarks (engages native ADB WRTE/OKAY backpressure).
+	maxWireStreamRXBuffer     = 4 * 1024 * 1024
+	lowWaterWireStreamRX      = 2 * 1024 * 1024
+	hardMaxWireStreamRXBuffer = 16 * 1024 * 1024
 )
+
+var (
+	stlsPinsMu     sync.Mutex
+	stlsPinsLoaded bool
+	stlsPins       = make(map[string]string) // normalized deviceAddr -> uppercase SPKI SHA-256 hex
+)
+
+func stlsKnownPeersFilePath() string {
+	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
+		return filepath.Join(cfgDir, "myterm", "adb_stls_known_peers.json")
+	}
+	return ""
+}
+
+func ensureSTLSPinsLoadedLocked() {
+	if stlsPinsLoaded {
+		return
+	}
+	stlsPinsLoaded = true
+	p := stlsKnownPeersFilePath()
+	if p == "" {
+		return
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return
+	}
+	var disk map[string]string
+	if json.Unmarshal(raw, &disk) == nil {
+		for k, v := range disk {
+			if k != "" && v != "" {
+				stlsPins[k] = v
+			}
+		}
+	}
+}
+
+func persistSTLSPinsLocked() {
+	p := stlsKnownPeersFilePath()
+	if p == "" {
+		return
+	}
+	raw, err := json.MarshalIndent(stlsPins, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
+	_ = os.WriteFile(p, raw, 0o600)
+}
+
+// ForgetSTLSPin clears a stored TOFU certificate pin for deviceAddr (e.g. after a device factory reset).
+func ForgetSTLSPin(deviceAddr string) {
+	key := strings.ToLower(strings.TrimSpace(ensureHostPort(deviceAddr, DefaultDevicePort)))
+	stlsPinsMu.Lock()
+	ensureSTLSPinsLoadedLocked()
+	delete(stlsPins, key)
+	persistSTLSPinsLocked()
+	stlsPinsMu.Unlock()
+}
+
+// ResetSTLSPins clears all in-memory STLS TOFU pins (primarily for deterministic testing).
+func ResetSTLSPins() {
+	stlsPinsMu.Lock()
+	stlsPinsLoaded = true
+	stlsPins = make(map[string]string)
+	stlsPinsMu.Unlock()
+}
+
+func verifyOrPinSTLSPeerCert(deviceAddr string, rawCerts [][]byte) error {
+	if len(rawCerts) == 0 || len(rawCerts[0]) == 0 {
+		return errors.New("adb: STLS peer presented no TLS certificate")
+	}
+	leaf, err := x509.ParseCertificate(rawCerts[0])
+	if err != nil {
+		return fmt.Errorf("adb: parse STLS peer certificate: %w", err)
+	}
+	sum := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
+	fp := strings.ToUpper(hex.EncodeToString(sum[:]))
+	key := strings.ToLower(strings.TrimSpace(ensureHostPort(deviceAddr, DefaultDevicePort)))
+
+	stlsPinsMu.Lock()
+	defer stlsPinsMu.Unlock()
+	ensureSTLSPinsLoadedLocked()
+	if existing, ok := stlsPins[key]; ok && existing != "" {
+		if existing != fp {
+			return fmt.Errorf("adb: STLS peer certificate SPKI pin mismatch for %s (expected %s, got %s)", deviceAddr, existing[:16], fp[:16])
+		}
+		return nil
+	}
+	stlsPins[key] = fp
+	persistSTLSPinsLocked()
+	return nil
+}
 
 // tuneADBSocket disables Nagle's algorithm (eliminating 40ms delayed-ACK stalls on 24-byte
 // CmdOKAY and 4-byte SmartSocket control frames) and enlarges kernel TCP buffers for high-FPS streams.
@@ -501,10 +600,14 @@ func ConnectDirectWire(ctx context.Context, dial DialFunc, deviceAddr string, fo
 				_ = b.conn.Close()
 				return nil, err
 			}
+			targetAddr := deviceAddr
 			tlsConn := tls.Client(b.conn, &tls.Config{
 				GetClientCertificate: selectClientCertificateHook(id),
-				InsecureSkipVerify:   true,
+				InsecureSkipVerify:   true, // Self-signed adbd certificate verified via TOFU SPKI SHA-256 pinning below.
 				MinVersion:           tls.VersionTLS12,
+				VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+					return verifyOrPinSTLSPeerCert(targetAddr, rawCerts)
+				},
 			})
 			if err := tlsConn.HandshakeContext(ctx); err != nil {
 				_ = b.conn.Close()
@@ -652,12 +755,24 @@ func (b *DirectWireBackend) readLoop() {
 			st := b.streams[localID]
 			b.streamsMu.Unlock()
 			if st != nil {
-				st.enqueueRX(pkt.Payload)
-				_ = b.sendPacket(WirePacket{
-					Command: CmdOKAY,
-					Arg0:    localID,
-					Arg1:    remoteID,
-				})
+				ackNow, overflow := st.enqueueRXWithFlowControl(pkt.Payload, remoteID)
+				if overflow {
+					b.streamsMu.Lock()
+					delete(b.streams, localID)
+					b.streamsMu.Unlock()
+					st.markRemoteClosed()
+					_ = b.sendPacket(WirePacket{
+						Command: CmdCLSE,
+						Arg0:    localID,
+						Arg1:    remoteID,
+					})
+				} else if ackNow {
+					_ = b.sendPacket(WirePacket{
+						Command: CmdOKAY,
+						Arg0:    localID,
+						Arg1:    remoteID,
+					})
+				}
 			} else {
 				_ = b.sendPacket(WirePacket{
 					Command: CmdCLSE,
@@ -803,11 +918,13 @@ type wireStream struct {
 	openCh   chan struct{}
 	ackCh    chan struct{}
 
-	rxMu     sync.Mutex
-	rxCond   *sync.Cond
-	rxBuf    bytes.Buffer
-	closed   bool
-	localCls sync.Once
+	rxMu             sync.Mutex
+	rxCond           *sync.Cond
+	rxBuf            bytes.Buffer
+	deferredAck      bool
+	deferredRemoteID uint32
+	closed           bool
+	localCls         sync.Once
 }
 
 func newWireStream(parent *DirectWireBackend, localID uint32) *wireStream {
@@ -850,16 +967,37 @@ func (s *wireStream) waitOpen(ctx context.Context) error {
 	}
 }
 
-func (s *wireStream) enqueueRX(data []byte) {
+func (s *wireStream) enqueueRXWithFlowControl(data []byte, remoteID uint32) (ackNow bool, overflow bool) {
 	if len(data) == 0 {
-		return
+		return true, false
 	}
 	s.rxMu.Lock()
-	if !s.closed {
-		_, _ = s.rxBuf.Write(data)
-		s.rxCond.Broadcast()
+	defer s.rxMu.Unlock()
+	if s.closed {
+		return false, false
 	}
-	s.rxMu.Unlock()
+	if s.rxBuf.Len()+len(data) > hardMaxWireStreamRXBuffer {
+		return false, true
+	}
+	_, _ = s.rxBuf.Write(data)
+	s.rxCond.Broadcast()
+	if s.rxBuf.Len() > maxWireStreamRXBuffer {
+		s.deferredAck = true
+		if remoteID != 0 {
+			s.deferredRemoteID = remoteID
+		} else {
+			s.deferredRemoteID = s.remoteID.Load()
+		}
+		return false, false
+	}
+	return true, false
+}
+
+// BufferedRXLen reports the current unread byte count buffered inside the wireStream (for backpressure testing).
+func (s *wireStream) BufferedRXLen() int {
+	s.rxMu.Lock()
+	defer s.rxMu.Unlock()
+	return s.rxBuf.Len()
 }
 
 func (s *wireStream) markRemoteClosed() {
@@ -868,6 +1006,7 @@ func (s *wireStream) markRemoteClosed() {
 	})
 	s.rxMu.Lock()
 	s.closed = true
+	s.deferredAck = false
 	s.rxCond.Broadcast()
 	s.rxMu.Unlock()
 	select {
@@ -878,18 +1017,42 @@ func (s *wireStream) markRemoteClosed() {
 
 func (s *wireStream) Read(p []byte) (int, error) {
 	s.rxMu.Lock()
-	defer s.rxMu.Unlock()
 	for s.rxBuf.Len() == 0 && !s.closed {
 		s.rxCond.Wait()
 	}
-	if s.rxBuf.Len() > 0 {
-		n, err := s.rxBuf.Read(p)
-		if s.rxBuf.Len() == 0 && s.rxBuf.Cap() <= 1024*1024 {
+	if s.rxBuf.Len() == 0 {
+		s.rxMu.Unlock()
+		return 0, io.EOF
+	}
+	n, err := s.rxBuf.Read(p)
+	if s.rxBuf.Len() == 0 {
+		if s.rxBuf.Cap() > 1024*1024 {
+			// Release transient >1 MiB burst capacity back to the Go heap immediately.
+			s.rxBuf = bytes.Buffer{}
+		} else {
 			s.rxBuf.Reset()
 		}
-		return n, err
 	}
-	return 0, io.EOF
+	sendDeferred := false
+	var ackRID uint32
+	if s.deferredAck && !s.closed && s.rxBuf.Len() <= lowWaterWireStreamRX {
+		s.deferredAck = false
+		ackRID = s.deferredRemoteID
+		if ackRID == 0 {
+			ackRID = s.remoteID.Load()
+		}
+		sendDeferred = ackRID != 0
+	}
+	s.rxMu.Unlock()
+
+	if sendDeferred {
+		_ = s.parent.sendPacket(WirePacket{
+			Command: CmdOKAY,
+			Arg0:    s.localID,
+			Arg1:    ackRID,
+		})
+	}
+	return n, err
 }
 
 func (s *wireStream) Write(p []byte) (int, error) {

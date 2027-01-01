@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	terminal "myterm/pkg/vtterm"
+	command "github.com/scriptk1d/nothing/palette"
 	s "github.com/scriptk1d/nothing/style"
 	"github.com/scriptk1d/nothing/ui"
-	command "github.com/scriptk1d/nothing/palette"
+	terminal "myterm/pkg/vtterm"
 
 	"myterm/pkg/protocol"
 	"myterm/pkg/relay"
@@ -743,8 +743,6 @@ func renderStatusBar(app *AppState) {
 				})
 			}
 
-
-
 			if app.HasFeature(FeatOpsMon) && tab.Kind == TabKindSession && (tab.IsLocalTerm || ExtractURIScheme(tab.RawURI) == "ssh") && ResolveTabTargetOS(tab) != "windows" {
 				GhostPillButton(app.T("tmux.toolbar_btn"), app.TP("tmux.menu"), false, func() {
 					app.OpenTmuxManagerModal(tab)
@@ -932,7 +930,6 @@ func renderStatusBar(app *AppState) {
 
 		ui.Text(time.Now().Format("15:04")).
 			Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
-
 
 		ui.Dynamic(func() {
 			enc := app.VaultEncrypted.Get()
@@ -1324,7 +1321,7 @@ func mountCommandPalette(app *AppState) {
 				ID:       "session.migration_wizard",
 				Title:    app.T("mig.menu"),
 				Detail:   app.T("mig.title"),
-				Keywords: "import migrate openssh putty mobaxterm securecrt ansible csv 导入 迁移 会话 主机清单",
+				Keywords: "import migrate openssh ssh_config inventory ansible csv 导入 迁移 会话 主机清单",
 			},
 			command.Entry{
 				ID:       "tools.topology",

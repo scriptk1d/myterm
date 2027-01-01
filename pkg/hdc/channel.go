@@ -330,6 +330,27 @@ func (s *FramedChannelStream) Write(p []byte) (int, error) {
 	return total, nil
 }
 
+// CloseWriteAndWait sends TCP FIN on the write half and waits for remote channel completion before closing.
+func (s *FramedChannelStream) CloseWriteAndWait(timeout time.Duration) error {
+	type closeWriter interface {
+		CloseWrite() error
+	}
+	if cw, ok := s.conn.(closeWriter); ok {
+		if err := cw.CloseWrite(); err == nil {
+			if timeout <= 0 {
+				timeout = 5 * time.Second
+			}
+			_ = s.conn.SetReadDeadline(time.Now().Add(timeout))
+			for {
+				if _, rErr := ReadChannelFrame(s.conn); rErr != nil {
+					break
+				}
+			}
+		}
+	}
+	return s.Close()
+}
+
 func (s *FramedChannelStream) Close() error {
 	var err error
 	s.clsOnce.Do(func() {

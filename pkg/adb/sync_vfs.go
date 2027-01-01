@@ -5,7 +5,7 @@
  * @file sync_vfs.go
  * @brief Pure-Go ADB SYNC (LIST, STAT, RECV, SEND, QUIT) filesystem client driving
  *        Filer directory browsing, Transfer Queue, and built-in Editor Ctrl+S saves,
- *        with privileged su / run-as fallback for protected app/system directories.
+ *        with bounded wire allocation guards and privileged su / run-as fallback.
  * @ingroup adb
  */
 package adb
@@ -39,13 +39,32 @@ const (
 	syncIDFAIL = "FAIL"
 	syncIDQUIT = "QUIT"
 
-	syncMaxChunk = 64 * 1024
+	syncMaxChunk   = 64 * 1024
+	maxSyncFailMsg = 64 * 1024
 
 	// Linux S_IFMT bits returned by Android adbd SYNC STAT/DENT.
 	sIFMT  uint32 = 0o170000
 	sIFDIR uint32 = 0o040000
 	sIFLNK uint32 = 0o120000
 )
+
+func readBoundedSyncFailMsg(r io.Reader, rawLen uint32) (string, error) {
+	if rawLen > maxSyncFailMsg {
+		return "", fmt.Errorf("adb: oversized SYNC FAIL length %d (exceeds %d-byte limit)", rawLen, maxSyncFailMsg)
+	}
+	if rawLen == 0 {
+		return "remote SYNC FAIL", nil
+	}
+	msg := make([]byte, rawLen)
+	if _, err := io.ReadFull(r, msg); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return "", err
+	}
+	text := strings.TrimSpace(string(msg))
+	if text == "" {
+		text = "remote SYNC FAIL"
+	}
+	return text, nil
+}
 
 func androidModeToFSMode(raw uint32) (fs.FileMode, bool) {
 	perm := fs.FileMode(raw & 0o777)
@@ -158,8 +177,9 @@ func SyncReadDir(ctx context.Context, backend TransportBackend, privMode, runAsP
 		if err == nil && len(entries) > 0 {
 			return entries, nil
 		}
-		// Note: ADB SYNC LIST returns 0 entries without FAIL if dirPath is a symlink without trailing slash (e.g. "/sdcard")
-		// or when adbd lacks DAC permission; retry with trailing slash before falling back to shell!
+		if err != nil && strings.Contains(err.Error(), "oversized SYNC FAIL") {
+			return nil, err
+		}
 		if err == nil && dirPath != "/" {
 			if entriesSlash, err2 := syncListDirect(ctx, backend, dirPath+"/"); err2 == nil && len(entriesSlash) > 0 {
 				for i := range entriesSlash {
@@ -192,15 +212,18 @@ func syncListDirect(ctx context.Context, backend TransportBackend, dirPath strin
 		tag := string(hdr[0:4])
 		switch tag {
 		case syncIDDONE:
-			// Consume remaining 16 zero bytes of DONE dent header.
 			_, _ = io.ReadFull(st, hdr[4:20])
 			return out, nil
 		case syncIDFAIL:
-			_, _ = io.ReadFull(st, hdr[4:8])
+			if _, err := io.ReadFull(st, hdr[4:8]); err != nil {
+				return nil, err
+			}
 			mlen := binary.LittleEndian.Uint32(hdr[4:8])
-			msg := make([]byte, mlen)
-			_, _ = io.ReadFull(st, msg)
-			return nil, fmt.Errorf("adb: sync LIST %s: %s", dirPath, string(msg))
+			msg, fErr := readBoundedSyncFailMsg(st, mlen)
+			if fErr != nil {
+				return nil, fErr
+			}
+			return nil, fmt.Errorf("adb: sync LIST %s: %s", dirPath, msg)
 		case syncIDDENT:
 			if _, err := io.ReadFull(st, hdr[4:20]); err != nil {
 				return nil, err
@@ -236,7 +259,6 @@ func syncListDirect(ctx context.Context, backend TransportBackend, dirPath strin
 }
 
 func shellStatFallback(ctx context.Context, backend TransportBackend, privMode, runAsPkg, targetPath string) (protocol.FileEntry, error) {
-	// Toybox/Android stat format: "%f|%s|%Y|%U|%G" -> hex-raw-mode | size | mtime | user | group
 	cmd := fmt.Sprintf("stat -c '%%f|%%s|%%Y|%%U|%%G' %s 2>/dev/null || ls -ld %s", ShellQuote(targetPath), ShellQuote(targetPath))
 	out, code, err := ExecShell(ctx, backend, privMode, runAsPkg, cmd)
 	if err != nil {
@@ -290,7 +312,6 @@ func shellStatFallback(ctx context.Context, backend TransportBackend, privMode, 
 }
 
 func shellReadDirFallback(ctx context.Context, backend TransportBackend, privMode, runAsPkg, dirPath string) ([]protocol.FileEntry, error) {
-	// Follow symlink directory target using trailing "/." and emit structured stat rows.
 	target := dirPath
 	if target != "/" {
 		target = strings.TrimRight(target, "/")
@@ -333,7 +354,6 @@ func shellReadDirFallback(ctx context.Context, backend TransportBackend, privMod
 		sz, _ := strconv.ParseInt(parts[1], 10, 64)
 		mt, _ := strconv.ParseInt(parts[2], 10, 64)
 		mode, isDir := androidModeToFSMode(uint32(rawHex))
-		// If entry is a symlink pointing to a directory (e.g. /sdcard -> /storage/emulated/0), treat smoothly.
 		entries = append(entries, protocol.FileEntry{
 			Name:    name,
 			Path:    path.Join(dirPath, name),
@@ -363,7 +383,6 @@ func SyncOpenReader(ctx context.Context, backend TransportBackend, privMode, run
 		return nil, err
 	}
 	r := &syncRecvReader{stream: st}
-	// Peek first chunk header synchronously so permission/not-found errors trigger immediately or allow privileged fallback.
 	if err := r.fillNextChunk(); err != nil && !errors.Is(err, io.EOF) {
 		_ = r.Close()
 		return nil, err
@@ -418,10 +437,12 @@ func (r *syncRecvReader) fillNextChunk() error {
 		r.eof = true
 		return io.EOF
 	case syncIDFAIL:
-		msg := make([]byte, clen)
-		_, _ = io.ReadFull(r.stream, msg)
 		r.eof = true
-		return fmt.Errorf("adb: %s", string(msg))
+		msg, fErr := readBoundedSyncFailMsg(r.stream, clen)
+		if fErr != nil {
+			return fErr
+		}
+		return fmt.Errorf("adb: %s", msg)
 	case syncIDDATA:
 		if clen > 4*1024*1024 {
 			return fmt.Errorf("adb: SYNC DATA chunk oversized (%d bytes)", clen)
@@ -463,7 +484,6 @@ func SyncOpenWriter(ctx context.Context, backend TransportBackend, privMode, run
 		perm = 0o644
 	}
 
-	// If append mode is requested, read existing content first or stage properly.
 	var existingPrefix []byte
 	if opts.Append {
 		if rc, rErr := SyncOpenReader(ctx, backend, privMode, runAsPkg, filePath, 0); rErr == nil {
@@ -473,7 +493,6 @@ func SyncOpenWriter(ctx context.Context, backend TransportBackend, privMode, run
 	}
 
 	if privMode != "" {
-		// Stage via /data/local/tmp via SYNC SEND, then move/copy into protected path with su / run-as!
 		stagePath := fmt.Sprintf("/data/local/tmp/.myterm_stage_%d", time.Now().UnixNano())
 		w, err := openDirectSyncWriter(ctx, backend, stagePath, 0o600, func() error {
 			cpCmd := fmt.Sprintf("cp %s %s && chmod %o %s", ShellQuote(stagePath), ShellQuote(filePath), perm, ShellQuote(filePath))
@@ -591,9 +610,11 @@ func (w *syncSendWriter) Close() error {
 		}
 		return nil
 	case syncIDFAIL:
-		msg := make([]byte, clen)
-		_, _ = io.ReadFull(w.stream, msg)
-		return fmt.Errorf("adb: %s", string(msg))
+		msg, fErr := readBoundedSyncFailMsg(w.stream, clen)
+		if fErr != nil {
+			return fErr
+		}
+		return fmt.Errorf("adb: %s", msg)
 	default:
 		return fmt.Errorf("adb: unexpected SYNC SEND status %q", tag)
 	}

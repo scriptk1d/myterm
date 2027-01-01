@@ -201,9 +201,14 @@ type EscalationCredential struct {
 	Password string
 }
 
+type escalationMeta struct {
+	Mode    string
+	Account string
+}
+
 var (
 	tabAuthSudoTried sync.Map // map[string]bool (tabID -> already attempted SSH auth password for sudo)
-	tabEscalationMap sync.Map // map[string]EscalationCredential (tabID -> in-memory cached credential)
+	tabEscalationMap sync.Map // map[string]escalationMeta (tabID -> mode/account only; secret bytes live in zeroizable OpsState)
 )
 
 // SessionSSHAuthPassword extracts the in-memory SSH authentication password from tab.RawURI if present.
@@ -255,19 +260,19 @@ func (a *AppState) CachedSessionEscalation(tab *TabSession) (EscalationCredentia
 	if tab == nil {
 		return EscalationCredential{}, false
 	}
+	pw := a.CachedSessionSudoPassword(tab)
+	if pw == "" {
+		tabEscalationMap.Delete(tab.ID)
+		return EscalationCredential{}, false
+	}
 	if v, ok := tabEscalationMap.Load(tab.ID); ok {
-		cred := v.(EscalationCredential)
-		if cred.Password != "" {
-			return cred, true
-		}
+		meta := v.(escalationMeta)
+		return EscalationCredential{Mode: meta.Mode, Account: meta.Account, Password: pw}, true
 	}
-	if pw := a.CachedSessionSudoPassword(tab); pw != "" {
-		return EscalationCredential{Mode: "sudo", Password: pw}, true
-	}
-	return EscalationCredential{}, false
+	return EscalationCredential{Mode: "sudo", Password: pw}, true
 }
 
-// SetCachedSessionEscalation remembers or clears the privilege credential for tab in RAM.
+// SetCachedSessionEscalation remembers or clears the privilege credential for tab in zeroizable RAM.
 func (a *AppState) SetCachedSessionEscalation(tab *TabSession, cred EscalationCredential) {
 	if tab == nil {
 		return
@@ -282,8 +287,16 @@ func (a *AppState) SetCachedSessionEscalation(tab *TabSession, cred EscalationCr
 	} else if strings.TrimSpace(cred.Account) == "" {
 		cred.Account = "root"
 	}
-	tabEscalationMap.Store(tab.ID, cred)
+	tabEscalationMap.Store(tab.ID, escalationMeta{Mode: cred.Mode, Account: cred.Account})
 	a.SetCachedSessionSudoPassword(tab, cred.Password)
+}
+
+func isEscalationAuthFailureText(errDetail string) bool {
+	low := strings.ToLower(errDetail)
+	return strings.Contains(low, "incorrect password") ||
+		strings.Contains(low, "authentication failure") ||
+		strings.Contains(low, "sorry, try again") ||
+		strings.Contains(low, "auth failed")
 }
 
 // WrapRemotePrivilegeCommand wraps rawShellCmd for execution via either sudo -S or su (root/account).
@@ -347,7 +360,13 @@ func (a *AppState) SetCachedSessionSudoPassword(tab *TabSession, pw string) {
 	if tab == nil {
 		return
 	}
+	if pw == "" && tab.ID != "" {
+		tabEscalationMap.Delete(tab.ID)
+	}
 	if tab.OpsState == nil {
+		if pw == "" {
+			return
+		}
 		tab.OpsState = NewOpsManagerState()
 	}
 	tab.OpsState.SetCachedSudoBytes(pw)
@@ -368,10 +387,15 @@ func (a *AppState) RequestPrivilegeModal(tab *TabSession, commandPreview, errDet
 	if a == nil || a.SudoUI == nil {
 		return
 	}
-	if tab != nil && onConfirm != nil && !IsSudoNotAllowedError(errDetail) && a.CachedSessionSudoPassword(tab) == "" {
+	if tab != nil && (isEscalationAuthFailureText(errDetail) || IsSudoNotAllowedError(errDetail)) {
+		a.SetCachedSessionEscalation(tab, EscalationCredential{})
+	}
+	if tab != nil && onConfirm != nil && !IsSudoNotAllowedError(errDetail) && !isEscalationAuthFailureText(errDetail) && a.CachedSessionSudoPassword(tab) == "" {
 		if authPW, ok := ConsumeSessionAuthPasswordForSudo(tab); ok {
 			cred := EscalationCredential{Mode: "sudo", Password: authPW}
-			a.SetCachedSessionEscalation(tab, cred)
+			if a.SudoUI.RememberSession != nil && a.SudoUI.RememberSession.Peek() {
+				a.SetCachedSessionEscalation(tab, cred)
+			}
 			onConfirm(cred)
 			return
 		}
@@ -444,6 +468,7 @@ func (a *AppState) SubmitSudoPasswordModal() bool {
 	tabID := st.tabID
 	cb := st.onSubmit
 	cbCred := st.onSubmitCred
+	st.tabID = ""
 	st.onSubmit = nil
 	st.onSubmitCred = nil
 	st.mu.Unlock()
@@ -455,7 +480,11 @@ func (a *AppState) SubmitSudoPasswordModal() bool {
 		if tab := a.findTabByIDPeek(tabID); tab != nil {
 			if st.RememberSession.Peek() {
 				a.SetCachedSessionEscalation(tab, cred)
+			} else {
+				a.SetCachedSessionEscalation(tab, EscalationCredential{})
 			}
+		} else if !st.RememberSession.Peek() {
+			tabEscalationMap.Delete(tabID)
 		}
 	}
 	if cbCred != nil {
@@ -464,6 +493,22 @@ func (a *AppState) SubmitSudoPasswordModal() bool {
 		cb(pw)
 	}
 	return true
+}
+
+
+// CancelSudoPasswordModal dismisses the privilege modal and clears all attached callbacks and tab references.
+func (a *AppState) CancelSudoPasswordModal() {
+	if a == nil || a.SudoUI == nil {
+		return
+	}
+	st := a.SudoUI
+	st.mu.Lock()
+	st.tabID = ""
+	st.onSubmit = nil
+	st.onSubmitCred = nil
+	st.mu.Unlock()
+	st.PasswordInput.Set("")
+	st.Open.Set(false)
 }
 
 // RenderSudoPromptDialog mounts the top-layer Sudo Password Intercept Modal dialog on the main window.
@@ -479,138 +524,134 @@ func RenderSudoPromptDialogForHost(app *AppState, hostKey string) {
 	st := app.SudoUI
 
 	cancelFn := func() {
-		st.mu.Lock()
-		st.onSubmit = nil
-		st.mu.Unlock()
-		st.PasswordInput.Set("")
-		st.Open.Set(false)
+		app.CancelSudoPasswordModal()
 	}
 
 	ui.Show(func() bool {
 		return app.EffectiveModalHostKeyReactive(st.HostWindowKey) == hostKey
 	}, func() {
-	ui.DialogBase(st.Open, func(backdrop, panel ui.Element) {
-		backdrop.Style(
-			s.Align(s.Center),
-			s.Justify(s.Center),
-			s.Padding(20),
-			s.Background(StudioModalBackdropColor()),
-		)
-		ApplyCompactDialogPanelStyle(panel, 480)
-		panel.Style(s.Overflow(s.Clip)).Children(func() {
-			ui.Dynamic(func() {
-				_ = app.Locale.Get()
-				target := st.TargetLabel.Get()
-				cmdStr := st.CommandPreview.Get()
+		ui.DialogBase(st.Open, func(backdrop, panel ui.Element) {
+			backdrop.Style(
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Padding(20),
+				s.Background(StudioModalBackdropColor()),
+			)
+			ApplyCompactDialogPanelStyle(panel, 480)
+			panel.Style(s.Overflow(s.Clip)).Children(func() {
+				ui.Dynamic(func() {
+					_ = app.Locale.Get()
+					target := st.TargetLabel.Get()
+					cmdStr := st.CommandPreview.Get()
 
-				ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
-					// Header
-					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Gap(8)).Children(func() {
-						ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
-							ui.Icon(IconLock).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.Warning), s.Shrink(0))
-							ui.Text(app.T("sudo.title")).Style(s.FontSize(14), s.FontWeight(s.Bold), s.SingleLine(true))
-							InfoHelpPopover(app, func() string { return app.T("sudo.subtitle") })
+					ui.Column().Style(s.Gap(10), s.Width(s.Fill)).Children(func() {
+						// Header
+						ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill), s.Gap(8)).Children(func() {
+							ui.Row().Style(s.Gap(7), s.Align(s.Center), s.Grow(1), s.MinWidth(0)).Children(func() {
+								ui.Icon(IconLock).Style(s.Width(15), s.Height(15), s.TextColor(s.Palette.Warning), s.Shrink(0))
+								ui.Text(app.T("sudo.title")).Style(s.FontSize(14), s.FontWeight(s.Bold), s.SingleLine(true))
+								InfoHelpPopover(app, func() string { return app.T("sudo.subtitle") })
+							})
+							GhostIconButton(IconClose, app.TP("about.close"), false, cancelFn)
 						})
-						GhostIconButton(IconClose, app.TP("about.close"), false, cancelFn)
-					})
 
-					// Compact Target & Command Card (hidden when both target and command are empty)
-					if target != "" || cmdStr != "" {
-						ui.Column().Style(
-							s.Width(s.Fill),
-							s.Padding(8, 10),
-							s.Gap(4),
-							s.Radius(5),
-							s.Background(s.Palette.Background),
-							s.BorderWidth(1),
-							s.BorderColor(s.Palette.Border),
-						).Children(func() {
-							if target != "" {
-								ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-									ui.Text(app.T("sudo.target_lbl")+":").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
-									ui.Text(target).Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), s.SingleLine(true))
-								})
-							}
-							if cmdStr != "" {
-								ui.Text("$ "+cmdStr).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Text), s.SingleLine(true))
-							}
-						})
-					}
-
-					ui.Show(func() bool { return st.ErrorBanner.Get() != "" }, func() {
-						ui.Text(st.ErrorBanner).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Danger), s.SingleLine(true))
-					})
-
-					// Segmented mode toggle: sudo password vs root/su account fallback
-					ui.Row().Style(
-						s.Width(s.Fill), s.Padding(3), s.Radius(6),
-						s.Background(s.Palette.Background),
-						s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-						s.Gap(4),
-					).Children(func() {
-						for _, m := range []struct {
-							id    string
-							label string
-						}{
-							{"sudo", app.T("sudo.mode_sudo")},
-							{"su", app.T("sudo.mode_su")},
-						} {
-							m := m
-							active := st.Mode.Get() == m.id
-							bg := s.Transparent
-							fg := s.Palette.TextMuted
-							if active {
-								bg = s.Palette.Accent
-								fg = s.Palette.AccentText
-							}
-							ui.ButtonBase().Label(m.label).OnClick(func() {
-								st.Mode.Set(m.id)
-							}).Style(
-								s.Grow(1), s.Padding(5, 8), s.Radius(4),
-								s.Background(bg), s.Justify(s.Center), s.Align(s.Center),
-								s.Cursor(s.CursorPointer),
+						// Compact Target & Command Card (hidden when both target and command are empty)
+						if target != "" || cmdStr != "" {
+							ui.Column().Style(
+								s.Width(s.Fill),
+								s.Padding(8, 10),
+								s.Gap(4),
+								s.Radius(5),
+								s.Background(s.Palette.Background),
+								s.BorderWidth(1),
+								s.BorderColor(s.Palette.Border),
 							).Children(func() {
-								ui.Text(m.label).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(fg), s.SingleLine(true))
+								if target != "" {
+									ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+										ui.Text(app.T("sudo.target_lbl")+":").Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
+										ui.Text(target).Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent), s.SingleLine(true))
+									})
+								}
+								if cmdStr != "" {
+									ui.Text("$ "+cmdStr).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Text), s.SingleLine(true))
+								}
 							})
 						}
-					})
 
-					if st.Mode.Get() == "su" {
-						ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-							ui.Text(app.T("sudo.root_user_lbl")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-							ui.TextInput(st.AccountInput).Placeholder(app.T("sudo.root_user_ph")).Style(
-								s.Width(s.Fill), s.Padding(6, 8), s.Radius(4),
-								s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-								s.FontSize(12), s.TextColor(s.Palette.Text),
-							)
+						ui.Show(func() bool { return st.ErrorBanner.Get() != "" }, func() {
+							ui.Text(st.ErrorBanner).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.Danger), s.SingleLine(true))
 						})
-					}
 
-					ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
-						pwLbl, pwPh := app.T("sudo.pw_lbl"), app.T("sudo.pw_ph")
+						// Segmented mode toggle: sudo password vs root/su account fallback
+						ui.Row().Style(
+							s.Width(s.Fill), s.Padding(3), s.Radius(6),
+							s.Background(s.Palette.Background),
+							s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+							s.Gap(4),
+						).Children(func() {
+							for _, m := range []struct {
+								id    string
+								label string
+							}{
+								{"sudo", app.T("sudo.mode_sudo")},
+								{"su", app.T("sudo.mode_su")},
+							} {
+								m := m
+								active := st.Mode.Get() == m.id
+								bg := s.Transparent
+								fg := s.Palette.TextMuted
+								if active {
+									bg = s.Palette.Accent
+									fg = s.Palette.AccentText
+								}
+								ui.ButtonBase().Label(m.label).OnClick(func() {
+									st.Mode.Set(m.id)
+								}).Style(
+									s.Grow(1), s.Padding(5, 8), s.Radius(4),
+									s.Background(bg), s.Justify(s.Center), s.Align(s.Center),
+									s.Cursor(s.CursorPointer),
+								).Children(func() {
+									ui.Text(m.label).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(fg), s.SingleLine(true))
+								})
+							}
+						})
+
 						if st.Mode.Get() == "su" {
-							pwLbl, pwPh = app.T("sudo.su_pass_lbl"), app.T("sudo.su_pass_ph")
+							ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+								ui.Text(app.T("sudo.root_user_lbl")).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+								ui.TextInput(st.AccountInput).Placeholder(app.T("sudo.root_user_ph")).Style(
+									s.Width(s.Fill), s.Padding(6, 8), s.Radius(4),
+									s.Background(s.Palette.Background), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+									s.FontSize(12), s.TextColor(s.Palette.Text),
+								)
+							})
 						}
-						ui.Text(pwLbl).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
-						PasswordInputWithEye(app, st.PasswordInput, PasswordInputOptions{
-							Placeholder: pwPh,
-							AutoFocus:   true,
-							OnSubmit:    func() { app.SubmitSudoPasswordModal() },
-							OuterStyle:  []s.Attr{s.Width(s.Fill)},
+
+						ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+							pwLbl, pwPh := app.T("sudo.pw_lbl"), app.T("sudo.pw_ph")
+							if st.Mode.Get() == "su" {
+								pwLbl, pwPh = app.T("sudo.su_pass_lbl"), app.T("sudo.su_pass_ph")
+							}
+							ui.Text(pwLbl).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+							PasswordInputWithEye(app, st.PasswordInput, PasswordInputOptions{
+								Placeholder: pwPh,
+								AutoFocus:   true,
+								OnSubmit:    func() { app.SubmitSudoPasswordModal() },
+								OuterStyle:  []s.Attr{s.Width(s.Fill)},
+							})
 						})
-					})
 
-					ui.Checkbox(st.RememberSession, app.T("sudo.remember_sess"))
+						ui.Checkbox(st.RememberSession, app.T("sudo.remember_sess"))
 
-					ui.Row().Style(s.Justify(s.End), s.Align(s.Center), s.Gap(8), s.Width(s.Fill), s.Padding(4, 0, 0, 0)).Children(func() {
-						SecondaryButton(app.T("sudo.cancel"), cancelFn)
-						ui.PrimaryButton(app.T("sudo.authorize")).OnClick(func() {
-							app.SubmitSudoPasswordModal()
+						ui.Row().Style(s.Justify(s.End), s.Align(s.Center), s.Gap(8), s.Width(s.Fill), s.Padding(4, 0, 0, 0)).Children(func() {
+							SecondaryButton(app.T("sudo.cancel"), cancelFn)
+							ui.PrimaryButton(app.T("sudo.authorize")).OnClick(func() {
+								app.SubmitSudoPasswordModal()
+							})
 						})
 					})
 				})
 			})
 		})
-	})
 	})
 }

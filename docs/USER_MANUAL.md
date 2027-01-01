@@ -1,9 +1,9 @@
-# myterm v2.4.3-beta.5 User Manual
+# myterm v2.4.3-beta.6 User Manual
 
-> **Updated Modular Documentation (`v2.4.3-beta.5`)**: Browse the split, bilingual documentation hub in [English](./en/README.md) or [简体中文](./zh-CN/README.md) (including Remote Host Topology, Floating Main Tabs, WireGuard Mesh, and Least-Privilege Security Matrix).
+> **Updated Modular Documentation (`v2.4.3-beta.6`)**: Browse the split, bilingual documentation hub in [English](./en/README.md) or [简体中文](./zh-CN/README.md) (including Remote Host Topology, Floating Main Tabs, WireGuard Mesh, and Least-Privilege Security Matrix).
 
 
-Complete feature-by-feature operational guide for `myterm` (`v2.4.3-beta.5`) — a standalone, single-binary multi-protocol terminal, end-to-end encrypted remote desktop suite (`MyDesk`), multi-vendor S3 object storage browser, live packet inspector, and cross-platform systems workbench.
+Complete feature-by-feature operational guide for `myterm` (`v2.4.3-beta.6`) — a standalone, single-binary multi-protocol terminal, end-to-end encrypted remote desktop suite (`MyDesk`), multi-vendor S3 object storage browser, live packet inspector, and cross-platform systems workbench.
 
 ![Main 5-Zone Workbench Overview](images/manual/01_workbench_overview.png)
 
@@ -45,7 +45,7 @@ On Windows, `myterm.exe` is compiled as a native GUI subsystem binary (`-H=windo
 
 ### Headless & Utility CLI Modes
 
-- `./myterm --version`: Print version (`v2.4.3-beta.5`), target platform, build metadata, and `MIT & MITNC-1.0` license summary.
+- `./myterm --version`: Print version (`v2.4.3-beta.6`), target platform, build metadata, and `MIT & MITNC-1.0` license summary.
 - `./myterm --mydesk-relay 0.0.0.0:21118 [--mydesk-relay-token <secret>]`: Run a standalone headless zero-trust `MyDesk` Public NAT Relay & UDP P2P STUN Rendezvous Hub on a Linux/Windows/macOS server or VPS (the relay never sees plaintext frames or passwords).
 
 ---
@@ -54,10 +54,10 @@ On Windows, `myterm.exe` is compiled as a native GUI subsystem binary (`-H=windo
 
 ### Five Dockable Zones + Floating Sub-Windows
 
-The workspace is organized into five resizable zones around the center multi-tab split canvas:
+The workspace is organized into five resizable zones around the center multi-tab split workspace:
 
 - **Left Top & Left Bottom**: Defaults to **Explorer** / **Filer** (top) and **QuickBar** (bottom).
-- **Center Multi-Pane Split Canvas**: Holds interactive VT terminals, `MyDesk` / `RDP` / `VNC` remote desktops, 2-pane S3 object browsers, `Log & Tree` visual inspectors, `PCAP` packet dissectors, and `Hex` bus analyzers. Any two or more tabs can be split horizontally or vertically.
+- **Center Multi-Pane Split Workspace**: Holds interactive VT terminals, `MyDesk` / `RDP` / `VNC` remote desktops, 2-pane S3 object browsers, `Log & Tree` visual inspectors, `PCAP` packet dissectors, and `Hex` bus analyzers. Any two or more tabs can be split horizontally or vertically.
 - **Right Top & Right Bottom**: Defaults to **Host Info** / **Outline** (top) and **Containers & VMs** / **Tunnels** (bottom).
 - **Bottom Status Bar**: Quick launchers for **Panels**, **Notes**, **Processes**, **Inline History Hints**, **Tmux**, **Rsync**, **PCAP**, **Direct/Broadcast Mode**, **UI Zoom**, **Language**, **Theme**, and **Vault Lock**.
 
@@ -96,7 +96,7 @@ Paste or type a connection string directly into the top search/omnibox inside th
 
 Click `+` in the **Explorer** header (or press `Ctrl+N`) to open the categorized connection builder:
 
-1. Choose a category at the top: **Remote Shell** (`SSH`, `Local Shell`, `Serial`, `Telnet`), **Desktop** (`MyDesk`, `RDP`, `VNC`), **File Transfer** (`SFTP`, `FTP / FTPS`, `S3 Object Storage`, `TFTP`), or **Raw Packet** (`TCP`, `UDP`, `WebSocket`, `Unix Socket`).
+1. Choose a category at the top: **Remote Shell** (`SSH`, `Local Shell`, `Serial`, `Telnet`), **Desktop** (`MyDesk`, `RDP`, `VNC`), **File Transfer** (`SFTP`, `FTP / FTPS`, `S3 Object Storage`, `TFTP`), or **Raw Packet** (`TCP`, `UDP`, `Web Stream`, `Unix Socket`).
 2. Configure host, port, credentials, authentication method (`Auto Agent + Key + Password`, private key file, Vault SSH Agent key, or interactive MFA/OTP), and optional `ProxyJump` / SOCKS5 proxy hop under **Proxy & TLS**.
 3. For **Serial (UART / COM)** connections, choose either **Local Workstation** or any saved **Remote SSH Host** — `myterm` enumerates physical and USB-UART adapters remotely on both Linux (`/dev/ttyUSB*`, `/dev/ttyACM*`, `/sys/class/tty`) and Windows SSH hosts (`COM1..COM999` via PnP device metadata) and bridges raw binary UART traffic directly into your local terminal or Hex analyzer.
 4. Enable **Save to Explorer Vault** to organize bookmarks into nested folders with custom color badges, then click **Connect Session**.
@@ -126,19 +126,19 @@ Click `+` in the **Explorer** header (or press `Ctrl+N`) to open the categorized
 - **Contiguous Multi-Item Seam Drag-and-Drop**:
   - Dragging any selected row lifts all selected items/folders together (`+N` floating count pill and multi-row dashed dim veil). Dropping onto an inter-item seam (`1 - 2`) inserts the entire selection contiguously in visual order; dropping onto a folder header, protocol sub-category, Root Drop Bar, or breadcrumb segment relocates all selected items and folders in a single operation. In **Filer**, dragging multi-selected files and folders onto any subdirectory row (or `..`) moves them directly into that directory.
 - **Inline Batch Action Toolbars & Multi-Select Context Menus**:
-  - Whenever multiple items are selected (or checkbox / **Select** mode is active), an inline Batch Action Bar and right-click context menu expose `All` / `Invert` / `Clear` alongside **Open All**, **Move To Folder / Root**, **Copy URI**, and two-step safe **Delete** in **Explorer**, plus **Run All**, **Paste**, **Pin / Unpin**, **Move To**, **Export JSON**, and two-step safe **Delete** in **QuickBar**.
+  - Whenever multiple items are selected (or checkbox / **Select** mode is active), an inline Batch Action Bar and right-click context menu expose `All` / `Invert` / `Clear` alongside **Open All**, **Move To Folder / Root**, **Copy URI**, and two-step safe **Delete** in **Explorer**, plus **Run All**, **Paste**, **Pin / Unpin**, **Move To**, **Export Library**, and two-step safe **Delete** in **QuickBar**.
 
 ![Multi-Select Seam Drag-and-Drop & Inline Batch Action Toolbars](images/manual/16_multiselect_drag_and_batch_ops.png)
 
 ### F. Official `cloudflared tunnel run --token` & Zero-Trust Account Studio
 
 - **Tab 1 Default — Official Zero-Trust Connector Token (`Toolkit -> Cloudflare Penetration Tunnel -> Token Run`)**:
-  - Paste the entire official command copied from Cloudflare Zero Trust (`cloudflared tunnel run --token eyJhIjoi...`, `sudo cloudflared service install eyJhIjoi...`, `docker run ... --token=...`, or raw `eyJ...`) directly or click **Paste**; `myterm` decodes the embedded `{AccountTag, TunnelID}` JSON payload offline in 0 ms, verifies the token badge immediately, and executes `cloudflared` with `TUNNEL_TOKEN` isolated in process environment variables (never exposed in OS CLI `argv`, and requiring zero hosted DNS zones or legacy `cert.pem` OAuth).
+  - Paste the entire official command copied from Cloudflare Zero Trust (`cloudflared tunnel run --token eyJhIjoi...`, `sudo cloudflared service install eyJhIjoi...`, `docker run ... --token=...`, or raw `eyJ...`) directly or click **Paste**; `myterm` decodes the embedded `{AccountTag, TunnelID}` token metadata offline in 0 ms, verifies the token badge immediately, and executes `cloudflared` with `TUNNEL_TOKEN` isolated in process environment variables (never exposed in OS CLI `argv`, and requiring zero hosted DNS zones or legacy `cert.pem` OAuth).
   - **Saved Multi-Token Profiles & Concurrent Auto-Start**: Save multiple account tunnels (e.g., home NAS, lab bastion, office intranet), run several `--token` tunnels simultaneously, toggle **Auto** to launch selected tunnels automatically on startup, and inspect live remote public hostnames pushed from Cloudflare Zero Trust.
-  - **Zero-OAuth Local Multi-Rule Ingress Override**: Check **Local Multi-Rule Ingress Override** on the `Token Run` tab to synthesize `<TunnelID>.json` (`0600`) and `<TunnelID>.yml` directly from `--token` alone — routing local `MyDesk :21119`, `SSH :22`, `RDP :3389`, and `Web :8080` services locally without needing `cert.pem`.
+  - **Zero-OAuth Local Multi-Rule Ingress Override**: Check **Local Multi-Rule Ingress Override** on the `Token Run` tab to synthesize `<TunnelID>` credential file (`0600`) and `<TunnelID>.yml` directly from `--token` alone — routing local `MyDesk :21119`, `SSH :22`, `RDP :3389`, and `Web :8080` services locally without needing `cert.pem`.
 - **Cloud API Management (`Cloud API` Tab) & Client-Side Access SSO (`Access` Tab)**:
   - Enter a **Cloudflare API Token** (`Cloudflare Tunnel:Edit` + `DNS:Edit`) on the `Cloud API` tab to create/delete Named Tunnels remotely, upsert proxied custom-domain `CNAME` records, bind Zero-Trust WARP private CIDRs (e.g. `172.20.0.0/16`), and push remote Ingress rules via Pure-Go REST API v4 (with legacy `cert.pem` CLI authorization explicitly labeled for accounts hosting an active DNS zone).
-  - On the `Access` tab, click **Account SSO Login** to acquire a `cf-access-token` JWT and stream `ssh`, `sftp`, `rdp`, `vnc`, `mydesk`, or raw `tcp` sessions through `myterm`'s 100% Pure-Go WebSocket bridge with **Edge IPv4/IPv6** and **Post-Quantum (`--post-quantum`)** transport support.
+  - On the `Access` tab, click **Account SSO Login** to acquire a `cf-access-token` JWT and stream `ssh`, `sftp`, `rdp`, `vnc`, `mydesk`, or raw `tcp` sessions through `myterm`'s built-in Access tunnel bridge with **Edge IPv4/IPv6** and **Post-Quantum (`--post-quantum`)** transport support.
 
 ![Cloudflare Quick Penetration Tunnel & Downloaded cloudflared Update/Delete Lifecycle](images/manual/17_cloudflare_account_named_tunnel_studio.png)
 
@@ -146,7 +146,7 @@ Click `+` in the **Explorer** header (or press `Ctrl+N`) to open the categorized
 
 ## 4. Virtual Terminal (`vtterm`), Drag-and-Drop Upload & Productivity Tools
 
-The center terminal supports VT100/VT220/VT520, xterm-256color, and 24-bit TrueColor rendering with inline image support, `OSC 7` working-directory tracking, `OSC 8` clickable URLs, `OSC 52` clipboard control (sanitized against escape injection), and `OSC 133` semantic command blocks.
+The center terminal supports VT100/VT220/VT520, 256-color terminal palette, and 24-bit TrueColor rendering with inline image support, `OSC 7` working-directory tracking, `OSC 8` clickable URLs, `OSC 52` clipboard control (sanitized against escape injection), and `OSC 133` semantic command blocks.
 
 ### Key Terminal Operations
 
@@ -212,7 +212,7 @@ The **QuickBar** panel provides 130+ curated operational & security inspection c
      - Click the **Sort** icon (`up/down arrows`) to sort by **Custom / Pinned**, **Name A-Z**, **Name Z-A**, or **Slash Trigger** (or **Reset Folder Sort Order** after manual folder reordering); right-click any connection, snippet, or folder for **Move Up / Move Down** and **Promote Folder to Top Level**.
 
 ![Zero-Gap Seam Drag-and-Drop Insertion Indicator in Explorer & QuickBar](images/manual/14_seam_drag_drop_explorer_and_quickbar.png)
-   - Click **Import / Export** to share JSON snippet libraries across machines.
+   - Click **Import / Export** to share portable snippet libraries across machines.
 
 ### Playbook Studio & Parallel Cluster Batch Runner
 
@@ -256,7 +256,7 @@ Once connected to a remote `MyDesk` host, the viewer header is cleanly divided i
 
 - **Zone 1 — Read-Only Status & Telemetry Strip (Top Row)**: Displays live connection state, active transport (`[LAN UDP]`, `[UDP P2P]`, or `[TCP RELAY]`), stream resolution, `RTT / FPS / Bitrate`, `[Interactive]` vs `[View-Only]` mode, `File Clipboard Synced` status, and elevated UAC input status. Click **Collapse ^** on the far right to fold away all action buttons into a slim `25px` status strip; click **Expand v** anytime to restore the toolbar.
 - **Zone 2 — Categorized Action Toolbar (Second Row)**:
-  - **Display & Resolution**: Switch between **Fit Window** and **1:1 Pixels**, select remote monitors (`screen:primary`, `screen:0`, ...), open the **Res:** menu to downscale live stream bandwidth (`Native`, `Fit`, `4K` down to `1024x768` with exact mouse coordinate remapping) or switch the **Remote Host Physical Display Resolution** (`ChangeDisplaySettingsExW` on Windows / `xrandr` on Linux X11), adjust codec quality (`auto`, `lossless`, `balanced`, `low_bandwidth`), or enter **Fullscreen** (`Ctrl+Alt+Enter`).
+  - **Display & Resolution**: Switch between **Fit Window** and **1:1 Pixels**, select remote monitors (`screen:primary`, `screen:0`, ...), open the **Res:** menu to downscale live stream bandwidth (`Native`, `Fit`, `4K` down to `1024x768` with exact mouse coordinate remapping) or switch the **Remote Host Physical Display Resolution** (`ChangeDisplaySettingsExW` on Windows / `xrandr` on Linux desktops), adjust codec quality (`auto`, `lossless`, `balanced`, `low_bandwidth`), or enter **Fullscreen** (`Ctrl+Alt+Enter`).
   - **Files & Clipboard**: Click **Remote Files** to mount the remote E2EE sandbox folder in **Filer**, **Copy Files to Remote** to stage local files onto the remote OS clipboard, **Upload Files** for direct VFS transfer, or **Push Clipboard** for manual text sync.
   - **Remote Shell & System Keys**: Open an E2EE multiplexed remote PTY terminal tab or side-by-side split (**Remote Shell v**), or send special OS key combinations (**System Keys v**: `Ctrl+Alt+Del`, `Task Manager (Ctrl+Shift+Esc)`, `Win / Super`, `Alt+Tab`, **Reset Stuck Modifiers**, and **Request Remote UAC Elevation**).
   - **Session Controls**: Request an immediate lossless **Keyframe**, toggle **View-Only**, save a **PNG** screenshot, inspect **Protocol Log**, or **Reconnect**.
@@ -267,7 +267,7 @@ Once connected to a remote `MyDesk` host, the viewer header is cleanly divided i
 
 When file access is permitted on a `MyDesk` session (`AllowFiles`):
 
-- **Local -> Remote (`Ctrl+C` then `Ctrl+V`)**: Copy one or more files or folders in your local Windows Explorer, macOS Finder, or Linux file manager (`Ctrl+C` / `Cmd+C`). Focus the remote `MyDesk` desktop window and press `Ctrl+V` (or right-click -> **Paste** inside a remote folder). `myterm` automatically advertises the file list (`MsgClipFilesOffer`), streams file chunks over E2EE (`MsgClipFilePullReq` / `MsgClipFilePullResp`), materializes them in a clean staging folder, and populates native Windows `CF_HDROP`, Linux `text/uri-list` / `x-special/gnome-copied-files`, or macOS `NSPasteboard` file references. You can also drag local files directly onto the `MyDesk` canvas or click **Copy Files to Remote**.
+- **Local -> Remote (`Ctrl+C` then `Ctrl+V`)**: Copy one or more files or folders in your local Windows Explorer, macOS Finder, or Linux file manager (`Ctrl+C` / `Cmd+C`). Focus the remote `MyDesk` desktop window and press `Ctrl+V` (or right-click -> **Paste** inside a remote folder). `myterm` automatically advertises the file list (`MsgClipFilesOffer`), streams file chunks over E2EE (`MsgClipFilePullReq` / `MsgClipFilePullResp`), materializes them in a clean staging folder, and populates native Windows `CF_HDROP`, Linux `text/uri-list` / `x-special/gnome-copied-files`, or macOS `NSPasteboard` file references. You can also drag local files directly onto the `MyDesk` remote screen or click **Copy Files to Remote**.
 - **Remote -> Local (`Ctrl+C` then `Ctrl+V`)**: Copy files or folders inside the remote OS desktop (`Ctrl+C`); `myterm`'s host clipboard watcher automatically pushes them over E2EE to your local workstation staging directory and places native file objects onto your local OS clipboard so you can press `Ctrl+V` straight into any local folder.
 
 ### 7.5 Controlling Windows Task Manager & Administrator Windows (UIPI Remediation)
@@ -293,7 +293,7 @@ When you deploy or start `myterm` interactively inside a Windows Remote Desktop 
    - Click **Install System Service (Lock Screen / 3389)** in the MyDesk host settings (or run `myterm.exe --mydesk-service-install`).
    - `myterm-mydesk-svc` runs in `Session 0` as `LocalSystem`, tracks `WTSGetActiveConsoleSessionId` across logons/locks/fast-user-switching, duplicates its `SYSTEM` token into the active console session via `SetTokenInformation(TokenSessionId)` + `CreateProcessAsUserW` (`--mydesk-session-host`), and dynamically switches both DXGI/GDI capture and `SendInput` threads between `Default` and `Winlogon` secure desktops (`OpenInputDesktop` + `SetThreadDesktop`, releasing cached GDI/DXGI handles prior to desktop transitions and supporting `sas.dll!SendSAS` lock-screen `Ctrl+Alt+Del`).
 3. **`[MRDP-505]` / `[MRDP-506]` Synthetic Diagnostic Frame & 1-Click Remote Viewer Recovery**:
-   - If a remote user-mode Windows host has no active display surface (`[MRDP-505]` after `3389` disconnect without auto-handoff, or `[MRDP-506]` on `Winlogon` lock screen without the `LocalSystem` service), the viewer never stalls on an empty `WAITING FOR FRAMEBUFFER` canvas: it renders a crisp `1280x720` diagnostic screen alongside a top recovery bar offering 1-click **Hand Off to Console**, **Enable System Service**, and **Open Remote Terminal** actions while keeping **Filer** VFS transfers uninterrupted.
+   - If a remote user-mode Windows host has no active display surface (`[MRDP-505]` after `3389` disconnect without auto-handoff, or `[MRDP-506]` on `Winlogon` lock screen without the `LocalSystem` service), the viewer never stalls on an empty `WAITING FOR FRAMEBUFFER` screen: it renders a crisp `1280x720` diagnostic screen alongside a top recovery bar offering 1-click **Hand Off to Console**, **Enable System Service**, and **Open Remote Terminal** actions while keeping **Filer** VFS transfers uninterrupted.
 
 ![MyDesk Windows 3389 Disconnect MRDP-505 Diagnostic Frame, 1-Click Console Recovery & Collapsible Toolkit](images/manual/13_mydesk_3389_console_recovery_and_toolkit.png)
 
@@ -357,10 +357,10 @@ When starting, stopping, restarting, or changing startup types on protected Wind
 
 ## 12. Visual Property & Log Tree Workbench (`Inspector`)
 
-Clicking **Inspect** or **Logs** on any Container, Kubernetes Pod, System Service, or Cloudflare Tunnel opens a dedicated full-width **Visual Tree & Log Workbench** tab in the center canvas:
+Clicking **Inspect** or **Logs** on any Container, Kubernetes Pod, System Service, or Cloudflare Tunnel opens a dedicated full-width **Visual Tree & Log Workbench** tab in the center workspace:
 
 - **Collapsible Directory-Tree View**: Automatically parses structured configurations and log streams into an interactive folder hierarchy with `L1`, `L2`, **Expand All**, and **Collapse** depth controls, keyboard arrow navigation (`Up`, `Down`, `Left`, `Right`, `Enter`, `Ctrl+C`), and instant key/value search filtering.
-- **Breadcrumb Path & Value Copy**: Click any breadcrumb segment to jump up the tree, or click **Copy Path** / **Copy Value** (and `Raw Text` mode anytime) to extract exact fields without manual JSON parsing.
+- **Breadcrumb Path & Value Copy**: Click any breadcrumb segment to jump up the tree, or click **Copy Path** / **Copy Value** (and `Raw Text` mode anytime) to extract exact fields without manual text parsing.
 
 ---
 
@@ -381,7 +381,7 @@ Click **PCAP** on the bottom status bar (or the search icon in **Host Info**) to
 For `Serial (UART / RS-232 / RS-485)`, `TCP`, `UDP`, and industrial/avionics telemetry sessions, switch the top-right view mode toggle between **VT**, **Split** (50/50 terminal + live Hex spy), and **Hex**:
 
 - **Microsecond Timing & Reverse Follow**: Inspect exact arrival timestamps, inter-frame microsecond deltas (`Delta`), direction (`RX` / `TX`), peer endpoint, byte length, and 16-byte aligned Hex + ASCII payloads. Enable **Newest Top** and **Follow** for high-rate telemetry buses.
-- **1-Click Single-Frame & Edited Replay**: Select any captured frame and click **Replay Packet** to re-transmit the exact bytes immediately, **Edit & Replay...** to mutate specific bytes before sending, or **Export This Packet** (`.bin`, `.hex`, `.json`).
+- **1-Click Single-Frame & Edited Replay**: Select any captured frame and click **Replay Packet** to re-transmit the exact bytes immediately, **Edit & Replay...** to mutate specific bytes before sending, or **Export This Packet** (`.bin`, `.hex`, or structured text).
 - **Hex/ASCII Transmitter & Periodic Auto-Send**: Use the bottom transmitter bar to send space-separated Hex bytes or ASCII strings, append framing/CRC checksums (such as Modbus CRC-16), and enable **Cycle(ms) Auto Send** for continuous hardware polling.
 
 ![Hex Bus Frame Analyzer, Single-Frame Replay & Tunnels/Sharing Dock](images/manual/09_hex_bus_analyzer_and_tunnels.png)
@@ -398,7 +398,7 @@ Open the **Tunnels** panel in the right sidebar to access six integrated network
    - Use **Self-Hosted Public Raw TCP & UDP Port Penetration** (backed by `myterm --mydesk-relay`) to expose any local TCP or UDP port onto a public server port without third-party agents.
 2. **Cloudflare Penetration (`Cloudflare`)**:
    - Launch zero-account Quick HTTPS Tunnels (`https://*.trycloudflare.com`) or Zero-Trust token tunnels (`TUNNEL_TOKEN` passed strictly via environment variable, never CLI `argv`) with 1-click official `cloudflared` binary installation and live edge metrics.
-   - Use the pure-Go **Cloudflare Access WebSocket TCP Bridge** on the client side to connect SSH, RDP, VNC, or MyDesk through Cloudflare Access-protected hostnames without installing `cloudflared` locally.
+   - Use the pure-Go **Cloudflare Access Tunnel Bridge** on the client side to connect SSH, RDP, VNC, or MyDesk through Cloudflare Access-protected hostnames without installing `cloudflared` locally.
 3. **Live Computer Screen Web Share (`Screen Share`)**: Stream your primary monitor or specific display natively on Windows, macOS, and Linux as a low-latency web view over HTTP with PIN protection, per-IP brute-force lockout (`HTTP 429`), strict security headers, and an optional 1-click Cloudflare public link.
 4. **Temporary HTTP Web File Share (`File Share`)**: Serve a selected local directory over a clean browser UI with optional PIN authentication, drag-and-drop/`curl` upload toggle, and strict symlink & path-traversal confinement.
 
@@ -456,7 +456,7 @@ Click the **Gear** icon on the top-right titlebar (or press `Ctrl+,`) to configu
 | `sftp://` | SFTP Remote File System Browser & Concurrent Queue | `sftp://ops@10.24.8.15:22/srv/edge` |
 | `mydesk://` | Zero-Trust E2EE Remote Desktop (LAN UDP / P2P / Relay + VFS + PTY) | `mydesk://415-829-603` or `mydesk://192.168.10.42:21119` |
 | `rdp://` / `rdps://` | Graphical Windows Remote Desktop + `[MS-RDPECLIP]` File Paste | `rdp://Administrator@10.0.0.50:3389` |
-| `libvirt://` / `libvirt+ssh://` | Pure-Go KVM / QEMU Libvirt XDR RPC (Embedded VNC, Serial Console, Guest SSH Jump & KVM Studio) | `libvirt+ssh://root@10.20.1.50:22/system?vm=ubuntu-2404&view=vnc` |
+| `libvirt://` / `libvirt+ssh://` | Built-in KVM / QEMU Hypervisor Management (Embedded VNC, Serial Console, Guest SSH Jump & KVM Studio) | `libvirt+ssh://root@10.20.1.50:22/system?vm=ubuntu-2404&view=vnc` |
 | `vnc://` | Graphical RFB / VNC Remote Desktop | `vnc://10.0.0.60:5901` |
 | `serial://` | Local & Remote SSH Hardware UART / RS-232 / RS-485 Bridge | `serial:///dev/ttyUSB0?baud=115200&data=8&stop=1&parity=N` |
 | `s3://` / `s3s://` | Multi-Vendor S3 Object Storage (`AWS`, `R2`, `OSS`, `COS`, `MinIO`, ...) | `s3s://accessKey@oss-ap-southeast-1.aliyuncs.com/my-bucket` |
@@ -464,7 +464,7 @@ Click the **Gear** icon on the top-right titlebar (or press `Ctrl+,`) to configu
 | `tftp://` | Trivial File Transfer Protocol Client & Sandboxed Server | `tftp://192.168.1.100:69` |
 | `telnet://` | Legacy Telnet Terminal & Equipment Console | `telnet://192.168.1.1:23` |
 | `tcp://` / `udp://` | Raw Stream & Datagram Hex Packet Analyzer / Transmitter | `udp://10.24.8.15:2405` |
-| `ws://` / `wss://` | WebSocket Binary/Text Stream & Cloudflare Access Bridge | `wss://ssh-tunnel.example.com` |
+| `ws://` / `wss://` | Web Stream (`ws`/`wss`) & Cloudflare Access Bridge | `wss://ssh-tunnel.example.com` |
 
 
 
@@ -509,9 +509,9 @@ For internal system architecture, cryptographic wire protocols, reactive GPU UI 
 
 ## Unified Human-Usable Studios & Alternate-Screen Paste Pipeline
 
-- **Zero-Delay `Ctrl+Shift+V` Paste in `vim` and Full-Screen TUIs**: `vtterm` selectively queries only stream-safe clipboard formats (`FileList`, `URIList`, `Text`, or `PNG` when no text exists) rather than enumerating non-MIME X11 selection targets (`_VIMENC_TEXT`, `_VIM_TEXT`, `MULTIPLE`, `TIMESTAMP`), eliminating 5-second GDK selection conversion timeouts when `vim` owns the X11/XWayland clipboard. `cmdblock.Tracker` and the Terminal Paste Safety Firewall automatically bypass Alternate-Screen (`?1049h`) editor buffers.
+- **Zero-Delay `Ctrl+Shift+V` Paste in `vim` and Full-Screen TUIs**: `vtterm` selectively queries only stream-safe clipboard formats (`FileList`, `URIList`, `Text`, or `PNG` when no text exists) rather than enumerating non-MIME desktop clipboard targets (`_VIMENC_TEXT`, `_VIM_TEXT`, `MULTIPLE`, `TIMESTAMP`), eliminating 5-second GDK selection conversion timeouts when `vim` owns the Linux desktop clipboard. `cmdblock.Tracker` and the Terminal Paste Safety Firewall automatically bypass Alternate-Screen (`?1049h`) editor buffers.
 - **Unified Multi-Tab Studios**: Consolidates related dialogs into shared-chrome multi-tab centers matching the Automation & Cluster Center:
   - **SSH Security, Keys & Config Center**: `1. SSH Keys & Vault Agent` | `2. Known Hosts` | `3. Preview ~/.ssh/config`.
   - **File Transfer, Directory Sync & Search Center**: `1. Transfer Queue` | `2. Editor Watches` | `3. Directory Sync` | `4. Rsync Sync` | `5. File Search`.
   - **Data Backup & Session Migration Center**: `1. External Session Import & Merge` | `2. Encrypted Vault Backup & Export`.
-- **Zero-JSON / Zero-Syntax Visual Builders**: Replaces raw hex CSVs, 5-field cron text dumps, and comma-separated proxy hop URIs with an interactive 2x8 16-Color ANSI Swatch Grid, 1-click Shortcut Key Recorder, Visual Crontab Frequency & Schedule Composer, Visual Multi-Hop Node Builder (with saved SSH bookmark hop picker), and 1-click Hex CRC16-Modbus / CRC32 / Frame preset helpers.
+- **Zero-Code / Zero-Syntax Visual Builders**: Replaces raw hex CSVs, 5-field cron text dumps, and comma-separated proxy hop URIs with an interactive 2x8 16-Color ANSI Swatch Grid, 1-click Shortcut Key Recorder, Visual Crontab Frequency & Schedule Composer, Visual Multi-Hop Node Builder (with saved SSH bookmark hop picker), and 1-click Hex CRC16-Modbus / CRC32 / Frame preset helpers.

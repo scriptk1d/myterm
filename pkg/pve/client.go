@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -19,9 +20,13 @@ import (
 
 // Client is a high-level Proxmox VE management client backed by a Transport
 // (Direct HTTPS, SSH-tunneled HTTPS, or SSH pvesh).
+const maxPVEVNCFrameBytes = 32 * 1024 * 1024
+
 type Client struct {
-	cfg       ConnectionConfig
-	transport Transport
+	cfg          ConnectionConfig
+	transport    Transport
+	streamCtx    context.Context
+	streamCancel context.CancelFunc
 }
 
 // NewClient constructs a Client selecting HTTPTransport or PVEShellTransport
@@ -37,9 +42,12 @@ func NewClient(cfg ConnectionConfig) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	streamCtx, streamCancel := context.WithCancel(context.Background())
 	return &Client{
-		cfg:       cfg,
-		transport: tr,
+		cfg:          cfg,
+		transport:    tr,
+		streamCtx:    streamCtx,
+		streamCancel: streamCancel,
 	}, nil
 }
 
@@ -51,9 +59,15 @@ func (c *Client) Mode() string {
 	return c.transport.Mode()
 }
 
-// Close releases underlying transport resources.
+// Close cancels active VNC WebSocket streams and releases underlying transport resources.
 func (c *Client) Close() error {
-	if c == nil || c.transport == nil {
+	if c == nil {
+		return nil
+	}
+	if c.streamCancel != nil {
+		c.streamCancel()
+	}
+	if c.transport == nil {
 		return nil
 	}
 	return c.transport.Close()
@@ -372,11 +386,14 @@ func (c *Client) DialVNCWebSocket(ctx context.Context, node string, gType GuestT
 	if err != nil {
 		return nil, fmt.Errorf("pve: dial vncwebsocket: %w", err)
 	}
-	wsConn.SetReadLimit(-1)
-	// Bind the WebSocket net.Conn lifetime to context.Background() instead of the
-	// short-lived dial ctx so defer cancel() after DialVNC does not immediately kill
-	// the stream before the first VNC framebuffer update arrives.
-	return websocket.NetConn(context.Background(), wsConn, websocket.MessageBinary), nil
+	wsConn.SetReadLimit(maxPVEVNCFrameBytes)
+	parentCtx := c.streamCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	connCtx, connCancel := context.WithCancel(parentCtx)
+	rawConn := websocket.NetConn(connCtx, wsConn, websocket.MessageBinary)
+	return &pveManagedWSConn{Conn: rawConn, cancel: connCancel}, nil
 }
 
 // NodeServices lists Proxmox and system services on a node (GET /nodes/{node}/services).
@@ -555,4 +572,20 @@ func (c *Client) NextVMID(ctx context.Context) (int, error) {
 	default:
 		return 0, fmt.Errorf("pve: unexpected nextid response %T", raw)
 	}
+}
+
+type pveManagedWSConn struct {
+	net.Conn
+	once   sync.Once
+	cancel context.CancelFunc
+}
+
+func (m *pveManagedWSConn) Close() error {
+	err := m.Conn.Close()
+	m.once.Do(func() {
+		if m.cancel != nil {
+			m.cancel()
+		}
+	})
+	return err
 }

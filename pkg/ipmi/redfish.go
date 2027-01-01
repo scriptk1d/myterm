@@ -43,35 +43,35 @@ func defaultTCPDial(ctx context.Context, network, addr string) (net.Conn, error)
 
 // BMCSummary captures a non-jumping telemetry snapshot of a bare-metal server BMC.
 type BMCSummary struct {
-	Host            string
-	Manufacturer    string
-	Model           string
-	SerialNumber    string
-	BIOSVersion     string
-	BMCVersion      string
-	Hostname        string
-	PowerState      string // "On", "Off"
-	HealthStatus    string // "OK", "Warning", "Critical"
-	IndicatorLED    string // "Lit", "Blinking", "Off"
-	CPUCount        int
-	CPUModel        string
-	MemoryGiB       int
-	BootTarget      string // "None", "Pxe", "Hdd", "BiosSetup", "Cd"
-	BootEnabled     string // "Disabled", "Once", "Continuous"
-	PowerWatts      int
-	PowerCapWatts   int
-	Temperatures    []TempSensor
-	Fans            []FanSensor
-	VirtualMedia    VirtualMediaState
-	SELEntries      []SELEntry
-	SampledAt       time.Time
+	Host          string
+	Manufacturer  string
+	Model         string
+	SerialNumber  string
+	BIOSVersion   string
+	BMCVersion    string
+	Hostname      string
+	PowerState    string // "On", "Off"
+	HealthStatus  string // "OK", "Warning", "Critical"
+	IndicatorLED  string // "Lit", "Blinking", "Off"
+	CPUCount      int
+	CPUModel      string
+	MemoryGiB     int
+	BootTarget    string // "None", "Pxe", "Hdd", "BiosSetup", "Cd"
+	BootEnabled   string // "Disabled", "Once", "Continuous"
+	PowerWatts    int
+	PowerCapWatts int
+	Temperatures  []TempSensor
+	Fans          []FanSensor
+	VirtualMedia  VirtualMediaState
+	SELEntries    []SELEntry
+	SampledAt     time.Time
 }
 
 type TempSensor struct {
-	Name            string
-	ReadingCelsius  float64
-	UpperCritC      float64
-	Status          string
+	Name           string
+	ReadingCelsius float64
+	UpperCritC     float64
+	Status         string
 }
 
 type FanSensor struct {
@@ -241,12 +241,28 @@ func (r *RedfishClient) discoverRootPaths(ctx context.Context) error {
 		}
 		return fallback, nil
 	}
-	sysP, err := firstMember("/redfish/v1/Systems", "/redfish/v1/Systems/1")
-	if err != nil {
-		return err
+	var (
+		sysP, chasP, mgrP string
+		sysErr            error
+		wg                sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		sysP, sysErr = firstMember("/redfish/v1/Systems", "/redfish/v1/Systems/1")
+	}()
+	go func() {
+		defer wg.Done()
+		chasP, _ = firstMember("/redfish/v1/Chassis", "/redfish/v1/Chassis/1")
+	}()
+	go func() {
+		defer wg.Done()
+		mgrP, _ = firstMember("/redfish/v1/Managers", "/redfish/v1/Managers/BMC")
+	}()
+	wg.Wait()
+	if sysErr != nil {
+		return sysErr
 	}
-	chasP, _ := firstMember("/redfish/v1/Chassis", "/redfish/v1/Chassis/1")
-	mgrP, _ := firstMember("/redfish/v1/Managers", "/redfish/v1/Managers/BMC")
 
 	r.mu.Lock()
 	r.sysPath = sysP
@@ -278,7 +294,7 @@ func (r *RedfishClient) paths(ctx context.Context) (sysP, chasP, mgrP string) {
 	return sysP, chasP, mgrP
 }
 
-// FetchSummary collects System, Manager, Thermal, Power, VirtualMedia, and SEL hardware events.
+// FetchSummary collects System, Manager, Thermal, Power, VirtualMedia, and SEL hardware events concurrently.
 func (r *RedfishClient) FetchSummary(ctx context.Context) (*BMCSummary, error) {
 	sysP, chasP, mgrP := r.paths(ctx)
 
@@ -306,134 +322,183 @@ func (r *RedfishClient) FetchSummary(ctx context.Context) (*BMCSummary, error) {
 			BootSourceOverrideEnabled string `json:"BootSourceOverrideEnabled"`
 		} `json:"Boot"`
 	}
-	if err := r.doJSON(ctx, http.MethodGet, sysP, nil, &sys); err != nil {
-		return nil, err
-	}
 
-	health := sys.Status.HealthRollup
-	if health == "" {
-		health = sys.Status.Health
-	}
-	if health == "" {
-		health = "OK"
-	}
 	sum := &BMCSummary{
-		Host:         r.cfg.Host,
-		Manufacturer: sys.Manufacturer,
-		Model:        sys.Model,
-		SerialNumber: sys.SerialNumber,
-		BIOSVersion:  sys.BiosVersion,
-		Hostname:     sys.HostName,
-		PowerState:   sys.PowerState,
-		HealthStatus: health,
-		IndicatorLED: sys.IndicatorLED,
-		CPUCount:     sys.ProcessorSummary.Count,
-		CPUModel:     sys.ProcessorSummary.Model,
-		MemoryGiB:    int(sys.MemorySummary.TotalSystemMemoryGiB),
-		BootTarget:   sys.Boot.BootSourceOverrideTarget,
-		BootEnabled:  sys.Boot.BootSourceOverrideEnabled,
-		SampledAt:    time.Now(),
+		Host:      r.cfg.Host,
+		SampledAt: time.Now(),
 	}
+	var (
+		sumMu  sync.Mutex
+		sysErr error
+		wg     sync.WaitGroup
+	)
 
-	var mgr struct {
-		FirmwareVersion string `json:"FirmwareVersion"`
-	}
-	if r.doJSON(ctx, http.MethodGet, mgrP, nil, &mgr) == nil {
-		sum.BMCVersion = mgr.FirmwareVersion
-	}
+	wg.Add(6)
+	go func() {
+		defer wg.Done()
+		if err := r.doJSON(ctx, http.MethodGet, sysP, nil, &sys); err != nil {
+			sysErr = err
+			return
+		}
+		health := sys.Status.HealthRollup
+		if health == "" {
+			health = sys.Status.Health
+		}
+		if health == "" {
+			health = "OK"
+		}
+		sumMu.Lock()
+		sum.Manufacturer = sys.Manufacturer
+		sum.Model = sys.Model
+		sum.SerialNumber = sys.SerialNumber
+		sum.BIOSVersion = sys.BiosVersion
+		sum.Hostname = sys.HostName
+		sum.PowerState = sys.PowerState
+		sum.HealthStatus = health
+		sum.IndicatorLED = sys.IndicatorLED
+		sum.CPUCount = sys.ProcessorSummary.Count
+		sum.CPUModel = sys.ProcessorSummary.Model
+		sum.MemoryGiB = int(sys.MemorySummary.TotalSystemMemoryGiB)
+		sum.BootTarget = sys.Boot.BootSourceOverrideTarget
+		sum.BootEnabled = sys.Boot.BootSourceOverrideEnabled
+		sumMu.Unlock()
+	}()
 
-	var therm struct {
-		Temperatures []struct {
-			Name                   string  `json:"Name"`
-			ReadingCelsius         float64 `json:"ReadingCelsius"`
-			UpperThresholdCritical float64 `json:"UpperThresholdCritical"`
-			Status                 struct {
-				Health string `json:"Health"`
-			} `json:"Status"`
-		} `json:"Temperatures"`
-		Fans []struct {
-			Name    string `json:"Name"`
-			Reading int    `json:"Reading"`
-			Status  struct {
-				Health string `json:"Health"`
-			} `json:"Status"`
-		} `json:"Fans"`
-	}
-	if r.doJSON(ctx, http.MethodGet, chasP+"/Thermal", nil, &therm) == nil {
-		for _, tp := range therm.Temperatures {
-			st := tp.Status.Health
-			if st == "" {
-				st = "OK"
+	go func() {
+		defer wg.Done()
+		var mgr struct {
+			FirmwareVersion string `json:"FirmwareVersion"`
+		}
+		if r.doJSON(ctx, http.MethodGet, mgrP, nil, &mgr) == nil {
+			sumMu.Lock()
+			sum.BMCVersion = mgr.FirmwareVersion
+			sumMu.Unlock()
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		var therm struct {
+			Temperatures []struct {
+				Name                   string  `json:"Name"`
+				ReadingCelsius         float64 `json:"ReadingCelsius"`
+				UpperThresholdCritical float64 `json:"UpperThresholdCritical"`
+				Status                 struct {
+					Health string `json:"Health"`
+				} `json:"Status"`
+			} `json:"Temperatures"`
+			Fans []struct {
+				Name    string `json:"Name"`
+				Reading int    `json:"Reading"`
+				Status  struct {
+					Health string `json:"Health"`
+				} `json:"Status"`
+			} `json:"Fans"`
+		}
+		if r.doJSON(ctx, http.MethodGet, chasP+"/Thermal", nil, &therm) == nil {
+			temps := make([]TempSensor, 0, len(therm.Temperatures))
+			for _, tp := range therm.Temperatures {
+				st := tp.Status.Health
+				if st == "" {
+					st = "OK"
+				}
+				temps = append(temps, TempSensor{
+					Name:           tp.Name,
+					ReadingCelsius: tp.ReadingCelsius,
+					UpperCritC:     tp.UpperThresholdCritical,
+					Status:         st,
+				})
 			}
-			sum.Temperatures = append(sum.Temperatures, TempSensor{
-				Name:           tp.Name,
-				ReadingCelsius: tp.ReadingCelsius,
-				UpperCritC:     tp.UpperThresholdCritical,
-				Status:         st,
-			})
-		}
-		for _, fn := range therm.Fans {
-			st := fn.Status.Health
-			if st == "" {
-				st = "OK"
+			fans := make([]FanSensor, 0, len(therm.Fans))
+			for _, fn := range therm.Fans {
+				st := fn.Status.Health
+				if st == "" {
+					st = "OK"
+				}
+				fans = append(fans, FanSensor{
+					Name:       fn.Name,
+					ReadingRPM: fn.Reading,
+					Status:     st,
+				})
 			}
-			sum.Fans = append(sum.Fans, FanSensor{
-				Name:       fn.Name,
-				ReadingRPM: fn.Reading,
-				Status:     st,
-			})
+			sumMu.Lock()
+			sum.Temperatures = temps
+			sum.Fans = fans
+			sumMu.Unlock()
 		}
-	}
+	}()
 
-	var pwr struct {
-		PowerControl []struct {
-			PowerConsumedWatts int `json:"PowerConsumedWatts"`
-			PowerCapacityWatts int `json:"PowerCapacityWatts"`
-		} `json:"PowerControl"`
-	}
-	if r.doJSON(ctx, http.MethodGet, chasP+"/Power", nil, &pwr) == nil && len(pwr.PowerControl) > 0 {
-		sum.PowerWatts = pwr.PowerControl[0].PowerConsumedWatts
-		sum.PowerCapWatts = pwr.PowerControl[0].PowerCapacityWatts
-	}
-
-	var vmCol struct {
-		Members []struct {
-			ODataID string `json:"@odata.id"`
-		} `json:"Members"`
-	}
-	if r.doJSON(ctx, http.MethodGet, mgrP+"/VirtualMedia", nil, &vmCol) == nil && len(vmCol.Members) > 0 {
-		vmPath := vmCol.Members[0].ODataID
-		var vm struct {
-			Id       string `json:"Id"`
-			Inserted bool   `json:"Inserted"`
-			Image    string `json:"Image"`
+	go func() {
+		defer wg.Done()
+		var pwr struct {
+			PowerControl []struct {
+				PowerConsumedWatts int `json:"PowerConsumedWatts"`
+				PowerCapacityWatts int `json:"PowerCapacityWatts"`
+			} `json:"PowerControl"`
 		}
-		if r.doJSON(ctx, http.MethodGet, vmPath, nil, &vm) == nil {
-			sum.VirtualMedia = VirtualMediaState{
-				MediaID:  vm.Id,
-				Inserted: vm.Inserted,
-				ImageURL: vm.Image,
+		if r.doJSON(ctx, http.MethodGet, chasP+"/Power", nil, &pwr) == nil && len(pwr.PowerControl) > 0 {
+			sumMu.Lock()
+			sum.PowerWatts = pwr.PowerControl[0].PowerConsumedWatts
+			sum.PowerCapWatts = pwr.PowerControl[0].PowerCapacityWatts
+			sumMu.Unlock()
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		var vmCol struct {
+			Members []struct {
+				ODataID string `json:"@odata.id"`
+			} `json:"Members"`
+		}
+		if r.doJSON(ctx, http.MethodGet, mgrP+"/VirtualMedia", nil, &vmCol) == nil && len(vmCol.Members) > 0 {
+			vmPath := vmCol.Members[0].ODataID
+			var vm struct {
+				Id       string `json:"Id"`
+				Inserted bool   `json:"Inserted"`
+				Image    string `json:"Image"`
+			}
+			if r.doJSON(ctx, http.MethodGet, vmPath, nil, &vm) == nil {
+				sumMu.Lock()
+				sum.VirtualMedia = VirtualMediaState{
+					MediaID:  vm.Id,
+					Inserted: vm.Inserted,
+					ImageURL: vm.Image,
+				}
+				sumMu.Unlock()
 			}
 		}
-	}
+	}()
 
-	var sel struct {
-		Members []struct {
-			Id       string `json:"Id"`
-			Created  string `json:"Created"`
-			Severity string `json:"Severity"`
-			Message  string `json:"Message"`
-		} `json:"Members"`
-	}
-	if r.doJSON(ctx, http.MethodGet, sysP+"/LogServices/SEL/Entries", nil, &sel) == nil {
-		for _, e := range sel.Members {
-			sum.SELEntries = append(sum.SELEntries, SELEntry{
-				ID:       e.Id,
-				Created:  e.Created,
-				Severity: e.Severity,
-				Message:  e.Message,
-			})
+	go func() {
+		defer wg.Done()
+		var sel struct {
+			Members []struct {
+				Id       string `json:"Id"`
+				Created  string `json:"Created"`
+				Severity string `json:"Severity"`
+				Message  string `json:"Message"`
+			} `json:"Members"`
 		}
+		if r.doJSON(ctx, http.MethodGet, sysP+"/LogServices/SEL/Entries", nil, &sel) == nil {
+			entries := make([]SELEntry, 0, len(sel.Members))
+			for _, e := range sel.Members {
+				entries = append(entries, SELEntry{
+					ID:       e.Id,
+					Created:  e.Created,
+					Severity: e.Severity,
+					Message:  e.Message,
+				})
+			}
+			sumMu.Lock()
+			sum.SELEntries = entries
+			sumMu.Unlock()
+		}
+	}()
+
+	wg.Wait()
+	if sysErr != nil {
+		return nil, sysErr
 	}
 	return sum, nil
 }
@@ -505,7 +570,13 @@ func (r *RedfishClient) Close(ctx context.Context) error {
 	r.authToken = ""
 	r.mu.Unlock()
 	if sessURI != "" && strings.HasPrefix(sessURI, "/") {
-		_ = r.doJSON(ctx, http.MethodDelete, sessURI, nil, nil)
+		baseCtx := ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		logoutCtx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), 3*time.Second)
+		defer cancel()
+		_ = r.doJSON(logoutCtx, http.MethodDelete, sessURI, nil, nil)
 	}
 	r.httpClient.CloseIdleConnections()
 	return nil

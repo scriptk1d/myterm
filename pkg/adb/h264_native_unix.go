@@ -6,8 +6,8 @@
  * @file h264_native_unix.go
  * @brief Zero-CGO (CGO_ENABLED=0) in-process H.264 decoders on Linux & macOS via ebitengine/purego:
  *          1. macOS Apple VideoToolbox hardware H.264 decoder (zero external deps),
- *          2. OpenH264 (libopenh264.so / .dylib) WebRTC DecodeFrameNoDelay (~500+ FPS, zero frame delay),
- *          3. FFmpeg libavcodec + libavutil (libavcodec.so.61/.60/.59/.58 / .dylib) in-process decoder (~1100+ FPS).
+ *          2. FFmpeg libavcodec + libavutil (FFmpeg 4..8+ dynamic discovery, low_delay option, EAGAIN handling),
+ *          3. OpenH264 (libopenh264.so.5..8 / .dylib) WebRTC DecodeFrameNoDelay with ABI major-version guard.
  * @ingroup adb
  */
 package adb
@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"image"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -42,11 +43,13 @@ func newPlatformH264Decoder() (H264Decoder, error) {
 
 func dlopenFirstAvailable(candidates []string) (uintptr, error) {
 	var errs []string
+	seen := make(map[string]bool, len(candidates))
 	for _, name := range candidates {
 		name = strings.TrimSpace(name)
-		if name == "" {
+		if name == "" || seen[name] {
 			continue
 		}
+		seen[name] = true
 		h, err := purego.Dlopen(name, purego.RTLD_NOW|purego.RTLD_GLOBAL)
 		if err == nil && h != 0 {
 			return h, nil
@@ -58,9 +61,25 @@ func dlopenFirstAvailable(candidates []string) (uintptr, error) {
 	return 0, fmt.Errorf("%s", strings.Join(errs, "; "))
 }
 
+func appendGlobMatches(dst []string, patterns ...string) []string {
+	for _, pat := range patterns {
+		if matches, err := filepath.Glob(pat); err == nil {
+			dst = append(dst, matches...)
+		}
+	}
+	return dst
+}
+
 // ============================================================================
 // 1. OpenH264 (libopenh264) Zero-Delay In-Process Decoder (DecodeFrameNoDelay)
 // ============================================================================
+
+type openH264CodecVersion struct {
+	uMajor    uint32
+	uMinor    uint32
+	uRevision uint32
+	uReserved uint32
+}
 
 type openH264VideoProperty struct {
 	size         uint32
@@ -97,10 +116,11 @@ type openH264BufferInfo struct {
 }
 
 var (
-	openH264Once         sync.Once
-	openH264Err          error
-	welsCreateDecoderFn  func(ppDecoder *uintptr) int32
-	welsDestroyDecoderFn func(pDecoder uintptr)
+	openH264Once          sync.Once
+	openH264Err           error
+	welsCreateDecoderFn   func(ppDecoder *uintptr) int32
+	welsDestroyDecoderFn  func(pDecoder uintptr)
+	welsGetCodecVersionFn func(pVersion uintptr)
 )
 
 func ensureOpenH264Loaded() error {
@@ -112,6 +132,7 @@ func ensureOpenH264Loaded() error {
 		if runtime.GOOS == "darwin" {
 			cands = append(cands,
 				"libopenh264.dylib",
+				"libopenh264.8.dylib",
 				"libopenh264.7.dylib",
 				"libopenh264.6.dylib",
 				"/opt/homebrew/lib/libopenh264.dylib",
@@ -119,16 +140,18 @@ func ensureOpenH264Loaded() error {
 			)
 		} else {
 			cands = append(cands,
+				"libopenh264.so.8",
 				"libopenh264.so.7",
 				"libopenh264.so.6",
 				"libopenh264.so.5",
 				"libopenh264.so",
-				"/lib/x86_64-linux-gnu/libopenh264.so.7",
-				"/usr/lib/x86_64-linux-gnu/libopenh264.so.7",
-				"/lib/aarch64-linux-gnu/libopenh264.so.7",
-				"/usr/lib/aarch64-linux-gnu/libopenh264.so.7",
-				"/usr/lib64/libopenh264.so.7",
-				"/usr/lib/libopenh264.so",
+			)
+			cands = appendGlobMatches(cands,
+				"/usr/lib/libopenh264.so*",
+				"/usr/lib64/libopenh264.so*",
+				"/lib/*-linux-gnu/libopenh264.so*",
+				"/usr/lib/*-linux-gnu/libopenh264.so*",
+				"/usr/local/lib*/libopenh264.so*",
 			)
 		}
 		h, err := dlopenFirstAvailable(cands)
@@ -141,6 +164,17 @@ func ensureOpenH264Loaded() error {
 		if err1 != nil || err2 != nil || createSym == 0 || destroySym == 0 {
 			openH264Err = errors.New("missing WelsCreateDecoder/WelsDestroyDecoder")
 			return
+		}
+		if verSym, errV := purego.Dlsym(h, "WelsGetCodecVersionEx"); errV == nil && verSym != 0 {
+			purego.RegisterFunc(&welsGetCodecVersionFn, verSym)
+			var ver openH264CodecVersion
+			welsGetCodecVersionFn(uintptr(unsafe.Pointer(&ver)))
+			runtime.KeepAlive(&ver)
+			// OpenH264 1.x and 2.x share the stable ISVCDecoder vtable ABI; reject unknown major > 2.
+			if ver.uMajor == 0 || ver.uMajor > 2 {
+				openH264Err = fmt.Errorf("unsupported libopenh264 ABI major version %d", ver.uMajor)
+				return
+			}
 		}
 		purego.RegisterFunc(&welsCreateDecoderFn, createSym)
 		purego.RegisterFunc(&welsDestroyDecoderFn, destroySym)
@@ -202,18 +236,20 @@ func (d *openH264Decoder) DecodeAccessUnit(annexB []byte, dst *image.RGBA) (*ima
 		return nil, nil
 	}
 
+	normalized := patchAnnexBAUForPipe(annexB)
 	var outImg *image.RGBA
-	nals, _ := SplitAnnexBNALs(annexB)
-	if len(nals) == 0 {
-		return nil, nil
-	}
-	for _, nal := range nals {
-		if len(nal) == 0 {
-			continue
+	var lastErrRC int32
+	ForEachAnnexBNAL(normalized, func(nal []byte, bodyOff int) bool {
+		if len(nal) <= bodyOff {
+			return true
 		}
+		nt := nal[bodyOff] & 0x1f
 		var planes [3]uintptr
 		var info openH264BufferInfo
-		_ = d.vDecodeNoDelay(d.decPtr, &nal[0], int32(len(nal)), uintptr(unsafe.Pointer(&planes[0])), uintptr(unsafe.Pointer(&info)))
+		rc := d.vDecodeNoDelay(d.decPtr, &nal[0], int32(len(nal)), uintptr(unsafe.Pointer(&planes[0])), uintptr(unsafe.Pointer(&info)))
+		if rc != 0 && (nt == h264NALSPS || nt == h264NALPPS || nt == h264NALIDRSlice || nt == h264NALNonIDRSlice) {
+			lastErrRC = rc
+		}
 		runtime.KeepAlive(nal)
 		if info.iBufferStatus == 1 && planes[0] != 0 && planes[1] != 0 && planes[2] != 0 {
 			w := int(info.usrData.iWidth)
@@ -230,6 +266,10 @@ func (d *openH264Decoder) DecodeAccessUnit(annexB []byte, dst *image.RGBA) (*ima
 		}
 		runtime.KeepAlive(&planes)
 		runtime.KeepAlive(&info)
+		return true
+	})
+	if outImg == nil && lastErrRC != 0 {
+		return nil, fmt.Errorf("openh264 decode error (unsupported High-Profile 8x8dct or corrupted NAL): 0x%x", uint32(lastErrRC))
 	}
 	return outImg, nil
 }
@@ -250,13 +290,16 @@ func (d *openH264Decoder) Close() error {
 // ============================================================================
 
 const (
-	avCodecIDH264    int32 = 27
-	avPixFmtYUV420P  int32 = 0
-	avPixFmtYUVJ420P int32 = 12
-	avPixFmtNV12     int32 = 23
+	avCodecIDH264      int32 = 27
+	avPixFmtYUV420P    int32 = 0
+	avPixFmtYUVJ420P   int32 = 12
+	avPixFmtNV12       int32 = 23
+	avErrorEAGAINLinux int32 = -11
+	avErrorEAGAINDarw  int32 = -35
+	avErrorEOF         int32 = -541478725 // AVERROR_EOF = -('E' | ('O'<<8) | ('F'<<16) | (' '<<24))
 )
 
-// ABI-frozen prefix of AVFrame across FFmpeg 3.x / 4.x / 5.x / 6.x / 7.x on 64-bit platforms.
+// ABI-frozen prefix of AVFrame across FFmpeg 3.x / 4.x / 5.x / 6.x / 7.x / 8.x on 64-bit platforms.
 type avFramePrefix struct {
 	data         [8]uintptr
 	linesize     [8]int32
@@ -267,7 +310,7 @@ type avFramePrefix struct {
 	format       int32
 }
 
-// ABI-frozen prefix of AVPacket across FFmpeg 3.x / 4.x / 5.x / 6.x / 7.x on 64-bit platforms.
+// ABI-frozen prefix of AVPacket across FFmpeg 3.x / 4.x / 5.x / 6.x / 7.x / 8.x on 64-bit platforms.
 type avPacketPrefix struct {
 	buf  uintptr
 	pts  int64
@@ -292,6 +335,7 @@ var (
 	fnAVFrameUnref       func(frame uintptr)
 	fnAVCodecSendPacket  func(ctx uintptr, pkt uintptr) int32
 	fnAVCodecRecvFrame   func(ctx uintptr, frame uintptr) int32
+	fnAVOptSet           func(obj uintptr, name string, val string, searchFlags int32) int32
 )
 
 func ensureAVCodecLoaded() error {
@@ -310,10 +354,31 @@ func ensureAVCodecLoaded() error {
 			}
 		} else {
 			pairs = []libPair{
+				{avutil: []string{"libavutil.so.61"}, avcodec: []string{"libavcodec.so.63"}},
+				{avutil: []string{"libavutil.so.60"}, avcodec: []string{"libavcodec.so.62"}},
 				{avutil: []string{"libavutil.so.59"}, avcodec: []string{"libavcodec.so.61"}},
 				{avutil: []string{"libavutil.so.58"}, avcodec: []string{"libavcodec.so.60"}},
-				{avutil: []string{"libavutil.so.57", "/lib/x86_64-linux-gnu/libavutil.so.57", "/lib/aarch64-linux-gnu/libavutil.so.57"}, avcodec: []string{"libavcodec.so.59", "/lib/x86_64-linux-gnu/libavcodec.so.59", "/lib/aarch64-linux-gnu/libavcodec.so.59"}},
+				{
+					avutil:  []string{"libavutil.so.57", "/lib/x86_64-linux-gnu/libavutil.so.57", "/lib/aarch64-linux-gnu/libavutil.so.57"},
+					avcodec: []string{"libavcodec.so.59", "/lib/x86_64-linux-gnu/libavcodec.so.59", "/lib/aarch64-linux-gnu/libavcodec.so.59"},
+				},
 				{avutil: []string{"libavutil.so.56"}, avcodec: []string{"libavcodec.so.58"}},
+				{
+					avutil: appendGlobMatches(
+						[]string{"libavutil.so"},
+						"/usr/lib/libavutil.so*",
+						"/usr/lib64/libavutil.so*",
+						"/lib/*-linux-gnu/libavutil.so*",
+						"/usr/lib/*-linux-gnu/libavutil.so*",
+					),
+					avcodec: appendGlobMatches(
+						[]string{"libavcodec.so"},
+						"/usr/lib/libavcodec.so*",
+						"/usr/lib64/libavcodec.so*",
+						"/lib/*-linux-gnu/libavcodec.so*",
+						"/usr/lib/*-linux-gnu/libavcodec.so*",
+					),
+				},
 			}
 		}
 
@@ -366,6 +431,9 @@ func ensureAVCodecLoaded() error {
 			!bind(uH, &fnAVFrameUnref, "av_frame_unref") {
 			return
 		}
+		if optSym, oErr := purego.Dlsym(uH, "av_opt_set"); oErr == nil && optSym != 0 {
+			purego.RegisterFunc(&fnAVOptSet, optSym)
+		}
 	})
 	return avCodecErr
 }
@@ -389,6 +457,11 @@ func tryNewAVCodecH264Decoder() (H264Decoder, error) {
 	if ctx == 0 {
 		return nil, errors.New("avcodec_alloc_context3 failed")
 	}
+	if fnAVOptSet != nil {
+		// Enable AV_CODEC_FLAG_LOW_DELAY and single-thread zero-frame-lag decoding via ABI-safe AVOption API.
+		_ = fnAVOptSet(ctx, "flags", "+low_delay", 1)
+		_ = fnAVOptSet(ctx, "threads", "1", 1)
+	}
 	if rc := fnAVCodecOpen2(ctx, codec, 0); rc < 0 {
 		fnAVCodecFreeCtx(&ctx)
 		return nil, fmt.Errorf("avcodec_open2 failed: %d", rc)
@@ -410,27 +483,7 @@ func tryNewAVCodecH264Decoder() (H264Decoder, error) {
 
 func (d *avCodecH264Decoder) Name() string { return "h264-avcodec" }
 
-func (d *avCodecH264Decoder) DecodeAccessUnit(annexB []byte, dst *image.RGBA) (*image.RGBA, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.ctx == 0 || len(annexB) == 0 {
-		return nil, nil
-	}
-	if rc := fnAVNewPacket(d.pkt, int32(len(annexB))); rc < 0 {
-		return nil, fmt.Errorf("av_new_packet failed: %d", rc)
-	}
-	ph := (*avPacketPrefix)(cAddrToPtr(d.pkt))
-	if ph.data == 0 {
-		fnAVPacketUnref(d.pkt)
-		return nil, errors.New("av_new_packet null data")
-	}
-	copy(unsafe.Slice((*byte)(cAddrToPtr(ph.data)), len(annexB)), annexB)
-	sendRC := fnAVCodecSendPacket(d.ctx, d.pkt)
-	fnAVPacketUnref(d.pkt)
-	if sendRC < 0 {
-		return nil, nil
-	}
-
+func (d *avCodecH264Decoder) drainFramesLocked(dst *image.RGBA) *image.RGBA {
 	var outImg *image.RGBA
 	for fnAVCodecRecvFrame(d.ctx, d.frame) == 0 {
 		fh := (*avFramePrefix)(cAddrToPtr(d.frame))
@@ -458,6 +511,46 @@ func (d *avCodecH264Decoder) DecodeAccessUnit(annexB []byte, dst *image.RGBA) (*
 			}
 		}
 		fnAVFrameUnref(d.frame)
+	}
+	return outImg
+}
+
+func (d *avCodecH264Decoder) DecodeAccessUnit(annexB []byte, dst *image.RGBA) (*image.RGBA, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.ctx == 0 || len(annexB) == 0 {
+		return nil, nil
+	}
+	normalized := patchAnnexBAUForPipe(annexB)
+	if rc := fnAVNewPacket(d.pkt, int32(len(normalized))); rc < 0 {
+		return nil, fmt.Errorf("av_new_packet failed: %d", rc)
+	}
+	ph := (*avPacketPrefix)(cAddrToPtr(d.pkt))
+	if ph.data == 0 {
+		fnAVPacketUnref(d.pkt)
+		return nil, errors.New("av_new_packet null data")
+	}
+	copy(unsafe.Slice((*byte)(cAddrToPtr(ph.data)), len(normalized)), normalized)
+	sendRC := fnAVCodecSendPacket(d.ctx, d.pkt)
+	var preImg *image.RGBA
+	if sendRC == avErrorEAGAINLinux || sendRC == avErrorEAGAINDarw {
+		preImg = d.drainFramesLocked(dst)
+		if preImg != nil {
+			dst = preImg
+		}
+		sendRC = fnAVCodecSendPacket(d.ctx, d.pkt)
+	}
+	fnAVPacketUnref(d.pkt)
+	if sendRC < 0 && sendRC != avErrorEOF {
+		if preImg != nil {
+			return preImg, nil
+		}
+		return nil, fmt.Errorf("avcodec_send_packet error: %d", sendRC)
+	}
+
+	outImg := d.drainFramesLocked(dst)
+	if outImg == nil {
+		outImg = preImg
 	}
 	return outImg, nil
 }

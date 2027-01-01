@@ -3,9 +3,9 @@
 
 /**
  * @file vfs.go
- * @brief Pure-Go OpenHarmony HDC filesystem engine (file recv / file send channels +
- *        Toybox stat directory traversal) satisfying pkg/protocol.VFSSession for Filer
- *        and built-in Editor Ctrl+S saves.
+ * @brief Pure-Go OpenHarmony HDC filesystem engine (streaming file push / file pull channels +
+ *        exit-verified chunked shell fallback + Toybox stat directory traversal) satisfying
+ *        pkg/protocol.VFSSession for Filer and built-in Editor Ctrl+S saves.
  * @ingroup hdc
  */
 package hdc
@@ -31,6 +31,9 @@ const (
 	sIFMT  uint32 = 0o170000
 	sIFDIR uint32 = 0o040000
 	sIFLNK uint32 = 0o120000
+
+	hdcWriteChunkBytes = 24 * 1024
+	hdcRCExitSentinel  = "__MYTERM_RC="
 )
 
 func ohosModeToFSMode(raw uint32) (fs.FileMode, bool) {
@@ -168,11 +171,9 @@ func VFSReadDir(ctx context.Context, backend TransportBackend, privMode, dirPath
 // VFSOpenReader opens a file for reading via HDC `file pull` raw channel or clean binary `cat` stream.
 func VFSOpenReader(ctx context.Context, backend TransportBackend, privMode, filePath string, offset int64) (io.ReadCloser, error) {
 	filePath = cleanOHOSPath(filePath)
-	// First verify existence and permission via VFSStat so errors surface cleanly without partial stderr bytes.
 	if _, err := VFSStat(ctx, backend, privMode, filePath); err != nil {
 		return nil, err
 	}
-	// Try native HDC binary `file pull <path>` channel when unprivileged, falling back to binary-safe shell stream.
 	if privMode == "" {
 		if st, err := backend.OpenChannelStream(ctx, "file pull "+filePath); err == nil {
 			if offset > 0 {
@@ -196,40 +197,121 @@ func VFSOpenReader(ctx context.Context, backend TransportBackend, privMode, file
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
-// VFSOpenWriter opens a buffered/chunked io.WriteCloser that commits binary-safe payloads to filePath on the OpenHarmony device.
+// VFSOpenWriter opens a bounded-memory streaming io.WriteCloser that commits binary-safe payloads
+// via native HDC `file push` channel or exit-verified 24 KiB chunked shell writes.
 func VFSOpenWriter(ctx context.Context, backend TransportBackend, privMode, filePath string, opts protocol.WriteOptions) (io.WriteCloser, error) {
 	filePath = cleanOHOSPath(filePath)
 	perm := opts.Perm.Perm()
 	if perm == 0 {
 		perm = 0o644
 	}
-	var prefix []byte
-	if opts.Append {
-		if rc, err := VFSOpenReader(ctx, backend, privMode, filePath, 0); err == nil {
-			prefix, _ = io.ReadAll(rc)
-			_ = rc.Close()
+	if privMode == "" && !opts.Append && !strings.HasPrefix(filePath, "/data/app/") {
+		if st, err := backend.OpenChannelStream(ctx, fmt.Sprintf("file push %s,%o", filePath, perm)); err == nil && st != nil {
+			return &hdcFileWriter{
+				backend:    backend,
+				privMode:   privMode,
+				path:       filePath,
+				perm:       perm,
+				appendMode: false,
+				pushStream: st,
+			}, nil
 		}
 	}
-	w := &hdcFileWriter{
-		backend:  backend,
-		privMode: privMode,
-		path:     filePath,
-		perm:     perm,
+	return &hdcFileWriter{
+		backend:    backend,
+		privMode:   privMode,
+		path:       filePath,
+		perm:       perm,
+		appendMode: opts.Append,
+	}, nil
+}
+
+func checkHDCShellWriteOutput(targetPath string, out []byte) error {
+	raw := string(out)
+	lower := strings.ToLower(raw)
+	for _, fatalPhrase := range []string{
+		"permission denied",
+		"no space left on device",
+		"disk quota exceeded",
+		"read-only file system",
+		"input/output error",
+		"is a directory",
+		"not found",
+		"cannot create",
+	} {
+		if strings.Contains(lower, fatalPhrase) {
+			return fmt.Errorf("hdc: write %s failed: %s", targetPath, strings.TrimSpace(strings.Split(raw, hdcRCExitSentinel)[0]))
+		}
 	}
-	if len(prefix) > 0 {
-		_, _ = w.buf.Write(prefix)
+	if idx := strings.LastIndex(raw, hdcRCExitSentinel); idx >= 0 {
+		tail := strings.TrimSpace(raw[idx+len(hdcRCExitSentinel):])
+		if fields := strings.Fields(tail); len(fields) > 0 {
+			if rc, err := strconv.Atoi(fields[0]); err == nil && rc != 0 {
+				msg := strings.TrimSpace(raw[:idx])
+				if msg == "" {
+					msg = fmt.Sprintf("remote shell exited with status %d", rc)
+				}
+				return fmt.Errorf("hdc: write %s failed: %s", targetPath, msg)
+			}
+		}
 	}
-	return w, nil
+	return nil
 }
 
 type hdcFileWriter struct {
-	mu       sync.Mutex
-	backend  TransportBackend
-	privMode string
-	path     string
-	perm     fs.FileMode
-	buf      bytes.Buffer
-	closed   bool
+	mu          sync.Mutex
+	backend     TransportBackend
+	privMode    string
+	path        string
+	perm        fs.FileMode
+	appendMode  bool
+	pushStream  io.ReadWriteCloser
+	initialized bool
+	pending     []byte
+	writeErr    error
+	closed      bool
+}
+
+func (w *hdcFileWriter) ensureShellInitializedLocked() error {
+	if w.initialized {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	dir := path.Dir(w.path)
+	var initCmd string
+	if w.appendMode {
+		initCmd = fmt.Sprintf("mkdir -p %s && touch %s; printf '\\n%s%%d\\n' $?", ShellQuote(dir), ShellQuote(w.path), hdcRCExitSentinel)
+	} else {
+		initCmd = fmt.Sprintf("mkdir -p %s && : > %s; printf '\\n%s%%d\\n' $?", ShellQuote(dir), ShellQuote(w.path), hdcRCExitSentinel)
+	}
+	out, err := w.backend.ExecCommand(ctx, w.privMode, initCmd)
+	if err != nil {
+		return err
+	}
+	if cErr := checkHDCShellWriteOutput(w.path, out); cErr != nil {
+		return cErr
+	}
+	w.initialized = true
+	return nil
+}
+
+func (w *hdcFileWriter) flushShellChunkLocked(chunk []byte) error {
+	if err := w.ensureShellInitializedLocked(); err != nil {
+		return err
+	}
+	if len(chunk) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	b64 := base64.StdEncoding.EncodeToString(chunk)
+	appendCmd := fmt.Sprintf("printf '%%s' %s | base64 -d >> %s; printf '\\n%s%%d\\n' $?", ShellQuote(b64), ShellQuote(w.path), hdcRCExitSentinel)
+	out, err := w.backend.ExecCommand(ctx, w.privMode, appendCmd)
+	if err != nil {
+		return err
+	}
+	return checkHDCShellWriteOutput(w.path, out)
 }
 
 func (w *hdcFileWriter) Write(p []byte) (int, error) {
@@ -238,61 +320,80 @@ func (w *hdcFileWriter) Write(p []byte) (int, error) {
 	if w.closed {
 		return 0, io.ErrClosedPipe
 	}
-	return w.buf.Write(p)
+	if w.writeErr != nil {
+		return 0, w.writeErr
+	}
+	if w.pushStream != nil {
+		n, err := w.pushStream.Write(p)
+		if err != nil {
+			w.writeErr = err
+		}
+		return n, err
+	}
+
+	w.pending = append(w.pending, p...)
+	for len(w.pending) >= hdcWriteChunkBytes {
+		chunk := w.pending[:hdcWriteChunkBytes]
+		if err := w.flushShellChunkLocked(chunk); err != nil {
+			w.writeErr = err
+			return 0, err
+		}
+		copy(w.pending, w.pending[hdcWriteChunkBytes:])
+		w.pending = w.pending[:len(w.pending)-hdcWriteChunkBytes]
+	}
+	return len(p), nil
 }
 
 func (w *hdcFileWriter) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
-		return nil
+		return w.writeErr
 	}
 	w.closed = true
-	data := w.buf.Bytes()
 
-	// 1. Try native HDC `file push <path>,<octalPerm>` framed binary channel when unprivileged!
-	if w.privMode == "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		st, err := w.backend.OpenChannelStream(ctx, fmt.Sprintf("file push %s,%o", w.path, w.perm))
-		if err == nil {
-			_, wErr := st.Write(data)
-			cErr := st.Close()
-			cancel()
-			if wErr == nil && cErr == nil {
-				return nil
-			}
+	if w.pushStream != nil {
+		var cErr error
+		if fcs, ok := w.pushStream.(*FramedChannelStream); ok {
+			cErr = fcs.CloseWriteAndWait(5 * time.Second)
 		} else {
-			cancel()
+			cErr = w.pushStream.Close()
 		}
+		w.pushStream = nil
+		if w.writeErr != nil {
+			return w.writeErr
+		}
+		return cErr
 	}
 
-	// 2. Universal binary-safe chunked Base64 shell commit (works over any HDC server/hdcd build + root escalation!).
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	dir := path.Dir(w.path)
-	initCmd := fmt.Sprintf("mkdir -p %s && : > %s", ShellQuote(dir), ShellQuote(w.path))
-	if out, err := w.backend.ExecCommand(ctx, w.privMode, initCmd); err != nil {
+	if w.writeErr != nil {
+		w.pending = nil
+		return w.writeErr
+	}
+	if err := w.ensureShellInitializedLocked(); err != nil {
+		w.writeErr = err
+		w.pending = nil
 		return err
-	} else if strings.Contains(strings.ToLower(string(out)), "permission denied") {
-		return fmt.Errorf("permission denied writing %s", w.path)
 	}
-
-	const rawChunk = 24 * 1024
-	for off := 0; off < len(data); off += rawChunk {
-		end := off + rawChunk
-		if end > len(data) {
-			end = len(data)
-		}
-		b64 := base64.StdEncoding.EncodeToString(data[off:end])
-		appendCmd := fmt.Sprintf("printf '%%s' %s | base64 -d >> %s", ShellQuote(b64), ShellQuote(w.path))
-		out, err := w.backend.ExecCommand(ctx, w.privMode, appendCmd)
-		if err != nil {
+	if len(w.pending) > 0 {
+		if err := w.flushShellChunkLocked(w.pending); err != nil {
+			w.writeErr = err
+			w.pending = nil
 			return err
 		}
-		if strings.Contains(strings.ToLower(string(out)), "permission denied") {
-			return fmt.Errorf("permission denied writing %s", w.path)
-		}
+		w.pending = nil
 	}
-	_, _ = w.backend.ExecCommand(ctx, w.privMode, fmt.Sprintf("chmod %o %s", w.perm, ShellQuote(w.path)))
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	chmodCmd := fmt.Sprintf("chmod %o %s; printf '\\n%s%%d\\n' $?", w.perm, ShellQuote(w.path), hdcRCExitSentinel)
+	out, err := w.backend.ExecCommand(ctx, w.privMode, chmodCmd)
+	if err != nil {
+		w.writeErr = err
+		return err
+	}
+	if cErr := checkHDCShellWriteOutput(w.path, out); cErr != nil {
+		w.writeErr = cErr
+		return cErr
+	}
 	return nil
 }

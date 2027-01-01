@@ -86,7 +86,7 @@ type OpsManagerState struct {
 	AutoRefresh      *ui.Signal[bool]
 	pollBurst        AdaptivePollBurst
 	SortAlpha        *ui.Signal[bool]
-	ShowSystemTasks  *ui.Signal[bool] // "all", "active", "attention" 
+	ShowSystemTasks  *ui.Signal[bool] // "all", "active", "attention"
 	Items            *ui.Signal[[]ServerWorkloadItem]
 	ContainerRuntime *ui.Signal[string]
 	VMRuntime        *ui.Signal[string]
@@ -108,25 +108,25 @@ type OpsManagerState struct {
 	sudoCachedBuf []byte // Zeroizable session-only sudo password buffer
 
 	// Local .tar Import / Export, Commit & Rename Modal State
-	TarModalOpen    *ui.Signal[bool]
-	TarModalMode    *ui.Signal[string] // "export", "import", "commit", "rename"
-	TarImportKind   *ui.Signal[string] // "import" (container fs tar) or "load" (saved image tar)
-	TarTargetItem   *ui.Signal[ServerWorkloadItem]
-	TarLocalPath    *ui.Signal[string]
-	TarRepoOrName   *ui.Signal[string]
-	TarBusy         *ui.Signal[bool]
-	TarProgressText *ui.Signal[string]
-	SystemdUnits    *ui.Signal[[]opsprobe.SystemdUnit]
-	K8sPods         *ui.Signal[[]opsprobe.K8sPod]
-	K8sNamespace    *ui.Signal[string]
-	TmuxSessions    *ui.Signal[[]opsprobe.TmuxSession]
-	NewTmuxName     *ui.Signal[string]
-	CronJobs        *ui.Signal[[]opsprobe.CronJob]
-	UserCrontabRaw  *ui.Signal[string]
-	WinServices     *ui.Signal[[]opsprobe.WindowsService]
-	WinTasks        *ui.Signal[[]opsprobe.WindowsScheduledTask]
-	WSLDistros      *ui.Signal[[]opsprobe.WSLDistro]
-	LaunchdServices *ui.Signal[[]opsprobe.LaunchdService]
+	TarModalOpen           *ui.Signal[bool]
+	TarModalMode           *ui.Signal[string] // "export", "import", "commit", "rename"
+	TarImportKind          *ui.Signal[string] // "import" (container fs tar) or "load" (saved image tar)
+	TarTargetItem          *ui.Signal[ServerWorkloadItem]
+	TarLocalPath           *ui.Signal[string]
+	TarRepoOrName          *ui.Signal[string]
+	TarBusy                *ui.Signal[bool]
+	TarProgressText        *ui.Signal[string]
+	SystemdUnits           *ui.Signal[[]opsprobe.SystemdUnit]
+	K8sPods                *ui.Signal[[]opsprobe.K8sPod]
+	K8sNamespace           *ui.Signal[string]
+	TmuxSessions           *ui.Signal[[]opsprobe.TmuxSession]
+	NewTmuxName            *ui.Signal[string]
+	CronJobs               *ui.Signal[[]opsprobe.CronJob]
+	UserCrontabRaw         *ui.Signal[string]
+	WinServices            *ui.Signal[[]opsprobe.WindowsService]
+	WinTasks               *ui.Signal[[]opsprobe.WindowsScheduledTask]
+	WSLDistros             *ui.Signal[[]opsprobe.WSLDistro]
+	LaunchdServices        *ui.Signal[[]opsprobe.LaunchdService]
 	reprobeQueued          atomic.Bool
 	secondaryCountsWarmed  atomic.Bool
 	secondaryProbing       atomic.Bool
@@ -535,14 +535,14 @@ func (a *AppState) refreshServerWorkloadsInternal(tab *TabSession, quietBanner b
 		defer cancel()
 
 		var (
-			ep         containerctl.RuntimeEndpoint
-			ctrs       []containerctl.ContainerInfo
-			ctrErr     error
-			vmOut      string
-			lvVMs      []ServerWorkloadItem
-			lvPerm     *containerctlPermAlias
-			lvHandled  bool
-			wg         sync.WaitGroup
+			ep        containerctl.RuntimeEndpoint
+			ctrs      []containerctl.ContainerInfo
+			ctrErr    error
+			vmOut     string
+			lvVMs     []ServerWorkloadItem
+			lvPerm    *containerctlPermAlias
+			lvHandled bool
+			wg        sync.WaitGroup
 		)
 		vmCtx, vmCancel := context.WithTimeout(ctx, 4*time.Second)
 		defer vmCancel()
@@ -2202,23 +2202,23 @@ func renderContainersAndVMsPanelBody(app *AppState) {
 									app.RefreshServerWorkloads(tab)
 								}).Style(s.Width(88), s.MinWidth(0))
 
-							ui.Dynamic(func() {
-								rtBadge := ops.ContainerRuntime.Get()
-								if rtBadge != "" {
-									ui.Text(strings.ToUpper(rtBadge)).Style(
-										s.Font("monospace"),
-										s.FontSize(9.5),
-										s.FontWeight(s.Bold),
-										s.Padding(2, 6),
-										s.Radius(3),
-										s.Background(s.Palette.Background),
-										s.BorderWidth(1),
-										s.BorderColor(s.Palette.Border),
-										s.TextColor(s.Palette.Accent),
-										s.SingleLine(true),
-									)
-								}
-							})
+								ui.Dynamic(func() {
+									rtBadge := ops.ContainerRuntime.Get()
+									if rtBadge != "" {
+										ui.Text(strings.ToUpper(rtBadge)).Style(
+											s.Font("monospace"),
+											s.FontSize(9.5),
+											s.FontWeight(s.Bold),
+											s.Padding(2, 6),
+											s.Radius(3),
+											s.Background(s.Palette.Background),
+											s.BorderWidth(1),
+											s.BorderColor(s.Palette.Border),
+											s.TextColor(s.Palette.Accent),
+											s.SingleLine(true),
+										)
+									}
+								})
 							})
 						})
 
@@ -2306,7 +2306,9 @@ func renderContainersAndVMsPanelBody(app *AppState) {
 					ui.Row().Style(s.Gap(6), s.Wrap(true), s.Align(s.Center)).Children(func() {
 						ui.PrimaryButton(app.T("sudo.btn_open_modal")).OnClick(func() {
 							app.RequestPrivilegeModal(tab, dispURI, pe.Detail, func(cred EscalationCredential) {
-								app.SetCachedSessionEscalation(tab, cred)
+								if app.SudoUI != nil && app.SudoUI.RememberSession.Peek() {
+									app.SetCachedSessionEscalation(tab, cred)
+								}
 								app.EscalateOpsWithSudo(tab, cred.Password)
 							})
 						})
@@ -2388,15 +2390,15 @@ func renderContainersAndVMsPanelBody(app *AppState) {
 							}).
 							Style(
 								s.Width(22),
-							s.Height(22),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							s.Radius(4),
-							s.TextColor(s.Palette.TextMuted),
-							s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
-							s.Cursor(s.CursorPointer),
-							s.Shrink(0),
-						).
+								s.Height(22),
+								s.Align(s.Center),
+								s.Justify(s.Center),
+								s.Radius(4),
+								s.TextColor(s.Palette.TextMuted),
+								s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+								s.Cursor(s.CursorPointer),
+								s.Shrink(0),
+							).
 							Children(func() {
 								ui.Icon(IconMoreDots).Style(s.Width(13), s.Height(13))
 							})
@@ -2749,157 +2751,157 @@ func renderWorkloadCard(app *AppState, tab *TabSession, item ServerWorkloadItem)
 		}
 
 		ui.Column().
-		ContextMenu(func(m *ui.Menu) {
-			if item.Kind == WorkloadContainer {
-				populateContainerExtendedMenu(m, app, tab, item)
-			} else if item.Runtime == "virsh" || item.Runtime == "libvirt" {
-				populateKVMVMContextMenu(m, app, nil, nil, "", tab, item.Name, item.Running, item.Paused)
-			}
-		}).
-		Style(
-			s.Width(s.Fill),
-			s.Padding(6, 8),
-			s.Gap(4),
-			s.Radius(5),
-			s.Background(s.Palette.Background),
-			s.BorderWidth(1),
-			s.BorderColor(cardBorderCol),
-		).Children(func() {
-		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
-			ui.Box().Style(BadgeStyle(dotHex))
-			if item.Runtime != "" {
-				ui.Text(strings.ToUpper(item.Runtime)).Style(
-					s.Font("monospace"),
-					s.FontSize(8.5),
-					s.FontWeight(s.Bold),
-					s.TextColor(s.Palette.Accent),
-					s.Shrink(0),
-				)
-			}
-			ui.Text(item.Name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
-			if item.PodName != "" {
-				ui.Text("Pod:" + item.PodName).Style(
-					s.Font("monospace"),
-					s.FontSize(9),
-					s.TextColor(s.Palette.Warning),
-					s.SingleLine(true),
-				)
-			}
-			ui.Text(strings.ToUpper(item.State)).Style(s.Font("monospace"), s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(stateCol), s.Shrink(0))
-		})
-
-		subLine := item.ImageOrSpec
-		if item.Status != "" && !strings.EqualFold(item.Status, item.State) {
-			subLine += " · " + item.Status
-		}
-		ui.Text(subLine).Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-
-		if item.Ports != "" {
-			ui.Text(item.Ports).Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(s.Palette.Accent), s.SingleLine(true))
-		}
-
-		// Clean 1-Click Lifecycle, Shell, Export (.tar) & More Actions Row
-		rowWrap := item.Kind != WorkloadVM
-		ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center), s.Wrap(rowWrap), s.Padding(2, 0, 0, 0)).Children(func() {
-			if item.Kind == WorkloadVM {
-				isLibvirtVM := item.Runtime == "virsh" || item.Runtime == "libvirt"
-				if item.Running {
-					RenderUniformVMControlBtn(app.T("ops.btn_console"), app.TP("ops.btn_console")+" ("+item.Name+")", false, true, func() {
-						app.OpenWorkloadInteractiveTerminal(tab, item)
-					}).Label(app.TP("ops.btn_console") + " " + item.Name)
-					if isLibvirtVM {
-						RenderUniformVMControlBtn(app.T("kvm.btn_vnc_short"), app.TP("kvm.btn_vnc")+" ("+item.Name+")", false, true, func() {
-							app.OpenKVMDirectVMView("", tab, item.Name, "vnc")
-						}).Label("VNC " + item.Name)
-					}
+			ContextMenu(func(m *ui.Menu) {
+				if item.Kind == WorkloadContainer {
+					populateContainerExtendedMenu(m, app, tab, item)
+				} else if item.Runtime == "virsh" || item.Runtime == "libvirt" {
+					populateKVMVMContextMenu(m, app, nil, nil, "", tab, item.Name, item.Running, item.Paused)
 				}
+			}).
+			Style(
+				s.Width(s.Fill),
+				s.Padding(6, 8),
+				s.Gap(4),
+				s.Radius(5),
+				s.Background(s.Palette.Background),
+				s.BorderWidth(1),
+				s.BorderColor(cardBorderCol),
+			).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+				ui.Box().Style(BadgeStyle(dotHex))
+				if item.Runtime != "" {
+					ui.Text(strings.ToUpper(item.Runtime)).Style(
+						s.Font("monospace"),
+						s.FontSize(8.5),
+						s.FontWeight(s.Bold),
+						s.TextColor(s.Palette.Accent),
+						s.Shrink(0),
+					)
+				}
+				ui.Text(item.Name).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
+				if item.PodName != "" {
+					ui.Text("Pod:"+item.PodName).Style(
+						s.Font("monospace"),
+						s.FontSize(9),
+						s.TextColor(s.Palette.Warning),
+						s.SingleLine(true),
+					)
+				}
+				ui.Text(strings.ToUpper(item.State)).Style(s.Font("monospace"), s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(stateCol), s.Shrink(0))
+			})
+
+			subLine := item.ImageOrSpec
+			if item.Status != "" && !strings.EqualFold(item.Status, item.State) {
+				subLine += " · " + item.Status
+			}
+			ui.Text(subLine).Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+
+			if item.Ports != "" {
+				ui.Text(item.Ports).Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(s.Palette.Accent), s.SingleLine(true))
+			}
+
+			// Clean 1-Click Lifecycle, Shell, Export (.tar) & More Actions Row
+			rowWrap := item.Kind != WorkloadVM
+			ui.Row().Style(s.Width(s.Fill), s.Gap(4), s.Align(s.Center), s.Wrap(rowWrap), s.Padding(2, 0, 0, 0)).Children(func() {
+				if item.Kind == WorkloadVM {
+					isLibvirtVM := item.Runtime == "virsh" || item.Runtime == "libvirt"
+					if item.Running {
+						RenderUniformVMControlBtn(app.T("ops.btn_console"), app.TP("ops.btn_console")+" ("+item.Name+")", false, true, func() {
+							app.OpenWorkloadInteractiveTerminal(tab, item)
+						}).Label(app.TP("ops.btn_console") + " " + item.Name)
+						if isLibvirtVM {
+							RenderUniformVMControlBtn(app.T("kvm.btn_vnc_short"), app.TP("kvm.btn_vnc")+" ("+item.Name+")", false, true, func() {
+								app.OpenKVMDirectVMView("", tab, item.Name, "vnc")
+							}).Label("VNC " + item.Name)
+						}
+					}
+					if item.Paused {
+						RenderUniformVMControlBtn(app.T("ops.act_unpause"), "unpause "+item.Name, false, true, func() {
+							app.RunWorkloadLifecycleAction(tab, item, "unpause")
+						}).Label("Unpause " + item.Name)
+					} else if !item.Running {
+						RenderUniformVMControlBtn(app.T("ops.btn_start"), "start "+item.Name, false, true, func() {
+							app.RunWorkloadLifecycleAction(tab, item, "start")
+						}).Label(app.TP("ops.btn_start") + " " + item.Name)
+					}
+					if isLibvirtVM {
+						RenderUniformVMControlBtn(app.T("kvm.btn_config_short"), app.TP("kvm.btn_config_snap")+" ("+item.Name+")", false, true, func() {
+							app.OpenKVMWorkbenchTab("", tab, item.Name)
+						}).Label("Config " + item.Name)
+					} else if (item.Runtime == "qm" || item.Runtime == "pct") && app.HasFeature(FeatPVE) {
+						RenderUniformVMControlBtn(app.T("pve.welcome_pill"), app.TP("pve.menu_studio")+" ("+item.Name+")", false, true, func() {
+							app.OpenPVEWorkbenchTab("", tab)
+						}).Label("PVE " + item.Name)
+					}
+					if item.Running && !item.Paused {
+						RenderUniformVMControlBtn(app.T("ops.btn_shutdown"), "shutdown "+item.Name, false, true, func() {
+							app.RunWorkloadLifecycleAction(tab, item, "shutdown")
+						}).Label(app.TP("ops.btn_shutdown") + " " + item.Name)
+						RenderUniformVMControlBtn(app.T("ops.btn_restart"), "reboot "+item.Name, false, true, func() {
+							app.RunWorkloadLifecycleAction(tab, item, "reboot")
+						}).Label(app.TP("ops.btn_restart") + " " + item.Name)
+					}
+					return
+				}
+
+				if item.Running {
+					GhostPillButton(app.T("ops.btn_exec"), app.TP("ops.btn_exec")+" ("+item.Name+")", true, func() {
+						app.OpenWorkloadInteractiveTerminal(tab, item)
+					}).Label(app.TP("ops.btn_exec") + " " + item.Name)
+				}
+				if item.Kind == WorkloadContainer {
+					GhostPillButton(app.T("ops.btn_logs"), app.TP("ops.btn_logs")+" ("+item.Name+")", isLogsFocused, func() {
+						app.FetchWorkloadLogs(tab, item)
+					}).Label(app.TP("ops.btn_logs") + " " + item.Name)
+					GhostPillButton(app.T("ops.btn_inspect_short"), app.TP("ops.act_inspect")+" ("+item.Name+")", isInspectFocused, func() {
+						app.InspectWorkloadContainer(tab, item)
+					}).Label("Inspect " + item.Name)
+				}
+
 				if item.Paused {
-					RenderUniformVMControlBtn(app.T("ops.act_unpause"), "unpause "+item.Name, false, true, func() {
+					GhostPillButton(app.T("ops.act_unpause"), "unpause "+item.Name, true, func() {
 						app.RunWorkloadLifecycleAction(tab, item, "unpause")
 					}).Label("Unpause " + item.Name)
-				} else if !item.Running {
-					RenderUniformVMControlBtn(app.T("ops.btn_start"), "start "+item.Name, false, true, func() {
+				} else if item.Running {
+					GhostPillButton(app.T("ops.btn_stop"), "stop "+item.Name, false, func() {
+						app.RunWorkloadLifecycleAction(tab, item, "stop")
+					}).Label(app.TP("ops.btn_stop") + " " + item.Name)
+					GhostPillButton(app.T("ops.btn_restart"), "restart "+item.Name, false, func() {
+						app.RunWorkloadLifecycleAction(tab, item, "restart")
+					}).Label(app.TP("ops.btn_restart") + " " + item.Name)
+				} else {
+					GhostPillButton(app.T("ops.btn_start"), "start "+item.Name, true, func() {
 						app.RunWorkloadLifecycleAction(tab, item, "start")
 					}).Label(app.TP("ops.btn_start") + " " + item.Name)
 				}
-				if isLibvirtVM {
-					RenderUniformVMControlBtn(app.T("kvm.btn_config_short"), app.TP("kvm.btn_config_snap")+" ("+item.Name+")", false, true, func() {
-						app.OpenKVMWorkbenchTab("", tab, item.Name)
-					}).Label("Config " + item.Name)
-				} else if (item.Runtime == "qm" || item.Runtime == "pct") && app.HasFeature(FeatPVE) {
-					RenderUniformVMControlBtn(app.T("pve.welcome_pill"), app.TP("pve.menu_studio")+" ("+item.Name+")", false, true, func() {
-						app.OpenPVEWorkbenchTab("", tab)
-					}).Label("PVE " + item.Name)
+
+				if item.Kind == WorkloadContainer {
+					GhostPillButton(app.T("ops.btn_export_tar"), app.TP("ops.tar_export_title"), false, func() {
+						app.OpenContainerTarOrActionModal(tab, "export", item)
+					}).Label("Export " + item.Name)
+
+					ui.ButtonBase().
+						Label("More "+item.Name).
+						Tooltip(app.TP("ops.act_inspect")+" / "+app.TP("ops.act_stats")).
+						PopoverMenuButton(func(m *ui.Menu) {
+							populateContainerExtendedMenu(m, app, tab, item)
+						}).
+						Style(
+							s.Height(21),
+							s.Padding(0, 6),
+							s.Align(s.Center),
+							s.Justify(s.Center),
+							s.Radius(4),
+							s.TextColor(s.Palette.TextMuted),
+							s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+							s.Cursor(s.CursorPointer),
+						).
+						Children(func() {
+							ui.Text(app.T("ops.btn_more")).Style(s.FontSize(10.5))
+						})
 				}
-				if item.Running && !item.Paused {
-					RenderUniformVMControlBtn(app.T("ops.btn_shutdown"), "shutdown "+item.Name, false, true, func() {
-						app.RunWorkloadLifecycleAction(tab, item, "shutdown")
-					}).Label(app.TP("ops.btn_shutdown") + " " + item.Name)
-					RenderUniformVMControlBtn(app.T("ops.btn_restart"), "reboot "+item.Name, false, true, func() {
-						app.RunWorkloadLifecycleAction(tab, item, "reboot")
-					}).Label(app.TP("ops.btn_restart") + " " + item.Name)
-				}
-				return
-			}
-
-			if item.Running {
-				GhostPillButton(app.T("ops.btn_exec"), app.TP("ops.btn_exec")+" ("+item.Name+")", true, func() {
-					app.OpenWorkloadInteractiveTerminal(tab, item)
-				}).Label(app.TP("ops.btn_exec") + " " + item.Name)
-			}
-			if item.Kind == WorkloadContainer {
-				GhostPillButton(app.T("ops.btn_logs"), app.TP("ops.btn_logs")+" ("+item.Name+")", isLogsFocused, func() {
-					app.FetchWorkloadLogs(tab, item)
-				}).Label(app.TP("ops.btn_logs") + " " + item.Name)
-				GhostPillButton(app.T("ops.btn_inspect_short"), app.TP("ops.act_inspect")+" ("+item.Name+")", isInspectFocused, func() {
-					app.InspectWorkloadContainer(tab, item)
-				}).Label("Inspect " + item.Name)
-			}
-
-			if item.Paused {
-				GhostPillButton(app.T("ops.act_unpause"), "unpause "+item.Name, true, func() {
-					app.RunWorkloadLifecycleAction(tab, item, "unpause")
-				}).Label("Unpause " + item.Name)
-			} else if item.Running {
-				GhostPillButton(app.T("ops.btn_stop"), "stop "+item.Name, false, func() {
-					app.RunWorkloadLifecycleAction(tab, item, "stop")
-				}).Label(app.TP("ops.btn_stop") + " " + item.Name)
-				GhostPillButton(app.T("ops.btn_restart"), "restart "+item.Name, false, func() {
-					app.RunWorkloadLifecycleAction(tab, item, "restart")
-				}).Label(app.TP("ops.btn_restart") + " " + item.Name)
-			} else {
-				GhostPillButton(app.T("ops.btn_start"), "start "+item.Name, true, func() {
-					app.RunWorkloadLifecycleAction(tab, item, "start")
-				}).Label(app.TP("ops.btn_start") + " " + item.Name)
-			}
-
-			if item.Kind == WorkloadContainer {
-				GhostPillButton(app.T("ops.btn_export_tar"), app.TP("ops.tar_export_title"), false, func() {
-					app.OpenContainerTarOrActionModal(tab, "export", item)
-				}).Label("Export " + item.Name)
-
-				ui.ButtonBase().
-					Label("More " + item.Name).
-					Tooltip(app.TP("ops.act_inspect") + " / " + app.TP("ops.act_stats")).
-					PopoverMenuButton(func(m *ui.Menu) {
-						populateContainerExtendedMenu(m, app, tab, item)
-					}).
-					Style(
-						s.Height(21),
-						s.Padding(0, 6),
-						s.Align(s.Center),
-						s.Justify(s.Center),
-						s.Radius(4),
-						s.TextColor(s.Palette.TextMuted),
-						s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
-						s.Cursor(s.CursorPointer),
-					).
-					Children(func() {
-						ui.Text(app.T("ops.btn_more")).Style(s.FontSize(10.5))
-					})
-			}
+			})
 		})
-	})
 	})
 }
 
@@ -3088,7 +3090,6 @@ func RenderContainerTarAndActionModal(app *AppState) {
 		})
 	})
 }
-
 
 func inferContainerDatabaseEndpoint(item ServerWorkloadItem) (scheme string, port int) {
 	img := strings.ToLower(item.ImageOrSpec + " " + item.Name)

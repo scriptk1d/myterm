@@ -108,8 +108,9 @@ func (a *AppState) ShowToastWithAction(level ToastLevel, title, message, actionL
 		return ""
 	}
 	tone := levelToFeedbackTone(level)
+	actLbl := strings.TrimSpace(actionLabel)
 	for _, existing := range h.mgr.Items.Peek() {
-		if existing.Tone == tone && existing.Title == title && existing.Message == message {
+		if existing.Tone == tone && existing.Title == title && existing.Message == message && existing.ActionLabel == actLbl {
 			return existing.ID
 		}
 	}
@@ -208,6 +209,12 @@ func RenderToastOverlay(app *AppState) {
 		if app.SudoUI != nil && app.SudoUI.Open != nil {
 			_ = app.SudoUI.Open.Get()
 		}
+		if app.RelayDialogOpen != nil {
+			_ = app.RelayDialogOpen.Get()
+		}
+		if app.ScreenLocked != nil {
+			_ = app.ScreenLocked.Get()
+		}
 		if ch := app.ensureConfirmHub(); ch != nil && ch.open != nil {
 			_ = ch.open.Get()
 		}
@@ -280,4 +287,15 @@ func RenderStatusBarToastHistoryPill(app *AppState) {
 				ui.Text(lbl).Style(s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Danger), s.SingleLine(true))
 			})
 	})
+}
+
+// CleanupAppStateStores evicts app from package-level overlay, dialog, split-history, and driver stores when closing an AppState instance.
+func CleanupAppStateStores(app *AppState) {
+	if app == nil {
+		return
+	}
+	toastHubStore.Delete(app)
+	confirmHubStore.Delete(app)
+	splitHistoryStore.Delete(app)
+	vsphereNewConnUIStore.Delete(app)
 }

@@ -6,8 +6,8 @@
  * @file h264_mf_windows.go
  * @brief Zero-CGO (CGO_ENABLED=0) Windows 10/11 built-in MediaFoundation H.264 decoder
  *        (CLSID_CMSH264DecoderMFT in msmpeg2vdec.dll + mfplat.dll) invoked via direct COM
- *        vtable syscall.SyscallN with CODECAPI_AVLowLatencyMode=1 for zero-frame-delay output
- *        and zero external DLL or ffmpeg.exe installation requirements.
+ *        vtable syscall.SyscallN with CODECAPI_AVLowLatencyMode=1, cached COM IMFSample/IMFMediaBuffer
+ *        reuse, and MF_E_NOTACCEPTING drain recovery for zero-frame-delay 60-120 Hz output.
  * @ingroup adb
  */
 package adb
@@ -30,6 +30,7 @@ const (
 	coinitMultithreaded         uintptr = 0x0
 	mftMessageNotifyBeginStream uintptr = 0x10000000
 	mftMessageNotifyStartStream uintptr = 0x10000003
+	mfENotAccepting             uintptr = 0xC00D36B5
 	mfETransformNeedMoreInput   uintptr = 0xC00D6D72
 	mfETransformStreamChange    uintptr = 0xC00D6D61
 )
@@ -99,8 +100,14 @@ func comRelease(obj uintptr) {
 	}
 }
 
+// IMFAttributes vtable layout (mfobjects.h):
+// 0..2: QueryInterface, AddRef, Release
+// 3..6: GetItem, GetItemType, CompareItem, Compare
+// 7: GetUINT32, 8: GetUINT64, 9: GetDouble, 10: GetGUID
+// 11..20: GetStringLength..DeleteAllItems
+// 21: SetUINT32, 22: SetUINT64, 23: SetDouble, 24: SetGUID
+
 func imfAttrsSetGUID(attrs uintptr, key, val *mfGUID) uintptr {
-	// IMFAttributes::SetGUID is vtable index 24
 	hr, _, _ := syscall.SyscallN(comVtableMethod(attrs, 24), attrs, uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(val)))
 	runtime.KeepAlive(key)
 	runtime.KeepAlive(val)
@@ -108,30 +115,26 @@ func imfAttrsSetGUID(attrs uintptr, key, val *mfGUID) uintptr {
 }
 
 func imfAttrsGetGUID(attrs uintptr, key, outVal *mfGUID) uintptr {
-	// IMFAttributes::GetGUID is vtable index 14
-	hr, _, _ := syscall.SyscallN(comVtableMethod(attrs, 14), attrs, uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(outVal)))
+	hr, _, _ := syscall.SyscallN(comVtableMethod(attrs, 10), attrs, uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(outVal)))
 	runtime.KeepAlive(key)
 	runtime.KeepAlive(outVal)
 	return hr
 }
 
 func imfAttrsSetUINT32(attrs uintptr, key *mfGUID, val uint32) uintptr {
-	// IMFAttributes::SetUINT32 is vtable index 21
 	hr, _, _ := syscall.SyscallN(comVtableMethod(attrs, 21), attrs, uintptr(unsafe.Pointer(key)), uintptr(val))
 	runtime.KeepAlive(key)
 	return hr
 }
 
 func imfAttrsGetUINT32(attrs uintptr, key *mfGUID, out *uint32) uintptr {
-	// IMFAttributes::GetUINT32 is vtable index 11
-	hr, _, _ := syscall.SyscallN(comVtableMethod(attrs, 11), attrs, uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(out)))
+	hr, _, _ := syscall.SyscallN(comVtableMethod(attrs, 7), attrs, uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(out)))
 	runtime.KeepAlive(key)
 	return hr
 }
 
 func imfAttrsGetUINT64(attrs uintptr, key *mfGUID, out *uint64) uintptr {
-	// IMFAttributes::GetUINT64 is vtable index 12
-	hr, _, _ := syscall.SyscallN(comVtableMethod(attrs, 12), attrs, uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(out)))
+	hr, _, _ := syscall.SyscallN(comVtableMethod(attrs, 8), attrs, uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(out)))
 	runtime.KeepAlive(key)
 	return hr
 }
@@ -145,6 +148,13 @@ type winMFH264Decoder struct {
 	cropH       int
 	stride      int
 	outSampleSz uint32
+
+	inSample  uintptr
+	inBuf     uintptr
+	inCap     uint32
+	outSample uintptr
+	outBuf    uintptr
+	outCap    uint32
 }
 
 func newPlatformH264Decoder() (H264Decoder, error) {
@@ -171,14 +181,14 @@ func newPlatformH264Decoder() (H264Decoder, error) {
 		return nil, fmt.Errorf("CoCreateInstance(CMSH264DecoderMFT) failed: 0x%08x", uint32(hr))
 	}
 
-	// Enable CODECAPI_AVLowLatencyMode = 1 via IMFTransform::GetAttributes (vtable index 6) so frames emit with 0 reorder delay!
+	// Enable CODECAPI_AVLowLatencyMode = 1 via IMFTransform::GetAttributes (vtable index 8) so frames emit with 0 reorder delay.
 	var mftAttrs uintptr
-	if aHR, _, _ := syscall.SyscallN(comVtableMethod(mft, 6), mft, uintptr(unsafe.Pointer(&mftAttrs))); int32(aHR) >= 0 && mftAttrs != 0 {
+	if aHR, _, _ := syscall.SyscallN(comVtableMethod(mft, 8), mft, uintptr(unsafe.Pointer(&mftAttrs))); int32(aHR) >= 0 && mftAttrs != 0 {
 		_ = imfAttrsSetUINT32(mftAttrs, &guidCodecAPILowLatency, 1)
 		comRelease(mftAttrs)
 	}
 
-	// Set input type to MFVideoFormat_H264 via IMFTransform::SetInputType (vtable index 15)
+	// Set input type to MFVideoFormat_H264 via IMFTransform::SetInputType (vtable index 15).
 	var inType uintptr
 	if hr2, _, _ := procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&inType))); int32(hr2) < 0 || inType == 0 {
 		comRelease(mft)
@@ -246,9 +256,9 @@ func (d *winMFH264Decoder) configureNV12OutputLocked() error {
 		d.stride = d.surfW
 	}
 
-	// IMFTransform::GetOutputStreamInfo (vtable index 8)
+	// IMFTransform::GetOutputStreamInfo (vtable index 7)
 	var outInfo mftOutputStreamInfo
-	if sHR, _, _ := syscall.SyscallN(comVtableMethod(d.mft, 8), d.mft, 0, uintptr(unsafe.Pointer(&outInfo))); int32(sHR) >= 0 && outInfo.cbSize > 0 {
+	if sHR, _, _ := syscall.SyscallN(comVtableMethod(d.mft, 7), d.mft, 0, uintptr(unsafe.Pointer(&outInfo))); int32(sHR) >= 0 && outInfo.cbSize > 0 {
 		d.outSampleSz = outInfo.cbSize
 	} else if d.surfW > 0 && d.surfH > 0 {
 		d.outSampleSz = uint32(d.stride * d.surfH * 3 / 2)
@@ -258,80 +268,72 @@ func (d *winMFH264Decoder) configureNV12OutputLocked() error {
 	return nil
 }
 
-func createMFSampleWithBytes(data []byte, capSize uint32) (sample uintptr, mediaBuf uintptr, err error) {
-	if uint32(len(data)) > capSize {
-		capSize = uint32(len(data))
-	}
-	if capSize < 4096 {
-		capSize = 4096
+func allocReusableSamplePair(capSize uint32) (sample uintptr, mediaBuf uintptr, actualCap uint32, err error) {
+	if capSize < 64*1024 {
+		capSize = 64 * 1024
 	}
 	var buf uintptr
 	if hr, _, _ := procMFCreateMemoryBuffer.Call(uintptr(capSize), uintptr(unsafe.Pointer(&buf))); int32(hr) < 0 || buf == 0 {
-		return 0, 0, fmt.Errorf("MFCreateMemoryBuffer failed: 0x%08x", uint32(hr))
-	}
-	if len(data) > 0 {
-		// IMFMediaBuffer::Lock is vtable index 3; Unlock is 4; SetCurrentLength is 6
-		var pByte uintptr
-		var cbMax, cbCur uint32
-		if lHR, _, _ := syscall.SyscallN(comVtableMethod(buf, 3), buf, uintptr(unsafe.Pointer(&pByte)), uintptr(unsafe.Pointer(&cbMax)), uintptr(unsafe.Pointer(&cbCur))); int32(lHR) < 0 || pByte == 0 {
-			comRelease(buf)
-			return 0, 0, errors.New("IMFMediaBuffer::Lock failed")
-		}
-		copy(unsafe.Slice((*byte)(cAddrToPtr(pByte)), len(data)), data)
-		_, _, _ = syscall.SyscallN(comVtableMethod(buf, 4), buf)
-		_, _, _ = syscall.SyscallN(comVtableMethod(buf, 6), buf, uintptr(len(data)))
+		return 0, 0, 0, fmt.Errorf("MFCreateMemoryBuffer failed: 0x%08x", uint32(hr))
 	}
 	var smp uintptr
 	if hr, _, _ := procMFCreateSample.Call(uintptr(unsafe.Pointer(&smp))); int32(hr) < 0 || smp == 0 {
 		comRelease(buf)
-		return 0, 0, errors.New("MFCreateSample failed")
+		return 0, 0, 0, errors.New("MFCreateSample failed")
 	}
 	// IMFSample::AddBuffer is vtable index 42
 	if aHR, _, _ := syscall.SyscallN(comVtableMethod(smp, 42), smp, buf); int32(aHR) < 0 {
 		comRelease(smp)
 		comRelease(buf)
-		return 0, 0, errors.New("IMFSample::AddBuffer failed")
+		return 0, 0, 0, errors.New("IMFSample::AddBuffer failed")
 	}
-	return smp, buf, nil
+	return smp, buf, capSize, nil
 }
 
-func (d *winMFH264Decoder) DecodeAccessUnit(annexB []byte, dst *image.RGBA) (*image.RGBA, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.mft == 0 || len(annexB) == 0 {
-		return nil, nil
+func (d *winMFH264Decoder) ensureInputSampleLocked(need uint32) error {
+	if d.inSample != 0 && d.inBuf != 0 && d.inCap >= need {
+		return nil
 	}
-
-	// Track exact cropped dimensions from SPS so macroblock padding (e.g. 1088 vs 1080) is cropped cleanly.
-	nals, offs := SplitAnnexBNALs(annexB)
-	for i, nal := range nals {
-		body := nal[offs[i]:]
-		if len(body) > 0 && (body[0]&0x1f) == h264NALSPS {
-			if w, h, ok := ParseH264SPSDimensions(body); ok {
-				d.cropW = w
-				d.cropH = h
-			}
-		}
+	comRelease(d.inBuf)
+	comRelease(d.inSample)
+	d.inBuf, d.inSample, d.inCap = 0, 0, 0
+	allocSz := need
+	if allocSz < 256*1024 {
+		allocSz = 256 * 1024
 	}
-
-	inSample, inBuf, err := createMFSampleWithBytes(annexB, uint32(len(annexB)))
+	smp, buf, capSz, err := allocReusableSamplePair(allocSz)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	// IMFTransform::ProcessInput is vtable index 24
-	_, _, _ = syscall.SyscallN(comVtableMethod(d.mft, 24), d.mft, 0, inSample, 0)
-	comRelease(inBuf)
-	comRelease(inSample)
+	d.inSample, d.inBuf, d.inCap = smp, buf, capSz
+	return nil
+}
 
+func (d *winMFH264Decoder) ensureOutputSampleLocked(need uint32) error {
+	if d.outSample != 0 && d.outBuf != 0 && d.outCap >= need {
+		_, _, _ = syscall.SyscallN(comVtableMethod(d.outBuf, 6), d.outBuf, 0)
+		return nil
+	}
+	comRelease(d.outBuf)
+	comRelease(d.outSample)
+	d.outBuf, d.outSample, d.outCap = 0, 0, 0
+	smp, buf, capSz, err := allocReusableSamplePair(need)
+	if err != nil {
+		return err
+	}
+	d.outSample, d.outBuf, d.outCap = smp, buf, capSz
+	return nil
+}
+
+func (d *winMFH264Decoder) drainOutputsLocked(dst *image.RGBA) *image.RGBA {
 	var outImg *image.RGBA
 	for iter := 0; iter < 8; iter++ {
-		outSample, outBuf, sErr := createMFSampleWithBytes(nil, d.outSampleSz)
-		if sErr != nil {
+		if err := d.ensureOutputSampleLocked(d.outSampleSz); err != nil {
 			break
 		}
 		outData := mftOutputDataBuffer{
 			dwStreamID: 0,
-			pSample:    outSample,
+			pSample:    d.outSample,
 		}
 		var outStatus uint32
 		// IMFTransform::ProcessOutput is vtable index 25
@@ -348,42 +350,97 @@ func (d *winMFH264Decoder) DecodeAccessUnit(annexB []byte, dst *image.RGBA) (*im
 		}
 
 		if pHR == mfETransformStreamChange {
-			comRelease(outBuf)
-			comRelease(outSample)
 			_ = d.configureNV12OutputLocked()
 			continue
 		}
 		if pHR == mfETransformNeedMoreInput || int32(pHR) < 0 {
-			comRelease(outBuf)
-			comRelease(outSample)
 			break
 		}
 
 		var pByte uintptr
 		var cbMax, cbCur uint32
-		if lHR, _, _ := syscall.SyscallN(comVtableMethod(outBuf, 3), outBuf, uintptr(unsafe.Pointer(&pByte)), uintptr(unsafe.Pointer(&cbMax)), uintptr(unsafe.Pointer(&cbCur))); int32(lHR) >= 0 && pByte != 0 && cbCur > 0 {
+		if lHR, _, _ := syscall.SyscallN(comVtableMethod(d.outBuf, 3), d.outBuf, uintptr(unsafe.Pointer(&pByte)), uintptr(unsafe.Pointer(&cbMax)), uintptr(unsafe.Pointer(&cbCur))); int32(lHR) >= 0 && pByte != 0 && cbCur > 0 {
 			surfW, surfH := d.surfW, d.surfH
 			stride := d.stride
 			if stride <= 0 {
 				stride = surfW
 			}
 			dispW, dispH := surfW, surfH
-			if d.cropW > 0 && d.cropW <= surfW {
+			if d.cropW > 0 && (surfW == 0 || d.cropW <= surfW) {
 				dispW = d.cropW
 			}
-			if d.cropH > 0 && d.cropH <= surfH {
+			if d.cropH > 0 && (surfH == 0 || d.cropH <= surfH) {
 				dispH = d.cropH
 			}
+			if surfH <= 0 {
+				surfH = (dispH + 15) &^ 15
+			}
+			if stride <= 0 {
+				stride = (dispW + 15) &^ 15
+			}
 			yLen := stride * surfH
-			if dispW > 0 && dispH > 0 && int(cbCur) >= yLen+stride*(dispH/2) {
+			if dispW > 0 && dispH > 0 && int(cbCur) >= yLen+stride*((dispH+1)/2) {
 				raw := unsafe.Slice((*byte)(cAddrToPtr(pByte)), cbCur)
 				outImg = convertNV12ToRGBA(dst, dispW, dispH, raw[:yLen], raw[yLen:], stride, stride)
 				dst = outImg
 			}
-			_, _, _ = syscall.SyscallN(comVtableMethod(outBuf, 4), outBuf)
+			_, _, _ = syscall.SyscallN(comVtableMethod(d.outBuf, 4), d.outBuf)
 		}
-		comRelease(outBuf)
-		comRelease(outSample)
+	}
+	return outImg
+}
+
+func (d *winMFH264Decoder) DecodeAccessUnit(annexB []byte, dst *image.RGBA) (*image.RGBA, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.mft == 0 || len(annexB) == 0 {
+		return nil, nil
+	}
+
+	normalized := patchAnnexBAUForPipe(annexB)
+	ForEachAnnexBNAL(normalized, func(nal []byte, bodyOffset int) bool {
+		body := nal[bodyOffset:]
+		if len(body) > 0 && (body[0]&0x1f) == h264NALSPS {
+			if w, h, ok := ParseH264SPSDimensions(body); ok {
+				d.cropW = w
+				d.cropH = h
+			}
+		}
+		return true
+	})
+
+	if err := d.ensureInputSampleLocked(uint32(len(normalized))); err != nil {
+		return nil, err
+	}
+	var pByte uintptr
+	var cbMax, cbCur uint32
+	if lHR, _, _ := syscall.SyscallN(comVtableMethod(d.inBuf, 3), d.inBuf, uintptr(unsafe.Pointer(&pByte)), uintptr(unsafe.Pointer(&cbMax)), uintptr(unsafe.Pointer(&cbCur))); int32(lHR) < 0 || pByte == 0 {
+		return nil, errors.New("IMFMediaBuffer::Lock(input) failed")
+	}
+	copy(unsafe.Slice((*byte)(cAddrToPtr(pByte)), len(normalized)), normalized)
+	_, _, _ = syscall.SyscallN(comVtableMethod(d.inBuf, 4), d.inBuf)
+	_, _, _ = syscall.SyscallN(comVtableMethod(d.inBuf, 6), d.inBuf, uintptr(len(normalized)))
+
+	// IMFTransform::ProcessInput is vtable index 24
+	inHR, _, _ := syscall.SyscallN(comVtableMethod(d.mft, 24), d.mft, 0, d.inSample, 0)
+	var preImg *image.RGBA
+	if inHR == mfENotAccepting {
+		preImg = d.drainOutputsLocked(dst)
+		if preImg != nil {
+			dst = preImg
+		}
+		inHR, _, _ = syscall.SyscallN(comVtableMethod(d.mft, 24), d.mft, 0, d.inSample, 0)
+	}
+	if int32(inHR) < 0 && inHR != mfENotAccepting {
+		if preImg != nil {
+			return preImg, nil
+		}
+		return nil, fmt.Errorf("IMFTransform::ProcessInput failed: 0x%08x", uint32(inHR))
+	}
+
+	outImg := d.drainOutputsLocked(dst)
+	if outImg == nil {
+		outImg = preImg
 	}
 	return outImg, nil
 }
@@ -391,6 +448,12 @@ func (d *winMFH264Decoder) DecodeAccessUnit(annexB []byte, dst *image.RGBA) (*im
 func (d *winMFH264Decoder) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	comRelease(d.inBuf)
+	comRelease(d.inSample)
+	comRelease(d.outBuf)
+	comRelease(d.outSample)
+	d.inBuf, d.inSample, d.inCap = 0, 0, 0
+	d.outBuf, d.outSample, d.outCap = 0, 0, 0
 	if d.mft != 0 {
 		comRelease(d.mft)
 		d.mft = 0

@@ -15,6 +15,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
+	"sync/atomic"
+	"sync"
 )
 
 // ForwardSpec describes an OpenSSH `LocalForward`, `RemoteForward`, or `DynamicForward` directive.
@@ -136,7 +139,14 @@ const (
 	maxSSHConfigFileBytes    = 2 << 20 // 2 MiB per config file
 )
 
+type cachedConfigFileStat struct {
+	path      string
+	mtimeNano int64
+	size      int64
+}
+
 type sshConfigIncludeState struct {
+	visitedStats []cachedConfigFileStat
 	allowInclude bool
 	openedFiles  int
 	ancestors    map[string]bool
@@ -208,6 +218,11 @@ func loadBlocksRecursive(filePath string, depth int, initialPatterns []string, s
 	defer f.Close()
 
 	st.openedFiles++
+	st.visitedStats = append(st.visitedStats, cachedConfigFileStat{
+		path:      canonical,
+		mtimeNano: fi.ModTime().UnixNano(),
+		size:      fi.Size(),
+	})
 	st.ancestors[canonical] = true
 	defer delete(st.ancestors, canonical)
 
@@ -398,6 +413,99 @@ func normalizeBindSpec(tok string) string {
 // ResolveProxyJumpFromFile resolves OpenSSH Host aliases inside jumpSpec against configPath
 // (defaulting to ~/.ssh/config). Only hops matching a specific (non-catch-all) Host pattern
 // are rewritten so raw IP/hostname jump specs are left untouched.
+type cachedSSHConfigBlocks struct {
+	rootMtimeNano int64
+	rootSize      int64
+	files         []cachedConfigFileStat
+	blocks        []rawHostBlock
+	validatedAt   time.Time
+}
+
+var (
+	sshBlocksCacheMu    sync.RWMutex
+	sshBlocksCache      = make(map[string]*cachedSSHConfigBlocks)
+	sshBlocksParseCount atomic.Int64
+)
+
+// InvalidateConfigCache clears cached parsed OpenSSH config blocks.
+func InvalidateConfigCache() {
+	sshBlocksCacheMu.Lock()
+	clear(sshBlocksCache)
+	sshBlocksCacheMu.Unlock()
+}
+
+// ConfigCacheParseCount returns the cumulative number of full disk parses triggered by ResolveProxyJumpFromFile.
+func ConfigCacheParseCount() int64 {
+	return sshBlocksParseCount.Load()
+}
+
+func loadBlocksCached(configPath string) ([]rawHostBlock, error) {
+	expanded := filepath.Clean(expandHome(configPath))
+	if abs, err := filepath.Abs(expanded); err == nil {
+		expanded = abs
+	}
+	rootFI, err := os.Stat(expanded)
+	if err != nil {
+		return nil, err
+	}
+	rootMtime := rootFI.ModTime().UnixNano()
+	rootSize := rootFI.Size()
+
+	sshBlocksCacheMu.RLock()
+	ent := sshBlocksCache[expanded]
+	sshBlocksCacheMu.RUnlock()
+	if ent != nil && ent.rootMtimeNano == rootMtime && ent.rootSize == rootSize {
+		allMatch := true
+		for _, fs := range ent.files {
+			fi, sErr := os.Stat(fs.path)
+			if sErr != nil || fi.ModTime().UnixNano() != fs.mtimeNano || fi.Size() != fs.size {
+				allMatch = false
+				break
+			}
+		}
+		if allMatch {
+			return ent.blocks, nil
+		}
+	}
+
+	sshBlocksCacheMu.Lock()
+	defer sshBlocksCacheMu.Unlock()
+	if ent = sshBlocksCache[expanded]; ent != nil && ent.rootMtimeNano == rootMtime && ent.rootSize == rootSize {
+		allMatch := true
+		for _, fs := range ent.files {
+			fi, sErr := os.Stat(fs.path)
+			if sErr != nil || fi.ModTime().UnixNano() != fs.mtimeNano || fi.Size() != fs.size {
+				allMatch = false
+				break
+			}
+		}
+		if allMatch {
+			return ent.blocks, nil
+		}
+	}
+
+	st := &sshConfigIncludeState{
+		allowInclude: true,
+		ancestors:    make(map[string]bool),
+	}
+	blocks, err := loadBlocksRecursive(expanded, 0, []string{"*"}, st)
+	if err != nil {
+		return nil, err
+	}
+	sshBlocksParseCount.Add(1)
+	if len(sshBlocksCache) >= 32 {
+		clear(sshBlocksCache)
+	}
+	sshBlocksCache[expanded] = &cachedSSHConfigBlocks{
+		rootMtimeNano: rootMtime,
+		rootSize:      rootSize,
+		files:         st.visitedStats,
+		blocks:        blocks,
+		validatedAt:   time.Now(),
+	}
+	return blocks, nil
+}
+
 func ResolveProxyJumpFromFile(jumpSpec, configPath string) string {
 	trimmed := strings.TrimSpace(jumpSpec)
 	if trimmed == "" || strings.EqualFold(trimmed, "none") {
@@ -409,11 +517,7 @@ func ResolveProxyJumpFromFile(jumpSpec, configPath string) string {
 	if strings.TrimSpace(configPath) == "" {
 		return trimmed
 	}
-	st := &sshConfigIncludeState{
-		allowInclude: true,
-		ancestors:    make(map[string]bool),
-	}
-	blocks, err := loadBlocksRecursive(expandHome(configPath), 0, []string{"*"}, st)
+	blocks, err := loadBlocksCached(configPath)
 	if err != nil || len(blocks) == 0 {
 		return trimmed
 	}
@@ -733,7 +837,7 @@ func resolveProxyJumpWithBudget(jumpSpec string, blocks []rawHostBlock, requireS
 	if remaining != nil && *remaining <= 0 {
 		return ""
 	}
-	rawHops := strings.Split(trimmed, ",")
+	rawHops := SplitProxyJumpHops(trimmed)
 	resolvedHops := make([]string, 0, len(rawHops))
 	for _, raw := range rawHops {
 		if remaining != nil && *remaining <= 0 {
@@ -820,7 +924,7 @@ func resolveProxyJumpWithBudget(jumpSpec string, blocks []rawHostBlock, requireS
 		}
 		hkPolicy := mapStrictHostKeyPolicy(merged["stricthostkeychecking"])
 
-		needURI := parsed.scheme != "" || len(parsed.query) > 0 || idFile != "" || certFile != "" || idAgent != "" || hkPolicy != ""
+		needURI := parsed.scheme != "" || parsed.hasPassword || len(parsed.query) > 0 || idFile != "" || certFile != "" || idAgent != "" || hkPolicy != ""
 		if needURI {
 			q := url.Values{}
 			for k, vals := range parsed.query {
@@ -869,7 +973,7 @@ func resolveProxyJumpWithBudget(jumpSpec string, blocks []rawHostBlock, requireS
 				}
 				*remaining--
 			}
-			resolvedHops = append(resolvedHops, u.String())
+			resolvedHops = append(resolvedHops, escapeCommasInURIUserinfo(u.String()))
 			continue
 		}
 
@@ -1220,6 +1324,68 @@ func blockHasWildcard(patterns []string) bool {
 		if strings.ContainsAny(p, "*?") {
 			return true
 		}
+	}
+	return false
+}
+
+// escapeCommasInURIUserinfo percent-encodes literal commas inside URI userinfo so comma-joined ProxyJump lists never split inside passwords.
+func escapeCommasInURIUserinfo(rawURI string) string {
+	schemeIdx := strings.Index(rawURI, "://")
+	if schemeIdx < 0 {
+		return rawURI
+	}
+	rest := rawURI[schemeIdx+3:]
+	slashIdx := strings.IndexAny(rest, "/?#")
+	auth := rest
+	suffix := ""
+	if slashIdx >= 0 {
+		auth = rest[:slashIdx]
+		suffix = rest[slashIdx:]
+	}
+	atIdx := strings.LastIndexByte(auth, '@')
+	if atIdx < 0 || !strings.Contains(auth[:atIdx], ",") {
+		return rawURI
+	}
+	return rawURI[:schemeIdx+3] + strings.ReplaceAll(auth[:atIdx], ",", "%2C") + auth[atIdx:] + suffix
+}
+
+// SplitProxyJumpHops splits a comma-delimited ProxyJump specification while preserving commas inside inline user:password@host credentials.
+func SplitProxyJumpHops(spec string) []string {
+	parts := strings.Split(spec, ",")
+	if len(parts) <= 1 {
+		return parts
+	}
+	out := make([]string, 0, len(parts))
+	for i := 0; i < len(parts); i++ {
+		cur := parts[i]
+		for i+1 < len(parts) && isIncompleteUserPassHopPrefix(cur) && strings.Contains(parts[i+1], "@") {
+			i++
+			cur += "," + parts[i]
+		}
+		out = append(out, cur)
+	}
+	return out
+}
+
+func isIncompleteUserPassHopPrefix(seg string) bool {
+	s := strings.TrimSpace(seg)
+	if s == "" {
+		return false
+	}
+	if idx := strings.Index(s, "://"); idx >= 0 {
+		s = s[idx+3:]
+	}
+	colon := strings.IndexByte(s, ':')
+	if colon <= 0 {
+		return false
+	}
+	afterColon := s[colon+1:]
+	// If there is no '@' after ':', check whether afterColon is a numeric port (valid host:port hop) vs password prefix.
+	if at := strings.LastIndexByte(afterColon, '@'); at < 0 {
+		if p, err := strconv.Atoi(afterColon); err == nil && p >= 1 && p <= 65535 {
+			return false
+		}
+		return true
 	}
 	return false
 }

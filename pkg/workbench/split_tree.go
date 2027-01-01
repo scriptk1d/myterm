@@ -445,13 +445,11 @@ func RenderSplitNodeTree(app *AppState, node *SplitNode, leafIndexMap map[string
 	firstChild := node.First
 	secondChild := node.Second
 
-	splitterPointerDown := false
-	splitterDragged := false
-	origPct := pctSig.Peek()
+	dragSt := app.ensureSplitBranchDragState(branchID, pctSig.Peek())
 
 	ui.Effect(func() {
 		p := pctSig.Get()
-		if splitterPointerDown {
+		if dragSt.isPointerDown() {
 			return
 		}
 		if p <= 14.0 {
@@ -476,38 +474,31 @@ func RenderSplitNodeTree(app *AppState, node *SplitNode, leafIndexMap map[string
 	sp.Limits(ui.SplitLimits{FirstMin: 0, SecondMin: 0}).
 		Reset(50).
 		OnChange(func() {
-			splitterDragged = true
+			dragSt.markDragged()
 		}).
 		OnPointer(func(pe ui.PointerEvent) {
 			if pe.Kind == ui.PointerCancel {
-				if splitterDragged {
-					pctSig.Set(origPct)
+				if orig, wasDragged := dragSt.cancel(); wasDragged {
+					pctSig.Set(orig)
 				}
-				splitterPointerDown = false
-				splitterDragged = false
 			}
 		}).
 		ObserveInput(func(ev ui.InputEvent) {
 			switch ev.Kind {
 			case ui.InputPointerDown:
-				splitterPointerDown = true
-				splitterDragged = false
-				origPct = pctSig.Peek()
+				dragSt.begin(pctSig.Peek())
 
 			case ui.InputKeyDown:
-				if (splitterPointerDown || splitterDragged) && ev.Key == ui.KeyEscape {
-					pctSig.Set(origPct)
-					splitterPointerDown = false
-					splitterDragged = false
+				if ev.Key == ui.KeyEscape {
+					if orig, active := dragSt.cancelIfActive(); active {
+						pctSig.Set(orig)
+					}
 				}
 			case ui.InputPointerUp:
-				wasDragged := splitterDragged
-				splitterPointerDown = false
-				splitterDragged = false
-				if wasDragged {
+				if orig, wasDragged := dragSt.finish(); wasDragged {
 					p := pctSig.Peek()
-					if p != origPct {
-						app.PushExplicitSplitRatioUndo(branchID, origPct)
+					if p != orig {
+						app.PushExplicitSplitRatioUndo(branchID, orig)
 					}
 					if p <= 14.0 {
 						app.collapseSplitBranchByDrag(branchID, true)
@@ -747,10 +738,79 @@ type splitSnapshotNode struct {
 	Second *splitSnapshotNode
 }
 
+type splitBranchDragState struct {
+	mu          sync.Mutex
+	pointerDown bool
+	dragged     bool
+	origPct     float32
+}
+
+func (d *splitBranchDragState) isPointerDown() bool {
+	if d == nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.pointerDown
+}
+
+func (d *splitBranchDragState) begin(cur float32) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.pointerDown = true
+	d.dragged = false
+	d.origPct = cur
+	d.mu.Unlock()
+}
+
+func (d *splitBranchDragState) markDragged() {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.dragged = true
+	d.mu.Unlock()
+}
+
+func (d *splitBranchDragState) cancel() (float32, bool) {
+	if d == nil {
+		return 50, false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	was := d.dragged
+	orig := d.origPct
+	d.pointerDown = false
+	d.dragged = false
+	return orig, was
+}
+
+func (d *splitBranchDragState) cancelIfActive() (float32, bool) {
+	if d == nil {
+		return 50, false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.pointerDown && !d.dragged {
+		return 50, false
+	}
+	orig := d.origPct
+	d.pointerDown = false
+	d.dragged = false
+	return orig, true
+}
+
+func (d *splitBranchDragState) finish() (float32, bool) {
+	return d.cancel()
+}
+
 type splitLayoutHistory struct {
-	mu   sync.Mutex
-	undo []*splitSnapshotNode
-	redo []*splitSnapshotNode
+	mu         sync.Mutex
+	undo       []*splitSnapshotNode
+	redo       []*splitSnapshotNode
+	dragStates map[string]*splitBranchDragState
 }
 
 var splitHistoryStore sync.Map // map[*AppState]*splitLayoutHistory
@@ -762,9 +822,29 @@ func (a *AppState) ensureSplitHistory() *splitLayoutHistory {
 	if v, ok := splitHistoryStore.Load(a); ok {
 		return v.(*splitLayoutHistory)
 	}
-	h := &splitLayoutHistory{}
+	h := &splitLayoutHistory{
+		dragStates: make(map[string]*splitBranchDragState),
+	}
 	actual, _ := splitHistoryStore.LoadOrStore(a, h)
 	return actual.(*splitLayoutHistory)
+}
+
+func (a *AppState) ensureSplitBranchDragState(branchID string, initPct float32) *splitBranchDragState {
+	h := a.ensureSplitHistory()
+	if h == nil {
+		return &splitBranchDragState{origPct: initPct}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.dragStates == nil {
+		h.dragStates = make(map[string]*splitBranchDragState)
+	}
+	st := h.dragStates[branchID]
+	if st == nil {
+		st = &splitBranchDragState{origPct: initPct}
+		h.dragStates[branchID] = st
+	}
+	return st
 }
 
 func captureSplitSnapshot(n *SplitNode) *splitSnapshotNode {
@@ -936,16 +1016,39 @@ func (a *AppState) RedoSplitLayout() bool {
 	return true
 }
 
-// AdjustActiveSplitRatio shifts the split branch ratio containing the active pane by deltaPct (UI6 keyboard parity).
+func findImmediateParentSplitBranch(n *SplitNode, activeTabID string) *SplitNode {
+	if n == nil || n.isLeaf() || activeTabID == "" {
+		return nil
+	}
+	if (n.First != nil && n.First.isLeaf() && n.First.TabID == activeTabID) ||
+		(n.Second != nil && n.Second.isLeaf() && n.Second.TabID == activeTabID) {
+		return n
+	}
+	if hit := findImmediateParentSplitBranch(n.First, activeTabID); hit != nil {
+		return hit
+	}
+	return findImmediateParentSplitBranch(n.Second, activeTabID)
+}
+
+// AdjustActiveSplitRatio shifts the immediate parent split branch ratio containing the active pane by deltaPct (UI6 keyboard parity).
 func (a *AppState) AdjustActiveSplitRatio(deltaPct float32) bool {
 	if a == nil || a.SplitRoot == nil || deltaPct == 0 {
 		return false
 	}
 	root := a.SplitRoot.Peek()
-	if root == nil || root.isLeaf() || root.Pct == nil {
+	if root == nil || root.isLeaf() {
 		return false
 	}
-	cur := root.Pct.Peek()
+	target := root
+	if a.ActiveTabID != nil {
+		if parent := findImmediateParentSplitBranch(root, a.ActiveTabID.Peek()); parent != nil {
+			target = parent
+		}
+	}
+	if target.Pct == nil {
+		return false
+	}
+	cur := target.Pct.Peek()
 	next := cur + deltaPct
 	if next < 16 {
 		next = 16
@@ -956,7 +1059,7 @@ func (a *AppState) AdjustActiveSplitRatio(deltaPct float32) bool {
 		return false
 	}
 	a.PushSplitLayoutUndo()
-	root.Pct.Set(next)
+	target.Pct.Set(next)
 	return true
 }
 

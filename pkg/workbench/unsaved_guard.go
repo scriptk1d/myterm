@@ -17,6 +17,8 @@ import (
 
 	"github.com/scriptk1d/nothing/dialog"
 	"github.com/scriptk1d/nothing/ui"
+
+	"myterm/pkg/vsphere"
 )
 
 // FormTouchTracker implements UI5 blur/touched validation gating so form errors only appear
@@ -91,6 +93,30 @@ func (ft *FormTouchTracker) ShouldShowError(fieldKey, errText string) string {
 	return ""
 }
 
+func computeVSphereDirtyFromValues(inv *vsphere.Inventory, selKind, selRef, curCPU, curMem, curNotes, notesLoadedRef string) bool {
+	notesInitialized := (notesLoadedRef != "" && notesLoadedRef == selRef) || curNotes != "" 
+	if selKind != "vm" || inv == nil || selRef == "" {
+		return false
+	}
+	curCPU = strings.TrimSpace(curCPU)
+	curMem = strings.TrimSpace(curMem)
+	for _, vm := range inv.VMs {
+		if vm.RefID == selRef {
+			if curCPU != "" && curCPU != strconv.Itoa(int(vm.NumCPU)) {
+				return true
+			}
+			if curMem != "" && curMem != strconv.Itoa(int(vm.MemoryMB)) {
+				return true
+			}
+			if (notesInitialized || curNotes != "") && curNotes != vm.Annotation {
+				return true
+			}
+			return false
+		}
+	}
+	return false
+}
+
 // IsTabDirtyPeek checks non-reactively whether tab holds unsaved editor or studio configuration edits (UI5).
 func (a *AppState) IsTabDirtyPeek(tab *TabSession) bool {
 	if tab == nil {
@@ -101,36 +127,24 @@ func (a *AppState) IsTabDirtyPeek(tab *TabSession) bool {
 		return tab.EditorDirty != nil && tab.EditorDirty.Peek()
 	case TabKindVSphere:
 		st := getVSphereStudioForTab(tab)
-		if st == nil || st.SelectedKind.Peek() != "vm" {
+		if st == nil {
 			return false
 		}
-		selRef := st.SelectedRef.Peek()
-		inv := st.Inventory.Peek()
-		if inv == nil || selRef == "" {
-			return false
-		}
-		for _, vm := range inv.VMs {
-			if vm.RefID == selRef {
-				curCPU := strings.TrimSpace(st.EditVCPU.Peek())
-				curMem := strings.TrimSpace(st.EditMemMB.Peek())
-				curNotes := st.EditNotes.Peek()
-				if curCPU != "" && curCPU != strconv.Itoa(int(vm.NumCPU)) {
-					return true
-				}
-				if curMem != "" && curMem != strconv.Itoa(int(vm.MemoryMB)) {
-					return true
-				}
-				if curNotes != vm.Annotation && (curCPU != "" || curMem != "") {
-					return true
-				}
-				return false
-			}
-		}
+		return computeVSphereDirtyFromValues(
+			st.Inventory.Peek(),
+			st.SelectedKind.Peek(),
+			st.SelectedRef.Peek(),
+			st.EditVCPU.Peek(),
+			st.EditMemMB.Peek(),
+			st.EditNotes.Peek(),
+			st.EditNotesLoaded.Peek(),
+		)
 	}
 	return false
 }
 
-// IsTabDirtyReactive checks reactively whether tab holds unsaved edits so the tab strip renders a "● " badge (UI5).
+// IsTabDirtyReactive checks reactively whether tab holds unsaved edits so the tab strip renders a "● " badge (UI5)
+// via a boolean ui.Memo cutoff so background inventory polls do not invalidate the tab strip unless dirty flips.
 func (a *AppState) IsTabDirtyReactive(tab *TabSession) bool {
 	if tab == nil {
 		return false
@@ -140,31 +154,10 @@ func (a *AppState) IsTabDirtyReactive(tab *TabSession) bool {
 		return tab.EditorDirty != nil && tab.EditorDirty.Get()
 	case TabKindVSphere:
 		st := getVSphereStudioForTab(tab)
-		if st == nil || st.SelectedKind.Get() != "vm" {
+		if st == nil || st.dirtyReactive == nil {
 			return false
 		}
-		selRef := st.SelectedRef.Get()
-		inv := st.Inventory.Get()
-		if inv == nil || selRef == "" {
-			return false
-		}
-		curCPU := strings.TrimSpace(st.EditVCPU.Get())
-		curMem := strings.TrimSpace(st.EditMemMB.Get())
-		curNotes := st.EditNotes.Get()
-		for _, vm := range inv.VMs {
-			if vm.RefID == selRef {
-				if curCPU != "" && curCPU != strconv.Itoa(int(vm.NumCPU)) {
-					return true
-				}
-				if curMem != "" && curMem != strconv.Itoa(int(vm.MemoryMB)) {
-					return true
-				}
-				if curNotes != vm.Annotation && (curCPU != "" || curMem != "") {
-					return true
-				}
-				return false
-			}
-		}
+		return st.dirtyReactive()
 	}
 	return false
 }

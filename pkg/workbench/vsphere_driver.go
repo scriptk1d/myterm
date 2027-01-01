@@ -145,7 +145,7 @@ func newVSphereNewConnUIState() *VSphereNewConnUIState {
 		Username:   ui.NewSignal("administrator@vsphere.local"),
 		Password:   ui.NewSignal(""),
 		Datacenter: ui.NewSignal(""),
-		Insecure:   ui.NewSignal(true),
+		Insecure:   ui.NewSignal(false),
 	}
 }
 
@@ -157,7 +157,7 @@ func (a *AppState) resetVSphereNewConnUI() {
 	uiSt.Username.Set("administrator@vsphere.local")
 	uiSt.Password.Set("")
 	uiSt.Datacenter.Set("")
-	uiSt.Insecure.Set(true)
+	uiSt.Insecure.Set(false)
 }
 
 // LoadVSphereBookmarkIntoDialog populates the New Connection vSphere form from an existing bookmark.
@@ -182,7 +182,11 @@ func (a *AppState) LoadVSphereBookmarkIntoDialog(bm Bookmark) bool {
 	}
 	uiSt.Port.Set(strconv.Itoa(port))
 	uiSt.Username.Set(parsed.Username)
-	uiSt.Password.Set(parsed.Password)
+	pw := parsed.Password
+	if pw == "" && bm.FramerCfg != nil {
+		pw = bm.FramerCfg.String("vsphere_secret")
+	}
+	uiSt.Password.Set(pw)
 	uiSt.Datacenter.Set(parsed.Datacenter)
 	uiSt.Insecure.Set(parsed.Insecure)
 	return true
@@ -215,6 +219,9 @@ func (a *AppState) SyncVSphereNewConnIntoSnapshot(d *NewConnDialogState, snap pr
 		snap["insecure"] = insecure
 	}
 
+	if pass != "" && host != "" {
+		vsphereSessionSecretStore.Store(vsphereEndpointKey(mode, host, portNum), pass)
+	}
 	uri := vsphere.FormatURI(vsphere.ParsedURI{
 		Scheme:     mode,
 		Host:       host,
@@ -223,7 +230,7 @@ func (a *AppState) SyncVSphereNewConnIntoSnapshot(d *NewConnDialogState, snap pr
 		Password:   pass,
 		Datacenter: dc,
 		Insecure:   insecure,
-	}, false)
+	}, true)
 	return mode, uri
 }
 
