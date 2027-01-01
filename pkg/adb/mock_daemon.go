@@ -84,14 +84,15 @@ type MockDevice struct {
 	autoTrustKey  bool
 
 	// Interactive screen & input state
-	screenW      int
-	screenH      int
-	rotated      bool
-	lastTouch    MockTouchEvent
-	touchEvents  []MockTouchEvent
-	keyEvents    []int
-	clipboardTxt string
-	frameTick    atomic.Uint32
+	screenW          int
+	screenH          int
+	rotated          bool
+	lastTouch        MockTouchEvent
+	touchEvents      []MockTouchEvent
+	keyEvents        []int
+	clipboardTxt     string
+	frameTick        atomic.Uint32
+	ScreenrecordHook func(rwc io.ReadWriteCloser, service string)
 
 	daemonLn  net.Listener
 	directLn  net.Listener
@@ -247,6 +248,14 @@ func (m *MockDevice) EmitLogcat(level, tag, message string) {
 }
 
 // RecordedTouches returns a snapshot of all pointer tap/swipe gestures received by the mock device.
+// SetScreenSize updates the simulated physical screen dimensions on the mock device.
+func (m *MockDevice) SetScreenSize(w, h int) {
+	m.mu.Lock()
+	m.screenW = w
+	m.screenH = h
+	m.mu.Unlock()
+}
+
 func (m *MockDevice) RecordedTouches() []MockTouchEvent {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -698,6 +707,16 @@ func (m *MockDevice) serveDeviceService(rwc io.ReadWriteCloser, service string) 
 	case service == "framebuffer:":
 		m.handleFramebufferService(rwc)
 
+	case strings.HasPrefix(service, "exec:screenrecord"):
+		m.mu.Lock()
+		hook := m.ScreenrecordHook
+		m.mu.Unlock()
+		if hook != nil {
+			hook(rwc, service)
+		} else {
+			_, _ = io.WriteString(rwc, "sh: screenrecord: not available in mock\n")
+		}
+
 	case service == "exec:screencap" || service == "exec:screencap -p":
 		m.handleScreencapExec(rwc, strings.HasSuffix(service, "-p"))
 
@@ -960,9 +979,9 @@ func (m *MockDevice) handleFramebufferService(rwc io.ReadWriteCloser) {
 
 	// Write fbinfo v2 (4 + 52 = 56 bytes)
 	var hdr [56]byte
-	binary.LittleEndian.PutUint32(hdr[0:4], 2)   // version 2
-	binary.LittleEndian.PutUint32(hdr[4:8], 32)  // bpp = 32
-	binary.LittleEndian.PutUint32(hdr[8:12], 0)  // colorSpace
+	binary.LittleEndian.PutUint32(hdr[0:4], 2)  // version 2
+	binary.LittleEndian.PutUint32(hdr[4:8], 32) // bpp = 32
+	binary.LittleEndian.PutUint32(hdr[8:12], 0) // colorSpace
 	binary.LittleEndian.PutUint32(hdr[12:16], sz)
 	binary.LittleEndian.PutUint32(hdr[16:20], w)
 	binary.LittleEndian.PutUint32(hdr[20:24], h)
@@ -1406,6 +1425,23 @@ func (m *MockDevice) evalShellCommand(rawCmd string) (string, int) {
 		return "", 0
 	}
 
+	// Physical display size & low-latency Binder cmd input commands
+	if cmd == "wm size" {
+		m.mu.Lock()
+		w, h := m.screenW, m.screenH
+		if m.rotated {
+			w, h = h, w
+		}
+		m.mu.Unlock()
+		return fmt.Sprintf("Physical size: %dx%d\n", w, h), 0
+	}
+	if strings.HasPrefix(cmd, "cmd input help") {
+		return "Input manager commands:\n  tap <x> <y>\n  swipe <x1> <y1> <x2> <y2> [duration(ms)]\n  keyevent <key>\n  text <string>\n", 0
+	}
+	if strings.HasPrefix(cmd, "cmd input ") {
+		m.recordInputCommand(strings.TrimPrefix(cmd, "cmd "))
+		return "", 0
+	}
 	// Input, clipboard & rotation commands
 	if strings.HasPrefix(cmd, "input ") {
 		m.recordInputCommand(cmd)

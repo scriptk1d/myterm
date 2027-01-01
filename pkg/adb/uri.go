@@ -3,7 +3,8 @@
 
 /**
  * @file uri.go
- * @brief Canonical URI parser and formatter for ADB connections (adb://, adb+tcp://, adb+tls://, adb+ssh://).
+ * @brief Canonical URI parser and formatter for ADB connections (adb://, adb+tcp://, adb+tls://, adb+ssh://),
+ *        supporting high-refresh-rate (30/60/90/120 FPS) and adaptive stream quality presets.
  * @ingroup adb
  */
 package adb
@@ -26,27 +27,65 @@ const (
 	ModeSSHTunnel   TransportMode = "ssh-tunnel"   // Remote ADB server (:5037) or device over SSH tunnel
 )
 
+// Stream quality presets for zero-implant native H.264 screen streaming.
+const (
+	ScreenQualityAuto   = "auto"   // Auto: HD 1080p over local USB, Smooth 720p over Wireless/SSH
+	ScreenQualitySmooth = "smooth" // 720p (max 1280 long edge, 2.5 Mbps ~150-300 KB/s)
+	ScreenQualityHD     = "hd"     // 1080p (max 1920 long edge, 6.0 Mbps ~300-700 KB/s)
+	ScreenQualityUltra  = "ultra"  // Original display resolution (macroblock-16 aligned, 12 Mbps)
+)
+
 const (
 	DefaultDaemonAddr = "127.0.0.1:5037"
 	DefaultDevicePort = 5555
+	DefaultScreenFPS  = 60
+	MaxScreenFPS      = 120
 )
+
+// NormalizeScreenQuality normalizes a raw quality identifier into one of "auto", "smooth", "hd", or "ultra".
+func NormalizeScreenQuality(q string) string {
+	switch strings.ToLower(strings.TrimSpace(q)) {
+	case ScreenQualitySmooth, "720p", "low":
+		return ScreenQualitySmooth
+	case ScreenQualityHD, "1080p", "high":
+		return ScreenQualityHD
+	case ScreenQualityUltra, "native", "original":
+		return ScreenQualityUltra
+	default:
+		return ScreenQualityAuto
+	}
+}
 
 // EndpointConfig holds normalized parameters for opening an ADB session.
 type EndpointConfig struct {
-	Scheme          string
-	Mode            TransportMode
-	ServerAddr      string // Host:Port of ADB daemon for ModeSmartSocket / ModeSSHTunnel (default 127.0.0.1:5037)
-	DeviceAddr      string // Host:Port of Android device for ModeDirectTCP / ModeDirectTLS
-	Serial          string // Target device serial ("", "any", "usb", or specific serial / ip:port)
-	InitialDir      string // Initial working directory for Filer VFS (default "/sdcard")
-	PrivilegeMode   string // "", "su", or "run-as"
-	RunAsPackage    string // Target debuggable package when PrivilegeMode == "run-as"
-	SSHHost         string // SSH jump host when Scheme == "adb+ssh"
-	SSHPort         int    // SSH jump port (default 22)
-	SSHUser         string // SSH jump username
-	SSHBookmarkID   string // Optional saved Vault SSH bookmark ID
-	TLSSkipVerify   bool   // Allow self-signed device TLS certificates (default true for ADB STLS)
-	ScreenMaxFPS    int    // Target max FPS when screen control view is active (default 15)
+	Scheme        string
+	Mode          TransportMode
+	ServerAddr    string // Host:Port of ADB daemon for ModeSmartSocket / ModeSSHTunnel (default 127.0.0.1:5037)
+	DeviceAddr    string // Host:Port of Android device for ModeDirectTCP / ModeDirectTLS
+	Serial        string // Target device serial ("", "any", "usb", or specific serial / ip:port)
+	InitialDir    string // Initial working directory for Filer VFS (default "/sdcard")
+	PrivilegeMode string // "", "su", or "run-as"
+	RunAsPackage  string // Target debuggable package when PrivilegeMode == "run-as"
+	SSHHost       string // SSH jump host when Scheme == "adb+ssh"
+	SSHPort       int    // SSH jump port (default 22)
+	SSHUser       string // SSH jump username
+	SSHBookmarkID string // Optional saved Vault SSH bookmark ID
+	TLSSkipVerify bool   // Allow self-signed device TLS certificates (default true for ADB STLS)
+	ScreenMaxFPS  int    // Target max FPS when screen control view is active (1..120, default 60)
+	ScreenQuality string // Stream quality preset ("auto", "smooth", "hd", "ultra")
+}
+
+// EffectiveScreenQuality resolves "auto" into "hd" (1080p) for local physical USB connections
+// and "smooth" (720p low-bandwidth) for Wireless TCP/TLS or remote SSH-tunneled connections.
+func (c EndpointConfig) EffectiveScreenQuality() string {
+	norm := NormalizeScreenQuality(c.ScreenQuality)
+	if norm != ScreenQualityAuto {
+		return norm
+	}
+	if c.Mode == ModeSmartSocket && (c.ServerAddr == "" || isLocalDefaultDaemon(c.ServerAddr)) && !hasExplicitPort(c.Serial) {
+		return ScreenQualityHD
+	}
+	return ScreenQualitySmooth
 }
 
 // IsADBScheme reports whether scheme belongs to the ADB protocol driver.
@@ -69,14 +108,6 @@ func IsADBURI(rawURI string) bool {
 }
 
 // ParseURI parses an adb://, adb+tcp://, adb+tls://, or adb+ssh:// URI into EndpointConfig.
-//
-// Supported forms:
-//   - adb://                              -> local 127.0.0.1:5037, first available device
-//   - adb://R58M42ABCDE                   -> local 127.0.0.1:5037, serial "R58M42ABCDE"
-//   - adb://127.0.0.1:5037/R58M42ABCDE    -> explicit daemon host:port + serial
-//   - adb+tcp://192.168.1.50:5555         -> direct pure-Go wire protocol to device TCP port
-//   - adb+tls://192.168.1.50:39123        -> direct pure-Go wire protocol + STLS TLS 1.3 wireless debugging
-//   - adb+ssh://root@10.0.0.5:22/R58M42   -> remote :5037 over SSH tunnel to jump host
 func ParseURI(raw string) (EndpointConfig, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -86,7 +117,8 @@ func ParseURI(raw string) (EndpointConfig, error) {
 			ServerAddr:    DefaultDaemonAddr,
 			InitialDir:    "/sdcard",
 			TLSSkipVerify: true,
-			ScreenMaxFPS:  15,
+			ScreenMaxFPS:  DefaultScreenFPS,
+			ScreenQuality: ScreenQualityAuto,
 		}, nil
 	}
 	if !strings.Contains(raw, "://") {
@@ -110,7 +142,8 @@ func ParseURI(raw string) (EndpointConfig, error) {
 		RunAsPackage:  strings.TrimSpace(q.Get("pkg")),
 		SSHBookmarkID: strings.TrimSpace(q.Get("ssh_bookmark")),
 		TLSSkipVerify: true,
-		ScreenMaxFPS:  15,
+		ScreenMaxFPS:  DefaultScreenFPS,
+		ScreenQuality: NormalizeScreenQuality(q.Get("quality")),
 	}
 	if cfg.InitialDir == "" {
 		cfg.InitialDir = "/sdcard"
@@ -118,7 +151,10 @@ func ParseURI(raw string) (EndpointConfig, error) {
 	if v := strings.TrimSpace(q.Get("insecure")); v == "0" || strings.EqualFold(v, "false") {
 		cfg.TLSSkipVerify = false
 	}
-	if fps, err := strconv.Atoi(strings.TrimSpace(q.Get("fps"))); err == nil && fps >= 1 && fps <= 60 {
+	if fps, err := strconv.Atoi(strings.TrimSpace(q.Get("fps"))); err == nil && fps >= 1 {
+		if fps > MaxScreenFPS {
+			fps = MaxScreenFPS
+		}
 		cfg.ScreenMaxFPS = fps
 	}
 	if srv := strings.TrimSpace(q.Get("server")); srv != "" {
@@ -216,13 +252,11 @@ func ParseURI(raw string) (EndpointConfig, error) {
 				} else if pOnly == "5037" && isLikelyDaemonHost(hOnly) {
 					cfg.ServerAddr = hostPart
 				} else if pOnly == "5037" && !isLikelyDaemonHost(hOnly) {
-					// Legacy mangled bookmark e.g. adb://3B162B003MQ00000:5037 -> treat hOnly as USB serial on local 127.0.0.1:5037!
 					cfg.ServerAddr = DefaultDaemonAddr
 					if cfg.Serial == "" {
 						cfg.Serial = hOnly
 					}
 				} else {
-					// e.g. adb://192.168.1.20:5555 -> wireless device serial attached to local :5037 daemon
 					if cfg.Serial == "" {
 						cfg.Serial = hostPart
 					}
@@ -275,8 +309,11 @@ func (c EndpointConfig) FormatURI() string {
 			q.Set("pkg", c.RunAsPackage)
 		}
 	}
-	if c.ScreenMaxFPS > 0 && c.ScreenMaxFPS != 15 {
+	if c.ScreenMaxFPS > 0 && c.ScreenMaxFPS != DefaultScreenFPS {
 		q.Set("fps", strconv.Itoa(c.ScreenMaxFPS))
+	}
+	if qual := NormalizeScreenQuality(c.ScreenQuality); qual != ScreenQualityAuto {
+		q.Set("quality", qual)
 	}
 
 	var base string

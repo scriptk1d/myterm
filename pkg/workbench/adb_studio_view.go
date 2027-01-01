@@ -78,13 +78,15 @@ type ADBStudioTabState struct {
 	installRunning bool
 
 	// 4. Port Forwarding & Processes
-	Forwards      *ui.Signal[[]adb.ForwardRule]
-	FwdDirection  *ui.Signal[string] // "forward" or "reverse"
-	FwdTargetType *ui.Signal[string] // "tcp", "localabstract", "localfilesystem"
-	FwdLocalSpec  *ui.Signal[string]
-	FwdRemoteSpec *ui.Signal[string]
-	Processes     *ui.Signal[[]adb.ProcessEntry]
-	ProcFilter    *ui.Signal[string]
+	Forwards        *ui.Signal[[]adb.ForwardRule]
+	FwdDirection    *ui.Signal[string] // "forward" or "reverse"
+	FwdTargetType   *ui.Signal[string] // "tcp", "localabstract", "localfilesystem"
+	FwdLocalSpec    *ui.Signal[string]
+	FwdRemoteSpec   *ui.Signal[string]
+	Processes       *ui.Signal[[]adb.ProcessEntry]
+	ProcFilter      *ui.Signal[string]
+	ScreenConfigRev *ui.Signal[int]
+	ScreenStatsText *ui.Signal[string]
 }
 
 var adbStudioStore sync.Map // map[*TabSession]*ADBStudioTabState
@@ -128,6 +130,8 @@ func newADBStudioTabState() *ADBStudioTabState {
 		FwdRemoteSpec:   ui.NewSignal("8080"),
 		Processes:       ui.NewSignalFunc([]adb.ProcessEntry{}, nil),
 		ProcFilter:      ui.NewSignal(""),
+		ScreenConfigRev: ui.NewSignal(0),
+		ScreenStatsText: ui.NewSignal(""),
 	}
 }
 
@@ -161,13 +165,45 @@ func RenderADBScreenControlPane(app *AppState, tab *TabSession) {
 	if tab.DesktopView != nil {
 		tab.DesktopView.CanvasMouseCaptured.Set(true)
 	}
+	st := getOrCreateADBStudioState(tab)
 
 	// Lifecycle-gate background screen frame capture strictly to while Screen view is visible!
 	boundAdp := activeDeviceAdapterForTab(tab)
 	if boundAdp != nil {
 		boundAdp.SetScreenActive(true)
 	}
+
+	// Lightweight leaf-only live FPS & KB/s telemetry updater (never rebuilds toolbar buttons).
+	uiCtx := ui.Current()
+	var stopTelemetry func()
+	var pollTelemetry func()
+	pollTelemetry = func() {
+		stopTelemetry = uiCtx.After(600*time.Millisecond, func() {
+			if cur := activeDeviceAdapterForTab(tab); cur != nil && cur.IsConnected() && !tab.Disconnected.Peek() {
+				fps, kbps := cur.ScreenLiveStats()
+				var badge string
+				if fps >= 0.2 || kbps >= 0.2 {
+					if kbps >= 1024 {
+						badge = fmt.Sprintf("%.0f FPS · %.2f MB/s", fps, kbps/1024.0)
+					} else {
+						badge = fmt.Sprintf("%.0f FPS · %.0f KB/s", fps, kbps)
+					}
+				}
+				if st.ScreenStatsText.Peek() != badge {
+					st.ScreenStatsText.Set(badge)
+				}
+			} else if st.ScreenStatsText.Peek() != "" {
+				st.ScreenStatsText.Set("")
+			}
+			pollTelemetry()
+		})
+	}
+	pollTelemetry()
+
 	ui.OnCleanup(func() {
+		if stopTelemetry != nil {
+			stopTelemetry()
+		}
 		cur := boundAdp
 		if cur == nil {
 			cur = activeDeviceAdapterForTab(tab)
@@ -183,16 +219,28 @@ func RenderADBScreenControlPane(app *AppState, tab *TabSession) {
 		}).
 		Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).
 		Children(func() {
-			// Compact 28px Device Virtual Hardware Control Strip
+			// Compact 28px Device Virtual Hardware & Stream Quality/Hz Control Strip
 			ui.Dynamic(func() {
 				_ = app.Locale.Get()
 				_ = tab.SessionRev.Get()
+				_ = st.ScreenConfigRev.Get()
 				adp := activeDeviceAdapterForTab(tab)
 				hdcMode := isHDCTab(tab)
 				accentHex := deviceAccentHexForTab(tab)
 				disabled := adp == nil || tab.Disconnected.Get()
 				if adp != nil && !disabled {
 					adp.SetScreenActive(true)
+				}
+
+				curQual := adb.ScreenQualityHD
+				curFPS := adb.DefaultScreenFPS
+				if adp != nil {
+					if q := adp.ScreenQuality(); q != "" {
+						curQual = q
+					}
+					if f := adp.ScreenTargetFPS(); f > 0 {
+						curFPS = f
+					}
 				}
 
 				ui.Row().Style(
@@ -237,12 +285,50 @@ func RenderADBScreenControlPane(app *AppState, tab *TabSession) {
 					})
 
 					ui.Spacer()
-					dropHintKey := "adb.nav_drop_hint"
-					if hdcMode {
-						dropHintKey = "hdc.nav_drop_hint"
+
+					// Live wire bandwidth & FPS indicator (leaf reactive text, zero button rebuilds)
+					ui.Text(func() string { return st.ScreenStatsText.Get() }).
+						Style(s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(s.Hex(accentHex)), s.SingleLine(true))
+
+					// 1-Click Live Stream Quality Switcher (Smooth 720p | HD 1080p | Original)
+					if !hdcMode {
+						qualBtns := []struct {
+							id  string
+							key string
+						}{
+							{adb.ScreenQualitySmooth, "adb.qual_smooth"},
+							{adb.ScreenQualityHD, "adb.qual_hd"},
+							{adb.ScreenQualityUltra, "adb.qual_ultra"},
+						}
+						for _, qb := range qualBtns {
+							qID := qb.id
+							lbl := app.T(qb.key)
+							GhostPillButton(lbl, lbl, curQual == qID, func() {
+								if disabled {
+									return
+								}
+								if cur := activeDeviceAdapterForTab(tab); cur != nil {
+									cur.SetScreenQuality(qID)
+									st.ScreenConfigRev.Update(func(v int) int { return v + 1 })
+								}
+							})
+						}
 					}
-					ui.Text(app.T(dropHintKey)).
-						Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+
+					// 1-Click High-Refresh-Rate Switcher (30Hz | 60Hz | 90Hz | 120Hz)
+					for _, hzVal := range []int{30, 60, 90, 120} {
+						hz := hzVal
+						lbl := fmt.Sprintf("%dHz", hz)
+						GhostPillButton(lbl, lbl, curFPS == hz, func() {
+							if disabled {
+								return
+							}
+							if cur := activeDeviceAdapterForTab(tab); cur != nil {
+								cur.SetScreenTargetFPS(hz)
+								st.ScreenConfigRev.Update(func(v int) int { return v + 1 })
+							}
+						})
+					}
 				})
 			})
 

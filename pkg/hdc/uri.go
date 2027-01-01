@@ -75,7 +75,7 @@ func ParseURI(raw string) (EndpointConfig, error) {
 			Mode:         ModeServerSocket,
 			ServerAddr:   DefaultServerAddr,
 			InitialDir:   "/data/local/tmp",
-			ScreenMaxFPS: 12,
+			ScreenMaxFPS: 30,
 		}, nil
 	}
 	if !strings.Contains(raw, "://") {
@@ -97,12 +97,12 @@ func ParseURI(raw string) (EndpointConfig, error) {
 		InitialDir:    strings.TrimSpace(q.Get("dir")),
 		PrivilegeMode: strings.ToLower(strings.TrimSpace(q.Get("priv"))),
 		SSHBookmarkID: strings.TrimSpace(q.Get("ssh_bookmark")),
-		ScreenMaxFPS:  12,
+		ScreenMaxFPS:  30,
 	}
 	if cfg.InitialDir == "" {
 		cfg.InitialDir = "/data/local/tmp"
 	}
-	if fps, err := strconv.Atoi(strings.TrimSpace(q.Get("fps"))); err == nil && fps >= 1 && fps <= 60 {
+	if fps, err := strconv.Atoi(strings.TrimSpace(q.Get("fps"))); err == nil && fps >= 1 && fps <= 120 {
 		cfg.ScreenMaxFPS = fps
 	}
 	if srv := strings.TrimSpace(q.Get("server")); srv != "" {
@@ -245,7 +245,7 @@ func (c EndpointConfig) FormatURI() string {
 	if c.PrivilegeMode != "" {
 		q.Set("priv", c.PrivilegeMode)
 	}
-	if c.ScreenMaxFPS > 0 && c.ScreenMaxFPS != 12 {
+	if c.ScreenMaxFPS > 0 && c.ScreenMaxFPS != 30 {
 		q.Set("fps", strconv.Itoa(c.ScreenMaxFPS))
 	}
 

@@ -4,8 +4,9 @@
 /**
  * @file screen.go
  * @brief Zero-CGO Pure-Go OpenHarmony remote screen capture pipeline (snapshot_display
- *        JPEG/PNG decoder) and low-latency persistent-shell uinput touch, gesture,
- *        HarmonyOS KeyCode, and clipboard controller satisfying remotedesk.DesktopSession.
+ *        JPEG/PNG decoder with high-FPS 30/60/90/120 Hz pacing & double-buffered RGBA reuse)
+ *        and low-latency persistent-shell uinput touch, gesture, HarmonyOS KeyCode, and
+ *        clipboard controller satisfying remotedesk.DesktopSession.
  * @ingroup hdc
  */
 package hdc
@@ -80,19 +81,28 @@ const (
 
 // ScreenController manages lifecycle-gated OpenHarmony screen capture and non-blocking uinput injection.
 type ScreenController struct {
-	backend      TransportBackend
-	targetFPS    int
-	active       atomic.Bool
-	closed       atomic.Bool
-	wakeCh       chan struct{}
-	stopCh       chan struct{}
-	loopOnce     sync.Once
+	backend   TransportBackend
+	targetFPS atomic.Int32
+	active    atomic.Bool
+	closed    atomic.Bool
+	wakeCh    chan struct{}
+	stopCh    chan struct{}
+	loopOnce  sync.Once
 
 	frameMu      sync.RWMutex
 	currentFrame *image.RGBA
 	width        int
 	height       int
 	frameSeq     atomic.Uint64
+	rgbaRing     [2]*image.RGBA
+	rgbaIdx      int
+
+	statsMu         sync.Mutex
+	windowStart     time.Time
+	windowFrames    uint64
+	windowWireBytes uint64
+	liveFPSBits     atomic.Uint64
+	liveKBpsBits    atomic.Uint64
 
 	inputCh      chan string
 	inputShellMu sync.Mutex
@@ -109,31 +119,74 @@ type ScreenController struct {
 	logs   []string
 }
 
+func clampHDCFPS(fps int) int {
+	if fps <= 0 {
+		return 30
+	}
+	if fps > 120 {
+		return 120
+	}
+	return fps
+}
+
 // NewScreenController constructs an on-demand OpenHarmony remote screen & uinput controller.
 func NewScreenController(backend TransportBackend, maxFPS int) *ScreenController {
-	if maxFPS <= 0 {
-		maxFPS = 12
-	}
-	if maxFPS > 30 {
-		maxFPS = 30
-	}
+	fps := clampHDCFPS(maxFPS)
 	initImg := image.NewRGBA(image.Rect(0, 0, 1080, 2340))
 	draw.Draw(initImg, initImg.Bounds(), &image.Uniform{C: color.RGBA{R: 15, G: 23, B: 42, A: 255}}, image.Point{}, draw.Src)
 
 	sc := &ScreenController{
 		backend:      backend,
-		targetFPS:    maxFPS,
 		wakeCh:       make(chan struct{}, 1),
 		stopCh:       make(chan struct{}),
 		currentFrame: initImg,
 		width:        1080,
 		height:       2340,
+		windowStart:  time.Now(),
 		inputCh:      make(chan string, 128),
 	}
+	sc.targetFPS.Store(int32(fps))
 	sc.frameSeq.Store(1)
-	sc.appendLog("OpenHarmony screen controller ready (snapshot_display + uinput RGBA pipeline)")
+	sc.appendLog(fmt.Sprintf("OpenHarmony screen controller ready (up to %d Hz)", fps))
 	go sc.inputLoop()
 	return sc
+}
+
+func (sc *ScreenController) TargetFPS() int {
+	v := int(sc.targetFPS.Load())
+	if v <= 0 {
+		return 30
+	}
+	return v
+}
+
+func (sc *ScreenController) SetTargetFPS(fps int) {
+	sc.targetFPS.Store(int32(clampHDCFPS(fps)))
+	sc.RequestImmediateFrame()
+}
+
+func (sc *ScreenController) LiveFPS() float64 {
+	return math.Float64frombits(sc.liveFPSBits.Load())
+}
+
+func (sc *ScreenController) LiveKBps() float64 {
+	return math.Float64frombits(sc.liveKBpsBits.Load())
+}
+
+func (sc *ScreenController) recordWireStats(framesDelta, bytesDelta uint64) {
+	now := time.Now()
+	sc.statsMu.Lock()
+	sc.windowFrames += framesDelta
+	sc.windowWireBytes += bytesDelta
+	elapsed := now.Sub(sc.windowStart).Seconds()
+	if elapsed >= 0.5 {
+		sc.liveFPSBits.Store(math.Float64bits(float64(sc.windowFrames) / elapsed))
+		sc.liveKBpsBits.Store(math.Float64bits((float64(sc.windowWireBytes) / 1024.0) / elapsed))
+		sc.windowStart = now
+		sc.windowFrames = 0
+		sc.windowWireBytes = 0
+	}
+	sc.statsMu.Unlock()
 }
 
 func (sc *ScreenController) appendLog(msg string) {
@@ -167,6 +220,9 @@ func (sc *ScreenController) SetActive(on bool) {
 		case sc.wakeCh <- struct{}{}:
 		default:
 		}
+	} else {
+		sc.liveFPSBits.Store(0)
+		sc.liveKBpsBits.Store(0)
 	}
 }
 
@@ -201,7 +257,7 @@ func (sc *ScreenController) RequestImmediateFrame() {
 }
 
 func (sc *ScreenController) CaptureSinglePNG(ctx context.Context) ([]byte, error) {
-	if img, err := sc.captureOneFrame(ctx); err == nil && img != nil {
+	if img, _, err := sc.captureOneFrame(ctx, nil); err == nil && img != nil {
 		sc.storeFrame(img)
 		var buf bytes.Buffer
 		if pErr := png.Encode(&buf, img); pErr != nil {
@@ -237,10 +293,6 @@ func (sc *ScreenController) storeFrame(img *image.RGBA) {
 }
 
 func (sc *ScreenController) captureLoop() {
-	minInterval := time.Second / time.Duration(sc.targetFPS)
-	if minInterval < 33*time.Millisecond {
-		minInterval = 33 * time.Millisecond
-	}
 	for {
 		if sc.closed.Load() {
 			return
@@ -256,17 +308,25 @@ func (sc *ScreenController) captureLoop() {
 
 		start := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		img, err := sc.captureOneFrame(ctx)
+		dst := sc.rgbaRing[sc.rgbaIdx]
+		img, nBytes, err := sc.captureOneFrame(ctx, dst)
 		cancel()
 		if err == nil && img != nil {
+			sc.rgbaRing[sc.rgbaIdx] = img
+			sc.rgbaIdx ^= 1
 			sc.storeFrame(img)
+			sc.recordWireStats(1, uint64(nBytes))
 		}
 
+		minInterval := time.Second / time.Duration(sc.TargetFPS())
+		if minInterval < 8*time.Millisecond {
+			minInterval = 8 * time.Millisecond
+		}
 		wait := minInterval - time.Since(start)
 		if err != nil {
 			wait = 350 * time.Millisecond
-		} else if wait < 10*time.Millisecond {
-			wait = 10 * time.Millisecond
+		} else if wait < 2*time.Millisecond {
+			wait = 2 * time.Millisecond
 		}
 		timer := time.NewTimer(wait)
 		select {
@@ -280,15 +340,12 @@ func (sc *ScreenController) captureLoop() {
 	}
 }
 
-func (sc *ScreenController) captureOneFrame(ctx context.Context) (*image.RGBA, error) {
-	// OpenHarmony snapshot_display writes a fast JPEG to /data/local/tmp and we stream it right out in 1 round-trip
-	// (or direct `snapshot_display` channel when supported).
+func (sc *ScreenController) captureOneFrame(ctx context.Context, dst *image.RGBA) (*image.RGBA, int, error) {
 	cmd := "snapshot_display -f /data/local/tmp/.myterm_oh_snap.jpeg >/dev/null 2>&1 && cat /data/local/tmp/.myterm_oh_snap.jpeg"
 	data, err := sc.backend.ExecCommand(ctx, "", cmd)
 	if err != nil || len(data) < 16 {
-		return nil, fmt.Errorf("hdc: snapshot_display failed: %v", err)
+		return nil, 0, fmt.Errorf("hdc: snapshot_display failed: %v", err)
 	}
-	// Strip any leading diagnostic line before JPEG SOI (0xFF 0xD8) or PNG signature (0x89 'P' 'N' 'G').
 	var decoded image.Image
 	var decErr error
 	if pngIdx := bytes.Index(data, []byte{0x89, 'P', 'N', 'G'}); pngIdx >= 0 {
@@ -296,18 +353,23 @@ func (sc *ScreenController) captureOneFrame(ctx context.Context) (*image.RGBA, e
 	} else if jpgIdx := bytes.Index(data, []byte{0xff, 0xd8, 0xff}); jpgIdx >= 0 {
 		decoded, decErr = jpeg.Decode(bytes.NewReader(data[jpgIdx:]))
 	} else {
-		return nil, fmt.Errorf("hdc: unrecognized snapshot_display output (%d bytes)", len(data))
+		return nil, 0, fmt.Errorf("hdc: unrecognized snapshot_display output (%d bytes)", len(data))
 	}
 	if decErr != nil {
-		return nil, decErr
+		return nil, 0, decErr
 	}
 	if rgba, ok := decoded.(*image.RGBA); ok {
-		return rgba, nil
+		return rgba, len(data), nil
 	}
 	b := decoded.Bounds()
-	rgba := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	var rgba *image.RGBA
+	if dst != nil && dst.Bounds().Dx() == b.Dx() && dst.Bounds().Dy() == b.Dy() {
+		rgba = dst
+	} else {
+		rgba = image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	}
 	draw.Draw(rgba, rgba.Bounds(), decoded, b.Min, draw.Src)
-	return rgba, nil
+	return rgba, len(data), nil
 }
 
 func (sc *ScreenController) enqueueInputCmd(cmd string) {
@@ -336,7 +398,7 @@ func (sc *ScreenController) inputLoop() {
 			return
 		case cmd := <-sc.inputCh:
 			sc.execInputFast(cmd)
-			time.AfterFunc(45*time.Millisecond, sc.RequestImmediateFrame)
+			time.AfterFunc(30*time.Millisecond, sc.RequestImmediateFrame)
 		}
 	}
 }
@@ -409,7 +471,7 @@ func (sc *ScreenController) SendPointer(x, y int, buttonMask uint8) error {
 		if h > 0 && y2 >= h {
 			y2 = h - 1
 		}
-		sc.enqueueInputCmd(fmt.Sprintf("uinput -T -m %d %d %d %d 140", x, y, x, y2))
+		sc.enqueueInputCmd(fmt.Sprintf("uinput -T -m %d %d %d %d 80", x, y, x, y2))
 		return nil
 	}
 	if buttonMask&ptrBtnWheelDown != 0 {
@@ -421,7 +483,7 @@ func (sc *ScreenController) SendPointer(x, y int, buttonMask uint8) error {
 		if y2 < 0 {
 			y2 = 0
 		}
-		sc.enqueueInputCmd(fmt.Sprintf("uinput -T -m %d %d %d %d 140", x, y, x, y2))
+		sc.enqueueInputCmd(fmt.Sprintf("uinput -T -m %d %d %d %d 80", x, y, x, y2))
 		return nil
 	}
 
@@ -448,7 +510,7 @@ func (sc *ScreenController) SendPointer(x, y int, buttonMask uint8) error {
 
 		dist := math.Hypot(float64(x-x0), float64(y-y0))
 		if dist < 12 {
-			if durMs >= 480 {
+			if durMs >= 450 {
 				if durMs > 2000 {
 					durMs = 2000
 				}
@@ -457,10 +519,10 @@ func (sc *ScreenController) SendPointer(x, y int, buttonMask uint8) error {
 				sc.enqueueInputCmd(fmt.Sprintf("uinput -T -c %d %d", x, y))
 			}
 		} else {
-			if durMs < 90 {
-				durMs = 90
-			} else if durMs > 1500 {
-				durMs = 1500
+			if durMs < 50 {
+				durMs = 50
+			} else if durMs > 900 {
+				durMs = 900
 			}
 			sc.enqueueInputCmd(fmt.Sprintf("uinput -T -m %d %d %d %d %d", x0, y0, x, y, durMs))
 		}

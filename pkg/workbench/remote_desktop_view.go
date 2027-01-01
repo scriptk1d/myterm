@@ -30,9 +30,9 @@ import (
 	"context"
 
 	"myterm/pkg/mydesk"
-	"myterm/pkg/webshare"
 	"myterm/pkg/protocol"
 	"myterm/pkg/remotedesk"
+	"myterm/pkg/webshare"
 )
 
 // RemoteDesktopViewState holds GPU Bitmap, interactive input state, native OS clipboard sync tracking,
@@ -104,44 +104,44 @@ type RemoteDesktopViewState struct {
 func NewRemoteDesktopViewState() *RemoteDesktopViewState {
 	initImg := remotedesk.SharedWaitingDesktopPlaceholderFrame()
 	return &RemoteDesktopViewState{
-		Bitmap:        ui.NewBitmap(initImg),
-		CursorBitmap:  ui.NewBitmap(mydesk.DefaultCursorPlaceholderRGBA()),
-		ScaleToFit:    ui.NewSignal(true),
-		ViewOnly:      ui.NewSignal(false),
-		ClipText:      ui.NewSignal(""),
-		ClipBarOpen:   ui.NewSignal(false),
-		ExecBarOpen:   ui.NewSignal(false),
-		ExecCmdInput:  ui.NewSignal(""),
-		ExecRunning:   ui.NewSignal(false),
-		ExecOutput:    ui.NewSignal(""),
-		LogBarOpen:      ui.NewSignal(false),
-		LogText:         ui.NewSignal(""),
-		LogCount:        ui.NewSignal(0),
-		LogScroll:       ui.NewScrollState(),
-		LogFollowBottom: true,
-		ResolutionStr:  ui.NewSignal(fmt.Sprintf("%d×%d", initImg.Bounds().Dx(), initImg.Bounds().Dy())),
-		TelemetryStr:   ui.NewSignal(""),
-		MyDeskDisplay:  ui.NewSignal("screen:primary"),
-		MyDeskDisplays:     ui.NewSignalFunc([]string{"screen:primary", "screen:all"}, nil),
-		MyDeskQuality:      ui.NewSignal("auto"),
-		MyDeskFPS:          ui.NewSignal("60 FPS"),
-		MyDeskResolution:   ui.NewSignal("native"),
-		HudCollapsed:       ui.NewSignal(false),
-		UIPIBlocked:        ui.NewSignal(false),
-		UIPIWindow:         ui.NewSignal(""),
-		HostElevatedReady:  ui.NewSignal(false),
-		DesktopUnavailable: ui.NewSignal(false),
-		DesktopIssueCode:   ui.NewSignal(""),
-		DesktopIssueDetail: ui.NewSignal(""),
+		Bitmap:                 ui.NewBitmap(initImg),
+		CursorBitmap:           ui.NewBitmap(mydesk.DefaultCursorPlaceholderRGBA()),
+		ScaleToFit:             ui.NewSignal(true),
+		ViewOnly:               ui.NewSignal(false),
+		ClipText:               ui.NewSignal(""),
+		ClipBarOpen:            ui.NewSignal(false),
+		ExecBarOpen:            ui.NewSignal(false),
+		ExecCmdInput:           ui.NewSignal(""),
+		ExecRunning:            ui.NewSignal(false),
+		ExecOutput:             ui.NewSignal(""),
+		LogBarOpen:             ui.NewSignal(false),
+		LogText:                ui.NewSignal(""),
+		LogCount:               ui.NewSignal(0),
+		LogScroll:              ui.NewScrollState(),
+		LogFollowBottom:        true,
+		ResolutionStr:          ui.NewSignal(fmt.Sprintf("%d×%d", initImg.Bounds().Dx(), initImg.Bounds().Dy())),
+		TelemetryStr:           ui.NewSignal(""),
+		MyDeskDisplay:          ui.NewSignal("screen:primary"),
+		MyDeskDisplays:         ui.NewSignalFunc([]string{"screen:primary", "screen:all"}, nil),
+		MyDeskQuality:          ui.NewSignal("auto"),
+		MyDeskFPS:              ui.NewSignal("60 FPS"),
+		MyDeskResolution:       ui.NewSignal("native"),
+		HudCollapsed:           ui.NewSignal(false),
+		UIPIBlocked:            ui.NewSignal(false),
+		UIPIWindow:             ui.NewSignal(""),
+		HostElevatedReady:      ui.NewSignal(false),
+		DesktopUnavailable:     ui.NewSignal(false),
+		DesktopIssueCode:       ui.NewSignal(""),
+		DesktopIssueDetail:     ui.NewSignal(""),
 		CanHandoffConsole:      ui.NewSignal(false),
 		HostServiceRunning:     ui.NewSignal(false),
 		MacScreenRecDenied:     ui.NewSignal(false),
 		MacAccessibilityDenied: ui.NewSignal(false),
-		FileClipReady:       ui.NewSignal(false),
-		InteractiveAllowed:  ui.NewSignal(true),
-		CanvasMouseCaptured: ui.NewSignal(false),
-		ToolbarMenuOpen:     ui.NewSignal(false),
-		CanvasDeviceScale:   1.0,
+		FileClipReady:          ui.NewSignal(false),
+		InteractiveAllowed:     ui.NewSignal(true),
+		CanvasMouseCaptured:    ui.NewSignal(false),
+		ToolbarMenuOpen:        ui.NewSignal(false),
+		CanvasDeviceScale:      1.0,
 	}
 }
 
@@ -303,16 +303,16 @@ func syncRemoteDesktopDiagnosticLogs(app *AppState, tab *TabSession, dv *RemoteD
 			}
 			if tel.MaxFPS > 0 {
 				fpsLbl := fmt.Sprintf("%d FPS", tel.MaxFPS)
-				 switch {
-				 case tel.MaxFPS >= 55:
-					 fpsLbl = "60 FPS"
-				 case tel.MaxFPS >= 40:
-					 fpsLbl = "45 FPS"
-				 case tel.MaxFPS >= 24:
-					 fpsLbl = "30 FPS"
-				 default:
-					 fpsLbl = "15 FPS"
-				 }
+				switch {
+				case tel.MaxFPS >= 55:
+					fpsLbl = "60 FPS"
+				case tel.MaxFPS >= 40:
+					fpsLbl = "45 FPS"
+				case tel.MaxFPS >= 24:
+					fpsLbl = "30 FPS"
+				default:
+					fpsLbl = "15 FPS"
+				}
 				if dv.MyDeskFPS.Peek() != fpsLbl {
 					dv.MyDeskFPS.Set(fpsLbl)
 				}
@@ -1303,10 +1303,10 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 	var tick func()
 	var stopTick func()
 	tick = func() {
-		stopTick = c.After(12*time.Millisecond, func() {
+		stopTick = c.After(6*time.Millisecond, func() {
 			syncFrameOnce()
 			diagTick++
-			if diagTick%12 == 1 {
+			if diagTick%24 == 1 {
 				syncRemoteDesktopDiagnosticLogs(app, tab, dv)
 			}
 			tick()
@@ -1390,7 +1390,7 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 									if isDisc {
 										telFg = s.Palette.Danger
 									}
-									ui.Text("· " + dispTel).Style(
+									ui.Text("· "+dispTel).Style(
 										s.Font("monospace"),
 										s.FontSize(10),
 										s.TextColor(telFg),
@@ -1410,7 +1410,7 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 						modeTxt = app.T("desk.status_viewonly")
 						modeFg = s.Palette.Warning
 					}
-					ui.Text("[" + modeTxt + "]").Style(
+					ui.Text("["+modeTxt+"]").Style(
 						s.Font("monospace"),
 						s.FontSize(9.5),
 						s.FontWeight(s.Semibold),
@@ -1440,7 +1440,7 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 							captured := dv.CanvasMouseCaptured.Get()
 							if captured {
 								ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Shrink(0)).Children(func() {
-									ui.Text("· " + app.T("desk.captured_badge")).Style(
+									ui.Text("· "+app.T("desk.captured_badge")).Style(
 										s.Font("monospace"),
 										s.FontSize(9.5),
 										s.TextColor(s.Palette.Accent),
@@ -1451,7 +1451,7 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 									})
 								})
 							} else {
-								ui.Text("· " + app.T("desk.capture_click_hint")).Style(
+								ui.Text("· "+app.T("desk.capture_click_hint")).Style(
 									s.Font("monospace"),
 									s.FontSize(9.5),
 									s.TextColor(s.Palette.TextMuted),
@@ -2943,47 +2943,47 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 					TrackScroll(dv.LogScroll).
 					Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).
 					Children(func() {
-					ui.Column().Style(
-						s.Width(s.Fill),
-						s.Padding(6, 10, 14, 10),
-						s.Gap(2),
-					).Children(func() {
-						ui.Dynamic(func() {
-							rawText := dv.LogText.Get()
-							if strings.TrimSpace(rawText) == "" {
-								ui.Text(app.T("desk.log_empty")).Style(
-									s.Font("monospace"),
-									s.FontSize(10.5),
-									s.TextColor(s.Palette.TextMuted),
-								)
-								return
-							}
-							for _, ln := range strings.Split(rawText, "\n") {
-								col := s.Palette.Text
-								lower := strings.ToLower(ln)
-								if strings.Contains(ln, "[MRDP-410]") {
-									col = s.Palette.Warning
-								} else if strings.Contains(ln, "[MRDP-4") || strings.Contains(ln, "[MRDP-5") || strings.Contains(ln, "[MRLY-4") || strings.Contains(ln, "[MRLY-5") {
-									col = s.Palette.Danger
-								} else if strings.Contains(ln, "[MRDP-102]") || strings.Contains(lower, "error") || strings.Contains(lower, "failed") || strings.Contains(lower, "disconnected") {
-									col = s.Palette.Warning
-								} else if strings.Contains(ln, "[MRDP-200]") || strings.Contains(ln, "[MRLY-200]") || strings.Contains(lower, "mutual e2ee verified") || strings.Contains(lower, "succeeded") || strings.Contains(lower, "first graphical frame") || strings.Contains(lower, "confirmactivepdu") || strings.Contains(lower, "mounted") || strings.Contains(lower, "ready") || strings.Contains(lower, "placed") {
-									col = s.Palette.Success
-								} else if strings.Contains(ln, "debug1:") {
-									col = s.Palette.Accent
-								} else if strings.Contains(ln, "debug3:") {
-									col = s.Palette.TextMuted
+						ui.Column().Style(
+							s.Width(s.Fill),
+							s.Padding(6, 10, 14, 10),
+							s.Gap(2),
+						).Children(func() {
+							ui.Dynamic(func() {
+								rawText := dv.LogText.Get()
+								if strings.TrimSpace(rawText) == "" {
+									ui.Text(app.T("desk.log_empty")).Style(
+										s.Font("monospace"),
+										s.FontSize(10.5),
+										s.TextColor(s.Palette.TextMuted),
+									)
+									return
 								}
-								ui.Text(ln).Style(
-									s.Font("monospace"),
-									s.FontSize(10.5),
-									s.TextColor(col),
-								)
-							}
+								for _, ln := range strings.Split(rawText, "\n") {
+									col := s.Palette.Text
+									lower := strings.ToLower(ln)
+									if strings.Contains(ln, "[MRDP-410]") {
+										col = s.Palette.Warning
+									} else if strings.Contains(ln, "[MRDP-4") || strings.Contains(ln, "[MRDP-5") || strings.Contains(ln, "[MRLY-4") || strings.Contains(ln, "[MRLY-5") {
+										col = s.Palette.Danger
+									} else if strings.Contains(ln, "[MRDP-102]") || strings.Contains(lower, "error") || strings.Contains(lower, "failed") || strings.Contains(lower, "disconnected") {
+										col = s.Palette.Warning
+									} else if strings.Contains(ln, "[MRDP-200]") || strings.Contains(ln, "[MRLY-200]") || strings.Contains(lower, "mutual e2ee verified") || strings.Contains(lower, "succeeded") || strings.Contains(lower, "first graphical frame") || strings.Contains(lower, "confirmactivepdu") || strings.Contains(lower, "mounted") || strings.Contains(lower, "ready") || strings.Contains(lower, "placed") {
+										col = s.Palette.Success
+									} else if strings.Contains(ln, "debug1:") {
+										col = s.Palette.Accent
+									} else if strings.Contains(ln, "debug3:") {
+										col = s.Palette.TextMuted
+									}
+									ui.Text(ln).Style(
+										s.Font("monospace"),
+										s.FontSize(10.5),
+										s.TextColor(col),
+									)
+								}
+							})
+							ui.Box().Style(s.Height(8), s.Shrink(0))
 						})
-						ui.Box().Style(s.Height(8), s.Shrink(0))
 					})
-				})
 			})
 		})
 	})

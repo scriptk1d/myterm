@@ -58,10 +58,10 @@ func (d *Driver) Schema() protocol.ConfigSchema {
 				Type:        protocol.FieldString,
 			},
 			{
-				Key:     "port",
-				Label:   "Port (5037 Daemon / 5555 TCP / TLS Port)",
-				Group:   "Basic",
-				Type:    protocol.FieldInt,
+				Key:   "port",
+				Label: "Port (5037 Daemon / 5555 TCP / TLS Port)",
+				Group: "Basic",
+				Type:  protocol.FieldInt,
 			},
 			{
 				Key:         "serial",
@@ -102,7 +102,14 @@ func (d *Driver) Schema() protocol.ConfigSchema {
 				Label:   "Remote Screen Max FPS",
 				Group:   "Remote Screen",
 				Type:    protocol.FieldInt,
-				Default: 15,
+				Default: DefaultScreenFPS,
+			},
+			{
+				Key:     "quality",
+				Label:   "Remote Screen Quality",
+				Group:   "Remote Screen",
+				Type:    protocol.FieldString,
+				Default: ScreenQualityAuto,
 			},
 			{
 				Key:   "ssh_bookmark",
@@ -143,8 +150,11 @@ func (d *Driver) Open(ctx context.Context, req protocol.OpenRequest) (protocol.S
 		if v := strings.TrimSpace(req.Config.String("pkg")); v != "" && cfg.RunAsPackage == "" {
 			cfg.RunAsPackage = v
 		}
-		if v := req.Config.Int("fps"); v >= 1 && v <= 60 {
+		if v := req.Config.Int("fps"); v >= 1 && v <= MaxScreenFPS {
 			cfg.ScreenMaxFPS = v
+		}
+		if v := strings.TrimSpace(req.Config.String("quality")); v != "" && cfg.ScreenQuality == ScreenQualityAuto {
+			cfg.ScreenQuality = NormalizeScreenQuality(v)
 		}
 		if v := strings.TrimSpace(req.Config.String("ssh_bookmark")); v != "" && cfg.SSHBookmarkID == "" {
 			cfg.SSHBookmarkID = v

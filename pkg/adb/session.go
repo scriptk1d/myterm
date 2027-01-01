@@ -83,7 +83,7 @@ func NewSession(ctx context.Context, id, rawURI string, cfg EndpointConfig, back
 		cfg:          cfg,
 		backend:      backend,
 		shell:        sh,
-		screen:       NewScreenController(backend, cfg.ScreenMaxFPS),
+		screen:       NewScreenControllerWithQuality(backend, cfg.ScreenMaxFPS, cfg.EffectiveScreenQuality()),
 		startedAt:    time.Now(),
 		privMode:     cfg.PrivilegeMode,
 		runAsPackage: cfg.RunAsPackage,
@@ -459,7 +459,7 @@ func (c *streamNetConnAdapter) SetDeadline(_ time.Time) error      { return nil 
 func (c *streamNetConnAdapter) SetReadDeadline(_ time.Time) error  { return nil }
 func (c *streamNetConnAdapter) SetWriteDeadline(_ time.Time) error { return nil }
 
-// --- remotedesk.DesktopSession (satisfied structurally with zero UI/remotedesk import) ---
+// --- remotedesk.DesktopSession ---
 
 func (s *Session) DesktopProtocol() string {
 	return "Android Screen"
@@ -473,10 +473,10 @@ func (s *Session) DesktopTitle() string {
 	return "Android · " + s.backend.ResolvedSerial()
 }
 
-func (s *Session) Resolution() (int, int)       { return s.screen.Resolution() }
-func (s *Session) FrameSeq() uint64             { return s.screen.FrameSeq() }
-func (s *Session) SnapshotRGBA() *image.RGBA    { return s.screen.SnapshotRGBA() }
-func (s *Session) ProtocolLogs() []string       { return s.screen.ProtocolLogs() }
+func (s *Session) Resolution() (int, int)    { return s.screen.Resolution() }
+func (s *Session) FrameSeq() uint64          { return s.screen.FrameSeq() }
+func (s *Session) SnapshotRGBA() *image.RGBA { return s.screen.SnapshotRGBA() }
+func (s *Session) ProtocolLogs() []string    { return s.screen.ProtocolLogs() }
 func (s *Session) SendPointer(x, y int, m uint8) error {
 	return s.screen.SendPointer(x, y, m)
 }
@@ -501,7 +501,6 @@ func (s *Session) SendSpecialCombo(combo string) error {
 
 // --- Port Forward & Studio Convenience Methods on Session ---
 
-// ListAllForwards returns combined forward (host->device) and reverse (device->host) port mappings.
 func (s *Session) ListAllForwards(ctx context.Context) ([]ForwardRule, error) {
 	var all []ForwardRule
 	switch b := s.backend.(type) {
@@ -518,7 +517,6 @@ func (s *Session) ListAllForwards(ctx context.Context) ([]ForwardRule, error) {
 	return all, nil
 }
 
-// AddPortRule creates either a "forward" (host -> device) or "reverse" (device -> host) rule.
 func (s *Session) AddPortRule(ctx context.Context, direction, localSpec, remoteSpec string) error {
 	if strings.EqualFold(strings.TrimSpace(direction), "reverse") {
 		return AddReverseForward(ctx, s.backend, remoteSpec, localSpec)
@@ -534,7 +532,6 @@ func (s *Session) AddPortRule(ctx context.Context, direction, localSpec, remoteS
 	}
 }
 
-// RemovePortRule removes an active "forward" or "reverse" rule.
 func (s *Session) RemovePortRule(ctx context.Context, direction, localSpec, remoteSpec string) error {
 	if strings.EqualFold(strings.TrimSpace(direction), "reverse") {
 		return RemoveReverseForward(ctx, s.backend, remoteSpec)

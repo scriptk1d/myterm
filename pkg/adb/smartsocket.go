@@ -4,7 +4,7 @@
 /**
  * @file smartsocket.go
  * @brief Pure-Go ADB Smart-Socket (:5037) client supporting device enumeration,
- *        service transport streams, TCP device connect/pair, and port forwards.
+ *        TCP_NODELAY high-throughput service transport streams, TCP device connect/pair, and port forwards.
  * @ingroup adb
  */
 package adb
@@ -36,7 +36,11 @@ func defaultDialFunc(ctx context.Context, network, address string) (net.Conn, er
 		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 	}
-	return d.DialContext(ctx, network, address)
+	conn, err := d.DialContext(ctx, network, address)
+	if err == nil {
+		tuneADBSocket(conn)
+	}
+	return conn, err
 }
 
 // DeviceInfo describes an Android device reported by an ADB daemon or direct handshake.
@@ -126,7 +130,6 @@ func ReadSmartString(r io.Reader) (string, error) {
 	}
 	rawLen, err := strconv.ParseUint(string(lenHex[:]), 16, 32)
 	if err != nil {
-		// double-check hex validity cleanly
 		if _, hErr := hex.DecodeString(string(lenHex[:])); hErr != nil {
 			return "", fmt.Errorf("adb: invalid length prefix %q", string(lenHex[:]))
 		}
@@ -212,6 +215,9 @@ func dialDaemonSocketWithAutoStart(ctx context.Context, dial DialFunc, serverAdd
 		if tryAutoStartLocalADBDaemon(ctx) {
 			conn, err = dial(ctx, "tcp", serverAddr)
 		}
+	}
+	if err == nil {
+		tuneADBSocket(conn)
 	}
 	return conn, err
 }
@@ -357,7 +363,6 @@ func NewSmartSocketBackend(ctx context.Context, dial DialFunc, serverAddr, reque
 			}
 		}
 		if chosen == nil && hasExplicitPort(req) {
-			// Auto-connect TCP target via daemon if not yet attached.
 			_, _ = DaemonConnectTCP(ctx, dial, serverAddr, req)
 			if devs2, err2 := ListDaemonDevices(ctx, dial, serverAddr); err2 == nil {
 				for i := range devs2 {
@@ -372,14 +377,12 @@ func NewSmartSocketBackend(ctx context.Context, dial DialFunc, serverAddr, reque
 			return nil, fmt.Errorf("adb: device %q not found on daemon %s", req, serverAddr)
 		}
 	} else {
-		// 1. Prioritize physical USB-attached online devices first (just like `adb -d shell` / plug-and-play USB!).
 		for i := range devs {
 			if (devs[i].State == "device" || devs[i].State == "recovery") && isPhysicalUSB(devs[i]) {
 				chosen = &devs[i]
 				break
 			}
 		}
-		// 2. Fall back to any other online Android device (wireless/emulator) if no physical USB device is online.
 		if chosen == nil {
 			for i := range devs {
 				if devs[i].State == "device" || devs[i].State == "recovery" {
@@ -427,6 +430,7 @@ func (b *SmartSocketBackend) OpenService(ctx context.Context, service string) (i
 	if err != nil {
 		return nil, err
 	}
+	tuneADBSocket(conn)
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	} else {
@@ -453,7 +457,6 @@ func (b *SmartSocketBackend) OpenService(ctx context.Context, service string) (i
 		_ = conn.Close()
 		return nil, err
 	}
-	// Clear handshake deadline for long-lived interactive streams.
 	_ = conn.SetDeadline(time.Time{})
 	return conn, nil
 }
@@ -503,11 +506,11 @@ func (b *SmartSocketBackend) AddForward(ctx context.Context, localSpec, remoteSp
 		return err
 	}
 	defer conn.Close()
+	tuneADBSocket(conn)
 	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
 	if err := WriteSmartRequest(conn, cmd); err != nil {
 		return err
 	}
-	// ADB daemon replies OKAY for the transport/command, and optionally another OKAY + port string.
 	return ReadSmartStatus(conn)
 }
 
@@ -526,6 +529,7 @@ func (b *SmartSocketBackend) RemoveForward(ctx context.Context, localSpec string
 		return err
 	}
 	defer conn.Close()
+	tuneADBSocket(conn)
 	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
 	if err := WriteSmartRequest(conn, cmd); err != nil {
 		return err

@@ -194,7 +194,7 @@ func newHDCNewConnUIState() *HDCNewConnUIState {
 		SSHUser:            ui.NewSignal("root"),
 		InitialDir:         ui.NewSignal("/data/local/tmp"),
 		PrivMode:           ui.NewSignal(""),
-		ScreenFPS:          ui.NewSignal("12"),
+		ScreenFPS:          ui.NewSignal("30"),
 		RemoteSSHDevs:      ui.NewSignalFunc([]hdc.TargetInfo{}, nil),
 		RemoteSSHBusy:      ui.NewSignal(false),
 		CustomServerOpen:   ui.NewSignal(false),
@@ -389,7 +389,9 @@ func (a *AppState) SyncHDCNewConnIntoSnapshot(d *NewConnDialogState, snap protoc
 	priv := strings.TrimSpace(st.PrivMode.Peek())
 	fps, _ := strconv.Atoi(strings.TrimSpace(st.ScreenFPS.Peek()))
 	if fps <= 0 {
-		fps = 12
+		fps = 30
+	} else if fps > 120 {
+		fps = 120
 	}
 
 	cfg := hdc.EndpointConfig{
@@ -652,7 +654,11 @@ func RenderNewConnHDCSection(app *AppState, d *NewConnDialogState) {
 						}).Style(s.Width(s.Fill))
 					})
 					labeledFlexControl(func() string { return app.T("adb.screen_fps") }, func() {
-						fpsOpts := []string{"8", "12", "15", "20", "25"}
+						fpsOpts := []string{"15", "30", "60", "90", "120"}
+						curFPS := strings.TrimSpace(st.ScreenFPS.Peek())
+						if curFPS != "" && curFPS != "15" && curFPS != "30" && curFPS != "60" && curFPS != "90" && curFPS != "120" {
+							fpsOpts = append([]string{curFPS}, fpsOpts...)
+						}
 						ui.SelectNamed(st.ScreenFPS, fpsOpts, func(v string) string { return v + " FPS" }).Style(s.Width(s.Fill))
 					})
 				})

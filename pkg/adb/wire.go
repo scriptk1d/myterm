@@ -4,25 +4,26 @@
 /**
  * @file wire.go
  * @brief Pure-Go Direct ADB 24-byte wire protocol engine (CNXN, AUTH RSA-2048, STLS TLS 1.3,
- *        OPEN, OKAY, WRTE, CLSE) allowing zero-CLI direct connection to Android TCP & Wireless
- *        Debugging endpoints, plus local TCP listener port-forwarding over direct wire streams.
+ *        OPEN, OKAY, WRTE, CLSE) with 1 MiB max payload negotiation, skip-checksum fast path,
+ *        TCP_NODELAY + 2 MiB socket buffers, and buffered zero-alloc stream demuxing.
  * @ingroup adb
  */
 package adb
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
-	"encoding/hex"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -48,14 +49,36 @@ const (
 	CmdCLSE uint32 = 0x45534c43 // "CLSE"
 	CmdWRTE uint32 = 0x45545257 // "WRTE"
 
-	ADBVersion          uint32 = 0x01000001 // Protocol version supporting skip-checksum on newer peers
-	ADBVersionLegacy    uint32 = 0x01000000
-	ADBSTLSVersion      uint32 = 0x01000000
-	ADBMaxData          uint32 = 256 * 1024
-	AuthTypeToken       uint32 = 1
-	AuthTypeSignature   uint32 = 2
-	AuthTypeRSAPubKey   uint32 = 3
+	ADBVersion        uint32 = 0x01000001 // Protocol version supporting skip-checksum on modern peers
+	ADBVersionLegacy  uint32 = 0x01000000
+	ADBSTLSVersion    uint32 = 0x01000000
+	ADBMaxData        uint32 = 1024 * 1024 // 1 MiB modern AOSP MAX_PAYLOAD
+	AuthTypeToken     uint32 = 1
+	AuthTypeSignature uint32 = 2
+	AuthTypeRSAPubKey uint32 = 3
 )
+
+// tuneADBSocket disables Nagle's algorithm (eliminating 40ms delayed-ACK stalls on 24-byte
+// CmdOKAY and 4-byte SmartSocket control frames) and enlarges kernel TCP buffers for high-FPS streams.
+func tuneADBSocket(conn net.Conn) {
+	if conn == nil {
+		return
+	}
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+		_ = tc.SetReadBuffer(2 * 1024 * 1024)
+		_ = tc.SetWriteBuffer(2 * 1024 * 1024)
+		return
+	}
+	type netConnWrapper interface {
+		NetConn() net.Conn
+	}
+	if w, ok := conn.(netConnWrapper); ok {
+		if inner := w.NetConn(); inner != nil && inner != conn {
+			tuneADBSocket(inner)
+		}
+	}
+}
 
 // WirePacket represents a single 24-byte header + variable payload ADB transport message.
 type WirePacket struct {
@@ -73,15 +96,23 @@ func payloadChecksum(data []byte) uint32 {
 	return sum
 }
 
-// WriteWirePacket serializes and writes an ADB 24-byte header + payload atomically to w.
-func WriteWirePacket(w io.Writer, pkt WirePacket) error {
-	var hdr [24]byte
+func encodeWireHeader(hdr *[24]byte, pkt WirePacket, skipChecksum bool) {
 	binary.LittleEndian.PutUint32(hdr[0:4], pkt.Command)
 	binary.LittleEndian.PutUint32(hdr[4:8], pkt.Arg0)
 	binary.LittleEndian.PutUint32(hdr[8:12], pkt.Arg1)
 	binary.LittleEndian.PutUint32(hdr[12:16], uint32(len(pkt.Payload)))
-	binary.LittleEndian.PutUint32(hdr[16:20], payloadChecksum(pkt.Payload))
+	var csum uint32
+	if !skipChecksum && len(pkt.Payload) > 0 {
+		csum = payloadChecksum(pkt.Payload)
+	}
+	binary.LittleEndian.PutUint32(hdr[16:20], csum)
 	binary.LittleEndian.PutUint32(hdr[20:24], pkt.Command^0xffffffff)
+}
+
+// WriteWirePacket serializes and writes an ADB 24-byte header + payload atomically to w.
+func WriteWirePacket(w io.Writer, pkt WirePacket) error {
+	var hdr [24]byte
+	encodeWireHeader(&hdr, pkt, false)
 	if len(pkt.Payload) == 0 {
 		_, err := w.Write(hdr[:])
 		return err
@@ -95,6 +126,10 @@ func WriteWirePacket(w io.Writer, pkt WirePacket) error {
 
 // ReadWirePacket reads a single 24-byte ADB header and its payload from r.
 func ReadWirePacket(r io.Reader) (WirePacket, error) {
+	return readWirePacketInto(r, nil)
+}
+
+func readWirePacketInto(r io.Reader, scratch *[]byte) (WirePacket, error) {
 	var hdr [24]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return WirePacket{}, err
@@ -112,7 +147,14 @@ func ReadWirePacket(r io.Reader) (WirePacket, error) {
 	}
 	var payload []byte
 	if dlen > 0 {
-		payload = make([]byte, dlen)
+		if scratch != nil {
+			if cap(*scratch) < int(dlen) {
+				*scratch = make([]byte, dlen)
+			}
+			payload = (*scratch)[:dlen]
+		} else {
+			payload = make([]byte, dlen)
+		}
 		if _, err := io.ReadFull(r, payload); err != nil {
 			return WirePacket{}, err
 		}
@@ -138,8 +180,6 @@ var (
 	cachedIdentity    *Identity
 )
 
-// DefaultIdentity loads or generates a persistent RSA-2048 ADB keypair under the user's config directory
-// (falling back cleanly to an in-memory keypair if disk storage is unavailable).
 func candidateLocalADBKeyPaths() []string {
 	var paths []string
 	if vendor := strings.TrimSpace(os.Getenv("ADB_VENDOR_KEYS")); vendor != "" {
@@ -207,6 +247,7 @@ func selectClientCertificateHook(primary *Identity) func(*tls.CertificateRequest
 	}
 }
 
+// DefaultIdentity loads or generates a persistent RSA-2048 ADB keypair prioritizing $ADB_VENDOR_KEYS and ~/.android/adbkey.
 func DefaultIdentity() (*Identity, error) {
 	defaultIdentityMu.Lock()
 	defer defaultIdentityMu.Unlock()
@@ -214,7 +255,6 @@ func DefaultIdentity() (*Identity, error) {
 		return cachedIdentity, nil
 	}
 
-	// Prioritize $ADB_VENDOR_KEYS and ~/.android/adbkey FIRST so we share the exact trusted key as system adb!
 	for _, p := range candidateLocalADBKeyPaths() {
 		if pemBytes, rErr := os.ReadFile(p); rErr == nil {
 			if id, pErr := IdentityFromPEM(pemBytes); pErr == nil {
@@ -306,13 +346,7 @@ func buildIdentity(priv *rsa.PrivateKey) (*Identity, error) {
 	}, nil
 }
 
-// encodeAndroidRSAPublicKey formats an RSA-2048 public key into Android's 524-byte RSAPublicKey binary struct:
-//
-//	uint32 len = 64 (words)
-//	uint32 n0inv = -1 / n[0] mod 2^32
-//	uint32 n[64] (little-endian words)
-//	uint32 rr[64] = (2^(2048))^2 mod n (little-endian words)
-//	uint32 exponent (65537)
+// encodeAndroidRSAPublicKey formats an RSA-2048 public key into Android's 524-byte RSAPublicKey binary struct.
 func encodeAndroidRSAPublicKey(pub *rsa.PublicKey, comment string) ([]byte, error) {
 	const numWords = 64
 	if pub == nil || pub.N == nil || pub.N.BitLen() != 2048 {
@@ -321,7 +355,6 @@ func encodeAndroidRSAPublicKey(pub *rsa.PublicKey, comment string) ([]byte, erro
 	two32 := new(big.Int).Lsh(big.NewInt(1), 32)
 	n := new(big.Int).Set(pub.N)
 
-	// Compute n0inv = -(n^-1 mod 2^32) mod 2^32
 	n0 := new(big.Int).Mod(n, two32)
 	inv := new(big.Int).ModInverse(n0, two32)
 	if inv == nil {
@@ -330,7 +363,6 @@ func encodeAndroidRSAPublicKey(pub *rsa.PublicKey, comment string) ([]byte, erro
 	n0inv := new(big.Int).Sub(two32, inv)
 	n0inv.Mod(n0inv, two32)
 
-	// Compute rr = (2^2048)^2 mod n = 2^4096 mod n
 	rr := new(big.Int).Lsh(big.NewInt(1), 4096)
 	rr.Mod(rr, n)
 
@@ -361,20 +393,19 @@ func encodeAndroidRSAPublicKey(pub *rsa.PublicKey, comment string) ([]byte, erro
 	return append([]byte(b64+" "+comment), 0), nil
 }
 
-// signADBToken signs the 20-byte ADB AUTH_TOKEN using RSA PKCS#1 v1.5 with SHA-1 OID prefix
-// as expected by adbd's RSA_verify.
 func (id *Identity) signADBToken(token []byte) ([]byte, error) {
-	// Note: adbd passes the raw 20-byte token directly as the SHA-1 digest to RSA_sign(NID_sha1, token, 20, ...).
 	return rsa.SignPKCS1v15(rand.Reader, id.PrivateKey, crypto.SHA1, token)
 }
 
 // DirectWireBackend multiplexes concurrent ADB streams directly over a single TCP or TLS 1.3 adbd socket.
 type DirectWireBackend struct {
-	conn       net.Conn
-	writeMu    sync.Mutex
-	maxPayload uint32
-	banner     string
-	deviceAddr string
+	conn         net.Conn
+	writeMu      sync.Mutex
+	txScratch    []byte
+	skipChecksum atomic.Bool
+	maxPayload   uint32
+	banner       string
+	deviceAddr   string
 
 	nextLocalID atomic.Uint32
 	streamsMu   sync.Mutex
@@ -408,6 +439,7 @@ func ConnectDirectWire(ctx context.Context, dial DialFunc, deviceAddr string, fo
 	if err != nil {
 		return nil, err
 	}
+	tuneADBSocket(rawConn)
 	if dl, ok := ctx.Deadline(); ok {
 		_ = rawConn.SetDeadline(dl)
 	} else {
@@ -416,7 +448,8 @@ func ConnectDirectWire(ctx context.Context, dial DialFunc, deviceAddr string, fo
 
 	b := &DirectWireBackend{
 		conn:       rawConn,
-		maxPayload: 64 * 1024,
+		txScratch:  make([]byte, 0, 64*1024+24),
+		maxPayload: 256 * 1024,
 		deviceAddr: deviceAddr,
 		streams:    make(map[uint32]*wireStream),
 		listeners:  make(map[string]directForwardListener),
@@ -444,6 +477,9 @@ func ConnectDirectWire(ctx context.Context, dial DialFunc, deviceAddr string, fo
 		}
 		switch pkt.Command {
 		case CmdCNXN:
+			if pkt.Arg0 >= ADBVersion {
+				b.skipChecksum.Store(true)
+			}
 			if pkt.Arg1 >= 4096 && pkt.Arg1 <= 4*1024*1024 {
 				b.maxPayload = pkt.Arg1
 			}
@@ -499,8 +535,6 @@ func ConnectDirectWire(ctx context.Context, dial DialFunc, deviceAddr string, fo
 					return nil, err
 				}
 			} else {
-				// Signature not yet trusted on device: send public key so Android displays the "Allow USB/Wireless debugging?" dialog!
-				// Extend deadline to 45s to give the user time to tap "Allow" on the phone screen.
 				_ = b.conn.SetDeadline(time.Now().Add(45 * time.Second))
 				if err := b.sendPacket(WirePacket{
 					Command: CmdAUTH,
@@ -528,7 +562,6 @@ func parseCNXNBanner(payload []byte, fallback string) string {
 	if idx := strings.Index(s, "::"); idx >= 0 {
 		props = s[idx+2:]
 	}
-	// Format: "device::ro.product.name=...;ro.product.model=Pixel 8;ro.product.device=...;features=..."
 	for _, part := range strings.Split(props, ";") {
 		if strings.HasPrefix(part, "ro.product.model=") {
 			if m := strings.TrimSpace(strings.TrimPrefix(part, "ro.product.model=")); m != "" {
@@ -551,7 +584,22 @@ func (b *DirectWireBackend) sendPacket(pkt WirePacket) error {
 	if b.closed.Load() && pkt.Command != CmdCLSE {
 		return io.ErrClosedPipe
 	}
-	return WriteWirePacket(b.conn, pkt)
+	skipCS := b.skipChecksum.Load() && pkt.Command != CmdCNXN && pkt.Command != CmdAUTH && pkt.Command != CmdSTLS
+	var hdr [24]byte
+	encodeWireHeader(&hdr, pkt, skipCS)
+	if len(pkt.Payload) == 0 {
+		_, err := b.conn.Write(hdr[:])
+		return err
+	}
+	need := 24 + len(pkt.Payload)
+	if cap(b.txScratch) < need {
+		b.txScratch = make([]byte, need)
+	}
+	buf := b.txScratch[:need]
+	copy(buf[:24], hdr[:])
+	copy(buf[24:], pkt.Payload)
+	_, err := b.conn.Write(buf)
+	return err
 }
 
 func (b *DirectWireBackend) Close() error {
@@ -578,8 +626,11 @@ func (b *DirectWireBackend) Close() error {
 
 func (b *DirectWireBackend) readLoop() {
 	defer func() { _ = b.Close() }()
+	br := bufio.NewReaderSize(b.conn, 256*1024)
+	rxScratch := make([]byte, 0, 256*1024)
+
 	for {
-		pkt, err := ReadWirePacket(b.conn)
+		pkt, err := readWirePacketInto(br, &rxScratch)
 		if err != nil {
 			return
 		}
@@ -711,6 +762,7 @@ func (b *DirectWireBackend) AddForward(localSpec, remoteSpec string) (string, er
 			if aErr != nil {
 				return
 			}
+			tuneADBSocket(cli)
 			go func(c net.Conn) {
 				defer c.Close()
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -831,7 +883,11 @@ func (s *wireStream) Read(p []byte) (int, error) {
 		s.rxCond.Wait()
 	}
 	if s.rxBuf.Len() > 0 {
-		return s.rxBuf.Read(p)
+		n, err := s.rxBuf.Read(p)
+		if s.rxBuf.Len() == 0 && s.rxBuf.Cap() <= 1024*1024 {
+			s.rxBuf.Reset()
+		}
+		return n, err
 	}
 	return 0, io.EOF
 }
@@ -853,7 +909,6 @@ func (s *wireStream) Write(p []byte) (int, error) {
 		if len(chunk) > maxChunk {
 			chunk = p[:maxChunk]
 		}
-		// Drain any stale ack before sending WRTE.
 		select {
 		case <-s.ackCh:
 		default:
@@ -867,7 +922,6 @@ func (s *wireStream) Write(p []byte) (int, error) {
 		}); err != nil {
 			return total, err
 		}
-		// Wait for peer flow-control OKAY.
 		select {
 		case <-s.ackCh:
 		case <-time.After(15 * time.Second):

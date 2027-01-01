@@ -155,10 +155,11 @@ type ADBNewConnUIState struct {
 	SSHUser       *ui.Signal[string]
 	SSHPass       *ui.Signal[string]
 
-	InitialDir *ui.Signal[string]
-	PrivMode   *ui.Signal[string] // "", "su", "run-as"
-	RunAsPkg   *ui.Signal[string]
-	ScreenFPS  *ui.Signal[string]
+	InitialDir    *ui.Signal[string]
+	PrivMode      *ui.Signal[string] // "", "su", "run-as"
+	RunAsPkg      *ui.Signal[string]
+	ScreenFPS     *ui.Signal[string]
+	ScreenQuality *ui.Signal[string]
 
 	RemoteSSHDevs      *ui.Signal[[]adb.DeviceInfo]
 	RemoteSSHBusy      *ui.Signal[bool]
@@ -212,7 +213,8 @@ func newADBNewConnUIState() *ADBNewConnUIState {
 		InitialDir:         ui.NewSignal("/sdcard"),
 		PrivMode:           ui.NewSignal(""),
 		RunAsPkg:           ui.NewSignal(""),
-		ScreenFPS:          ui.NewSignal("15"),
+		ScreenFPS:          ui.NewSignal("60"),
+		ScreenQuality:      ui.NewSignal(adb.ScreenQualityAuto),
 		RemoteSSHDevs:      ui.NewSignalFunc([]adb.DeviceInfo{}, nil),
 		RemoteSSHBusy:      ui.NewSignal(false),
 		DiscoveredApps:     ui.NewSignalFunc([]string{}, nil),
@@ -493,8 +495,8 @@ func (a *AppState) SyncADBNewConnIntoSnapshot(d *NewConnDialogState, snap protoc
 	st := a.ensureADBNewConnUI()
 	tMode := st.TransportMode.Peek()
 
-	fps := 15
-	if v, err := strconv.Atoi(strings.TrimSpace(st.ScreenFPS.Peek())); err == nil && v >= 1 && v <= 60 {
+	fps := adb.DefaultScreenFPS
+	if v, err := strconv.Atoi(strings.TrimSpace(st.ScreenFPS.Peek())); err == nil && v >= 1 && v <= adb.MaxScreenFPS {
 		fps = v
 	}
 	cfg := adb.EndpointConfig{
@@ -502,6 +504,7 @@ func (a *AppState) SyncADBNewConnIntoSnapshot(d *NewConnDialogState, snap protoc
 		PrivilegeMode: strings.TrimSpace(st.PrivMode.Peek()),
 		RunAsPackage:  strings.TrimSpace(st.RunAsPkg.Peek()),
 		ScreenMaxFPS:  fps,
+		ScreenQuality: adb.NormalizeScreenQuality(st.ScreenQuality.Peek()),
 	}
 	if cfg.InitialDir == "" {
 		cfg.InitialDir = "/sdcard"
@@ -605,6 +608,7 @@ func (a *AppState) LoadADBBookmarkIntoDialog(bm Bookmark) bool {
 	st.PrivMode.Set(cfg.PrivilegeMode)
 	st.RunAsPkg.Set(cfg.RunAsPackage)
 	st.ScreenFPS.Set(strconv.Itoa(cfg.ScreenMaxFPS))
+	st.ScreenQuality.Set(adb.NormalizeScreenQuality(cfg.ScreenQuality))
 	st.PairOpen.Set(false)
 	st.PairResultMsg.Set("")
 
@@ -759,8 +763,27 @@ func RenderNewConnADBSection(app *AppState, d *NewConnDialogState) {
 							}
 						}).Style(s.Width(s.Fill))
 					})
+					labeledFlexControl(func() string { return app.T("adb.screen_quality") }, func() {
+						qOpts := []string{adb.ScreenQualityAuto, adb.ScreenQualitySmooth, adb.ScreenQualityHD, adb.ScreenQualityUltra}
+						ui.SelectNamed(st.ScreenQuality, qOpts, func(v string) string {
+							switch v {
+							case adb.ScreenQualitySmooth:
+								return app.T("adb.qual_smooth")
+							case adb.ScreenQualityHD:
+								return app.T("adb.qual_hd")
+							case adb.ScreenQualityUltra:
+								return app.T("adb.qual_ultra")
+							default:
+								return app.T("adb.qual_auto")
+							}
+						}).Style(s.Width(s.Fill))
+					})
 					labeledFlexControl(func() string { return app.T("adb.screen_fps") }, func() {
-						fpsOpts := []string{"10", "15", "20", "25", "30"}
+						fpsOpts := []string{"30", "60", "90", "120"}
+						curFPS := strings.TrimSpace(st.ScreenFPS.Peek())
+						if curFPS != "" && curFPS != "30" && curFPS != "60" && curFPS != "90" && curFPS != "120" {
+							fpsOpts = append([]string{curFPS}, fpsOpts...)
+						}
 						ui.SelectNamed(st.ScreenFPS, fpsOpts, func(v string) string { return v + " FPS" }).Style(s.Width(s.Fill))
 					})
 				})

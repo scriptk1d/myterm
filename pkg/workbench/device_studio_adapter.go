@@ -61,6 +61,11 @@ type deviceWorkbenchAdapter interface {
 	SetScreenActive(on bool)
 	SendNavAction(action string) error
 	CaptureSinglePNG(ctx context.Context) ([]byte, error)
+	ScreenTargetFPS() int
+	SetScreenTargetFPS(fps int)
+	ScreenQuality() string
+	SetScreenQuality(quality string)
+	ScreenLiveStats() (fps float64, kbps float64)
 
 	// Privilege Context
 	PrivilegeContext() (mode, pkg string)
@@ -131,6 +136,27 @@ func (a *adbWorkbenchAdapter) SendNavAction(action string) error {
 
 func (a *adbWorkbenchAdapter) CaptureSinglePNG(ctx context.Context) ([]byte, error) {
 	return a.sess.Screen().CaptureSinglePNG(ctx)
+}
+
+func (a *adbWorkbenchAdapter) ScreenTargetFPS() int {
+	return a.sess.Screen().TargetFPS()
+}
+
+func (a *adbWorkbenchAdapter) SetScreenTargetFPS(fps int) {
+	a.sess.Screen().SetTargetFPS(fps)
+}
+
+func (a *adbWorkbenchAdapter) ScreenQuality() string {
+	return a.sess.Screen().Quality()
+}
+
+func (a *adbWorkbenchAdapter) SetScreenQuality(quality string) {
+	a.sess.Screen().SetQuality(quality)
+}
+
+func (a *adbWorkbenchAdapter) ScreenLiveStats() (float64, float64) {
+	sc := a.sess.Screen()
+	return sc.LiveFPS(), sc.LiveKBps()
 }
 
 func (a *adbWorkbenchAdapter) PrivilegeContext() (string, string) {
@@ -231,6 +257,25 @@ func (h *hdcWorkbenchAdapter) SendNavAction(action string) error {
 
 func (h *hdcWorkbenchAdapter) CaptureSinglePNG(ctx context.Context) ([]byte, error) {
 	return h.sess.Screen().CaptureSinglePNG(ctx)
+}
+
+func (h *hdcWorkbenchAdapter) ScreenTargetFPS() int {
+	return h.sess.Screen().TargetFPS()
+}
+
+func (h *hdcWorkbenchAdapter) SetScreenTargetFPS(fps int) {
+	h.sess.Screen().SetTargetFPS(fps)
+}
+
+func (h *hdcWorkbenchAdapter) ScreenQuality() string {
+	return ""
+}
+
+func (h *hdcWorkbenchAdapter) SetScreenQuality(_ string) {}
+
+func (h *hdcWorkbenchAdapter) ScreenLiveStats() (float64, float64) {
+	sc := h.sess.Screen()
+	return sc.LiveFPS(), sc.LiveKBps()
 }
 
 func (h *hdcWorkbenchAdapter) PrivilegeContext() (string, string) {

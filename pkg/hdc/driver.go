@@ -53,10 +53,10 @@ func (d *Driver) Schema() protocol.ConfigSchema {
 				Type:        protocol.FieldString,
 			},
 			{
-				Key:     "port",
-				Label:   "Port (8710 Server / 55555 Direct TCP)",
-				Group:   "Basic",
-				Type:    protocol.FieldInt,
+				Key:   "port",
+				Label: "Port (8710 Server / 55555 Direct TCP)",
+				Group: "Basic",
+				Type:  protocol.FieldInt,
 			},
 			{
 				Key:         "key",
@@ -89,7 +89,7 @@ func (d *Driver) Schema() protocol.ConfigSchema {
 				Label:   "Remote Screen Max FPS",
 				Group:   "Remote Screen",
 				Type:    protocol.FieldInt,
-				Default: 12,
+				Default: 30,
 			},
 			{
 				Key:   "ssh_bookmark",
@@ -126,7 +126,7 @@ func (d *Driver) Open(ctx context.Context, req protocol.OpenRequest) (protocol.S
 		if v := strings.TrimSpace(req.Config.String("priv")); v != "" && cfg.PrivilegeMode == "" {
 			cfg.PrivilegeMode = v
 		}
-		if v := req.Config.Int("fps"); v >= 1 && v <= 60 {
+		if v := req.Config.Int("fps"); v >= 1 && v <= 120 {
 			cfg.ScreenMaxFPS = v
 		}
 		if v := strings.TrimSpace(req.Config.String("ssh_bookmark")); v != "" && cfg.SSHBookmarkID == "" {

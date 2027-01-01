@@ -43,6 +43,11 @@ func init() {
 		"adb.fwd_remote_sock_ph":  "Socket name (e.g. chrome_devtools_remote)",
 		"adb.fwd_common_ports":    "Common Ports:",
 		"adb.fwd_copy_local":      "Copy Local Address",
+		"adb.screen_quality":      "Screen Quality",
+		"adb.qual_auto":           "Auto (USB 1080p / Wi-Fi 720p)",
+		"adb.qual_smooth":         "Smooth 720p",
+		"adb.qual_hd":             "HD 1080p",
+		"adb.qual_ultra":          "Original",
 
 		// Kubernetes human ergonomics
 		"k8s.btn_browse_kc":     "Browse...",
@@ -85,6 +90,11 @@ func init() {
 		"adb.fwd_remote_sock_ph":  "名称 (如 chrome_devtools_remote)",
 		"adb.fwd_common_ports":    "常用调试端口:",
 		"adb.fwd_copy_local":      "复制本地地址",
+		"adb.screen_quality":      "远端画面质量",
+		"adb.qual_auto":           "智能自适应 (USB 1080p / 无线 720p)",
+		"adb.qual_smooth":         "流畅 720p",
+		"adb.qual_hd":             "高清 1080p",
+		"adb.qual_ultra":          "原画",
 
 		// Kubernetes human ergonomics
 		"k8s.btn_browse_kc":     "浏览…",
@@ -127,6 +137,11 @@ func init() {
 		"adb.fwd_remote_sock_ph":  "名稱 (如 chrome_devtools_remote)",
 		"adb.fwd_common_ports":    "常用調試連接埠:",
 		"adb.fwd_copy_local":      "複製本機位址",
+		"adb.screen_quality":      "遠端畫面品質",
+		"adb.qual_auto":           "智慧自適應 (USB 1080p / 無線 720p)",
+		"adb.qual_smooth":         "流暢 720p",
+		"adb.qual_hd":             "高畫質 1080p",
+		"adb.qual_ultra":          "原畫",
 
 		// Kubernetes human ergonomics
 		"k8s.btn_browse_kc":     "瀏覽…",
@@ -169,6 +184,11 @@ func init() {
 		"adb.fwd_remote_sock_ph":  "ソケット名 (例: chrome_devtools_remote)",
 		"adb.fwd_common_ports":    "よく使うポート:",
 		"adb.fwd_copy_local":      "ローカルアドレスをコピー",
+		"adb.screen_quality":      "画面画質",
+		"adb.qual_auto":           "自動 (USB 1080p / 無線 720p)",
+		"adb.qual_smooth":         "軽量 720p",
+		"adb.qual_hd":             "高画質 1080p",
+		"adb.qual_ultra":          "最高画質",
 
 		// Kubernetes human ergonomics
 		"k8s.btn_browse_kc":     "参照…",

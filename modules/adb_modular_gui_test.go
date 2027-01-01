@@ -293,6 +293,21 @@ func TestADBFullGUIAndAdversarialChaosSuite(t *testing.T) {
 
 	clickTextCenter(t, tt, app.T("adb.nav_home"))
 	clickTextCenter(t, tt, app.T("adb.nav_back"))
+
+	// Exercise live 1-click Screen Quality (Smooth 720p -> HD 1080p) & 120Hz High-Refresh pills directly on the Screen toolbar!
+	clickTextCenter(t, tt, app.T("adb.qual_hd"))
+	tt.Advance(30 * time.Millisecond)
+	if adbSess.Screen().Quality() != adb.ScreenQualityHD {
+		t.Fatalf("expected clicking HD 1080p pill to switch Screen().Quality() to hd, got %q", adbSess.Screen().Quality())
+	}
+	clickTextCenter(t, tt, "120Hz")
+	tt.Advance(30 * time.Millisecond)
+	if adbSess.Screen().TargetFPS() != 120 {
+		t.Fatalf("expected clicking 120Hz pill to switch Screen().TargetFPS() to 120, got %d", adbSess.Screen().TargetFPS())
+	}
+	// Advance past 650ms so the live FPS · KB/s telemetry badge populates on the Screen toolbar!
+	time.Sleep(550 * time.Millisecond)
+	tt.Advance(650 * time.Millisecond)
 	saveGUIShot(t, tt, shotDir, "05_adb_remote_screen_portrait_touch.png")
 
 	// Drop an .apk directly onto the live Remote Screen Canvas -> verify automatic install!
