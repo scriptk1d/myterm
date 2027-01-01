@@ -472,3 +472,73 @@ func TestFullOpenSSHConfigCompatibility(t *testing.T) {
 		t.Fatalf("CertificateFile %% token expansion mismatch: %q", mk.CertificateFile)
 	}
 }
+
+func TestSSHConfigDestructive_LongLinesMatchEqIPv6ProxyCmdAndSocksJumpChain(t *testing.T) {
+	// 1. Over-64KiB line must not trigger bufio.ErrTooLong
+	hugeComment := "# " + strings.Repeat("A", 120*1024) + "\n"
+	raw := hugeComment + `
+Host socks-bastion
+    HostName 203.0.113.10
+    Port 35502
+    User jumpuser
+    ProxyCommand nc -X 5 -x 127.0.0.1:1080 %h %p
+
+Host app-behind-socks-bastion
+    HostName 10.0.1.5
+    User appuser
+    ProxyJump socks-bastion
+
+Host v6-proxycmd-host
+    HostName 10.0.2.5
+    User v6app
+    ProxyCommand ssh -W %h:%p -p 2222 -l v6ops [2001:db8::9]
+
+Match host=app-behind-*
+    ConnectTimeout 9
+`
+	entries, err := sshconfig.ParseString(raw, "")
+	if err != nil {
+		t.Fatalf("ParseString failed on >64KiB line: %v", err)
+	}
+	byAlias := map[string]sshconfig.HostEntry{}
+	for _, e := range entries {
+		byAlias[e.Alias] = e
+	}
+
+	app := byAlias["app-behind-socks-bastion"]
+	if app.ProxyJump != "socks5://127.0.0.1:1080,jumpuser@203.0.113.10:35502" {
+		t.Fatalf("jump-hop ProxyCommand SOCKS5 propagation mismatch: %q", app.ProxyJump)
+	}
+	if app.ConnectTimeoutSec != 9 {
+		t.Fatalf("Match host=... single-token = syntax failed: ConnectTimeoutSec=%d", app.ConnectTimeoutSec)
+	}
+
+	v6 := byAlias["v6-proxycmd-host"]
+	if v6.ProxyJump != "v6ops@[2001:db8::9]:2222" {
+		t.Fatalf("ProxyCommand IPv6 port joining mismatch: %q", v6.ProxyJump)
+	}
+
+	// 2. Binary garbage + null bytes + unclosed quotes must never panic
+	garbage := "\x00\xff\xfeHost \"broken\x00alias\n  ProxyJump \x00\x01\n  ProxyCommand ssh -W\n  Match \n"
+	_, _ = sshconfig.ParseString(garbage, "")
+
+	// 3. Symlink Include loop on disk must terminate cleanly via ancestor cycle guard
+	dir := t.TempDir()
+	aPath := filepath.Join(dir, "a.conf")
+	bPath := filepath.Join(dir, "b.conf")
+	_ = os.WriteFile(aPath, []byte("Include b.conf\nHost alpha\n  HostName 10.1.1.1\n"), 0o600)
+	_ = os.WriteFile(bPath, []byte("Include a.conf\nHost beta\n  HostName 10.1.1.2\n  ProxyJump alpha\n"), 0o600)
+	incEntries, err := sshconfig.ParseFile(aPath)
+	if err != nil {
+		t.Fatalf("cyclic Include failed: %v", err)
+	}
+	foundBeta := false
+	for _, e := range incEntries {
+		if e.Alias == "beta" && e.ProxyJump == "10.1.1.1" {
+			foundBeta = true
+		}
+	}
+	if !foundBeta {
+		t.Fatalf("cyclic Include did not resolve beta->alpha cleanly: %+v", incEntries)
+	}
+}

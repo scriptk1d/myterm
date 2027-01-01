@@ -215,6 +215,7 @@ func loadBlocksRecursive(filePath string, depth int, initialPatterns []string, s
 }
 
 func parseBlocksFromScanner(sc *bufio.Scanner, baseDir string, depth int, initialPatterns []string, st *sshConfigIncludeState) ([]rawHostBlock, error) {
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	var blocks []rawHostBlock
 	initPats := append([]string(nil), initialPatterns...)
 	if len(initPats) == 0 {
@@ -342,6 +343,15 @@ func parseStaticMatchPatterns(val string) []string {
 	first := strings.ToLower(toks[0])
 	if first == "all" && len(toks) == 1 {
 		return []string{"*"}
+	}
+	if len(toks) == 1 {
+		if strings.HasPrefix(first, "host=") {
+			toks = []string{"host", toks[0][len("host="):]}
+			first = "host"
+		} else if strings.HasPrefix(first, "originalhost=") {
+			toks = []string{"originalhost", toks[0][len("originalhost="):]}
+			first = "originalhost"
+		}
 	}
 	if (first == "host" || first == "originalhost") && len(toks) == 2 {
 		parts := strings.Split(toks[1], ",")
@@ -523,15 +533,22 @@ func extractProxyFromCommand(cmd string) (jumpSpec string, proxyURL string) {
 		if !hasStdioForward || jumpTarget == "" {
 			return "", ""
 		}
-		// Build hop spec preserving explicit -l / -p / -i overrides
-		hop := jumpTarget
-		if jumpUser != "" && !strings.Contains(hop, "@") {
-			hop = jumpUser + "@" + hop
+		// Build hop spec preserving explicit -l / -p / -i overrides (IPv6-safe)
+		uPart := jumpUser
+		hPart := jumpTarget
+		if at := strings.LastIndexByte(jumpTarget, '@'); at > 0 {
+			uPart = jumpTarget[:at]
+			hPart = jumpTarget[at+1:]
 		}
 		if jumpPort != "" {
-			if _, _, err := net.SplitHostPort(hop); err != nil {
-				hop = hop + ":" + jumpPort
+			if _, _, err := net.SplitHostPort(hPart); err != nil {
+				bareHost := strings.TrimPrefix(strings.TrimSuffix(hPart, "]"), "[")
+				hPart = net.JoinHostPort(bareHost, jumpPort)
 			}
+		}
+		hop := hPart
+		if uPart != "" {
+			hop = uPart + "@" + hPart
 		}
 		if jumpKey != "" {
 			u := &url.URL{
@@ -638,7 +655,9 @@ func parseJumpHop(raw string) parsedJumpHop {
 		return parsedJumpHop{passthrough: true}
 	}
 	low := strings.ToLower(hop)
-	if strings.HasPrefix(low, "wg://") || strings.HasPrefix(low, "wireguard://") {
+	if strings.HasPrefix(low, "wg://") || strings.HasPrefix(low, "wireguard://") ||
+		strings.HasPrefix(low, "socks5://") || strings.HasPrefix(low, "socks5h://") ||
+		strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "http-connect://") {
 		return parsedJumpHop{passthrough: true}
 	}
 	if strings.Contains(hop, "://") {
@@ -743,8 +762,14 @@ func resolveProxyJumpWithBudget(jumpSpec string, blocks []rawHostBlock, requireS
 		// Recursively expand chained ProxyJump (or ProxyCommand ssh -W) defined on this jump alias (outer-to-inner order).
 		nestedPJ := strings.TrimSpace(merged["proxyjump"])
 		if nestedPJ == "" || strings.EqualFold(nestedPJ, "none") {
-			if cmdJump, _ := extractProxyFromCommand(merged["proxycommand"]); cmdJump != "" {
-				nestedPJ = cmdJump
+			if cmdJump, cmdProxy := extractProxyFromCommand(merged["proxycommand"]); cmdJump != "" || cmdProxy != "" {
+				if cmdProxy != "" && cmdJump != "" {
+					nestedPJ = cmdProxy + "," + cmdJump
+				} else if cmdJump != "" {
+					nestedPJ = cmdJump
+				} else {
+					nestedPJ = cmdProxy
+				}
 			}
 		}
 		if nestedPJ != "" && !strings.EqualFold(nestedPJ, "none") {

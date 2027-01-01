@@ -494,13 +494,32 @@ func RegisterWorkbenchProxyMiddlewares(app *AppState) {
 	if app == nil {
 		return
 	}
-	var resolveSSHBM func(bmID string, depth int) (protocol.TransportMiddleware, error)
-	resolveSSHBM = func(bmID string, depth int) (protocol.TransportMiddleware, error) {
+	var resolveSSHBM func(bmID string, depth int, visiting map[string]bool) (protocol.TransportMiddleware, error)
+	resolveSSHBM = func(bmID string, depth int, visiting map[string]bool) (protocol.TransportMiddleware, error) {
 		if depth > 8 {
 			return nil, fmt.Errorf("ssh-bm cyclic bookmark jump chain detected at %q", bmID)
 		}
-		for _, bm := range app.Bookmarks.Peek() {
+		bms := app.Bookmarks.Peek()
+		hasBookmark := func(idOrName string) bool {
+			for _, candidate := range bms {
+				if candidate.ID == idOrName || strings.EqualFold(candidate.Name, idOrName) {
+					return true
+				}
+			}
+			return false
+		}
+		for _, bm := range bms {
 			if bm.ID == bmID || strings.EqualFold(bm.Name, bmID) {
+				vKey := strings.ToLower(strings.TrimSpace(bm.ID))
+				if vKey == "" {
+					vKey = strings.ToLower(strings.TrimSpace(bm.Name))
+				}
+				if visiting[vKey] {
+					return nil, fmt.Errorf("ssh-bm cyclic bookmark jump chain detected at %q", bmID)
+				}
+				visiting[vKey] = true
+				defer delete(visiting, vKey)
+
 				var upstreamMws []protocol.TransportMiddleware
 				hopURI := bm.URI
 				if sc, bmCfg, pErr := protocol.ParseURI(bm.URI); pErr == nil && strings.EqualFold(sc, "ssh") {
@@ -513,9 +532,28 @@ func RegisterWorkbenchProxyMiddlewares(app *AppState) {
 					}
 					if upstreamSpec != "" && !strings.EqualFold(upstreamSpec, "direct") && !strings.EqualFold(upstreamSpec, "none") {
 						for _, upHop := range splitUnifiedRouteChain(upstreamSpec) {
-							if strings.HasPrefix(strings.ToLower(upHop), "ssh-bm://") {
+							lowHop := strings.ToLower(upHop)
+							if strings.HasPrefix(lowHop, "ssh-bm://") {
 								subID := strings.TrimSpace(upHop[len("ssh-bm://"):])
-								subMW, subErr := resolveSSHBM(subID, depth+1)
+								subMW, subErr := resolveSSHBM(subID, depth+1, visiting)
+								if subErr != nil {
+									return nil, subErr
+								}
+								if subMW != nil {
+									upstreamMws = append(upstreamMws, subMW)
+								}
+							} else if strings.HasPrefix(lowHop, "ssh://") {
+								if uUp, uErr := url.Parse(upHop); uErr == nil && uUp.Hostname() != "" && net.ParseIP(uUp.Hostname()) == nil && hasBookmark(uUp.Hostname()) {
+									subMW, subErr := resolveSSHBM(uUp.Hostname(), depth+1, visiting)
+									if subErr != nil {
+										return nil, subErr
+									}
+									if subMW != nil {
+										upstreamMws = append(upstreamMws, subMW)
+									}
+									continue
+								}
+								subMW, subErr := protocol.ProxyURIMiddlewareDirect(upHop)
 								if subErr != nil {
 									return nil, subErr
 								}
@@ -569,7 +607,7 @@ func RegisterWorkbenchProxyMiddlewares(app *AppState) {
 		if bmID == "" {
 			return nil, fmt.Errorf("ssh-bm proxy URI missing bookmark id")
 		}
-		return resolveSSHBM(bmID, 0)
+		return resolveSSHBM(bmID, 0, make(map[string]bool))
 	})
 	protocol.RegisterCustomProxyMiddleware("chain", func(rawURI string) (protocol.TransportMiddleware, error) {
 		chainID := strings.TrimSpace(strings.TrimPrefix(rawURI, "chain://"))
