@@ -1,6 +1,6 @@
 /**
  * @file parser.go
- * @brief OpenSSH `~/.ssh/config` parser (with Include, wildcard inheritance, IdentityAgent, CertificateFile, and port forwards) and myterm URI converter.
+ * @brief OpenSSH `~/.ssh/config` parser (with Include, Match host/all, wildcard inheritance, ProxyJump/ProxyCommand alias resolution, multi-IdentityFile, % tokens, IdentityAgent, CertificateFile, StrictHostKeyChecking, ConnectTimeout, and port forwards) and myterm URI converter.
  * @ingroup sshconfig
  */
 package sshconfig
@@ -26,17 +26,23 @@ type ForwardSpec struct {
 
 // HostEntry represents a concrete, non-wildcard host resolved from OpenSSH configuration.
 type HostEntry struct {
-	Alias           string
-	HostName        string
-	User            string
-	Port            int
-	IdentityFile    string
-	CertificateFile string
-	IdentityAgent   string
-	ProxyJump       string
-	ForwardAgent    bool
-	KeepaliveSec    int
-	Forwards        []ForwardSpec
+	Alias                 string
+	HostName              string
+	User                  string
+	Port                  int
+	IdentityFile          string
+	IdentityFiles         []string
+	IdentitiesOnly        bool
+	CertificateFile       string
+	IdentityAgent         string
+	ProxyJump             string
+	ProxyURL              string
+	ForwardAgent          bool
+	Compression           bool
+	StrictHostKeyChecking string
+	ConnectTimeoutSec     int
+	KeepaliveSec          int
+	Forwards              []ForwardSpec
 }
 
 // DefaultConfigPath returns `~/.ssh/config`.
@@ -75,11 +81,20 @@ func (e HostEntry) ToURI() string {
 	if idAgent := strings.TrimSpace(e.IdentityAgent); idAgent != "" {
 		q.Set("identity_agent", idAgent)
 	}
+	if pu := strings.TrimSpace(e.ProxyURL); pu != "" && !strings.EqualFold(pu, "none") {
+		q.Set("proxy_url", pu)
+	}
 	if pj := strings.TrimSpace(e.ProxyJump); pj != "" && !strings.EqualFold(pj, "none") {
 		q.Set("jump_host", pj)
 	}
 	if e.ForwardAgent {
 		q.Set("forward_agent", "true")
+	}
+	if policy := mapStrictHostKeyPolicy(e.StrictHostKeyChecking); policy != "" {
+		q.Set("host_key_policy", policy)
+	}
+	if e.ConnectTimeoutSec > 0 {
+		q.Set("connect_timeout", fmt.Sprintf("%ds", e.ConnectTimeoutSec))
 	}
 	if e.KeepaliveSec > 0 {
 		q.Set("keepalive", fmt.Sprintf("%ds", e.KeepaliveSec))
@@ -94,10 +109,25 @@ func (e HostEntry) ToURI() string {
 	return u.String()
 }
 
+func mapStrictHostKeyPolicy(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "no", "off", "false":
+		return "ignore"
+	case "accept-new":
+		return "tofu"
+	case "yes", "on", "true":
+		return "strict"
+	default:
+		return ""
+	}
+}
+
 type rawHostBlock struct {
-	patterns []string
-	opts     map[string]string
-	forwards []ForwardSpec
+	patterns      []string
+	opts          map[string]string
+	identityFiles []string
+	forwards      []ForwardSpec
+	fromMatch     bool
 }
 
 const (
@@ -195,13 +225,19 @@ func parseBlocksFromScanner(sc *bufio.Scanner, baseDir string, depth int, initia
 		opts:     make(map[string]string),
 	}
 	flush := func() {
-		if len(cur.opts) > 0 || len(cur.forwards) > 0 || len(cur.patterns) > 0 {
+		if len(cur.opts) > 0 || len(cur.forwards) > 0 || len(cur.identityFiles) > 0 || len(cur.patterns) > 0 {
 			blocks = append(blocks, cur)
 		}
 	}
 
+	firstLine := true
 	for sc.Scan() {
-		line := strings.TrimSpace(stripInlineComment(sc.Text()))
+		rawLine := sc.Text()
+		if firstLine {
+			firstLine = false
+			rawLine = strings.TrimPrefix(rawLine, "\uFEFF")
+		}
+		line := strings.TrimSpace(stripInlineComment(rawLine))
 		if line == "" {
 			continue
 		}
@@ -250,10 +286,21 @@ func parseBlocksFromScanner(sc *bufio.Scanner, baseDir string, depth int, initia
 			}
 		case "match":
 			flush()
-			// Skip unsupported dynamic `Match exec` blocks safely
+			// Support static `Match all`, `Match host <patterns>`, and `Match originalhost <patterns>`
+			// while safely skipping dynamic `Match exec` / `Match user` / compound criteria.
 			cur = rawHostBlock{
-				patterns: nil,
-				opts:     make(map[string]string),
+				patterns:  parseStaticMatchPatterns(val),
+				opts:      make(map[string]string),
+				fromMatch: true,
+			}
+		case "identityfile":
+			if len(cur.patterns) > 0 {
+				if idPath := unquote(val); idPath != "" {
+					cur.identityFiles = append(cur.identityFiles, idPath)
+					if _, exists := cur.opts[kl]; !exists {
+						cur.opts[kl] = idPath
+					}
+				}
 			}
 		case "localforward":
 			if len(cur.patterns) > 0 {
@@ -285,6 +332,29 @@ func parseBlocksFromScanner(sc *bufio.Scanner, baseDir string, depth int, initia
 	}
 	flush()
 	return blocks, sc.Err()
+}
+
+func parseStaticMatchPatterns(val string) []string {
+	toks := splitConfigTokens(val)
+	if len(toks) == 0 {
+		return nil
+	}
+	first := strings.ToLower(toks[0])
+	if first == "all" && len(toks) == 1 {
+		return []string{"*"}
+	}
+	if (first == "host" || first == "originalhost") && len(toks) == 2 {
+		parts := strings.Split(toks[1], ",")
+		out := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if p = strings.TrimSpace(p); p != "" {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	// Skip dynamic/unsupported Match clauses (e.g., `Match exec ...`) safely.
+	return nil
 }
 
 func parseForwardDirective(kind, raw string) (ForwardSpec, bool) {
@@ -340,46 +410,49 @@ func ResolveProxyJumpFromFile(jumpSpec, configPath string) string {
 	return resolveProxyJump(trimmed, blocks, true, make(map[string]bool), 0)
 }
 
-func mergeOptionsForAlias(alias string, blocks []rawHostBlock) (map[string]string, []ForwardSpec, bool) {
+func mergeOptionsForAlias(alias string, blocks []rawHostBlock) (map[string]string, []string, []ForwardSpec, bool) {
 	merged := make(map[string]string)
+	var idFiles []string
+	seenID := make(map[string]bool)
 	var forwards []ForwardSpec
 	matchedSpecific := false
+
+	applyBlock := func(b rawHostBlock) {
+		for k, v := range b.opts {
+			if _, exists := merged[k]; !exists {
+				merged[k] = v
+			}
+		}
+		for _, idf := range b.identityFiles {
+			if !seenID[idf] {
+				seenID[idf] = true
+				idFiles = append(idFiles, idf)
+			}
+		}
+		forwards = append(forwards, b.forwards...)
+	}
+
 	// Pass 1: exact (non-wildcard) Host blocks matching alias
 	for _, b := range blocks {
 		if !blockHasWildcard(b.patterns) && matchesHostPatterns(alias, b.patterns) {
 			matchedSpecific = true
-			for k, v := range b.opts {
-				if _, exists := merged[k]; !exists {
-					merged[k] = v
-				}
-			}
-			forwards = append(forwards, b.forwards...)
+			applyBlock(b)
 		}
 	}
 	// Pass 2a: specific wildcard Host blocks (e.g. Host prod-*, Host jump-*) take precedence over catch-all Host *
 	for _, b := range blocks {
 		if blockHasWildcard(b.patterns) && blockHasSpecificPattern(b.patterns) && matchesHostPatterns(alias, b.patterns) {
 			matchedSpecific = true
-			for k, v := range b.opts {
-				if _, exists := merged[k]; !exists {
-					merged[k] = v
-				}
-			}
-			forwards = append(forwards, b.forwards...)
+			applyBlock(b)
 		}
 	}
-	// Pass 2b: catch-all wildcard Host blocks (e.g. Host *) inheriting remaining global defaults
+	// Pass 2b: catch-all wildcard Host blocks (e.g. Host *, Match all) inheriting remaining global defaults
 	for _, b := range blocks {
 		if blockHasWildcard(b.patterns) && !blockHasSpecificPattern(b.patterns) && matchesHostPatterns(alias, b.patterns) {
-			for k, v := range b.opts {
-				if _, exists := merged[k]; !exists {
-					merged[k] = v
-				}
-			}
-			forwards = append(forwards, b.forwards...)
+			applyBlock(b)
 		}
 	}
-	return merged, forwards, matchedSpecific
+	return merged, idFiles, forwards, matchedSpecific
 }
 
 func blockHasSpecificPattern(patterns []string) bool {
@@ -389,6 +462,162 @@ func blockHasSpecificPattern(patterns []string) bool {
 		}
 	}
 	return false
+}
+
+// extractProxyFromCommand parses common OpenSSH ProxyCommand forms into either a ProxyJump hop
+// (e.g. `ssh -W %h:%p [-p port] [-l user] [-i key] <jumpHost>`) or an upstream proxy URL
+// (e.g. `nc -X 5 -x host:port %h %p`, `nc -X connect -x host:port %h %p`, `connect -S host:port`, `connect -H host:port`, `ncat --proxy ...`).
+func extractProxyFromCommand(cmd string) (jumpSpec string, proxyURL string) {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" || strings.EqualFold(trimmed, "none") {
+		return "", ""
+	}
+	toks := splitConfigTokens(trimmed)
+	if len(toks) == 0 {
+		return "", ""
+	}
+	bin := strings.ToLower(filepath.Base(strings.ReplaceAll(toks[0], "\\", "/")))
+	bin = strings.TrimSuffix(bin, ".exe")
+
+	switch bin {
+	case "ssh":
+		var jumpUser, jumpPort, jumpKey, jumpTarget string
+		hasStdioForward := false
+		for i := 1; i < len(toks); i++ {
+			t := toks[i]
+			switch t {
+			case "-W":
+				hasStdioForward = true
+				i++ // skip %h:%p argument
+			case "-p":
+				if i+1 < len(toks) {
+					jumpPort = toks[i+1]
+					i++
+				}
+			case "-l":
+				if i+1 < len(toks) {
+					jumpUser = toks[i+1]
+					i++
+				}
+			case "-i":
+				if i+1 < len(toks) {
+					jumpKey = toks[i+1]
+					i++
+				}
+			case "-F", "-o", "-J", "-c", "-b", "-B", "-D", "-E", "-I", "-L", "-m", "-O", "-Q", "-R", "-S", "-w":
+				i++ // skip flag value
+			default:
+				if strings.HasPrefix(t, "-W") && len(t) > 2 {
+					hasStdioForward = true
+				} else if strings.HasPrefix(t, "-p") && len(t) > 2 {
+					jumpPort = t[2:]
+				} else if strings.HasPrefix(t, "-l") && len(t) > 2 {
+					jumpUser = t[2:]
+				} else if strings.HasPrefix(t, "-i") && len(t) > 2 {
+					jumpKey = t[2:]
+				} else if !strings.HasPrefix(t, "-") && jumpTarget == "" {
+					jumpTarget = t
+				}
+			}
+		}
+		if !hasStdioForward || jumpTarget == "" {
+			return "", ""
+		}
+		// Build hop spec preserving explicit -l / -p / -i overrides
+		hop := jumpTarget
+		if jumpUser != "" && !strings.Contains(hop, "@") {
+			hop = jumpUser + "@" + hop
+		}
+		if jumpPort != "" {
+			if _, _, err := net.SplitHostPort(hop); err != nil {
+				hop = hop + ":" + jumpPort
+			}
+		}
+		if jumpKey != "" {
+			u := &url.URL{
+				Scheme: "ssh",
+				Host:   hop,
+			}
+			if at := strings.LastIndexByte(hop, '@'); at > 0 {
+				u.User = url.User(hop[:at])
+				u.Host = hop[at+1:]
+			}
+			q := url.Values{}
+			q.Set("auth_method", "key")
+			q.Set("key_path", expandHome(jumpKey))
+			u.RawQuery = q.Encode()
+			return u.String(), ""
+		}
+		return hop, ""
+
+	case "nc", "netcat":
+		scheme := "socks5"
+		proxyAddr := ""
+		for i := 1; i < len(toks); i++ {
+			switch toks[i] {
+			case "-X":
+				if i+1 < len(toks) {
+					proto := strings.ToLower(toks[i+1])
+					if proto == "connect" || proto == "http" {
+						scheme = "http"
+					} else {
+						scheme = "socks5"
+					}
+					i++
+				}
+			case "-x":
+				if i+1 < len(toks) {
+					proxyAddr = toks[i+1]
+					i++
+				}
+			}
+		}
+		if proxyAddr != "" {
+			return "", scheme + "://" + proxyAddr
+		}
+
+	case "ncat":
+		scheme := "http"
+		proxyAddr := ""
+		for i := 1; i < len(toks); i++ {
+			t := toks[i]
+			if t == "--proxy" && i+1 < len(toks) {
+				proxyAddr = toks[i+1]
+				i++
+			} else if strings.HasPrefix(t, "--proxy=") {
+				proxyAddr = strings.TrimPrefix(t, "--proxy=")
+			} else if t == "--proxy-type" && i+1 < len(toks) {
+				pt := strings.ToLower(toks[i+1])
+				if strings.HasPrefix(pt, "socks") {
+					scheme = "socks5"
+				} else {
+					scheme = "http"
+				}
+				i++
+			} else if strings.HasPrefix(t, "--proxy-type=") {
+				pt := strings.ToLower(strings.TrimPrefix(t, "--proxy-type="))
+				if strings.HasPrefix(pt, "socks") {
+					scheme = "socks5"
+				} else {
+					scheme = "http"
+				}
+			}
+		}
+		if proxyAddr != "" {
+			return "", scheme + "://" + proxyAddr
+		}
+
+	case "connect":
+		for i := 1; i < len(toks); i++ {
+			if toks[i] == "-S" && i+1 < len(toks) {
+				return "", "socks5://" + toks[i+1]
+			}
+			if toks[i] == "-H" && i+1 < len(toks) {
+				return "", "http://" + toks[i+1]
+			}
+		}
+	}
+	return "", ""
 }
 
 type parsedJumpHop struct {
@@ -504,15 +733,21 @@ func resolveProxyJumpWithBudget(jumpSpec string, blocks []rawHostBlock, requireS
 		if visiting[visitKey] {
 			continue
 		}
-		merged, _, matchedSpecific := mergeOptionsForAlias(parsed.host, blocks)
+		merged, idFiles, _, matchedSpecific := mergeOptionsForAlias(parsed.host, blocks)
 		if requireSpecificMatch && !matchedSpecific {
 			resolvedHops = append(resolvedHops, hopStr)
 			continue
 		}
 
 		visiting[visitKey] = true
-		// Recursively expand chained ProxyJump hops defined on this jump alias (outer-to-inner order).
-		if nestedPJ := strings.TrimSpace(merged["proxyjump"]); nestedPJ != "" && !strings.EqualFold(nestedPJ, "none") {
+		// Recursively expand chained ProxyJump (or ProxyCommand ssh -W) defined on this jump alias (outer-to-inner order).
+		nestedPJ := strings.TrimSpace(merged["proxyjump"])
+		if nestedPJ == "" || strings.EqualFold(nestedPJ, "none") {
+			if cmdJump, _ := extractProxyFromCommand(merged["proxycommand"]); cmdJump != "" {
+				nestedPJ = cmdJump
+			}
+		}
+		if nestedPJ != "" && !strings.EqualFold(nestedPJ, "none") {
 			if expanded := resolveProxyJumpWithBudget(nestedPJ, blocks, false, visiting, depth+1, remaining); expanded != "" {
 				for _, nh := range strings.Split(expanded, ",") {
 					if nh = strings.TrimSpace(nh); nh != "" {
@@ -541,23 +776,26 @@ func resolveProxyJumpWithBudget(jumpSpec string, blocks []rawHostBlock, requireS
 				}
 			}
 		}
+		effectivePort := resolvedPort
+		if effectivePort <= 0 {
+			effectivePort = 22
+		}
+		effectiveUser := resolvedUser
+		if effectiveUser == "" {
+			effectiveUser = currentSystemUsername()
+		}
 
-		idFile := strings.TrimSpace(merged["identityfile"])
-		if idFile != "" {
-			idFile = expandHome(idFile)
-		}
-		certFile := strings.TrimSpace(merged["certificatefile"])
-		if certFile != "" {
-			certFile = expandHome(certFile)
-		}
+		idFile := selectBestIdentityFile(idFiles, parsed.host, resolvedHost, effectivePort, effectiveUser)
+		certFile := expandPathTokens(merged["certificatefile"], parsed.host, resolvedHost, effectivePort, effectiveUser)
 		idAgent := strings.TrimSpace(merged["identityagent"])
 		if idAgent != "" && !strings.EqualFold(idAgent, "none") {
-			idAgent = expandHome(idAgent)
+			idAgent = expandPathTokens(idAgent, parsed.host, resolvedHost, effectivePort, effectiveUser)
 		} else {
 			idAgent = ""
 		}
+		hkPolicy := mapStrictHostKeyPolicy(merged["stricthostkeychecking"])
 
-		needURI := parsed.scheme != "" || len(parsed.query) > 0 || idFile != "" || certFile != "" || idAgent != ""
+		needURI := parsed.scheme != "" || len(parsed.query) > 0 || idFile != "" || certFile != "" || idAgent != "" || hkPolicy != ""
 		if needURI {
 			q := url.Values{}
 			for k, vals := range parsed.query {
@@ -574,6 +812,9 @@ func resolveProxyJumpWithBudget(jumpSpec string, blocks []rawHostBlock, requireS
 			}
 			if idAgent != "" && q.Get("identity_agent") == "" {
 				q.Set("identity_agent", idAgent)
+			}
+			if hkPolicy != "" && q.Get("host_key_policy") == "" {
+				q.Set("host_key_policy", hkPolicy)
 			}
 			hostField := resolvedHost
 			if portSet && resolvedPort > 0 {
@@ -632,10 +873,36 @@ func resolveProxyJumpWithBudget(jumpSpec string, blocks []rawHostBlock, requireS
 	return strings.Join(resolvedHops, ",")
 }
 
+func selectBestIdentityFile(rawFiles []string, alias, hostName string, port int, remoteUser string) string {
+	if len(rawFiles) == 0 {
+		return ""
+	}
+	expanded := make([]string, 0, len(rawFiles))
+	for _, rf := range rawFiles {
+		p := expandPathTokens(rf, alias, hostName, port, remoteUser)
+		if p != "" {
+			expanded = append(expanded, p)
+		}
+	}
+	if len(expanded) == 0 {
+		return ""
+	}
+	// OpenSSH tries IdentityFile entries in order; prefer the first one that exists on disk.
+	for _, p := range expanded {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return expanded[0]
+}
+
 func resolveBlocks(blocks []rawHostBlock) []HostEntry {
 	var aliases []string
 	seenAlias := make(map[string]bool)
 	for _, b := range blocks {
+		if b.fromMatch {
+			continue
+		}
 		for _, pat := range b.patterns {
 			if pat == "" || strings.HasPrefix(pat, "!") || strings.ContainsAny(pat, "*?") {
 				continue
@@ -649,7 +916,7 @@ func resolveBlocks(blocks []rawHostBlock) []HostEntry {
 
 	out := make([]HostEntry, 0, len(aliases))
 	for _, alias := range aliases {
-		merged, forwards, _ := mergeOptionsForAlias(alias, blocks)
+		merged, rawIDFiles, forwards, _ := mergeOptionsForAlias(alias, blocks)
 
 		hostName := expandHostTokens(merged["hostname"], alias)
 		if hostName == "" {
@@ -667,39 +934,72 @@ func resolveBlocks(blocks []rawHostBlock) []HostEntry {
 				keepalive = kv
 			}
 		}
+		connectTimeout := 0
+		if ctStr := merged["connecttimeout"]; ctStr != "" {
+			if cv, err := strconv.Atoi(ctStr); err == nil && cv > 0 {
+				connectTimeout = cv
+			}
+		}
 		fwdAgent := strings.EqualFold(merged["forwardagent"], "yes") || strings.EqualFold(merged["forwardagent"], "true")
+		identitiesOnly := strings.EqualFold(merged["identitiesonly"], "yes") || strings.EqualFold(merged["identitiesonly"], "true")
+		compression := strings.EqualFold(merged["compression"], "yes") || strings.EqualFold(merged["compression"], "true")
 
-		idFile := merged["identityfile"]
-		if idFile != "" {
-			idFile = expandHome(idFile)
+		remoteUser := strings.TrimSpace(merged["user"])
+		effectiveUser := remoteUser
+		if effectiveUser == "" {
+			effectiveUser = currentSystemUsername()
 		}
-		certFile := merged["certificatefile"]
-		if certFile != "" {
-			certFile = expandHome(certFile)
+
+		expandedIDs := make([]string, 0, len(rawIDFiles))
+		for _, rf := range rawIDFiles {
+			if ep := expandPathTokens(rf, alias, hostName, port, effectiveUser); ep != "" {
+				expandedIDs = append(expandedIDs, ep)
+			}
 		}
-		idAgent := merged["identityagent"]
+		idFile := selectBestIdentityFile(rawIDFiles, alias, hostName, port, effectiveUser)
+		certFile := expandPathTokens(merged["certificatefile"], alias, hostName, port, effectiveUser)
+		idAgent := strings.TrimSpace(merged["identityagent"])
 		if idAgent != "" && !strings.EqualFold(idAgent, "none") {
-			idAgent = expandHome(idAgent)
+			idAgent = expandPathTokens(idAgent, alias, hostName, port, effectiveUser)
+		} else {
+			idAgent = ""
 		}
 
 		proxyJump := strings.TrimSpace(merged["proxyjump"])
+		proxyURL := ""
+		if proxyJump == "" || strings.EqualFold(proxyJump, "none") {
+			if cmdJump, cmdProxy := extractProxyFromCommand(merged["proxycommand"]); cmdJump != "" || cmdProxy != "" {
+				if cmdJump != "" {
+					proxyJump = cmdJump
+				}
+				if cmdProxy != "" {
+					proxyURL = cmdProxy
+				}
+			}
+		}
 		if proxyJump != "" && !strings.EqualFold(proxyJump, "none") {
 			visiting := map[string]bool{strings.ToLower(alias): true}
 			proxyJump = resolveProxyJump(proxyJump, blocks, false, visiting, 0)
 		}
 
 		out = append(out, HostEntry{
-			Alias:           alias,
-			HostName:        hostName,
-			User:            merged["user"],
-			Port:            port,
-			IdentityFile:    idFile,
-			CertificateFile: certFile,
-			IdentityAgent:   idAgent,
-			ProxyJump:       proxyJump,
-			ForwardAgent:    fwdAgent,
-			KeepaliveSec:    keepalive,
-			Forwards:        forwards,
+			Alias:                 alias,
+			HostName:              hostName,
+			User:                  remoteUser,
+			Port:                  port,
+			IdentityFile:          idFile,
+			IdentityFiles:         expandedIDs,
+			IdentitiesOnly:        identitiesOnly,
+			CertificateFile:       certFile,
+			IdentityAgent:         idAgent,
+			ProxyJump:             proxyJump,
+			ProxyURL:              proxyURL,
+			ForwardAgent:          fwdAgent,
+			Compression:           compression,
+			StrictHostKeyChecking: strings.TrimSpace(merged["stricthostkeychecking"]),
+			ConnectTimeoutSec:     connectTimeout,
+			KeepaliveSec:          keepalive,
+			Forwards:              forwards,
 		})
 	}
 	return out
@@ -739,7 +1039,74 @@ func expandHostTokens(val, alias string) string {
 	if val == "" {
 		return ""
 	}
-	return strings.ReplaceAll(val, "%h", alias)
+	var b strings.Builder
+	for i := 0; i < len(val); i++ {
+		if val[i] == '%' && i+1 < len(val) {
+			switch val[i+1] {
+			case '%':
+				b.WriteByte('%')
+				i++
+				continue
+			case 'h', 'n':
+				b.WriteString(alias)
+				i++
+				continue
+			}
+		}
+		b.WriteByte(val[i])
+	}
+	return b.String()
+}
+
+func expandPathTokens(val, alias, hostName string, port int, remoteUser string) string {
+	s := strings.TrimSpace(val)
+	if s == "" {
+		return ""
+	}
+	s = expandHome(s)
+	if !strings.Contains(s, "%") {
+		return s
+	}
+	homeDir, _ := os.UserHomeDir()
+	localUser := currentSystemUsername()
+	portStr := strconv.Itoa(port)
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+1 < len(s) {
+			switch s[i+1] {
+			case '%':
+				b.WriteByte('%')
+				i++
+				continue
+			case 'd':
+				b.WriteString(homeDir)
+				i++
+				continue
+			case 'h':
+				b.WriteString(hostName)
+				i++
+				continue
+			case 'n':
+				b.WriteString(alias)
+				i++
+				continue
+			case 'p':
+				b.WriteString(portStr)
+				i++
+				continue
+			case 'r':
+				b.WriteString(remoteUser)
+				i++
+				continue
+			case 'u':
+				b.WriteString(localUser)
+				i++
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 func stripInlineComment(line string) string {

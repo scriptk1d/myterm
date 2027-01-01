@@ -358,3 +358,117 @@ func TestProxyJumpChaos_ConcurrencyInterruptionAndEnvironment(t *testing.T) {
 		}
 	}
 }
+
+func TestFullOpenSSHConfigCompatibility(t *testing.T) {
+	dir := t.TempDir()
+	existingKey := filepath.Join(dir, "id_real_ed25519")
+	if err := os.WriteFile(existingKey, []byte("dummy-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missingKey := filepath.Join(dir, "id_missing_rsa")
+
+	// Exact Windows Notepad++ style config with UTF-8 BOM, CRLF, Port 35502, quoted C:\ path, ProxyCommand, Match host/all, multi-IdentityFile, % tokens
+	raw := "\uFEFFHost zhao-lab-aio\r\n" +
+		"HostName 203.0.113.55\r\n" +
+		"Port 35502\r\n" +
+		"User zhaou\r\n" +
+		"IdentityFile \"C:\\Users\\uu\\.ssh\\id_rsa\"\r\n" +
+		"\r\n" +
+		"Host lan2-schale\r\n" +
+		"HostName 192.168.9.5\r\n" +
+		"User wuser\r\n" +
+		"IdentityFile \"C:\\Users\\wuser\\.ssh\\id_rsa\"\r\n" +
+		"ProxyJump zhao-lab-aio\r\n" +
+		"\r\n" +
+		"Host via-proxycmd-ssh\r\n" +
+		"HostName 192.168.9.7\r\n" +
+		"User wuser\r\n" +
+		"ProxyCommand ssh.exe -q -W %h:%p zhao-lab-aio\r\n" +
+		"\r\n" +
+		"Host via-nc-socks\r\n" +
+		"HostName 10.8.8.1\r\n" +
+		"User ops\r\n" +
+		"ProxyCommand nc -X 5 -x 127.0.0.1:1080 %h %p\r\n" +
+		"\r\n" +
+		"Host via-connect-http\r\n" +
+		"HostName 10.8.8.2\r\n" +
+		"User ops\r\n" +
+		"ProxyCommand connect.exe -H 127.0.0.1:8080 %h %p\r\n" +
+		"\r\n" +
+		"Host via-ncat-socks\r\n" +
+		"HostName 10.8.8.3\r\n" +
+		"User ops\r\n" +
+		"ProxyCommand ncat --proxy-type=socks5 --proxy=127.0.0.1:1081 %h %p\r\n" +
+		"\r\n" +
+		"Host multi-key-host\r\n" +
+		"HostName 10.9.0.1\r\n" +
+		"Port 2299\r\n" +
+		"User tokuser\r\n" +
+		"IdentityFile " + missingKey + "\r\n" +
+		"IdentityFile " + existingKey + "\r\n" +
+		"CertificateFile /keys/%r_%n_%p.pub\r\n" +
+		"\r\n" +
+		"Match host lan2-*\r\n" +
+		"StrictHostKeyChecking no\r\n" +
+		"ConnectTimeout 12\r\n" +
+		"\r\n" +
+		"Match exec \"false\"\r\n" +
+		"User should-be-skipped\r\n" +
+		"\r\n" +
+		"Match all\r\n" +
+		"ServerAliveInterval 30\r\n"
+
+	entries, err := sshconfig.ParseString(raw, "")
+	if err != nil {
+		t.Fatalf("ParseString failed: %v", err)
+	}
+	byAlias := map[string]sshconfig.HostEntry{}
+	for _, e := range entries {
+		byAlias[e.Alias] = e
+	}
+
+	// 1. UTF-8 BOM on line 1 must not break `Host zhao-lab-aio`
+	zhao, ok := byAlias["zhao-lab-aio"]
+	if !ok || zhao.HostName != "203.0.113.55" || zhao.Port != 35502 || zhao.User != "zhaou" {
+		t.Fatalf("BOM/CRLF zhao-lab-aio entry wrong: %+v", zhao)
+	}
+
+	// 2. lan2-schale resolves zhao-lab-aio with Port 35502 + Windows IdentityFile + Match host lan2-* options + Match all keepalive
+	schale := byAlias["lan2-schale"]
+	if !strings.HasPrefix(schale.ProxyJump, "ssh://zhaou@203.0.113.55:35502?") ||
+		!strings.Contains(schale.ProxyJump, "key_path=C%3A%5CUsers%5Cuu%5C.ssh%5Cid_rsa") {
+		t.Fatalf("lan2-schale ProxyJump mismatch: %q", schale.ProxyJump)
+	}
+	schaleURI := schale.ToURI()
+	if !strings.Contains(schaleURI, "host_key_policy=ignore") ||
+		!strings.Contains(schaleURI, "connect_timeout=12s") ||
+		!strings.Contains(schaleURI, "keepalive=30s") {
+		t.Fatalf("lan2-schale Match host/all options missing from URI: %s", schaleURI)
+	}
+
+	// 3. ProxyCommand ssh.exe -q -W %h:%p zhao-lab-aio -> resolved identically to ProxyJump zhao-lab-aio!
+	pcSSH := byAlias["via-proxycmd-ssh"]
+	if !strings.HasPrefix(pcSSH.ProxyJump, "ssh://zhaou@203.0.113.55:35502?") {
+		t.Fatalf("ProxyCommand ssh -W alias resolution mismatch: %q", pcSSH.ProxyJump)
+	}
+
+	// 4. ProxyCommand nc / connect / ncat -> ProxyURL
+	if got := byAlias["via-nc-socks"].ProxyURL; got != "socks5://127.0.0.1:1080" {
+		t.Fatalf("nc -X 5 ProxyURL mismatch: %q", got)
+	}
+	if got := byAlias["via-connect-http"].ProxyURL; got != "http://127.0.0.1:8080" {
+		t.Fatalf("connect -H ProxyURL mismatch: %q", got)
+	}
+	if got := byAlias["via-ncat-socks"].ProxyURL; got != "socks5://127.0.0.1:1081" {
+		t.Fatalf("ncat socks5 ProxyURL mismatch: %q", got)
+	}
+
+	// 5. Multi-IdentityFile picks existing file on disk + % token expansion in CertificateFile
+	mk := byAlias["multi-key-host"]
+	if mk.IdentityFile != existingKey {
+		t.Fatalf("multi-IdentityFile should pick existing file %q, got %q", existingKey, mk.IdentityFile)
+	}
+	if mk.CertificateFile != "/keys/tokuser_multi-key-host_2299.pub" {
+		t.Fatalf("CertificateFile %% token expansion mismatch: %q", mk.CertificateFile)
+	}
+}

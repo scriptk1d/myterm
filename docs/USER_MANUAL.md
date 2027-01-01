@@ -1,9 +1,9 @@
-# myterm v2.4.3-beta.2 User Manual
+# myterm v2.4.3-beta.3 User Manual
 
-> **Updated Modular Documentation (`v2.4.3-beta.2`)**: Browse the split, bilingual documentation hub in [English](./en/README.md) or [简体中文](./zh-CN/README.md) (including Remote Host Topology, Floating Main Tabs, WireGuard Mesh, and Least-Privilege Security Matrix).
+> **Updated Modular Documentation (`v2.4.3-beta.3`)**: Browse the split, bilingual documentation hub in [English](./en/README.md) or [简体中文](./zh-CN/README.md) (including Remote Host Topology, Floating Main Tabs, WireGuard Mesh, and Least-Privilege Security Matrix).
 
 
-Complete feature-by-feature operational guide for `myterm` (`v2.4.3-beta.2`) — a standalone, single-binary multi-protocol terminal, end-to-end encrypted remote desktop suite (`MyDesk`), multi-vendor S3 object storage browser, live packet inspector, and cross-platform systems workbench.
+Complete feature-by-feature operational guide for `myterm` (`v2.4.3-beta.3`) — a standalone, single-binary multi-protocol terminal, end-to-end encrypted remote desktop suite (`MyDesk`), multi-vendor S3 object storage browser, live packet inspector, and cross-platform systems workbench.
 
 ![Main 5-Zone Workbench Overview](images/manual/01_workbench_overview.png)
 
@@ -45,7 +45,7 @@ On Windows, `myterm.exe` is compiled as a native GUI subsystem binary (`-H=windo
 
 ### Headless & Utility CLI Modes
 
-- `./myterm --version`: Print version (`v2.4.3-beta.2`), target platform, build metadata, and `MIT & MITNC-1.0` license summary.
+- `./myterm --version`: Print version (`v2.4.3-beta.3`), target platform, build metadata, and `MIT & MITNC-1.0` license summary.
 - `./myterm --mydesk-relay 0.0.0.0:21118 [--mydesk-relay-token <secret>]`: Run a standalone headless zero-trust `MyDesk` Public NAT Relay & UDP P2P STUN Rendezvous Hub on a Linux/Windows/macOS server or VPS (the relay never sees plaintext frames or passwords).
 
 ---
