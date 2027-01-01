@@ -1018,8 +1018,8 @@ func (m *MockAPIServer) handlePodPortForwardWS(w http.ResponseWriter, r *http.Re
 			return
 		}
 		if ch == 0 && len(data) > 0 {
-			_ = ws.WriteChannel(0, []byte("K8S-POD-ECHO("+podName+"):"))
-			_ = ws.WriteChannel(0, data)
+			resp := append([]byte("K8S-POD-ECHO("+podName+"):"), data...)
+			_ = ws.WriteChannel(0, resp)
 		}
 	}
 }

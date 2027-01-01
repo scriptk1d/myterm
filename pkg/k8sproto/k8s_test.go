@@ -177,12 +177,23 @@ waitLog:
 		t.Fatalf("dial local portforward %s: %v", pfInfo.LocalAddr, err)
 	}
 	_, _ = tcpConn.Write([]byte("ping-k8s-tunnel"))
+	wantEcho := "K8S-POD-ECHO(gateway-api-7c9d4-x8k2p):ping-k8s-tunnel"
+	var echoOut strings.Builder
 	echoBuf := make([]byte, 256)
 	_ = tcpConn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	n, err := tcpConn.Read(echoBuf)
+	for !strings.Contains(echoOut.String(), wantEcho) {
+		n, rErr := tcpConn.Read(echoBuf)
+		if n > 0 {
+			echoOut.Write(echoBuf[:n])
+		}
+		if rErr != nil {
+			err = rErr
+			break
+		}
+	}
 	_ = tcpConn.Close()
-	if err != nil || !strings.Contains(string(echoBuf[:n]), "K8S-POD-ECHO(gateway-api-7c9d4-x8k2p):ping-k8s-tunnel") {
-		t.Fatalf("unexpected portforward echo: %q err=%v", string(echoBuf[:n]), err)
+	if !strings.Contains(echoOut.String(), wantEcho) {
+		t.Fatalf("unexpected portforward echo: %q err=%v", echoOut.String(), err)
 	}
 	if err := cli.StopPortForward(pfInfo.ID); err != nil {
 		t.Fatalf("StopPortForward: %v", err)
