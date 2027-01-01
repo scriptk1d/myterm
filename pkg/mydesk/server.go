@@ -91,7 +91,10 @@ type HostConfig struct {
 	AllowShell      bool   // Allow authenticated viewers to open interactive PTY shells / exec commands over E2EE
 	RequireApproval      bool   // Require local Host user confirmation (Approve / View-Only / Reject) before session start
 	AllowMultipleViewers bool   // Allow 2+ simultaneous remote viewers (default false = exclusive single-viewer mode)
-	AutoConsoleHandoff   bool   // Auto-transfer disconnected Windows RDP (3389) sessions to local console via tscon
+	AutoConsoleHandoff     bool   // Auto-transfer disconnected Windows RDP (3389) sessions to local console via tscon
+	AllowViewOnlyDowngrade bool   // Explicitly permit view-only startup when OS grants screen capture without HID input
+	WaylandRestoreToken    string // Optional single-use xdg-desktop-portal RemoteDesktop restore token
+	OnWaylandRestoreToken  func(token string) // Optional callback invoked when portal issues a rotated single-use restore token
 	SharedRootDir        string // Optional sandboxed VFS root folder (empty = full authorized host user home & drives when AllowFiles is granted)
 	SourceDisplay   string // "screen:primary", "screen:all", "screen:0", ...
 	QualityMode     string // "auto", "lossless", "balanced", "low_bandwidth"
@@ -305,11 +308,15 @@ type HostServer struct {
 	sharedRootMu      sync.RWMutex
 	sharedRootDir     string
 
-	approvalsMu      sync.Mutex
-	approvals        map[uint64]*pendingApprovalSlot
-	nextApprovalID   atomic.Uint64
-	onApprovalChange func()
-	onViewerChange   func()
+	approvalsMu        sync.Mutex
+	approvals          map[uint64]*pendingApprovalSlot
+	nextApprovalID     atomic.Uint64
+	onApprovalChange   func()
+	onViewerChange     func()
+	prepMu             sync.Mutex
+	prepCancel         context.CancelFunc
+	onRevoked          func(reasonCode, detail string)
+	viewOnlyDowngraded atomic.Bool
 
 	relayConnected atomic.Bool
 	relayErrMu     sync.RWMutex
@@ -572,14 +579,19 @@ func (s *HostServer) restartRelayLoopLocked() {
 // CancelPendingPrepare immediately aborts any in-flight OS screen-share permission prompt (e.g. Wayland Portal dialog)
 // so an overlapping stop/cancel action never waits for a dialog timeout.
 func (s *HostServer) CancelPendingPrepare() {
-	if s == nil || s.capturer == nil {
+	if s == nil {
 		return
 	}
-	s.capturer.CancelPendingWaylandAuth()
+	s.cancelPendingPrepContext()
+	if s.capturer != nil {
+		s.capturer.CancelPendingWaylandAuth()
+	}
 }
 
 // Stop terminates the MyDesk Host Server, disconnects all viewers, and releases OS capture/input handles.
 func (s *HostServer) Stop() {
+	s.CancelPendingPrepare()
+	s.viewOnlyDowngraded.Store(false)
 	s.mu.Lock()
 	relayCancel := s.relayCancel
 	s.relayCancel = nil

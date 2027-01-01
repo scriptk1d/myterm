@@ -25,11 +25,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	editor "github.com/scriptk1d/nothing/code"
 	mygo "github.com/scriptk1d/nothing/desktop"
+	command "github.com/scriptk1d/nothing/palette"
 	s "github.com/scriptk1d/nothing/style"
 	"github.com/scriptk1d/nothing/ui"
-	command "github.com/scriptk1d/nothing/palette"
-	editor "github.com/scriptk1d/nothing/code"
 	terminal "myterm/pkg/vtterm"
 
 	"myterm/pkg/asciicast"
@@ -40,13 +40,13 @@ import (
 	"myterm/pkg/expectrule"
 	"myterm/pkg/framer"
 	"myterm/pkg/httpfileshare"
+	"myterm/pkg/ipmi"
+	"myterm/pkg/k8sproto"
 	"myterm/pkg/knownhosts"
 	"myterm/pkg/memguard"
 	"myterm/pkg/mydesk"
 	"myterm/pkg/oskeychain"
 	"myterm/pkg/playbook"
-	"myterm/pkg/ipmi"
-	"myterm/pkg/k8sproto"
 	"myterm/pkg/protocol"
 	"myterm/pkg/relay"
 	"myterm/pkg/remotedesk"
@@ -230,11 +230,11 @@ type TabSession struct {
 	// Connected Host OS Telemetry & Per-Tab Target OS ("windows", "darwin", "linux")
 	TargetOS           *ui.Signal[string]
 	DetectedPVEVersion *ui.Signal[string]
-	targetOSAtomic  atomic.Value
-	osProbeInFlight atomic.Bool
-	HostInfo        *ui.Signal[HostTelemetrySnapshot]
-	HostProbing     *ui.Signal[bool]
-	hostDelta       *HostDeltaState
+	targetOSAtomic     atomic.Value
+	osProbeInFlight    atomic.Bool
+	HostInfo           *ui.Signal[HostTelemetrySnapshot]
+	HostProbing        *ui.Signal[bool]
+	hostDelta          *HostDeltaState
 
 	// Per-tab lifecycle cancellation and closed guard
 	lifecycleMu     sync.Mutex
@@ -559,21 +559,21 @@ type AppState struct {
 	tabSeq                  atomic.Uint64
 
 	// Modals & Overlays
-	NewConnOpen       *ui.Signal[bool]
-	AboutDialogOpen   *ui.Signal[bool]
-	ScreenLocked      *ui.Signal[bool]
-	VaultEncrypted    *ui.Signal[bool]
-	MasterPassword    string
-	Settings          *WorkbenchSettings
-	GeoIP             *GeoIPUIState
-	LockPinInput      *ui.Signal[string]
-	LockError         *ui.Signal[string]
-	LockState         *SessionLockState
-	FilerError        *ui.Signal[string]
-	FilerRemoteHome   *ui.Signal[string]
-	FilerTransferText *ui.Signal[string]
-	FilerTransferPct  *ui.Signal[int]
-	StatusBanner      *ui.Signal[string]
+	NewConnOpen        *ui.Signal[bool]
+	AboutDialogOpen    *ui.Signal[bool]
+	ScreenLocked       *ui.Signal[bool]
+	VaultEncrypted     *ui.Signal[bool]
+	MasterPassword     string
+	Settings           *WorkbenchSettings
+	GeoIP              *GeoIPUIState
+	LockPinInput       *ui.Signal[string]
+	LockError          *ui.Signal[string]
+	LockState          *SessionLockState
+	FilerError         *ui.Signal[string]
+	FilerRemoteHome    *ui.Signal[string]
+	FilerTransferText  *ui.Signal[string]
+	FilerTransferPct   *ui.Signal[int]
+	StatusBanner       *ui.Signal[string]
 	CommandPalette     *command.State
 	CommandPaletteCtrl *command.Controller
 
@@ -651,8 +651,8 @@ type AppState struct {
 	lazyStudiosRev         *ui.Signal[uint64]
 	localAgentSrv          *sshagent.LocalSocketServer
 	AutoReconnectBaseDelay time.Duration
-	AutostartBaseDir       string                     // Isolated override for unit tests (empty in production = real OS user autostart)
-	WinServiceOps          MyDeskWinServiceController // Optional test controller for Windows LocalSystem MyDesk Service
+	AutostartBaseDir       string                        // Isolated override for unit tests (empty in production = real OS user autostart)
+	WinServiceOps          MyDeskWinServiceController    // Optional test controller for Windows LocalSystem MyDesk Service
 	MacPermOps             MyDeskMacPermissionController // Optional test controller for macOS TCC Screen Recording & Accessibility
 	clipGuard              osClipboardGuard
 
@@ -1003,6 +1003,9 @@ func newAppStateWithProfile(prof *ModularProfile) *AppState {
 	RegisterWorkbenchProxyMiddlewares(st)
 	RegisterWorkbenchBuiltinServicesProvider(st)
 	st.loadVaultOnStartup()
+	if st.HasFeature(FeatMyDesk) {
+		st.RefreshMyDeskExternalAttachment()
+	}
 	st.SyncKnownHostsPathWithVault()
 	st.ApplyExperimentalGateSideEffects(st.ExperimentalEnabledPeek())
 	st.RefreshVaultMetadata()
@@ -1265,6 +1268,9 @@ func (a *AppState) loadVaultOnStartup() {
 	}
 	a.VaultEncrypted.Set(encrypted)
 	a.applyVaultPayload(payload)
+	if a.HasFeature(FeatMyDesk) {
+		a.RefreshMyDeskExternalAttachment()
+	}
 }
 
 func (a *AppState) applyVaultPayload(p vault.Payload) {
@@ -1547,6 +1553,9 @@ func (a *AppState) SaveVault() error {
 		return nil
 	}
 	snap := a.BuildVaultPayloadSnapshot()
+	if a.HasFeature(FeatMyDesk) {
+		defer a.NotifyExternalMyDeskOwnerConfigReload()
+	}
 	if a.Window() != nil && !a.IsShuttingDown() {
 		a.enqueueVaultSaveAsync(&snap)
 		return nil
@@ -2397,44 +2406,44 @@ func (a *AppState) newBlankTab(title, subtitle, rawURI, badgeHex string, mode Vi
 		badgeHex = "#3b82f6"
 	}
 	return &TabSession{
-		App:                 a,
-		ID:                  id,
-		Kind:                TabKindSession,
-		RawURI:              rawURI,
-		Title:               ui.NewSignal(title),
-		Subtitle:            ui.NewSignal(subtitle),
-		BadgeHex:            badgeHex,
-		BadgeColor:          ui.NewSignal(badgeHex),
-		Pinned:              ui.NewSignal(false),
-		CustomTitleLocked:   ui.NewSignal(false),
-		SessionRev:          ui.NewSignal[uint64](0),
-		SerialVFSMounted:    ui.NewSignal(false),
-		Disconnected:        ui.NewSignal(false),
-		Connecting:          ui.NewSignal(false),
-		DisconnectReason:    ui.NewSignal(""),
-		DisconnectedAt:      ui.NewSignal(""),
-		Mode:                ui.NewSignal(string(mode)),
-		SplitPercent:        ui.NewSignal[float32](50),
-		SyncChannel:         ui.NewSignal(0),
-		StateText:           ui.NewSignal("connecting"),
-		StatsText:           ui.NewSignal("RX 0 B · TX 0 B"),
-		PeersList:           ui.NewSignalFunc([]protocol.PeerInfo{}, nil),
-		ForwardsList:        ui.NewSignalFunc([]*protocol.PortForwardRule{}, nil),
-		SelectedPeer:        ui.NewSignal(""),
-		FindBarOpen:         ui.NewSignal(false),
-		FindQuery:           ui.NewSignal(""),
-		FindStatus:          ui.NewSignal(""),
-		LocalComposerOn:     ui.NewSignal(false),
-		LocalCmdDraft:       ui.NewSignal(""),
-		ComposeScope:        ui.NewSignal("current"),
-		LastSelectedText:    ui.NewSignal(""),
-		DetectedPVEVersion:  ui.NewSignal(""),
-		TermPromptPrefix:    ui.NewSignal(""),
-		TermSuggestions:     ui.NewSignalFunc([]string{}, nil),
-		TermLSPItems:        ui.NewSignalFunc([]LSPCompletionItem{}, nil),
-		TermSuggestionIdx:   ui.NewSignal(0),
-		TermCursorAnchor:    ui.NewSignalFunc(CursorPopupAnchor{}, nil),
-		OpsState:            NewOpsManagerState(),
+		App:                a,
+		ID:                 id,
+		Kind:               TabKindSession,
+		RawURI:             rawURI,
+		Title:              ui.NewSignal(title),
+		Subtitle:           ui.NewSignal(subtitle),
+		BadgeHex:           badgeHex,
+		BadgeColor:         ui.NewSignal(badgeHex),
+		Pinned:             ui.NewSignal(false),
+		CustomTitleLocked:  ui.NewSignal(false),
+		SessionRev:         ui.NewSignal[uint64](0),
+		SerialVFSMounted:   ui.NewSignal(false),
+		Disconnected:       ui.NewSignal(false),
+		Connecting:         ui.NewSignal(false),
+		DisconnectReason:   ui.NewSignal(""),
+		DisconnectedAt:     ui.NewSignal(""),
+		Mode:               ui.NewSignal(string(mode)),
+		SplitPercent:       ui.NewSignal[float32](50),
+		SyncChannel:        ui.NewSignal(0),
+		StateText:          ui.NewSignal("connecting"),
+		StatsText:          ui.NewSignal("RX 0 B · TX 0 B"),
+		PeersList:          ui.NewSignalFunc([]protocol.PeerInfo{}, nil),
+		ForwardsList:       ui.NewSignalFunc([]*protocol.PortForwardRule{}, nil),
+		SelectedPeer:       ui.NewSignal(""),
+		FindBarOpen:        ui.NewSignal(false),
+		FindQuery:          ui.NewSignal(""),
+		FindStatus:         ui.NewSignal(""),
+		LocalComposerOn:    ui.NewSignal(false),
+		LocalCmdDraft:      ui.NewSignal(""),
+		ComposeScope:       ui.NewSignal("current"),
+		LastSelectedText:   ui.NewSignal(""),
+		DetectedPVEVersion: ui.NewSignal(""),
+		TermPromptPrefix:   ui.NewSignal(""),
+		TermSuggestions:    ui.NewSignalFunc([]string{}, nil),
+		TermLSPItems:       ui.NewSignalFunc([]LSPCompletionItem{}, nil),
+		TermSuggestionIdx:  ui.NewSignal(0),
+		TermCursorAnchor:   ui.NewSignalFunc(CursorPopupAnchor{}, nil),
+		OpsState:           NewOpsManagerState(),
 		DesktopView: func() *RemoteDesktopViewState {
 			if mode == ViewModeDesktop || isGraphicalDesktopSchemeName(ExtractURIScheme(rawURI)) {
 				return NewRemoteDesktopViewState()

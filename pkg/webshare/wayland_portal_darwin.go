@@ -31,3 +31,10 @@ func (w *waylandPortalCapturer) LatestFrame() ([]byte, int, int, string, error) 
 func (w *waylandPortalCapturer) LatestFrameGeometry() (image.Rectangle, bool)                 { return image.Rectangle{}, false }
 func (w *waylandPortalCapturer) InjectPointer(_, _, _, _ int, _ uint8) bool                   { return false }
 func (w *waylandPortalCapturer) InjectKey(_ uint32, _ bool) bool                              { return false }
+
+func (w *waylandPortalCapturer) GrantedDevices() uint32             { return 0 }
+func (w *waylandPortalCapturer) PipelineBackend() string            { return "" }
+func (w *waylandPortalCapturer) SetRestoreTokenRD(_ string)         {}
+func (w *waylandPortalCapturer) RestoreTokenRD() string             { return "" }
+func (w *waylandPortalCapturer) SetOnSessionClosed(_ func())        {}
+func (w *waylandPortalCapturer) SetOnRestoreToken(_ func(string))   {}

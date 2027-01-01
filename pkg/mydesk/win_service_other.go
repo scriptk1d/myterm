@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+// Copyright (c) 2026 scriptk1d
+
 //go:build !windows
 
 /**
@@ -52,4 +55,14 @@ func RemoveMyDeskFirewallRules() error {
 // HasMyDeskFirewallRule always returns true on non-Windows platforms so Windows firewall warmup is skipped.
 func HasMyDeskFirewallRule(_ string) bool {
 	return true
+}
+
+// StartInstalledMyDeskWindowsServiceNoElevate is only supported on Windows hosts.
+func StartInstalledMyDeskWindowsServiceNoElevate() error {
+	return errors.New("myterm-mydesk-svc LocalSystem service mode is only supported on Windows hosts")
+}
+
+// StopInstalledMyDeskWindowsServiceNoElevate is only supported on Windows hosts.
+func StopInstalledMyDeskWindowsServiceNoElevate() error {
+	return errors.New("myterm-mydesk-svc LocalSystem service mode is only supported on Windows hosts")
 }

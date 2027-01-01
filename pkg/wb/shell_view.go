@@ -40,6 +40,10 @@ headerbar {
 func Run(spec AppSpec) error {
 	defer workbench.RecoverFatalMainPanic()
 
+	if handled, code := TryRunServiceOrBackgroundCLI(context.Background(), spec, os.Args[1:], os.Stdout, os.Stderr); handled {
+		os.Exit(code)
+	}
+
 	fastOpts, isPureGUI := ParseFastGUILaunchFlags(os.Args[1:])
 	if !isPureGUI {
 		return runSynchronousCLIOrWindow(spec)

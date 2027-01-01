@@ -149,7 +149,9 @@ func (m *Module) Register(k *wb.Kernel) error {
 	return nil
 }
 
-// StartHost starts the production MyDesk E2EE Host Server on bindAddr (e.g. "127.0.0.1:0").
+// StartHost starts an in-process MyDesk Host Server for modular GUI assembly tests.
+// NOTE: StartHost is a test-only GUI assembly helper with permissive defaults and is NEVER used by
+// BackgroundServiceModule (`NewService`), which uses Zero-Trust `mydesk.BuildHostConfigFromStored`.
 func (m *Module) StartHost(k *wb.Kernel, bindAddr string) (string, error) {
 	if k == nil || k.App == nil || k.App.MyDeskHost == nil {
 		return "", errors.New("mydesk: workbench host server unavailable")

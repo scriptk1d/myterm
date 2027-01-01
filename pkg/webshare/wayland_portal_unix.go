@@ -639,17 +639,22 @@ func dialPortalDBus(ctx context.Context) (*portalDBusConn, error) {
 	}
 	c.uniqueName = uname
 
-	// Subscribe to org.freedesktop.portal.Request.Response signals
-	var matchEnc dbusEncoder
-	matchEnc.writeString("type='signal',interface='org.freedesktop.portal.Request',member='Response'")
-	addSerial, err := c.sendCall("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", "s", matchEnc.buf)
-	if err != nil {
-		_ = uc.Close()
-		return nil, err
-	}
-	if _, err := c.waitReply(ctx, addSerial); err != nil {
-		_ = uc.Close()
-		return nil, err
+	// Subscribe to Request.Response and Session.Closed portal signals
+	for _, rule := range []string{
+		"type='signal',interface='org.freedesktop.portal.Request',member='Response'",
+		"type='signal',interface='org.freedesktop.portal.Session',member='Closed'",
+	} {
+		var matchEnc dbusEncoder
+		matchEnc.writeString(rule)
+		addSerial, mErr := c.sendCall("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "AddMatch", "s", matchEnc.buf)
+		if mErr != nil {
+			_ = uc.Close()
+			return nil, mErr
+		}
+		if _, mErr := c.waitReply(ctx, addSerial); mErr != nil {
+			_ = uc.Close()
+			return nil, mErr
+		}
 	}
 	_ = uc.SetDeadline(time.Time{})
 	return c, nil
@@ -963,9 +968,13 @@ type waylandPortalCapturer struct {
 	pwFD           int
 	nodeID         uint32
 	pipelineName   string
-	authorized     atomic.Bool
-	activeInput    atomic.Pointer[portalRemoteInputTarget]
-	lastFailUnixNs atomic.Int64
+	authorized      atomic.Bool
+	grantedDevices  atomic.Uint32
+	activeInput     atomic.Pointer[portalRemoteInputTarget]
+	lastFailUnixNs  atomic.Int64
+	callbackMu      sync.RWMutex
+	onSessionClosed func()
+	onRestoreToken  func(string)
 
 	cancelMu   sync.Mutex
 	authCancel context.CancelFunc
@@ -999,6 +1008,56 @@ func (w *waylandPortalCapturer) IsAuthorized() bool {
 func (w *waylandPortalCapturer) HasRemoteInput() bool {
 	t := w.activeInput.Load()
 	return w.authorized.Load() && t != nil && (t.devices&(1|2)) != 0
+}
+
+func (w *waylandPortalCapturer) GrantedDevices() uint32 {
+	return w.grantedDevices.Load()
+}
+
+func (w *waylandPortalCapturer) PipelineBackend() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.pipelineName
+}
+
+func (w *waylandPortalCapturer) SetRestoreTokenRD(tok string) {
+	w.mu.Lock()
+	w.restoreTokenRD = strings.TrimSpace(tok)
+	w.mu.Unlock()
+}
+
+func (w *waylandPortalCapturer) RestoreTokenRD() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.restoreTokenRD
+}
+
+func (w *waylandPortalCapturer) SetOnSessionClosed(fn func()) {
+	w.callbackMu.Lock()
+	w.onSessionClosed = fn
+	w.callbackMu.Unlock()
+}
+
+func (w *waylandPortalCapturer) SetOnRestoreToken(fn func(string)) {
+	w.callbackMu.Lock()
+	w.onRestoreToken = fn
+	w.callbackMu.Unlock()
+}
+
+func (w *waylandPortalCapturer) handlePortalSessionRevoked(conn *portalDBusConn) {
+	w.mu.Lock()
+	if w.dbusConn != conn {
+		w.mu.Unlock()
+		return
+	}
+	w.closeLocked()
+	w.mu.Unlock()
+	w.callbackMu.RLock()
+	cb := w.onSessionClosed
+	w.callbackMu.RUnlock()
+	if cb != nil {
+		go cb()
+	}
 }
 
 func (w *waylandPortalCapturer) ClearAuthBackoff() {
@@ -1058,6 +1117,7 @@ func (w *waylandPortalCapturer) Close() {
 
 func (w *waylandPortalCapturer) closeLocked() {
 	w.authorized.Store(false)
+	w.grantedDevices.Store(0)
 	w.activeInput.Store(nil)
 
 	if w.nativeStop != nil {
@@ -1232,6 +1292,7 @@ func (w *waylandPortalCapturer) AuthorizeAndStartEx(parentCtx context.Context, j
 		return err
 	}
 	if negotiatedRD && grantedDevs != 0 {
+		w.grantedDevices.Store(grantedDevs)
 		w.activeInput.Store(&portalRemoteInputTarget{
 			dbc:         dbc,
 			sessionPath: sessHandle,
@@ -1239,20 +1300,31 @@ func (w *waylandPortalCapturer) AuthorizeAndStartEx(parentCtx context.Context, j
 			devices:     grantedDevs,
 		})
 	} else {
+		w.grantedDevices.Store(0)
 		w.activeInput.Store(nil)
 	}
 	w.authorized.Store(true)
 
-	// Keep D-Bus socket drained in background so xdg-desktop-portal keeps the PipeWire & RemoteDesktop session alive!
-	go func(conn *portalDBusConn) {
-		var tmp [2048]byte
+	// Watch D-Bus session stream for org.freedesktop.portal.Session::Closed revocation signals.
+	go func(conn *portalDBusConn, expectedSession string) {
+		bgCtx := context.Background()
 		for {
-			_ = conn.conn.SetReadDeadline(time.Time{})
-			if _, rErr := conn.conn.Read(tmp[:]); rErr != nil {
+			msg, rErr := conn.readMessage(bgCtx)
+			if rErr != nil {
+				return
+			}
+			for _, fd := range msg.fds {
+				_ = syscall.Close(fd)
+			}
+			if msg.msgType == dbusMsgSignal &&
+				msg.iface == "org.freedesktop.portal.Session" &&
+				msg.member == "Closed" &&
+				(expectedSession == "" || msg.path == "" || msg.path == expectedSession) {
+				w.handlePortalSessionRevoked(conn)
 				return
 			}
 		}
-	}(dbc)
+	}(dbc, sessHandle)
 	return nil
 }
 
@@ -1311,8 +1383,10 @@ func (w *waylandPortalCapturer) tryNegotiateRemoteDesktopLocked(ctx context.Cont
 		"types":        {sig: "u", val: uint32(1 | 2)},
 		"persist_mode": {sig: "u", val: uint32(2)},
 	}
-	if w.restoreTokenRD != "" {
-		sdOpts["restore_token"] = dbusVariant{sig: "s", val: w.restoreTokenRD}
+	consumedToken := w.restoreTokenRD
+	if consumedToken != "" {
+		sdOpts["restore_token"] = dbusVariant{sig: "s", val: consumedToken}
+		w.restoreTokenRD = ""
 	}
 	var sdBody dbusEncoder
 	sdBody.writeString(sessHandle)
@@ -1427,8 +1501,15 @@ func (w *waylandPortalCapturer) tryNegotiateRemoteDesktopLocked(ctx context.Cont
 		return nil, "", portalStreamDesc{}, 0, true, fmt.Errorf("Wayland 系统拒绝了远程控制请求 (code=%d)", code)
 	}
 
-	if tok, ok := stRes["restore_token"].(string); ok && tok != "" {
-		w.restoreTokenRD = tok
+	newTok, _ := stRes["restore_token"].(string)
+	w.restoreTokenRD = strings.TrimSpace(newTok)
+	if consumedToken != "" || w.restoreTokenRD != "" {
+		w.callbackMu.RLock()
+		tokCB := w.onRestoreToken
+		w.callbackMu.RUnlock()
+		if tokCB != nil {
+			go tokCB(w.restoreTokenRD)
+		}
 	}
 	if devs, ok := stRes["devices"].(uint32); ok {
 		grantedDevs = devs

@@ -1,6 +1,6 @@
 # myterm System Architecture & Composable Modular Engineering Design Guide
 
-`myterm` (`v2.4.3-beta.6`) is a **100% pure-Go, zero-CGO (`CGO_ENABLED=0`), zero-coupled composable native GPU workbench monorepo** built on **Go 1.27** and the **MyGo** retained-mode GPU UI engine (`github.com/egoist/mygo`).
+`myterm` (`v2.4.3-beta.7`) is a **100% pure-Go, zero-CGO (`CGO_ENABLED=0`), zero-coupled composable native GPU workbench monorepo** built on **Go 1.27** and the **MyGo** retained-mode GPU UI engine (`github.com/egoist/mygo`).
 
 Every capability—from the GPU virtual terminal (`pkg/vtterm`), SSHv2/SFTP/VNC/RDP (`pkg/protocol`, `pkg/remotedesk`), and zero-trust `MyDesk` E2EE remote desktop (`pkg/mydesk`) to multi-vendor S3 (`pkg/s3vendor`), KVM/Libvirt XDR RPC (`pkg/libvirt`), Proxmox VE HTTPS/SSH-Tunnel/`pvesh` (`pkg/pve`), Proxmox VE Cluster Studio (`pkg/pve`), VMware vSphere / ESXi (`pkg/vsphere`), userspace/TUN WireGuard (`pkg/wireguard`), live network topology & GeoIP (`pkg/nettopo`, `pkg/geoip`), L2–L7 `libpcap` packet dissection (`pkg/netdiag`), 82-operation CryptoLab pipelines (`pkg/cryptolab`), and native KeePass KDBX 3.1/4.x vaults (`pkg/keepass`, `pkg/keyring`)—is modularized so that:
 
@@ -67,7 +67,7 @@ flowchart TB
 
     subgraph L1["Layer 1: Pluggable Feature Modules (modules/* — Zero Horizontal Sibling Imports)"]
         M1["term · quickcmd · remote · mydesk · filer · nettopo · s3cloud · kvm"]
-        M2["wireguard · cryptolab · serialpkt · tunnels · opsmon · automation · keepass · editor"]
+        M2["wireguard · cryptolab · serialpkt · tunnels · opsmon · automation · keepass · editor · pve · vsphere · k8s · ipmi · adb · hdc"]
     end
 
     subgraph L2["Layer 2: Composable Orchestration Kernel & 5-Zone GPU Shell"]
@@ -79,7 +79,7 @@ flowchart TB
         VT["pkg/vtterm · pkg/cmdblock · pkg/termhighlight · pkg/asciicast · pkg/expectrule"]
         CONN["pkg/protocol · pkg/mydesk · pkg/remotedesk · pkg/wireguard · pkg/relay · pkg/cftunnel"]
         STOR["pkg/s3vendor · pkg/xferqueue · pkg/vfsops · pkg/rsync · pkg/rsyncctl · pkg/transfer · pkg/webshare · pkg/httpfileshare"]
-        OPS["pkg/nettopo · pkg/geoip · pkg/netdiag · pkg/pathdiag · pkg/procman · pkg/opsprobe · pkg/containerctl · pkg/libvirt · pkg/pve · pkg/vsphere"]
+        OPS["pkg/nettopo · pkg/geoip · pkg/netdiag · pkg/pathdiag · pkg/procman · pkg/opsprobe · pkg/containerctl · pkg/libvirt · pkg/pve · pkg/vsphere · pkg/k8sproto · pkg/ipmi · pkg/adb · pkg/hdc"]
         SEC["pkg/cryptolab · pkg/keepass · pkg/keyring · pkg/vault · pkg/memguard · pkg/oskeychain · pkg/dataprotect · pkg/datasync"]
         BASE["pkg/sysfallback · pkg/flatpak · pkg/appicon · pkg/updater · pkg/autostart · pkg/depcontract · pkg/qatrace"]
     end
@@ -108,7 +108,7 @@ Every package in `pkg/*` and every pluggable feature module in `modules/*` is do
 | [04: MyDesk E2EE & Remote Desktops](modules/04_mydesk_and_graphical_remote_desktop.md) | `pkg/mydesk`, `pkg/remotedesk`, `modules/mydesk` | `MRDP v1` E2EE handshake, `MUDP` SACK UDP & 4-stage P2P NAT hole punching, `:21118` zero-trust relay, `MYDESK-LAN-1` discovery, `64x64` `zstd`+`JPEG` codec, E2EE VFS/PTY/file-clipboard, Windows UIPI/LocalSystem service, VNC, and RDP (`[MS-RDPECLIP]`) |
 | [05: Cloud S3, VFS & File Transfer](modules/05_storage_vfs_s3_and_file_transfer.md) | `pkg/s3vendor`, `pkg/xferqueue`, `pkg/vfsops`, `pkg/rsync`, `pkg/rsyncctl`, `pkg/transfer`, `modules/filer`, `modules/s3cloud` | 10-vendor S3 endpoint normalizer & presigner, `.mytermpart` resumable queue, tree delta sync & O(1)-RAM `.tar.gz` streaming, pure-Go Rsync v27 wire engine & controller, ZMODEM/XModem/YModem, TFTP, and rotating DLP logger |
 | [06: WireGuard, Tunnels & Web Sharing](modules/06_tunnels_relays_and_web_sharing.md) | `pkg/wireguard`, `pkg/relay`, `pkg/cftunnel`, `pkg/webshare`, `pkg/httpfileshare`, `modules/wireguard`, `modules/tunnels` | Userspace `netstack` & system TUN WireGuard mesh studio, multi-hop proxy chains & failover forwarders, Cloudflare Quick/Token tunnels & pure-Go `DialAccessWebSocket`, zero-CGO screen capture MJPEG WebShare, and PIN/HMAC-hardened HTTP File Share |
-| [07: Host Ops, Topology, KVM & NetDiag](modules/07_host_ops_containers_and_network_diagnostics.md) | `pkg/sysfallback`, `pkg/procman`, `pkg/opsprobe`, `pkg/containerctl`, `pkg/libvirt`, `pkg/pve`, `pkg/vsphere`, `pkg/nettopo`, `pkg/geoip`, `pkg/netdiag`, `pkg/pathdiag`, `modules/opsmon`, `modules/nettopo`, `modules/kvm`, `modules/pve`, `modules/vsphere` | Multi-tier privilege & encoding normalizer, `/proc` & Win32 process/socket collectors, multi-OS service/WSL/K8s probes, multi-runtime container engine, pure-Go Libvirt XDR RPC KVM studio, Proxmox VE Cluster Studio (Direct HTTPS / SSH Tunnel / SSH `pvesh` + embedded VNC), live host/network topology & offline MMDB GeoIP, L2–L7 `.pcap` dissector, and TCP/TLS/SSH auditor |
+| [07: Host Ops, Topology, KVM & NetDiag](modules/07_host_ops_containers_and_network_diagnostics.md) | `pkg/sysfallback`, `pkg/procman`, `pkg/opsprobe`, `pkg/containerctl`, `pkg/libvirt`, `pkg/pve`, `pkg/vsphere`, `pkg/k8sproto`, `pkg/ipmi`, `pkg/adb`, `pkg/hdc`, `pkg/nettopo`, `pkg/geoip`, `pkg/netdiag`, `pkg/pathdiag`, `modules/opsmon`, `modules/nettopo`, `modules/kvm`, `modules/pve`, `modules/vsphere`, `modules/k8s`, `modules/ipmi`, `modules/adb`, `modules/hdc` | Multi-tier privilege & encoding normalizer, `/proc` & Win32 process/socket collectors, multi-OS service/WSL/K8s probes, multi-runtime container engine, pure-Go Libvirt XDR RPC KVM studio, Proxmox VE Cluster Studio (Direct HTTPS / SSH Tunnel / SSH `pvesh` + embedded VNC), live host/network topology & offline MMDB GeoIP, L2–L7 `.pcap` dissector, and TCP/TLS/SSH auditor |
 | [08: Vault, CryptoLab, KeePass & Automation](modules/08_security_vault_automation_and_utilities.md) | `pkg/vault`, `pkg/memguard`, `pkg/oskeychain`, `pkg/dataprotect`, `pkg/datasync`, `pkg/snippetsec`, `pkg/cryptolab`, `pkg/keepass`, `pkg/keyring`, `pkg/playbook`, `pkg/batchrun`, `pkg/migration`, `pkg/kvtree`, `pkg/textdiff`, `modules/cryptolab`, `modules/keepass`, `modules/quickcmd`, `modules/automation`, `modules/editor` | AES-256-GCM vault, X25519 sealed RAM enclave, OS keychain, DLP & paste firewall, E2EE `:9760` & S3 sync, 82-op CryptoLab pipeline engine, native KeePass KDBX 3.1/4.x & live TOTP keyring, Playbook FSM, Cluster Batch Runner, 6-format migration, JSON/KV tree AST, and Myers O(ND) diff |
 
 ---
@@ -120,3 +120,4 @@ Every package in `pkg/*` and every pluggable feature module in `modules/*` is do
 - **Operational User Guide**: [myterm User Manual (`docs/USER_MANUAL.md`)](USER_MANUAL.md)
 - **Doxygen API Reference Mainpage**: [API Reference Overview (`docs/MAINPAGE.md`)](MAINPAGE.md)
 - **P2P Traversal & Zero-Knowledge Relay Wire Specification**: [`docs/P2P_TRAVERSAL_AND_RELAY_PROTOCOL.md`](P2P_TRAVERSAL_AND_RELAY_PROTOCOL.md)
+- **MyDesk Independent Service (`Background` Host) Full-Platform Architecture**: [`docs/MYDESK_INDEPENDENT_SERVICE_ARCHITECTURE.md`](MYDESK_INDEPENDENT_SERVICE_ARCHITECTURE.md)

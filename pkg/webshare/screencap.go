@@ -224,6 +224,75 @@ func (c *HostScreenCapturer) prepareSessionInternal(ctx context.Context, sourceM
 	return c.wayland.AuthorizeAndStartEx(ctx, jpegQuality, wantRemoteInput)
 }
 
+// WaylandGrantedDevices returns the RemoteDesktop portal device bitmask (`1` = keyboard, `2` = pointer) granted in the active Wayland session.
+func (c *HostScreenCapturer) WaylandGrantedDevices() uint32 {
+	if c == nil || !IsWaylandSession() {
+		return 0
+	}
+	return c.wayland.GrantedDevices()
+}
+
+// WaylandPipelineBackend returns the active Wayland PipeWire/GStreamer backend name.
+func (c *HostScreenCapturer) WaylandPipelineBackend() string {
+	if c == nil || !IsWaylandSession() {
+		return ""
+	}
+	return c.wayland.PipelineBackend()
+}
+
+// SetWaylandRestoreToken configures the single-use RemoteDesktop restore token to present on next authorization.
+func (c *HostScreenCapturer) SetWaylandRestoreToken(tok string) {
+	if c == nil {
+		return
+	}
+	c.wayland.SetRestoreTokenRD(tok)
+}
+
+// WaylandRestoreToken returns the latest rotated RemoteDesktop restore token.
+func (c *HostScreenCapturer) WaylandRestoreToken() string {
+	if c == nil {
+		return ""
+	}
+	return c.wayland.RestoreTokenRD()
+}
+
+// SetWaylandSessionClosedCallback registers a callback invoked when the Wayland compositor revokes the active portal session.
+func (c *HostScreenCapturer) SetWaylandSessionClosedCallback(fn func()) {
+	if c == nil {
+		return
+	}
+	c.wayland.SetOnSessionClosed(fn)
+}
+
+// SetWaylandRestoreTokenCallback registers a callback invoked whenever a single-use RemoteDesktop restore token is consumed or rotated.
+func (c *HostScreenCapturer) SetWaylandRestoreTokenCallback(fn func(string)) {
+	if c == nil {
+		return
+	}
+	c.wayland.SetOnRestoreToken(fn)
+}
+
+// PreflightX11Capture verifies X11 connection, MIT-MAGIC-COOKIE-1 authorization, and root-window pixel readback on displayOverride.
+func (c *HostScreenCapturer) PreflightX11Capture(displayOverride string) error {
+	if c == nil {
+		return fmt.Errorf("nil screen capturer")
+	}
+	disp := strings.TrimSpace(displayOverride)
+	if disp == "" {
+		c.mu.RLock()
+		disp = c.x11Disp
+		c.mu.RUnlock()
+	}
+	img, err := c.x11.Capture(disp, image.Rect(0, 0, 4, 4))
+	if err != nil {
+		return err
+	}
+	if img == nil || img.Bounds().Dx() <= 0 || img.Bounds().Dy() <= 0 {
+		return fmt.Errorf("X11 capture returned empty root frame")
+	}
+	return nil
+}
+
 // HasWaylandRemoteInput reports whether native Wayland compositor remote input (`org.freedesktop.portal.RemoteDesktop`) is active.
 func (c *HostScreenCapturer) HasWaylandRemoteInput() bool {
 	if c == nil || !IsWaylandSession() {

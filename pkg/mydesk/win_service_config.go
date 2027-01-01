@@ -1,8 +1,10 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+// Copyright (c) 2026 scriptk1d
+
 /**
  * @file win_service_config.go
- * @brief Persistent configuration schema and hot-reloading `--mydesk-session-host` worker loop for the `LocalSystem`
- *        Windows Service (`myterm-mydesk-svc`), enabling unattended E2EE remote desktop control across reboots,
- *        `Winlogon` lock screens, UAC Secure Desktop prompts, and disconnected `3389` RDP sessions.
+ * @brief Persistent DPAPI-sealed configuration schema and hot-reloading `--mydesk-session-host` worker loop for the `LocalSystem`
+ *        Windows Service (`myterm-mydesk-svc`), exposing live desktop capture/input health over the authenticated local IPC control plane.
  * @ingroup mydesk
  */
 package mydesk
@@ -35,28 +37,33 @@ type WindowsServiceStatus struct {
 	ConfigPath string `json:"config_path,omitempty"`
 }
 
-// ServiceHostFileConfig serializes all `HostServer` parameters needed by the unattended `LocalSystem` service worker.
+// ServiceHostFileConfig serializes `HostServer` parameters needed by the unattended `LocalSystem` service worker.
+// On disk, `AccessPassword` and `RelayToken` are cleared and stored strictly in `SealedAccessPassword` / `SealedRelayToken`
+// via Windows DPAPI (`CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN`).
 type ServiceHostFileConfig struct {
-	BindAddr             string `json:"bind_addr"`
-	DeviceID             string `json:"device_id"`
-	AccessPassword       string `json:"access_password"`
-	AllowInput           bool   `json:"allow_input"`
-	AllowFiles           bool   `json:"allow_files"`
-	AllowShell           bool   `json:"allow_shell"`
-	RequireApproval      bool   `json:"require_approval"`
-	AllowMultipleViewers bool   `json:"allow_multiple_viewers"`
-	AutoConsoleHandoff   bool   `json:"auto_console_handoff"`
-	PreferUDPP2P         bool   `json:"prefer_udp_p2p"`
-	SharedRootDir        string `json:"shared_root_dir,omitempty"`
-	SourceDisplay        string `json:"source_display,omitempty"`
-	QualityMode          string `json:"quality_mode,omitempty"`
-	TargetFPS            int    `json:"target_fps,omitempty"`
-	RelayAddr            string `json:"relay_addr,omitempty"`
-	RelayToken           string `json:"relay_token,omitempty"`
-	DiscoveryPort        int    `json:"discovery_port,omitempty"`
+	BindAddr               string `json:"bind_addr"`
+	DeviceID               string `json:"device_id"`
+	AccessPassword         string `json:"access_password,omitempty"`
+	SealedAccessPassword   string `json:"sealed_access_password,omitempty"`
+	AllowInput             bool   `json:"allow_input"`
+	AllowFiles             bool   `json:"allow_files"`
+	AllowShell             bool   `json:"allow_shell"`
+	RequireApproval        bool   `json:"require_approval"`
+	AllowMultipleViewers   bool   `json:"allow_multiple_viewers"`
+	AutoConsoleHandoff     bool   `json:"auto_console_handoff"`
+	AllowViewOnlyDowngrade bool   `json:"allow_view_only_downgrade,omitempty"`
+	PreferUDPP2P           bool   `json:"prefer_udp_p2p"`
+	SharedRootDir          string `json:"shared_root_dir,omitempty"`
+	SourceDisplay          string `json:"source_display,omitempty"`
+	QualityMode            string `json:"quality_mode,omitempty"`
+	TargetFPS              int    `json:"target_fps,omitempty"`
+	RelayAddr              string `json:"relay_addr,omitempty"`
+	RelayToken             string `json:"relay_token,omitempty"`
+	SealedRelayToken       string `json:"sealed_relay_token,omitempty"`
+	DiscoveryPort          int    `json:"discovery_port,omitempty"`
 }
 
-// ToHostConfig converts a `ServiceHostFileConfig` into a runtime `HostConfig`.
+// ToHostConfig converts an unsealed in-memory `ServiceHostFileConfig` into a runtime `HostConfig`.
 func (sc ServiceHostFileConfig) ToHostConfig() HostConfig {
 	bind := strings.TrimSpace(sc.BindAddr)
 	if bind == "" {
@@ -75,28 +82,32 @@ func (sc ServiceHostFileConfig) ToHostConfig() HostConfig {
 		disp = "screen:primary"
 	}
 	return HostConfig{
-		BindAddr:             bind,
-		DeviceID:             strings.TrimSpace(sc.DeviceID),
-		AccessPassword:       strings.TrimSpace(sc.AccessPassword),
-		AllowInput:           sc.AllowInput,
-		AllowFiles:           sc.AllowFiles,
-		AllowShell:           sc.AllowShell,
-		RequireApproval:      sc.RequireApproval,
-		AllowMultipleViewers: sc.AllowMultipleViewers,
-		AutoConsoleHandoff:   sc.AutoConsoleHandoff,
-		SharedRootDir:        strings.TrimSpace(sc.SharedRootDir),
-		SourceDisplay:        disp,
-		QualityMode:          qual,
-		TargetFPS:            fps,
-		RelayAddr:            strings.TrimSpace(sc.RelayAddr),
-		RelayToken:           strings.TrimSpace(sc.RelayToken),
-		DisableUDP:           !sc.PreferUDPP2P,
-		DiscoveryPort:        sc.DiscoveryPort,
+		BindAddr:               bind,
+		DeviceID:               strings.TrimSpace(sc.DeviceID),
+		AccessPassword:         strings.TrimSpace(sc.AccessPassword),
+		AllowInput:             sc.AllowInput,
+		AllowFiles:             sc.AllowFiles,
+		AllowShell:             sc.AllowShell,
+		RequireApproval:        sc.RequireApproval,
+		AllowMultipleViewers:   sc.AllowMultipleViewers,
+		AutoConsoleHandoff:     sc.AutoConsoleHandoff,
+		AllowViewOnlyDowngrade: sc.AllowViewOnlyDowngrade,
+		SharedRootDir:          strings.TrimSpace(sc.SharedRootDir),
+		SourceDisplay:          disp,
+		QualityMode:            qual,
+		TargetFPS:              fps,
+		RelayAddr:              strings.TrimSpace(sc.RelayAddr),
+		RelayToken:             strings.TrimSpace(sc.RelayToken),
+		DisableUDP:             !sc.PreferUDPP2P,
+		DiscoveryPort:          sc.DiscoveryPort,
 	}
 }
 
 // DefaultMyDeskServiceConfigPath returns the machine-wide configuration file path for `myterm-mydesk-svc`.
 func DefaultMyDeskServiceConfigPath() string {
+	if env := strings.TrimSpace(os.Getenv("MYTERM_WIN_SVC_CONFIG")); env != "" {
+		return filepath.Clean(env)
+	}
 	if runtime.GOOS == "windows" {
 		progData := strings.TrimSpace(os.Getenv("ProgramData"))
 		if progData == "" {
@@ -110,7 +121,8 @@ func DefaultMyDeskServiceConfigPath() string {
 	return filepath.Join(os.TempDir(), "myterm_mydesk_service.json")
 }
 
-// SaveMyDeskServiceConfigFile writes `cfg` atomically with `0600` file permissions so only privileged accounts can read it.
+// SaveMyDeskServiceConfigFile seals `AccessPassword` and `RelayToken` via DPAPI, clears plaintext secret fields,
+// and writes `cfg` atomically with `0600` file permissions.
 func SaveMyDeskServiceConfigFile(path string, cfg ServiceHostFileConfig) error {
 	cleanPath := strings.TrimSpace(path)
 	if cleanPath == "" {
@@ -119,9 +131,39 @@ func SaveMyDeskServiceConfigFile(path string, cfg ServiceHostFileConfig) error {
 	if strings.TrimSpace(cfg.DeviceID) == "" {
 		cfg.DeviceID = HardwareBoundDeviceID()
 	}
-	if strings.TrimSpace(cfg.AccessPassword) == "" {
-		cfg.AccessPassword = GenerateAccessPassword()
+	plainPw := strings.TrimSpace(cfg.AccessPassword)
+	if plainPw == "" && strings.TrimSpace(cfg.SealedAccessPassword) != "" {
+		if u, err := unsealServiceSecretString(cfg.SealedAccessPassword); err == nil {
+			plainPw = strings.TrimSpace(u)
+		}
 	}
+	if plainPw == "" {
+		plainPw = GenerateAccessPassword()
+	}
+	sealedPw, err := sealServiceSecretString(plainPw)
+	if err != nil {
+		return fmt.Errorf("mydesk service config seal password: %w", err)
+	}
+	cfg.SealedAccessPassword = sealedPw
+	cfg.AccessPassword = ""
+
+	plainTok := strings.TrimSpace(cfg.RelayToken)
+	if plainTok == "" && strings.TrimSpace(cfg.SealedRelayToken) != "" {
+		if u, err := unsealServiceSecretString(cfg.SealedRelayToken); err == nil {
+			plainTok = strings.TrimSpace(u)
+		}
+	}
+	if plainTok != "" {
+		sealedTok, tErr := sealServiceSecretString(plainTok)
+		if tErr != nil {
+			return fmt.Errorf("mydesk service config seal relay token: %w", tErr)
+		}
+		cfg.SealedRelayToken = sealedTok
+	} else {
+		cfg.SealedRelayToken = ""
+	}
+	cfg.RelayToken = ""
+
 	if err := os.MkdirAll(filepath.Dir(cleanPath), 0o700); err != nil {
 		return err
 	}
@@ -160,7 +202,8 @@ func SaveMyDeskServiceConfigFile(path string, cfg ServiceHostFileConfig) error {
 	return nil
 }
 
-// LoadMyDeskServiceConfigFile parses a `ServiceHostFileConfig` JSON file from disk.
+// LoadMyDeskServiceConfigFile parses and unseals a `ServiceHostFileConfig` JSON file from disk,
+// migrating legacy plaintext secret fields to DPAPI-sealed storage on the fly when encountered.
 func LoadMyDeskServiceConfigFile(path string) (ServiceHostFileConfig, error) {
 	cleanPath := strings.TrimSpace(path)
 	if cleanPath == "" {
@@ -174,14 +217,197 @@ func LoadMyDeskServiceConfigFile(path string) (ServiceHostFileConfig, error) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return ServiceHostFileConfig{}, err
 	}
+	hadLegacyPlain := strings.TrimSpace(cfg.AccessPassword) != "" || strings.TrimSpace(cfg.RelayToken) != ""
+
+	if strings.TrimSpace(cfg.SealedAccessPassword) != "" {
+		pw, uErr := unsealServiceSecretString(cfg.SealedAccessPassword)
+		if uErr != nil {
+			return ServiceHostFileConfig{}, fmt.Errorf("mydesk service config unseal password: %w", uErr)
+		}
+		cfg.AccessPassword = strings.TrimSpace(pw)
+	}
+	if strings.TrimSpace(cfg.SealedRelayToken) != "" {
+		tok, uErr := unsealServiceSecretString(cfg.SealedRelayToken)
+		if uErr != nil {
+			return ServiceHostFileConfig{}, fmt.Errorf("mydesk service config unseal relay token: %w", uErr)
+		}
+		cfg.RelayToken = strings.TrimSpace(tok)
+	}
 	if strings.TrimSpace(cfg.AccessPassword) == "" {
 		return ServiceHostFileConfig{}, errors.New("mydesk service config: missing access_password")
+	}
+	if hadLegacyPlain && strings.TrimSpace(cfg.SealedAccessPassword) == "" {
+		_ = SaveMyDeskServiceConfigFile(cleanPath, cfg)
 	}
 	return cfg, nil
 }
 
-// RunSessionHostFromConfigFile starts a headless `HostServer` inside the active Windows interactive session
-// (spawned as `LocalSystem` by `myterm-mydesk-svc`), hot-reloading live permission/FPS updates when `configPath` changes.
+type winWorkerIPCHandler struct {
+	srv *HostServer
+}
+
+func (h *winWorkerIPCHandler) buildStatus() ServiceStatusSnapshot {
+	now := time.Now().UTC().Format(time.RFC3339)
+	st := ServiceStatusSnapshot{
+		SchemaVersion: 1,
+		ServiceID:     "mydesk",
+		AppID:         "myterm",
+		Mode:          "background",
+		OwnerKind:     "windows_scm",
+		OwnerPID:      os.Getpid(),
+		SessionType:   "windows-interactive",
+		UpdatedAt:     now,
+	}
+	if h.srv == nil || !h.srv.IsRunning() {
+		st.Phase = "stopped"
+		st.Health = map[string]ServiceHealthItem{
+			"capture":  {State: "disabled", UpdatedAt: now},
+			"input":    {State: "disabled", UpdatedAt: now},
+			"approval": {State: "disabled", UpdatedAt: now},
+			"relay":    {State: "disabled", UpdatedAt: now},
+		}
+		return st
+	}
+	snap := h.srv.Snapshot()
+	st.DeviceID = snap.DeviceID
+	st.ListenAddr = snap.ListenAddr
+	st.DirectURI = SanitizeStatusURI(h.srv.DirectURI(""))
+	st.RelayURI = SanitizeStatusURI(h.srv.RelayURI())
+	st.RelayConnected = snap.RelayConnected
+	st.RelayError = snap.RelayError
+	st.ProcessElevated = snap.ProcessElevated
+	st.UACHelperActive = snap.UACHelperActive
+	st.ActiveViewers = snap.ActiveViewers
+	st.PendingApprovals = snap.PendingApprovals
+	st.ViewOnly = !snap.AllowInput
+
+	capHealth := ServiceHealthItem{
+		State:     "ready",
+		Backend:   h.srv.ActiveCaptureBackendName(),
+		UpdatedAt: now,
+	}
+	inpHealth := ServiceHealthItem{
+		State:     "disabled",
+		Backend:   "sendinput",
+		UpdatedAt: now,
+	}
+	if snap.AllowInput {
+		inpHealth.State = "ready"
+	}
+	if snap.DesktopUnavailable {
+		capHealth.State = "blocked"
+		capHealth.ReasonCode = "WIN_DESKTOP_UNAVAILABLE"
+		capHealth.Detail = snap.DesktopDetail
+		if snap.AllowInput {
+			inpHealth.State = "blocked"
+			inpHealth.ReasonCode = "WIN_DESKTOP_UNAVAILABLE"
+			inpHealth.Detail = snap.DesktopDetail
+		}
+	} else if snap.UIPIBlocked && !snap.LocalSystemActive && !snap.UACHelperActive && snap.AllowInput {
+		inpHealth.State = "blocked"
+		inpHealth.ReasonCode = "WIN_UIPI_BLOCKED"
+		inpHealth.Detail = "elevated foreground window requires UAC input helper"
+	}
+
+	appHealth := ServiceHealthItem{State: "disabled", UpdatedAt: now}
+	if snap.RequireApproval {
+		if snap.DesktopUnavailable {
+			appHealth.State = "blocked"
+			appHealth.ReasonCode = "WIN_DESKTOP_UNAVAILABLE"
+		} else {
+			appHealth.State = "ready"
+			appHealth.Backend = "win32-topmost-indicator"
+		}
+	}
+
+	relayHealth := ServiceHealthItem{State: "disabled", UpdatedAt: now}
+	if strings.TrimSpace(snap.RelayAddr) != "" {
+		if snap.RelayConnected {
+			relayHealth.State = "ready"
+			relayHealth.Backend = snap.RelayAddr
+		} else {
+			relayHealth.State = "degraded"
+			relayHealth.Backend = snap.RelayAddr
+			relayHealth.Detail = snap.RelayError
+		}
+	}
+
+	st.Health = map[string]ServiceHealthItem{
+		"capture":  capHealth,
+		"input":    inpHealth,
+		"approval": appHealth,
+		"relay":    relayHealth,
+	}
+
+	if snap.DesktopUnavailable {
+		st.Phase = "blocked"
+		st.Controllable = false
+		st.ReasonCode = "WIN_DESKTOP_UNAVAILABLE"
+		st.Detail = snap.DesktopDetail
+	} else {
+		st.Phase = "running"
+		st.Controllable = snap.AllowInput && inpHealth.State == "ready"
+	}
+	return st
+}
+
+func (h *winWorkerIPCHandler) HandleControlIPC(_ context.Context, req ControlIPCRequest) ControlIPCResponse {
+	switch req.Method {
+	case "status", "start":
+		st := h.buildStatus()
+		var viewers []ViewerSnapshot
+		var pend []PendingApproval
+		if h.srv != nil {
+			viewers = h.srv.Viewers()
+			pend = h.srv.PendingApprovals()
+		}
+		return ControlIPCResponse{
+			OK:               true,
+			ExitCode:         0,
+			ReasonCode:       st.ReasonCode,
+			Status:           st,
+			Viewers:          viewers,
+			PendingApprovals: pend,
+		}
+	case "kick_viewer":
+		if h.srv != nil {
+			h.srv.KickViewer(req.ViewerID)
+		}
+		return ControlIPCResponse{OK: true, ExitCode: 0, Status: h.buildStatus()}
+	case "disconnect_all":
+		if h.srv != nil {
+			h.srv.DisconnectAllViewers()
+		}
+		return ControlIPCResponse{OK: true, ExitCode: 0, Status: h.buildStatus()}
+	case "stop":
+		// Stopping the SCM-supervised worker requires stopping SCM `myterm-mydesk-svc` so Session 0 does not respawn it.
+		if err := StopInstalledMyDeskWindowsServiceNoElevate(); err != nil {
+			st := h.buildStatus()
+			return ControlIPCResponse{
+				OK:         false,
+				ExitCode:   11,
+				ReasonCode: "ERR_PERMISSION_DENIED",
+				Error:      err.Error(),
+				Status:     st,
+			}
+		}
+		if h.srv != nil {
+			h.srv.Stop()
+		}
+		st := h.buildStatus()
+		st.Phase = "stopped"
+		st.Controllable = false
+		return ControlIPCResponse{OK: true, ExitCode: 0, Status: st}
+	case "reload_config":
+		return ControlIPCResponse{OK: true, ExitCode: 0, Status: h.buildStatus()}
+	default:
+		return ControlIPCResponse{OK: false, ExitCode: 11, ReasonCode: "ERR_FORBIDDEN_METHOD", Error: "unsupported method"}
+	}
+}
+
+// RunSessionHostFromConfigFile starts a `HostServer` inside the active Windows interactive session
+// (spawned as `LocalSystem` by `myterm-mydesk-svc`), mounts the authenticated local IPC status/control endpoint,
+// mounts the native Win32 status & approval indicator, and hot-reloads live configuration updates.
 func RunSessionHostFromConfigFile(ctx context.Context, configPath string) error {
 	cleanPath := strings.TrimSpace(configPath)
 	if cleanPath == "" {
@@ -201,6 +427,13 @@ func RunSessionHostFromConfigFile(ctx context.Context, configPath string) error 
 		return err
 	}
 	defer srv.Stop()
+
+	if workerSock := DefaultSystemWorkerControlSocketPath(); workerSock != "" {
+		if ipcSrv, iErr := StartControlIPCServer(workerSock, &winWorkerIPCHandler{srv: srv}); iErr == nil {
+			defer func() { _ = ipcSrv.Close() }()
+		}
+	}
+
 	StartNativeSessionHostIndicator(ctx, srv)
 
 	ticker := time.NewTicker(2 * time.Second)
@@ -220,7 +453,6 @@ func RunSessionHostFromConfigFile(ctx context.Context, configPath string) error 
 			if lErr != nil {
 				continue
 			}
-			// Hot-apply non-disruptive security and FPS controls; restart listener only if BindAddr/Password/Relay changed.
 			needRestart := strings.TrimSpace(updated.BindAddr) != strings.TrimSpace(cfg.BindAddr) ||
 				strings.TrimSpace(updated.AccessPassword) != strings.TrimSpace(cfg.AccessPassword) ||
 				strings.TrimSpace(updated.DeviceID) != strings.TrimSpace(cfg.DeviceID) ||

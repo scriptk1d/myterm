@@ -23,7 +23,7 @@ BEGIN
             VALUE "LegalCopyright",   "Copyright (c) 2026 scriptk1d\0"
             VALUE "OriginalFilename", "mydeskd-windows-amd64.exe\0"
             VALUE "ProductName",      "myterm MyDesk Daemon\0"
-            VALUE "ProductVersion",   "2.4.3-beta.6\0"
+            VALUE "ProductVersion",   "2.4.3-beta.7\0"
         END
     END
     BLOCK "VarFileInfo"

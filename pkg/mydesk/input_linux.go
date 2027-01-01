@@ -117,11 +117,28 @@ func ResolveLinuxPointerTarget(x, y, originX, originY, logicalW, logicalH, frame
 }
 
 // NewOSInputInjector creates the native Linux mouse/keyboard/clipboard injector (`X11 XTEST` + Wayland fallback).
+// ErrWaylandInputNotGranted is returned when a native Wayland session lacks an authorized RemoteDesktop portal input stream;
+// silent fallback to XWayland XTEST or external privileged tools (ydotool/xdotool/wtype) is strictly prohibited.
+var ErrWaylandInputNotGranted = fmt.Errorf("mydesk: Wayland RemoteDesktop input permission not granted")
+
 func NewOSInputInjector(displayOverride string) InputInjector {
 	return &linuxInputInjector{
 		displayOverride: strings.TrimSpace(displayOverride),
 		keysymMap:       make(map[uint32]uint8),
 	}
+}
+
+// PreflightX11Input verifies that the X11 server on the target display accepts authenticated connections and exposes XTEST.
+func (inj *linuxInputInjector) PreflightX11Input() error {
+	inj.mu.Lock()
+	defer inj.mu.Unlock()
+	if err := inj.ensureXTestLocked(); err != nil {
+		return err
+	}
+	if inj.conn == nil || inj.xtestOpcode == 0 {
+		return fmt.Errorf("X11 XTEST extension unavailable on display %q", inj.effectiveDisplayLocked())
+	}
+	return nil
 }
 
 func (inj *linuxInputInjector) Close() error {
@@ -146,6 +163,9 @@ func (inj *linuxInputInjector) MoveAndButton(x, y int, buttonMask uint8) error {
 
 	inj.mu.Lock()
 	defer inj.mu.Unlock()
+	if webshare.IsWaylandSession() && inj.displayOverride == "" {
+		return ErrWaylandInputNotGranted
+	}
 
 	// When falling back to XWayland XTEST under a Wayland session, XTestFakeInput operates in XWayland's
 	// own root window coordinate space (rootW x rootH) rather than the Wayland compositor's logical size.
@@ -216,6 +236,9 @@ func (inj *linuxInputInjector) Key(keysym uint32, scancode uint16, down bool) er
 
 	inj.mu.Lock()
 	defer inj.mu.Unlock()
+	if webshare.IsWaylandSession() && inj.displayOverride == "" {
+		return ErrWaylandInputNotGranted
+	}
 
 	if err := inj.ensureXTestLocked(); err == nil && inj.conn != nil && inj.xtestOpcode != 0 {
 		kc := inj.lookupKeycodeLocked(keysym, scancode)

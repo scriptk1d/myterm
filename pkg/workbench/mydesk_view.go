@@ -31,24 +31,29 @@ import (
 // MyDeskUIState holds reactive state for the MyDesk E2EE Remote Control Host, Public Relay Hub, and Quick-Connect Client.
 type MyDeskUIState struct {
 	// Host Server Controls
-	DeviceID       *ui.Signal[string]
-	AccessPassword *ui.Signal[string]
-	BindAddr       *ui.Signal[string]
-	SourceDisplay  *ui.Signal[string]
-	QualityMode     *ui.Signal[string]
-	TargetFPS       *ui.Signal[int]
-	AllowInput      *ui.Signal[bool]
-	AllowFiles      *ui.Signal[bool]
-	AllowShell      *ui.Signal[bool]
+	DeviceID          *ui.Signal[string]
+	AccessPassword    *ui.Signal[string]
+	BindAddr          *ui.Signal[string]
+	SourceDisplay     *ui.Signal[string]
+	QualityMode       *ui.Signal[string]
+	TargetFPS         *ui.Signal[int]
+	AllowInput        *ui.Signal[bool]
+	AllowFiles        *ui.Signal[bool]
+	AllowShell        *ui.Signal[bool]
 	RequireApproval   *ui.Signal[bool]
 	AllowMultiViewers *ui.Signal[bool]
 	PreferUDPP2P      *ui.Signal[bool]
 	SharedRootDir     *ui.Signal[string]
-	RelayAddr       *ui.Signal[string]
-	RelayToken      *ui.Signal[string]
+	RelayAddr         *ui.Signal[string]
+	RelayToken        *ui.Signal[string]
 
-	Running          *ui.Signal[bool]
-	Authorizing      *ui.Signal[bool]
+	Running              *ui.Signal[bool]
+	Authorizing          *ui.Signal[bool]
+	AttachedOwner        *ui.Signal[bool]
+	AttachedOwnerKind    *ui.Signal[string]
+	AttachedPhase        *ui.Signal[string]
+	AllowViewOnlyDowngrd *ui.Signal[bool]
+	WaylandRestoreToken  string
 	DirectURI        *ui.Signal[string]
 	RelayURI         *ui.Signal[string]
 	RelayConnected   *ui.Signal[bool]
@@ -67,16 +72,16 @@ type MyDeskUIState struct {
 	HubStatsBadge  *ui.Signal[string]
 
 	// Network Interface Selection, Host Elevation & LAN / Subnet Service Discovery
-	SelectedNIC        *ui.Signal[string]
-	AvailableNICs      *ui.Signal[[]mydesk.NetworkInterfaceOption]
-	LANSubnetTarget    *ui.Signal[string]
-	LANScanError       *ui.Signal[string]
-	DiscoveredLANPeers *ui.Signal[[]mydesk.LANPeer]
-	LANScanning        *ui.Signal[bool]
-	DiscoveryPort      int
-	ProcessElevated    *ui.Signal[bool]
-	UACHelperActive    *ui.Signal[bool]
-	AutoConsoleHandoff *ui.Signal[bool]
+	SelectedNIC         *ui.Signal[string]
+	AvailableNICs       *ui.Signal[[]mydesk.NetworkInterfaceOption]
+	LANSubnetTarget     *ui.Signal[string]
+	LANScanError        *ui.Signal[string]
+	DiscoveredLANPeers  *ui.Signal[[]mydesk.LANPeer]
+	LANScanning         *ui.Signal[bool]
+	DiscoveryPort       int
+	ProcessElevated     *ui.Signal[bool]
+	UACHelperActive     *ui.Signal[bool]
+	AutoConsoleHandoff  *ui.Signal[bool]
 	WinServiceInstalled *ui.Signal[bool]
 	WinServiceRunning   *ui.Signal[bool]
 	MacScreenGranted    *ui.Signal[bool]
@@ -99,6 +104,8 @@ type MyDeskUIState struct {
 	nicsProbed    sync.Once
 	indOnce       sync.Once
 	indCtrl       *myDeskIndicatorController
+	attachedSock  string
+	embeddedIPC   *mydesk.ControlIPCServer
 }
 
 // NewMyDeskUIState initializes Zero-Trust least-privilege defaults for the MyDesk Remote Control card:
@@ -108,31 +115,35 @@ func NewMyDeskUIState() *MyDeskUIState {
 	winSvc := mydesk.QueryMyDeskWindowsServiceStatus()
 	macPerm := mydesk.QueryMacPermissionStatus()
 	return &MyDeskUIState{
-		DeviceID:       ui.NewSignal(mydesk.HardwareBoundDeviceID()),
-		AccessPassword: ui.NewSignal(mydesk.GenerateAccessPassword()),
-		BindAddr:       ui.NewSignal(fmt.Sprintf("0.0.0.0:%d", mydesk.DefaultDirectPort)),
-		SourceDisplay:  ui.NewSignal("screen:primary"),
-		QualityMode:      ui.NewSignal("auto"),
-		TargetFPS:        ui.NewSignal(60),
-		AllowInput:       ui.NewSignal(false),
-		AllowFiles:       ui.NewSignal(false),
-		AllowShell:       ui.NewSignal(false),
+		DeviceID:          ui.NewSignal(mydesk.HardwareBoundDeviceID()),
+		AccessPassword:    ui.NewSignal(mydesk.GenerateAccessPassword()),
+		BindAddr:          ui.NewSignal(fmt.Sprintf("0.0.0.0:%d", mydesk.DefaultDirectPort)),
+		SourceDisplay:     ui.NewSignal("screen:primary"),
+		QualityMode:       ui.NewSignal("auto"),
+		TargetFPS:         ui.NewSignal(60),
+		AllowInput:        ui.NewSignal(false),
+		AllowFiles:        ui.NewSignal(false),
+		AllowShell:        ui.NewSignal(false),
 		RequireApproval:   ui.NewSignal(true),
 		AllowMultiViewers: ui.NewSignal(false),
 		PreferUDPP2P:      ui.NewSignal(true),
 		SharedRootDir:     ui.NewSignal(""),
-		RelayAddr:        ui.NewSignal(""),
-		RelayToken:       ui.NewSignal(""),
-		Running:          ui.NewSignal(false),
-		Authorizing:      ui.NewSignal(false),
-		DirectURI:        ui.NewSignal(""),
-		RelayURI:         ui.NewSignal(""),
-		RelayConnected:   ui.NewSignal(false),
-		RelayError:       ui.NewSignal(""),
-		StatsBadge:       ui.NewSignal(""),
-		ErrorText:        ui.NewSignal(""),
-		PendingApprovals: ui.NewSignalFunc([]mydesk.PendingApproval{}, nil),
-		ConnectedViewers: ui.NewSignalFunc([]mydesk.ViewerSnapshot{}, nil),
+		RelayAddr:         ui.NewSignal(""),
+		RelayToken:        ui.NewSignal(""),
+		Running:              ui.NewSignal(false),
+		Authorizing:          ui.NewSignal(false),
+		AttachedOwner:        ui.NewSignal(false),
+		AttachedOwnerKind:    ui.NewSignal(""),
+		AttachedPhase:        ui.NewSignal("stopped"),
+		AllowViewOnlyDowngrd: ui.NewSignal(false),
+		DirectURI:         ui.NewSignal(""),
+		RelayURI:          ui.NewSignal(""),
+		RelayConnected:    ui.NewSignal(false),
+		RelayError:        ui.NewSignal(""),
+		StatsBadge:        ui.NewSignal(""),
+		ErrorText:         ui.NewSignal(""),
+		PendingApprovals:  ui.NewSignalFunc([]mydesk.PendingApproval{}, nil),
+		ConnectedViewers:  ui.NewSignalFunc([]mydesk.ViewerSnapshot{}, nil),
 
 		SelectedNIC:         ui.NewSignal("0.0.0.0"),
 		AvailableNICs:       ui.NewSignalFunc(mydesk.DefaultBootstrapNetworkInterfaces(), nil),
@@ -175,6 +186,7 @@ func (u *MyDeskUIState) ToStoredMyDeskConfig() *vault.StoredMyDeskConfig {
 	multiVw := u.AllowMultiViewers.Peek()
 	prefUDP := u.PreferUDPP2P.Peek()
 	autoCon := u.AutoConsoleHandoff.Peek()
+	allowVOD := u.AllowViewOnlyDowngrd != nil && u.AllowViewOnlyDowngrd.Peek()
 	hubOpen := u.HubSectionOpen.Peek()
 	remVO := u.RemoteViewOnly.Peek()
 	devID := strings.TrimSpace(u.DeviceID.Peek())
@@ -182,31 +194,33 @@ func (u *MyDeskUIState) ToStoredMyDeskConfig() *vault.StoredMyDeskConfig {
 		devID = mydesk.HardwareBoundDeviceID()
 	}
 	return &vault.StoredMyDeskConfig{
-		DeviceID:          mydesk.FormatCanonicalDeviceID(devID),
-		AccessPassword:    strings.TrimSpace(u.AccessPassword.Peek()),
-		SelectedNIC:       strings.TrimSpace(u.SelectedNIC.Peek()),
-		BindAddr:          strings.TrimSpace(u.BindAddr.Peek()),
-		SourceDisplay:     strings.TrimSpace(u.SourceDisplay.Peek()),
-		QualityMode:       strings.TrimSpace(u.QualityMode.Peek()),
-		TargetFPS:         u.TargetFPS.Peek(),
-		FPSMigratedV146:   true,
-		AllowInput:        &allowIn,
-		AllowFiles:        &allowFl,
-		AllowShell:        &allowSh,
-		RequireApproval:   &reqApp,
+		DeviceID:           mydesk.FormatCanonicalDeviceID(devID),
+		AccessPassword:     strings.TrimSpace(u.AccessPassword.Peek()),
+		SelectedNIC:        strings.TrimSpace(u.SelectedNIC.Peek()),
+		BindAddr:           strings.TrimSpace(u.BindAddr.Peek()),
+		SourceDisplay:      strings.TrimSpace(u.SourceDisplay.Peek()),
+		QualityMode:        strings.TrimSpace(u.QualityMode.Peek()),
+		TargetFPS:          u.TargetFPS.Peek(),
+		FPSMigratedV146:    true,
+		AllowInput:         &allowIn,
+		AllowFiles:         &allowFl,
+		AllowShell:         &allowSh,
+		RequireApproval:    &reqApp,
 		AllowMultiViewers:  &multiVw,
 		PreferUDPP2P:       &prefUDP,
-		AutoConsoleHandoff: &autoCon,
-		SharedRootDir:     strings.TrimSpace(u.SharedRootDir.Peek()),
-		RelayAddr:         strings.TrimSpace(u.RelayAddr.Peek()),
-		RelayToken:        strings.TrimSpace(u.RelayToken.Peek()),
-		RelayServers:      cloneStoredRelayServers(u.ensureRelayMgr().Servers.Peek()),
-		ActiveHostRelayID: strings.TrimSpace(u.ensureRelayMgr().ActiveHostRelayID.Peek()),
-		HubSectionOpen:    &hubOpen,
-		HubBindAddr:       strings.TrimSpace(u.HubBindAddr.Peek()),
-		HubToken:          strings.TrimSpace(u.HubToken.Peek()),
-		RemoteTarget:      strings.TrimSpace(u.RemoteTarget.Peek()),
-		RemoteViewOnly:    &remVO,
+		AutoConsoleHandoff:     &autoCon,
+		AllowViewOnlyDowngrade: &allowVOD,
+		WaylandRestoreToken:    strings.TrimSpace(u.WaylandRestoreToken),
+		SharedRootDir:      strings.TrimSpace(u.SharedRootDir.Peek()),
+		RelayAddr:          strings.TrimSpace(u.RelayAddr.Peek()),
+		RelayToken:         strings.TrimSpace(u.RelayToken.Peek()),
+		RelayServers:       cloneStoredRelayServers(u.ensureRelayMgr().Servers.Peek()),
+		ActiveHostRelayID:  strings.TrimSpace(u.ensureRelayMgr().ActiveHostRelayID.Peek()),
+		HubSectionOpen:     &hubOpen,
+		HubBindAddr:        strings.TrimSpace(u.HubBindAddr.Peek()),
+		HubToken:           strings.TrimSpace(u.HubToken.Peek()),
+		RemoteTarget:       strings.TrimSpace(u.RemoteTarget.Peek()),
+		RemoteViewOnly:     &remVO,
 	}
 }
 
@@ -264,6 +278,12 @@ func (u *MyDeskUIState) ApplyStoredMyDeskConfig(cfg *vault.StoredMyDeskConfig) {
 	}
 	if cfg.AutoConsoleHandoff != nil {
 		u.AutoConsoleHandoff.Set(*cfg.AutoConsoleHandoff)
+	}
+	if cfg.AllowViewOnlyDowngrade != nil && u.AllowViewOnlyDowngrd != nil {
+		u.AllowViewOnlyDowngrd.Set(*cfg.AllowViewOnlyDowngrade)
+	}
+	if strings.TrimSpace(cfg.WaylandRestoreToken) != "" {
+		u.WaylandRestoreToken = strings.TrimSpace(cfg.WaylandRestoreToken)
 	}
 	u.SharedRootDir.Set(strings.TrimSpace(cfg.SharedRootDir))
 	u.RelayAddr.Set(strings.TrimSpace(cfg.RelayAddr))
@@ -573,6 +593,12 @@ func (a *AppState) buildMyDeskHostConfigFromUI(u *MyDeskUIState) mydesk.HostConf
 		RequireApproval:           u.RequireApproval.Peek(),
 		AllowMultipleViewers:      u.AllowMultiViewers.Peek(),
 		AutoConsoleHandoff:        u.AutoConsoleHandoff.Peek(),
+		AllowViewOnlyDowngrade:    u.AllowViewOnlyDowngrd != nil && u.AllowViewOnlyDowngrd.Peek(),
+		WaylandRestoreToken:       strings.TrimSpace(u.WaylandRestoreToken),
+		OnWaylandRestoreToken: func(tok string) {
+			u.WaylandRestoreToken = strings.TrimSpace(tok)
+			_ = a.SaveVault()
+		},
 		SharedRootDir:             strings.TrimSpace(u.SharedRootDir.Peek()),
 		SourceDisplay:             strings.TrimSpace(u.SourceDisplay.Peek()),
 		QualityMode:               strings.TrimSpace(u.QualityMode.Peek()),
@@ -604,6 +630,10 @@ func (a *AppState) applyMyDeskHostStartedUI(u *MyDeskUIState, err error) {
 	u.ProcessElevated.Set(snap.ProcessElevated)
 	u.UACHelperActive.Set(snap.UACHelperActive)
 	u.StatsBadge.Set(formatMyDeskHostStats(snap))
+	if u.AttachedOwner != nil {
+		u.AttachedOwner.Set(false)
+	}
+	a.BindEmbeddedMyDeskOwnerIPC()
 	a.StatusBanner.Set(a.TP("mydesk.started_msg") + " · ID " + snap.DeviceID)
 	_ = a.SaveVault()
 	a.SyncMyDeskRemoteIndicatorWindow()
@@ -615,6 +645,21 @@ func (a *AppState) applyMyDeskHostStartedUI(u *MyDeskUIState, err error) {
 // negotiation must never freeze the GTK4/Wayland event loop).
 func (a *AppState) RequestStartMyDeskHostAsync() {
 	if a == nil {
+		return
+	}
+	if resp, sock, ok := a.ProbeExternalMyDeskOwnerIPC(); ok {
+		if resp.Status.Phase == "running" || resp.Status.Phase == "blocked" || resp.Status.Phase == "authorizing" {
+			a.ApplyExternalMyDeskOwnerSnapshot(resp, sock)
+			return
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			r2, err := mydesk.CallControlIPC(ctx, sock, mydesk.ControlIPCRequest{Method: "start", WaitTimeoutMs: 15000})
+			if err == nil {
+				a.ApplyExternalMyDeskOwnerSnapshot(r2, sock)
+			}
+		}()
 		return
 	}
 	if a.MyDeskHost == nil {
@@ -690,6 +735,23 @@ func (a *AppState) RequestStopMyDeskHostAsync() {
 	if a.StatusBanner != nil {
 		a.StatusBanner.Set(a.TP("mydesk.stopped_msg"))
 	}
+	if a.MyDeskUI != nil && a.MyDeskUI.AttachedOwner != nil && a.MyDeskUI.AttachedOwner.Peek() && (a.MyDeskHost == nil || !a.MyDeskHost.IsRunning()) {
+		a.MyDeskUI.pollMu.Lock()
+		sock := a.MyDeskUI.attachedSock
+		a.MyDeskUI.pollMu.Unlock()
+		a.MyDeskUI.AttachedOwner.Set(false)
+		a.MyDeskUI.AttachedOwnerKind.Set("")
+		a.MyDeskUI.AttachedPhase.Set("stopped")
+		if sock != "" {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_, _ = mydesk.CallControlIPC(ctx, sock, mydesk.ControlIPCRequest{Method: "stop"})
+			}()
+		}
+		return
+	}
+	a.UnbindEmbeddedMyDeskOwnerIPC()
 	hostSrv := a.MyDeskHost
 	u := a.MyDeskUI
 	if hostSrv != nil {
@@ -708,6 +770,23 @@ func (a *AppState) RequestStopMyDeskHostAsync() {
 func (a *AppState) StartMyDeskHost() error {
 	if a == nil {
 		return fmt.Errorf("nil app state")
+	}
+	if resp, sock, ok := a.ProbeExternalMyDeskOwnerIPC(); ok {
+		if resp.Status.Phase == "running" || resp.Status.Phase == "blocked" {
+			a.ApplyExternalMyDeskOwnerSnapshot(resp, sock)
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		r2, err := mydesk.CallControlIPC(ctx, sock, mydesk.ControlIPCRequest{Method: "start", WaitTimeoutMs: 12000})
+		if err != nil {
+			return err
+		}
+		a.ApplyExternalMyDeskOwnerSnapshot(r2, sock)
+		if !r2.OK && r2.Error != "" {
+			return fmt.Errorf("%s", r2.Error)
+		}
+		return nil
 	}
 	if a.MyDeskHost == nil {
 		a.MyDeskHost = mydesk.NewHostServer()
@@ -729,6 +808,20 @@ func (a *AppState) StopMyDeskHost() {
 	if a == nil {
 		return
 	}
+	if a.MyDeskUI != nil && a.MyDeskUI.AttachedOwner != nil && a.MyDeskUI.AttachedOwner.Peek() && (a.MyDeskHost == nil || !a.MyDeskHost.IsRunning()) {
+		a.MyDeskUI.pollMu.Lock()
+		sock := a.MyDeskUI.attachedSock
+		a.MyDeskUI.pollMu.Unlock()
+		if sock != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, _ = mydesk.CallControlIPC(ctx, sock, mydesk.ControlIPCRequest{Method: "stop"})
+			cancel()
+		}
+		a.MyDeskUI.AttachedOwner.Set(false)
+		a.MyDeskUI.AttachedOwnerKind.Set("")
+		a.MyDeskUI.AttachedPhase.Set("stopped")
+	}
+	a.UnbindEmbeddedMyDeskOwnerIPC()
 	if a.MyDeskHost != nil {
 		a.MyDeskHost.Stop()
 	}
@@ -847,7 +940,9 @@ func (a *AppState) ConnectMyDeskQuick() (*TabSession, error) {
 
 	if target == "" {
 		err := mydesk.NewProtocolError(mydesk.StatusBadTarget, "quick-connect", "", "target IP, Device ID, or mydesk:// URI is required", nil)
-		msg := FormatMyDeskErrorSummaryPeek(a, err.Error()); u.ErrorText.Set(msg); a.ToastError("MyDesk", msg)
+		msg := FormatMyDeskErrorSummaryPeek(a, err.Error())
+		u.ErrorText.Set(msg)
+		a.ToastError("MyDesk", msg)
 		return nil, err
 	}
 
@@ -873,7 +968,9 @@ func (a *AppState) ConnectMyDeskQuick() (*TabSession, error) {
 		parsed, err := url.Parse(target)
 		if err != nil {
 			pErr := mydesk.NewProtocolError(mydesk.StatusBadTarget, "quick-connect", target, err.Error(), err)
-			msg := FormatMyDeskErrorSummaryPeek(a, pErr.Error()); u.ErrorText.Set(msg); a.ToastError("MyDesk", msg)
+			msg := FormatMyDeskErrorSummaryPeek(a, pErr.Error())
+			u.ErrorText.Set(msg)
+			a.ToastError("MyDesk", msg)
 			return nil, pErr
 		}
 		if pw != "" {
@@ -1017,7 +1114,16 @@ func (a *AppState) ensureMyDeskPollLoop() {
 			case <-ticker.C:
 				hostRun := a.MyDeskHost != nil && a.MyDeskHost.IsRunning()
 				hubRun := a.MyDeskRelay != nil && a.MyDeskRelay.IsRunning()
-				if !hostRun && !hubRun {
+				attached := !hostRun && u.AttachedOwner != nil && u.AttachedOwner.Peek()
+				if attached {
+					if resp, sock, ok := a.ProbeExternalMyDeskOwnerIPC(); ok {
+						a.ApplyExternalMyDeskOwnerSnapshot(resp, sock)
+					} else {
+						a.RefreshMyDeskExternalAttachment()
+						attached = false
+					}
+				}
+				if !hostRun && !hubRun && !attached {
 					u.stopPollLoop()
 					return
 				}
@@ -1082,7 +1188,24 @@ func (a *AppState) ResolveMyDeskApproval(reqID uint64, decision mydesk.ApprovalD
 
 // KickMyDeskViewer immediately disconnects an active remote viewer session by ID.
 func (a *AppState) KickMyDeskViewer(viewerID uint64) {
-	if a == nil || a.MyDeskHost == nil {
+	if a == nil {
+		return
+	}
+	if a.MyDeskUI != nil && a.MyDeskUI.AttachedOwner != nil && a.MyDeskUI.AttachedOwner.Peek() && (a.MyDeskHost == nil || !a.MyDeskHost.IsRunning()) {
+		a.MyDeskUI.pollMu.Lock()
+		sock := a.MyDeskUI.attachedSock
+		a.MyDeskUI.pollMu.Unlock()
+		if sock != "" {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			resp, err := mydesk.CallControlIPC(ctx, sock, mydesk.ControlIPCRequest{Method: "kick_viewer", ViewerID: viewerID})
+			cancel()
+			if err == nil {
+				a.ApplyExternalMyDeskOwnerSnapshot(resp, sock)
+			}
+		}
+		return
+	}
+	if a.MyDeskHost == nil {
 		return
 	}
 	if a.MyDeskHost.KickViewer(viewerID) && a.MyDeskUI != nil {
@@ -1266,7 +1389,6 @@ func replaceMyDeskBindPort(curBindAddr, selectedNIC, newPortStr string) string {
 	return net.JoinHostPort(host, portDigits)
 }
 
-
 // MyDeskMacPermissionController abstracts macOS TCC Screen Recording & Accessibility queries and self-heal actions
 // so UI workflows can be deterministically verified across all host platforms.
 type MyDeskMacPermissionController interface {
@@ -1345,6 +1467,7 @@ func (a *AppState) RefreshMyDeskWindowsServiceStatus() mydesk.WindowsServiceStat
 			a.MyDeskUI.WinServiceInstalled.Set(st.Installed)
 			a.MyDeskUI.WinServiceRunning.Set(st.Running)
 		})
+		a.RefreshMyDeskExternalAttachment()
 	}
 	return st
 }
@@ -1481,7 +1604,7 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 					scOK := u.MacScreenGranted.Get()
 					axOK := u.MacAccessGranted.Get()
 					if scOK && axOK {
-						ui.Text("● " + app.T("mydesk.mac_perm_ready_badge")).
+						ui.Text("● "+app.T("mydesk.mac_perm_ready_badge")).
 							Style(s.FontSize(10), s.TextColor(s.Palette.Success))
 						return
 					}
@@ -1572,7 +1695,6 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 				})
 			}
 
-
 			// 1. Host Device ID & E2EE Access Password Row (Hardware-Bound Fixed ID + Vault Persistence)
 			// Split into separate label & input rows so InfoHelpPopover height never offsets the right TextInput.
 			ui.Column().Style(s.Gap(3), s.Width(s.Fill), s.MinWidth(0)).Children(func() {
@@ -1622,7 +1744,9 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 				GhostPillButton(app.T("mydesk.regen_pw"), app.TP("mydesk.regen_pw"), false, func() {
 					app.RegenerateMyDeskPassword()
 				})
-				ui.Show(func() bool { return mydesk.NormalizeDeviceID(u.DeviceID.Get()) != mydesk.NormalizeDeviceID(mydesk.HardwareBoundDeviceID()) }, func() {
+				ui.Show(func() bool {
+					return mydesk.NormalizeDeviceID(u.DeviceID.Get()) != mydesk.NormalizeDeviceID(mydesk.HardwareBoundDeviceID())
+				}, func() {
 					GhostPillButton(app.T("mydesk.reset_hw_id_btn"), app.TP("mydesk.device_id_bound_tip"), false, func() {
 						u.DeviceID.Set(mydesk.HardwareBoundDeviceID())
 						app.ApplyMyDeskDeviceIDLive(true)
@@ -1853,10 +1977,10 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 						ready := u.ProcessElevated.Get() || u.UACHelperActive.Get()
 						ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
 							if svcRunning {
-								ui.Text("● " + app.T("mydesk.svc_running_badge")).
+								ui.Text("● "+app.T("mydesk.svc_running_badge")).
 									Style(s.FontSize(10), s.TextColor(s.Palette.Success))
 							} else if ready {
-								ui.Text("● " + app.T("mydesk.uac_host_active")).
+								ui.Text("● "+app.T("mydesk.uac_host_active")).
 									Style(s.FontSize(10), s.TextColor(s.Palette.Success))
 							}
 							ui.Row().Style(s.Gap(4), s.Wrap(true), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
@@ -2039,7 +2163,7 @@ func RenderMyDeskRemoteControlCard(app *AppState) {
 							ui.Column().Style(s.Gap(2), s.Width(s.Fill)).Children(func() {
 								ui.Text(txt).Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(fg), s.SingleLine(true))
 								if !rConn && rErr != "" {
-									ui.Text("! " + app.T("mydesk.relay_lost_inline")).
+									ui.Text("! "+app.T("mydesk.relay_lost_inline")).
 										Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(s.Palette.Danger), s.SingleLine(true))
 								}
 							})
@@ -2299,12 +2423,12 @@ func (a *AppState) BuildMyDeskServiceHostFileConfig() mydesk.ServiceHostFileConf
 	}
 	u := a.MyDeskUI
 	return mydesk.ServiceHostFileConfig{
-		BindAddr:             strings.TrimSpace(u.BindAddr.Peek()),
-		DeviceID:             strings.TrimSpace(u.DeviceID.Peek()),
-		AccessPassword:       strings.TrimSpace(u.AccessPassword.Peek()),
-		AllowInput:           true,
-		AllowFiles:           u.AllowFiles.Peek(),
-		AllowShell:           u.AllowShell.Peek(),
+		BindAddr:       strings.TrimSpace(u.BindAddr.Peek()),
+		DeviceID:       strings.TrimSpace(u.DeviceID.Peek()),
+		AccessPassword: strings.TrimSpace(u.AccessPassword.Peek()),
+		AllowInput:     true,
+		AllowFiles:     u.AllowFiles.Peek(),
+		AllowShell:     u.AllowShell.Peek(),
 		// Unattended lock-screen (`Winlogon`) and disconnected-3389 connections rely on E2EE Access Password authentication
 		// because no interactive operator can click a desktop approval popup on a locked screen.
 		RequireApproval:      false,

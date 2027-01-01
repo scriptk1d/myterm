@@ -205,7 +205,9 @@ type StoredMyDeskConfig struct {
 	RequireApproval    *bool  `json:"require_approval,omitempty"`
 	AllowMultiViewers  *bool  `json:"allow_multi_viewers,omitempty"`
 	PreferUDPP2P       *bool  `json:"prefer_udp_p2p,omitempty"`
-	AutoConsoleHandoff *bool  `json:"auto_console_handoff,omitempty"`
+	AutoConsoleHandoff     *bool  `json:"auto_console_handoff,omitempty"`
+	AllowViewOnlyDowngrade *bool  `json:"allow_view_only_downgrade,omitempty"`
+	WaylandRestoreToken    string `json:"wayland_restore_token,omitempty"`
 	SharedRootDir      string `json:"shared_root_dir,omitempty"`
 	RelayAddr          string                    `json:"relay_addr,omitempty"`
 	RelayToken         string                    `json:"relay_token,omitempty"`
@@ -580,8 +582,14 @@ func Save(path, masterPassword string, data Payload) error {
 	return SaveWithOptions(path, masterPassword, iters, data)
 }
 
-// SaveWithOptions atomically writes payload to path with explicit PBKDF2-SHA256 iterations and 0600 permissions.
+// SaveWithOptions atomically writes payload to path under the single-writer file lock with explicit PBKDF2-SHA256 iterations and 0600 permissions.
 func SaveWithOptions(path, masterPassword string, kdfIters int, data Payload) error {
+	return WithVaultFileLock(path, DefaultVaultLockTimeout, func() error {
+		return saveWithOptionsUnlocked(path, masterPassword, kdfIters, data)
+	})
+}
+
+func saveWithOptionsUnlocked(path, masterPassword string, kdfIters int, data Payload) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -742,6 +750,7 @@ func SanitizePayloadForShare(data Payload) Payload {
 		mdCopy.AccessPassword = ""
 		mdCopy.RelayToken = ""
 		mdCopy.HubToken = ""
+		mdCopy.WaylandRestoreToken = ""
 		if len(data.MyDesk.RelayServers) > 0 {
 			rsCopy := make([]StoredMyDeskRelayServer, len(data.MyDesk.RelayServers))
 			copy(rsCopy, data.MyDesk.RelayServers)

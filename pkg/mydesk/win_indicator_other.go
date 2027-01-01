@@ -7,5 +7,8 @@ package mydesk
 
 import "context"
 
-// StartNativeSessionHostIndicator is a no-op on non-Windows platforms where the workbench GUI indicator handles notifications.
+// StartNativeSessionHostIndicator is a no-op stub on non-Windows platforms.
 func StartNativeSessionHostIndicator(_ context.Context, _ *HostServer) {}
+
+// StartNativeSessionHostIndicatorEx is a no-op stub on non-Windows platforms.
+func StartNativeSessionHostIndicatorEx(_ context.Context, _ *HostServer, _ bool, _ func()) {}

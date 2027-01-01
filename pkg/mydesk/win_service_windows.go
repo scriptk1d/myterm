@@ -412,6 +412,56 @@ func StopMyDeskWindowsService() error {
 	return nil
 }
 
+// StartInstalledMyDeskWindowsServiceNoElevate starts an already-installed `myterm-mydesk-svc` via SCM
+// WITHOUT triggering UAC (`"runas"`) elevation, satisfying the zero-implicit-elevation CLI contract.
+func StartInstalledMyDeskWindowsServiceNoElevate() error {
+	scm, _, openErr := procOpenSCManagerW.Call(0, 0, uintptr(scManagerConnect))
+	if scm == 0 {
+		return fmt.Errorf("OpenSCManagerW failed: %w", openErr)
+	}
+	defer procCloseServiceHandle.Call(scm)
+
+	svcNamePtr, _ := syscall.UTF16PtrFromString(MyDeskWindowsServiceName)
+	svc, _, sErr := procOpenServiceW.Call(scm, uintptr(unsafe.Pointer(svcNamePtr)), uintptr(serviceStartAccess|serviceQueryStatus))
+	if svc == 0 {
+		return fmt.Errorf("OpenServiceW(SERVICE_START) denied or not installed: %w", sErr)
+	}
+	defer procCloseServiceHandle.Call(svc)
+
+	sr, _, startErr := procStartServiceW.Call(svc, 0, 0)
+	if sr == 0 && !errors.Is(startErr, syscall.Errno(1056)) {
+		return fmt.Errorf("StartServiceW failed: %w", startErr)
+	}
+	return nil
+}
+
+// StopInstalledMyDeskWindowsServiceNoElevate stops `myterm-mydesk-svc` via SCM WITHOUT triggering UAC elevation.
+func StopInstalledMyDeskWindowsServiceNoElevate() error {
+	scm, _, openErr := procOpenSCManagerW.Call(0, 0, uintptr(scManagerConnect))
+	if scm == 0 {
+		return fmt.Errorf("OpenSCManagerW failed: %w", openErr)
+	}
+	defer procCloseServiceHandle.Call(scm)
+
+	svcNamePtr, _ := syscall.UTF16PtrFromString(MyDeskWindowsServiceName)
+	svc, _, sErr := procOpenServiceW.Call(scm, uintptr(unsafe.Pointer(svcNamePtr)), uintptr(serviceStopAccess|serviceQueryStatus))
+	if svc == 0 {
+		return fmt.Errorf("OpenServiceW(SERVICE_STOP) denied or not installed: %w", sErr)
+	}
+	defer procCloseServiceHandle.Call(svc)
+
+	var st winServiceStatus
+	_, _, _ = procControlService.Call(svc, uintptr(serviceControlStop), uintptr(unsafe.Pointer(&st)))
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if qr, _, _ := procQueryServiceStatus.Call(svc, uintptr(unsafe.Pointer(&st))); qr == 0 || st.dwCurrentState == serviceStopped {
+			return nil
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
+	return nil
+}
+
 // StopAndUninstallMyDeskWindowsService stops and deletes `myterm-mydesk-svc` from the Windows SCM.
 func StopAndUninstallMyDeskWindowsService() error {
 	if !IsCurrentProcessElevated() {

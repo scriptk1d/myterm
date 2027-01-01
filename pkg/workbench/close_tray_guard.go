@@ -158,6 +158,10 @@ func (a *AppState) ActiveRemoteActivitySummary() RemoteActivitySummary {
 		sum.HasMyDeskWinSvc = true
 		add("[MyDesk Service] LocalSystem (myterm-mydesk-svc)")
 	}
+	if (a.MyDeskHost == nil || !a.MyDeskHost.IsRunning()) && a.MyDeskUI != nil && a.MyDeskUI.AttachedOwner != nil && a.MyDeskUI.AttachedOwner.Peek() && a.MyDeskUI.Running.Peek() {
+		sum.HasMyDeskWinSvc = true
+		add("[MyDesk Background] Independent Session Service")
+	}
 	if a.MyDeskRelay != nil && a.MyDeskRelay.IsRunning() {
 		add("[MyDesk Relay] Public NAT Relay Hub")
 	}
@@ -550,7 +554,8 @@ func (a *AppState) ShutdownAllRemoteServicesAndSessions() {
 		if a.OnQuitConfirmedHook == nil {
 			a.cancelLifecycle()
 		}
-		// 1. Immediately close non-blocking in-process socket listeners so ports release deterministically before process exit.
+		// 1. Immediately close non-blocking in-process socket listeners (never stopping an external Attached Background owner!).
+		a.UnbindEmbeddedMyDeskOwnerIPC()
 		if mdHost != nil {
 			mdHost.Stop()
 		}
@@ -627,6 +632,9 @@ func (a *AppState) ConfirmDisconnectAndQuit() {
 	if a.MyDeskUI != nil && a.MyDeskUI.WinServiceRunning.Peek() {
 		_ = a.stopMyDeskWinService()
 		a.MyDeskUI.WinServiceRunning.Set(false)
+	}
+	if a.MyDeskUI != nil && a.MyDeskUI.AttachedOwner != nil && a.MyDeskUI.AttachedOwner.Peek() && (a.MyDeskHost == nil || !a.MyDeskHost.IsRunning()) {
+		a.StopMyDeskHost()
 	}
 	a.confirmForceQuit.Store(true)
 	if a.CloseGuardUI != nil {
@@ -751,7 +759,7 @@ func RenderCloseGuardDialog(app *AppState) {
 						s.Background(s.Palette.Warning.Alpha(0.12)),
 						s.BorderWidth(1), s.BorderColor(s.Palette.Warning.Alpha(0.45)),
 					).Children(func() {
-						ui.Text(app.T("unsaved.window_close_banner") + " " + strings.Join(dirtyList, ", ")).Style(
+						ui.Text(app.T("unsaved.window_close_banner")+" "+strings.Join(dirtyList, ", ")).Style(
 							s.FontSize(11), s.TextColor(s.Palette.Warning),
 						)
 					})
