@@ -30,7 +30,7 @@ import (
 )
 
 // Build-time overridable version (`-ldflags "-X myterm/pkg/workbench.AppVersion=2.3.2"`).
-var AppVersion = "2.4.3-beta.4"
+var AppVersion = "2.4.3-beta.5"
 
 const (
 	AppName           = "myterm"
@@ -669,7 +669,7 @@ func RenderAboutInfoContent(app *AppState) {
 					ui.Column().Style(s.Gap(1)).Children(func() {
 						ui.Row().Style(s.Gap(7), s.Align(s.Center)).Children(func() {
 							ui.Text(app.BrandTitle()).Style(s.FontSize(17), s.FontWeight(s.Bold), s.TextColor(s.Palette.Text))
-							ui.Text("v" + app.AppVersionLabel()).Style(
+							ui.Text("v"+app.AppVersionLabel()).Style(
 								s.Font("monospace"),
 								s.FontSize(11),
 								s.FontWeight(s.Semibold),
@@ -968,9 +968,9 @@ func RenderAboutInfoContent(app *AppState) {
 						ui.Text(dlErr).Style(s.Font("monospace"), s.FontSize(10), s.TextColor(s.Palette.Danger), s.Width(s.Fill))
 					} else if readyDL != nil && readyDL.Asset.Name == selCand.Asset.Name {
 						ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-							ui.Text("● " + app.T("upd.dl_ready_badge")).Style(s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Success))
+							ui.Text("● "+app.T("upd.dl_ready_badge")).Style(s.FontSize(10.5), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Success))
 							if readyDL.SHA256Verified {
-								ui.Text("✓ " + app.T("upd.sha256_verified")).Style(
+								ui.Text("✓ "+app.T("upd.sha256_verified")).Style(
 									s.Font("monospace"),
 									s.FontSize(9.5),
 									s.TextColor(s.Palette.Success),
@@ -1300,7 +1300,7 @@ func RenderUpdaterModals(app *AppState) {
 							}
 
 							ui.ButtonBase().
-								Label("Select Update Package " + candSnap.Asset.Name).
+								Label("Select Update Package "+candSnap.Asset.Name).
 								OnClick(func() {
 									app.StartUpdateCandidateDownload(candSnap)
 								}).
@@ -1428,10 +1428,10 @@ func RenderUpdaterModals(app *AppState) {
 					s.Width(s.Fill),
 				).Children(func() {
 					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(6), s.Wrap(true), s.Width(s.Fill)).Children(func() {
-						ui.Text("v" + dl.Version + " · " + dl.Asset.Name).
+						ui.Text("v"+dl.Version+" · "+dl.Asset.Name).
 							Style(s.Font("monospace"), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(s.Palette.Accent))
 						if dl.SHA256Verified {
-							ui.Text("[OK] " + app.T("upd.sha256_verified")).Style(
+							ui.Text("[OK] "+app.T("upd.sha256_verified")).Style(
 								s.Font("monospace"),
 								s.FontSize(9.5),
 								s.TextColor(s.Palette.Success),
@@ -1442,7 +1442,7 @@ func RenderUpdaterModals(app *AppState) {
 						}
 					})
 					if dl.SHA256Hex != "" {
-						ui.Text("SHA-256: " + dl.SHA256Hex).
+						ui.Text("SHA-256: "+dl.SHA256Hex).
 							Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 					}
 				})

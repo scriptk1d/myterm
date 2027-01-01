@@ -4,6 +4,12 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.4.3-beta.5 (2027-01-01)
+- **Zero-Implant High-Frame-Rate Android Screen Streaming (30/60/90/120 Hz)**: Replaced slow frame-by-frame capture with built-in device H.264 streaming (`/system/bin/screenrecord --output-format=h264 -`) requiring zero files pushed to `/data/local/tmp`, dramatically lowering latency and wireless bandwidth while supporting automatic 175s rollover and static-screen first-paint frames.
+- **Built-in OS Video Decoding & Faster Transport**: Added built-in low-latency H.264 decoding across Windows, macOS, and Linux (plus low-delay fallback), upgraded device transport buffers (`1 MiB` payload, `TCP_NODELAY`, `2 MiB` socket buffers, checksum skip when negotiated), and switched touch/drag/scroll injection to the low-latency Android 10+ `cmd input` path with accurate rotation coordinate scaling.
+- **Live Telemetry & 1-Click Quality/Refresh Controls**: Added a live `FPS · KB/s` badge, one-click resolution presets (`Smooth 720p` / `HD 1080p` / `Ultra`), and `30Hz` / `60Hz` / `90Hz` / `120Hz` refresh pills in Device Studio alongside unified 4-locale i18n (`en`, `zh-CN`, `zh-TW`, `ja`), with HDC also raised to 120 FPS.
+- **Ergonomic Device & Virtualization Forms**: Eliminated raw serial/wire-prefix/manual-ID friction across Device and Virtualization connection forms (`4de14cab`).
+
 ## v2.4.2 -- Unified Virtualization Studios (PVE / vSphere / KVM), Nothing UI Architecture, Seamless Auto-Refresh & Service Manager
 
 - **Proxmox VE (PVE) & VMware vSphere / ESXi Cluster Studios**: Added full multi-cluster Proxmox VE management (Direct HTTPS API Token / Ticket+CSRF, saved SSH Tunnel `:8006`, passwordless SSH `pvesh` JSON mode, and SSH right-sidebar VM/LXC auto-discovery) and VMware vCenter / ESXi management alongside KVM/Libvirt—unified under a shared Virtualization design system (`VirtStudioKit`) with consistent KPI dashboards, power lifecycle controls, hardware/config editors, snapshots, backups, clone/migrate actions, and embedded VNC / WebMKS remote consoles.

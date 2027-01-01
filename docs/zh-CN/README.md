@@ -2,7 +2,7 @@
 
 > **语言**：简体中文 | [English](../en/README.md) · [AI 极速构建手册 (`AGENTS.md`)](../../AGENTS.md) · [文档体系架构规范](../DOCS_ARCHITECTURE.zh-CN.md)
 
-欢迎来到 **MyTerm** 官方文档（`v2.4.3-beta.4`）。MyTerm 是基于 Go 与 MyGo 构建的单文件、零 CGO（`CGO_ENABLED=0`）**可组合跨平台原生 GPU 运维与连接工作台**——既可作为集成全部 16 个功能模块的一站式工作台（`myterm`）开箱即用，也可通过约 25 行 Go 代码自由拼装出轻量纯净的专属桌面工具（`cmd/*`）。
+欢迎来到 **MyTerm** 官方文档（`v2.4.3-beta.5`）。MyTerm 是基于 Go 与 MyGo 构建的单文件、零 CGO（`CGO_ENABLED=0`）**可组合跨平台原生 GPU 运维与连接工作台**——既可作为集成全部 16 个功能模块的一站式工作台（`myterm`）开箱即用，也可通过约 25 行 Go 代码自由拼装出轻量纯净的专属桌面工具（`cmd/*`）。
 
 ![MyTerm GPU 工作台全景](../images/manual/01_workbench_overview.png)
 
