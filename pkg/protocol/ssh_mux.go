@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"myterm/pkg/sshconfig"
+
 	"golang.org/x/crypto/ssh"
 )
 
@@ -258,7 +260,7 @@ func computeSSHMuxKey(addr string, cfg ConfigMap, transport TransportDialer) str
 		expandHomePath(cfg.String("cert_path")),
 		cfg.String("identity_agent"),
 		cfg.Bool("forward_agent"),
-		strings.TrimSpace(cfg.String("jump_host")),
+		sshconfig.ResolveProxyJumpFromFile(strings.TrimSpace(cfg.String("jump_host")), ""),
 		strings.TrimSpace(cfg.String("proxy_url")),
 		tName,
 		cfg.String("password"),

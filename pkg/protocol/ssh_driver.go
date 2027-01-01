@@ -2067,7 +2067,21 @@ func dialSSHJumpChainWithClosers(
 					hopCfg["auth_method"] = "auto"
 				}
 			}
-			for k, vals := range u.Query() {
+			q := u.Query()
+			if q.Get("key_path") != "" || q.Get("auth_method") != "" || q.Get("cert_path") != "" || q.Get("identity_agent") != "" {
+				delete(hopCfg, "key_path")
+				delete(hopCfg, "cert_path")
+				delete(hopCfg, "identity_agent")
+				delete(hopCfg, "private_key_pem")
+				delete(hopCfg, "passphrase")
+				delete(hopCfg, "keyring_id")
+				if u.User == nil {
+					delete(hopCfg, "password")
+				} else if _, hasPw := u.User.Password(); !hasPw {
+					delete(hopCfg, "password")
+				}
+			}
+			for k, vals := range q {
 				if len(vals) > 0 {
 					hopCfg[k] = vals[0]
 				}
@@ -2094,7 +2108,11 @@ func dialSSHJumpChainWithClosers(
 					hopPort = pv
 				}
 			} else {
-				hopHost = hostPortPart
+				trimmedHost := strings.TrimSpace(hostPortPart)
+				if strings.HasPrefix(trimmedHost, "[") && strings.HasSuffix(trimmedHost, "]") {
+					trimmedHost = trimmedHost[1 : len(trimmedHost)-1]
+				}
+				hopHost = trimmedHost
 			}
 		}
 

@@ -356,12 +356,21 @@ func mergeOptionsForAlias(alias string, blocks []rawHostBlock) (map[string]strin
 			forwards = append(forwards, b.forwards...)
 		}
 	}
-	// Pass 2: wildcard Host blocks (e.g. Host prod-*, Host *) inheriting remaining defaults
+	// Pass 2a: specific wildcard Host blocks (e.g. Host prod-*, Host jump-*) take precedence over catch-all Host *
 	for _, b := range blocks {
-		if blockHasWildcard(b.patterns) && matchesHostPatterns(alias, b.patterns) {
-			if blockHasSpecificPattern(b.patterns) {
-				matchedSpecific = true
+		if blockHasWildcard(b.patterns) && blockHasSpecificPattern(b.patterns) && matchesHostPatterns(alias, b.patterns) {
+			matchedSpecific = true
+			for k, v := range b.opts {
+				if _, exists := merged[k]; !exists {
+					merged[k] = v
+				}
 			}
+			forwards = append(forwards, b.forwards...)
+		}
+	}
+	// Pass 2b: catch-all wildcard Host blocks (e.g. Host *) inheriting remaining global defaults
+	for _, b := range blocks {
+		if blockHasWildcard(b.patterns) && !blockHasSpecificPattern(b.patterns) && matchesHostPatterns(alias, b.patterns) {
 			for k, v := range b.opts {
 				if _, exists := merged[k]; !exists {
 					merged[k] = v
@@ -458,16 +467,30 @@ func parseJumpHop(raw string) parsedJumpHop {
 	return out
 }
 
-const maxProxyJumpDepth = 8
+const (
+	maxProxyJumpDepth        = 8
+	maxResolvedProxyJumpHops = 16
+)
 
 func resolveProxyJump(jumpSpec string, blocks []rawHostBlock, requireSpecificMatch bool, visiting map[string]bool, depth int) string {
+	budget := maxResolvedProxyJumpHops
+	return resolveProxyJumpWithBudget(jumpSpec, blocks, requireSpecificMatch, visiting, depth, &budget)
+}
+
+func resolveProxyJumpWithBudget(jumpSpec string, blocks []rawHostBlock, requireSpecificMatch bool, visiting map[string]bool, depth int, remaining *int) string {
 	trimmed := strings.TrimSpace(jumpSpec)
 	if trimmed == "" || strings.EqualFold(trimmed, "none") || depth > maxProxyJumpDepth {
 		return trimmed
 	}
+	if remaining != nil && *remaining <= 0 {
+		return ""
+	}
 	rawHops := strings.Split(trimmed, ",")
 	resolvedHops := make([]string, 0, len(rawHops))
 	for _, raw := range rawHops {
+		if remaining != nil && *remaining <= 0 {
+			break
+		}
 		hopStr := strings.TrimSpace(raw)
 		if hopStr == "" || strings.EqualFold(hopStr, "none") {
 			continue
@@ -490,7 +513,7 @@ func resolveProxyJump(jumpSpec string, blocks []rawHostBlock, requireSpecificMat
 		visiting[visitKey] = true
 		// Recursively expand chained ProxyJump hops defined on this jump alias (outer-to-inner order).
 		if nestedPJ := strings.TrimSpace(merged["proxyjump"]); nestedPJ != "" && !strings.EqualFold(nestedPJ, "none") {
-			if expanded := resolveProxyJump(nestedPJ, blocks, false, visiting, depth+1); expanded != "" {
+			if expanded := resolveProxyJumpWithBudget(nestedPJ, blocks, false, visiting, depth+1, remaining); expanded != "" {
 				for _, nh := range strings.Split(expanded, ",") {
 					if nh = strings.TrimSpace(nh); nh != "" {
 						resolvedHops = append(resolvedHops, nh)
@@ -574,6 +597,12 @@ func resolveProxyJump(jumpSpec string, blocks []rawHostBlock, requireSpecificMat
 					u.User = url.User(resolvedUser)
 				}
 			}
+			if remaining != nil {
+				if *remaining <= 0 {
+					break
+				}
+				*remaining--
+			}
 			resolvedHops = append(resolvedHops, u.String())
 			continue
 		}
@@ -583,6 +612,12 @@ func resolveProxyJump(jumpSpec string, blocks []rawHostBlock, requireSpecificMat
 			hostField = net.JoinHostPort(resolvedHost, strconv.Itoa(resolvedPort))
 		} else if strings.Contains(resolvedHost, ":") {
 			hostField = "[" + resolvedHost + "]"
+		}
+		if remaining != nil {
+			if *remaining <= 0 {
+				break
+			}
+			*remaining--
 		}
 		if resolvedUser != "" {
 			if parsed.hasPassword {
