@@ -31,6 +31,8 @@ import (
 	"myterm/pkg/remoteagent"
 	"myterm/pkg/sshagent"
 	"myterm/pkg/totp"
+	"myterm/pkg/sshconfig"
+
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 )
@@ -2000,6 +2002,9 @@ func dialSSHJumpChainWithClosers(
 	hostKeyCB ssh.HostKeyCallback,
 	promptCB AuthPromptCallback,
 ) (TransportDialer, []*ssh.Client, []net.Conn, []io.Closer, error) {
+	if resolved := sshconfig.ResolveProxyJumpFromFile(jumpSpec, ""); resolved != "" {
+		jumpSpec = resolved
+	}
 	hops := strings.Split(jumpSpec, ",")
 	curTransport := baseTransport
 	var clients []*ssh.Client
