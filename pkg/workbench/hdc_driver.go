@@ -128,30 +128,32 @@ func (a *AppState) resolveHDCSSHTransport(ctx context.Context, cfg hdc.EndpointC
 // HDCNewConnUIState holds reactive form signals for OpenHarmony HDC inside New Connection -> Devices
 // and the standalone OpenHarmony Device Discovery modal.
 type HDCNewConnUIState struct {
-	TransportMode   *ui.Signal[string] // "server", "direct", "ssh"
-	ServerAddr      *ui.Signal[string]
-	SelectedKey     *ui.Signal[string]
-	DiscoveredDevs  *ui.Signal[[]hdc.TargetInfo]
-	DiscoverBusy    *ui.Signal[bool]
+	TransportMode  *ui.Signal[string] // "server", "direct", "ssh"
+	ServerAddr     *ui.Signal[string]
+	SelectedKey    *ui.Signal[string]
+	DiscoveredDevs *ui.Signal[[]hdc.TargetInfo]
+	DiscoverBusy   *ui.Signal[bool]
 
-	DirectHost      *ui.Signal[string]
-	DirectPort      *ui.Signal[string]
+	DirectHost *ui.Signal[string]
+	DirectPort *ui.Signal[string]
 
-	TConnAddr       *ui.Signal[string]
-	TConnBusy       *ui.Signal[bool]
-	TConnResultMsg  *ui.Signal[string]
-	TConnResultErr  *ui.Signal[bool]
+	TConnAddr      *ui.Signal[string]
+	TConnBusy      *ui.Signal[bool]
+	TConnResultMsg *ui.Signal[string]
+	TConnResultErr *ui.Signal[bool]
 
-	SSHSourceMode   *ui.Signal[string] // "saved" or "custom"
-	SavedSSHID      *ui.Signal[string]
-	SSHHost         *ui.Signal[string]
-	SSHPort         *ui.Signal[string]
-	SSHUser         *ui.Signal[string]
+	SSHSourceMode *ui.Signal[string] // "saved" or "custom"
+	SavedSSHID    *ui.Signal[string]
+	SSHHost       *ui.Signal[string]
+	SSHPort       *ui.Signal[string]
+	SSHUser       *ui.Signal[string]
 
-	InitialDir      *ui.Signal[string]
-	PrivMode        *ui.Signal[string] // "" or "root"
-	ScreenFPS       *ui.Signal[string]
+	InitialDir *ui.Signal[string]
+	PrivMode   *ui.Signal[string] // "" or "root"
+	ScreenFPS  *ui.Signal[string]
 
+	RemoteSSHDevs      *ui.Signal[[]hdc.TargetInfo]
+	RemoteSSHBusy      *ui.Signal[bool]
 	CustomServerOpen   *ui.Signal[bool]
 	DiscoveryModalOpen *ui.Signal[bool]
 	autoScanned        atomic.Bool
@@ -193,6 +195,8 @@ func newHDCNewConnUIState() *HDCNewConnUIState {
 		InitialDir:         ui.NewSignal("/data/local/tmp"),
 		PrivMode:           ui.NewSignal(""),
 		ScreenFPS:          ui.NewSignal("12"),
+		RemoteSSHDevs:      ui.NewSignalFunc([]hdc.TargetInfo{}, nil),
+		RemoteSSHBusy:      ui.NewSignal(false),
 		CustomServerOpen:   ui.NewSignal(false),
 		DiscoveryModalOpen: ui.NewSignal(false),
 	}
@@ -205,6 +209,7 @@ func (a *AppState) resetHDCNewConnUI() {
 	st.TConnBusy.Set(false)
 	st.TConnResultMsg.Set("")
 	st.TConnResultErr.Set(false)
+	st.RemoteSSHBusy.Set(false)
 	st.CustomServerOpen.Set(false)
 	st.autoScanned.Store(false)
 }
@@ -254,9 +259,73 @@ func (a *AppState) TriggerHDCServerScan() {
 				return
 			}
 			st.DiscoveredDevs.Set(targets)
-			if strings.TrimSpace(st.SelectedKey.Peek()) == "" && len(targets) == 1 {
+			if srvAddr != hdc.DefaultServerAddr && strings.TrimSpace(st.SelectedKey.Peek()) == "" && len(targets) == 1 {
 				st.SelectedKey.Set(targets[0].ConnectKey)
 			}
+		})
+	}()
+}
+
+// TriggerHDCRemoteSSHScan tunnels through the selected SSH jump host to discover remote attached OpenHarmony targets.
+func (a *AppState) TriggerHDCRemoteSSHScan() {
+	if a == nil {
+		return
+	}
+	st := a.ensureHDCNewConnUI()
+	if st.RemoteSSHBusy.Peek() {
+		return
+	}
+	var cfg hdc.EndpointConfig
+	cfg.Mode = hdc.ModeSSHTunnel
+	if st.SSHSourceMode.Peek() == "saved" {
+		selID := strings.TrimSpace(st.SavedSSHID.Peek())
+		cfg.SSHBookmarkID = selID
+		for _, opt := range a.collectPVESSHOptions() {
+			if opt.ID == selID {
+				cfg.SSHHost = opt.Host
+				cfg.SSHPort = opt.Port
+				cfg.SSHUser = opt.User
+				break
+			}
+		}
+	} else {
+		cfg.SSHHost = strings.TrimSpace(st.SSHHost.Peek())
+		cfg.SSHUser = strings.TrimSpace(st.SSHUser.Peek())
+		if p, err := strconv.Atoi(strings.TrimSpace(st.SSHPort.Peek())); err == nil && p > 0 {
+			cfg.SSHPort = p
+		} else {
+			cfg.SSHPort = 22
+		}
+	}
+	if cfg.SSHHost == "" && cfg.SSHBookmarkID == "" {
+		a.ToastWarn("SSH", a.TP("hdc.err_ssh_required"))
+		return
+	}
+	srvAddr := strings.TrimSpace(st.ServerAddr.Peek())
+	if srvAddr == "" {
+		srvAddr = hdc.DefaultServerAddr
+	}
+	gen := st.opGen.Add(1)
+	st.RemoteSSHBusy.Set(true)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		dialer, err := a.resolveHDCSSHTransport(ctx, cfg)
+		var targets []hdc.TargetInfo
+		if err == nil && dialer != nil {
+			targets, err = hdc.ListTargets(ctx, dialer.DialContext, srvAddr)
+		}
+		a.PostUI(func() {
+			if st.opGen.Load() != gen {
+				return
+			}
+			st.RemoteSSHBusy.Set(false)
+			if err != nil {
+				st.RemoteSSHDevs.Set(nil)
+				a.ToastError("HDC SSH", err.Error())
+				return
+			}
+			st.RemoteSSHDevs.Set(targets)
 		})
 	}()
 }
@@ -470,7 +539,12 @@ func (a *AppState) LoadHDCBookmarkIntoDialog(bm Bookmark) bool {
 	default:
 		st.TransportMode.Set("server")
 		st.ServerAddr.Set(cfg.ServerAddr)
-		st.SelectedKey.Set(cfg.ConnectKey)
+		st.CustomServerOpen.Set(cfg.ServerAddr != "" && cfg.ServerAddr != hdc.DefaultServerAddr)
+		if strings.EqualFold(cfg.ConnectKey, "usb") {
+			st.SelectedKey.Set("")
+		} else {
+			st.SelectedKey.Set(cfg.ConnectKey)
+		}
 	}
 	return true
 }
@@ -551,7 +625,22 @@ func RenderNewConnHDCSection(app *AppState, d *NewConnDialogState) {
 			).Children(func() {
 				ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
 					labeledFlexControl(func() string { return app.T("hdc.init_dir") }, func() {
-						ui.TextInput(st.InitialDir).Placeholder("/data/local/tmp").Label("HDC Initial Dir").Style(s.Width(s.Fill))
+						ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+							ui.TextInput(st.InitialDir).Placeholder("/data/local/tmp").Label("HDC Initial Dir").Style(s.Width(s.Fill))
+							curDir := strings.TrimSpace(st.InitialDir.Get())
+							ui.Row().Style(s.Gap(4), s.Wrap(true)).Children(func() {
+								for _, preset := range []string{"/data/local/tmp", "/storage/media/100/local/files", "/data/log"} {
+									dirVal := preset
+									shortLbl := dirVal
+									if strings.HasPrefix(dirVal, "/storage/") {
+										shortLbl = "local/files"
+									}
+									GhostPillButton(shortLbl, dirVal, curDir == dirVal, func() {
+										st.InitialDir.Set(dirVal)
+									})
+								}
+							})
+						})
 					})
 					labeledFlexControl(func() string { return app.T("adb.priv_label") }, func() {
 						opts := []string{"", "root"}
@@ -593,7 +682,7 @@ func renderHDCServerForm(app *AppState, st *HDCNewConnUIState) {
 		).Children(func() {
 			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Grow(1), s.MinWidth(200)).Children(func() {
 				ui.Icon(IconDeviceMobile).Style(s.Width(15), s.Height(15), s.TextColor(s.Hex(hdcAccentHex)), s.Shrink(0))
-				ui.Text(func() string { return app.T("adb.usb_plug_hint") }).
+				ui.Text(func() string { return app.T("hdc.usb_plug_hint") }).
 					Style(s.FontSize(11.5), s.TextColor(s.Palette.Text))
 			})
 			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
@@ -646,9 +735,6 @@ func renderHDCServerForm(app *AppState, st *HDCNewConnUIState) {
 				labeledFlexControl(func() string { return app.T("hdc.server_addr") }, func() {
 					ui.TextInput(st.ServerAddr).Placeholder(hdc.DefaultServerAddr).Label("HDC Server Addr").Style(s.Width(s.Fill))
 				})
-				labeledFlexControl(func() string { return app.T("hdc.connect_key") }, func() {
-					ui.TextInput(st.SelectedKey).Placeholder(app.TP("hdc.connect_key_auto")).Label("HDC ConnectKey").Style(s.Width(s.Fill))
-				})
 			})
 		})
 	})
@@ -668,19 +754,14 @@ func renderHDCDirectTCPForm(app *AppState, st *HDCNewConnUIState) {
 func renderHDCSSHJumpForm(app *AppState, st *HDCNewConnUIState) {
 	ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 		opts := app.collectPVESSHOptions()
-		ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
-			labeledFlexControl(func() string { return app.T("adb.ssh_source") }, func() {
-				srcOpts := []string{"saved", "custom"}
-				ui.SelectNamed(st.SSHSourceMode, srcOpts, func(v string) string {
-					if v == "custom" {
-						return app.T("adb.ssh_custom")
-					}
-					return app.T("adb.ssh_saved")
-				}).Style(s.Width(s.Fill))
-			})
-			labeledFlexControl(func() string { return app.T("hdc.connect_key") }, func() {
-				ui.TextInput(st.SelectedKey).Placeholder(app.TP("hdc.connect_key_auto")).Label("HDC SSH ConnectKey").Style(s.Width(s.Fill))
-			})
+		labeledFullWidthControl(func() string { return app.T("adb.ssh_source") }, func() {
+			srcOpts := []string{"saved", "custom"}
+			ui.SelectNamed(st.SSHSourceMode, srcOpts, func(v string) string {
+				if v == "custom" {
+					return app.T("adb.ssh_custom")
+				}
+				return app.T("adb.ssh_saved")
+			}).Style(s.Width(s.Fill))
 		})
 
 		ui.Dynamic(func() {
@@ -713,6 +794,33 @@ func renderHDCSSHJumpForm(app *AppState, st *HDCNewConnUIState) {
 				})
 				labeledFlexControl(func() string { return app.T("device.ssh_user") }, func() {
 					ui.TextInput(st.SSHUser).Placeholder("root").Label("HDC SSH User").Style(s.Width(s.Fill))
+				})
+			})
+		})
+
+		// Remote OpenHarmony Device Discovery Strip (zero raw ConnectKey typing required)
+		ui.Dynamic(func() {
+			_ = app.Locale.Get()
+			rDevs := st.RemoteSSHDevs.Get()
+			curKey := strings.TrimSpace(st.SelectedKey.Get())
+			busy := st.RemoteSSHBusy.Get()
+			ui.Row().Style(s.Gap(6), s.Wrap(true), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+				GhostPillButton(app.T("adb.ssh_auto_chip"), "", curKey == "", func() {
+					st.SelectedKey.Set("")
+				})
+				for _, dv := range rDevs {
+					dev := dv
+					GhostPillButton(dev.DisplayLabel(), dev.ConnectKey, curKey == dev.ConnectKey, func() {
+						st.SelectedKey.Set(dev.ConnectKey)
+					})
+				}
+				ui.Spacer()
+				scanLbl := app.T("adb.btn_scan_remote_ssh")
+				if busy {
+					scanLbl = app.T("adb.scanning")
+				}
+				GhostPillButton(scanLbl, scanLbl, false, func() {
+					app.TriggerHDCRemoteSSHScan()
 				})
 			})
 		})
@@ -767,12 +875,24 @@ func RenderHDCDeviceDiscoveryModal(app *AppState) {
 
 			ui.ScrollView().Style(s.Grow(1), s.Shrink(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Gap(12), s.Width(s.Fill), s.Padding(2, 4)).Children(func() {
-					ui.Row().Style(s.Gap(8), s.Align(s.End), s.Width(s.Fill)).Children(func() {
-						labeledFlexControl(func() string { return app.T("hdc.server_addr") }, func() {
-							ui.TextInput(st.ServerAddr).Placeholder(hdc.DefaultServerAddr).Label("HDC Modal Server Addr").Style(s.Width(s.Fill))
-						})
-						SecondaryButtonSM(app.T("hdc.btn_scan_targets"), func() {
-							app.TriggerHDCServerScan()
+					ui.Dynamic(func() {
+						_ = app.Locale.Get()
+						customOpen := st.CustomServerOpen.Get()
+						ui.Column().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
+							ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+								SecondaryButtonSM(app.T("hdc.btn_scan_targets"), func() {
+									app.TriggerHDCServerScan()
+								})
+								ui.Spacer()
+								GhostPillButton(app.T("adb.custom_daemon_toggle"), hdc.DefaultServerAddr, customOpen, func() {
+									st.CustomServerOpen.Update(func(v bool) bool { return !v })
+								})
+							})
+							if customOpen {
+								labeledFullWidthControl(func() string { return app.T("hdc.server_addr") }, func() {
+									ui.TextInput(st.ServerAddr).Placeholder(hdc.DefaultServerAddr).Label("HDC Modal Server Addr").Style(s.Width(s.Fill))
+								})
+							}
 						})
 					})
 

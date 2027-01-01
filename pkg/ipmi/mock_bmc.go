@@ -142,6 +142,12 @@ func (m *MockBMCServer) BreakCount() int {
 	return m.breakCount
 }
 
+func (m *MockBMCServer) MountedISO() (bool, string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.isoInserted, m.isoImageURL
+}
+
 func (m *MockBMCServer) appendSELLocked(sev, msg string) {
 	id := strconv.Itoa(len(m.selEntries) + 1)
 	m.selEntries = append(m.selEntries, SELEntry{

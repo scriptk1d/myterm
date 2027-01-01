@@ -342,7 +342,8 @@ func TestK8sFullGUIAndAdversarialChaosSuite(t *testing.T) {
 	tt.Advance(50 * time.Millisecond)
 	clickTextCenter(t, tt, app.T("k8s.tab_network"))
 	tt.Advance(60 * time.Millisecond)
-	clickTextCenter(t, tt, app.T("k8s.pf_start_btn"))
+	// Test 1-Click Service 'Forward to Local' button directly on the Cluster Service row!
+	clickTextCenter(t, tt, app.T("k8s.btn_svc_pf"))
 
 	var localForwardAddr string
 	waitUntil(func() bool {

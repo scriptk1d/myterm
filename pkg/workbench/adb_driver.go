@@ -135,11 +135,11 @@ type ADBNewConnUIState struct {
 	DiscoveredDevs *ui.Signal[[]adb.DeviceInfo]
 	DiscoverBusy   *ui.Signal[bool]
 
-	DirectHost    *ui.Signal[string]
-	DirectPort    *ui.Signal[string]
-	DirectUseTLS  *ui.Signal[bool]
-	MDNSList      *ui.Signal[[]adb.WirelessEndpoint]
-	MDNSBusy      *ui.Signal[bool]
+	DirectHost   *ui.Signal[string]
+	DirectPort   *ui.Signal[string]
+	DirectUseTLS *ui.Signal[bool]
+	MDNSList     *ui.Signal[[]adb.WirelessEndpoint]
+	MDNSBusy     *ui.Signal[bool]
 
 	PairOpen      *ui.Signal[bool]
 	PairAddr      *ui.Signal[string]
@@ -160,6 +160,11 @@ type ADBNewConnUIState struct {
 	RunAsPkg   *ui.Signal[string]
 	ScreenFPS  *ui.Signal[string]
 
+	RemoteSSHDevs      *ui.Signal[[]adb.DeviceInfo]
+	RemoteSSHBusy      *ui.Signal[bool]
+	DiscoveredApps     *ui.Signal[[]string]
+	AppsBusy           *ui.Signal[bool]
+	CustomRunAsOpen    *ui.Signal[bool]
 	CustomDaemonOpen   *ui.Signal[bool]
 	DiscoveryModalOpen *ui.Signal[bool]
 	autoScanned        atomic.Bool
@@ -208,6 +213,11 @@ func newADBNewConnUIState() *ADBNewConnUIState {
 		PrivMode:           ui.NewSignal(""),
 		RunAsPkg:           ui.NewSignal(""),
 		ScreenFPS:          ui.NewSignal("15"),
+		RemoteSSHDevs:      ui.NewSignalFunc([]adb.DeviceInfo{}, nil),
+		RemoteSSHBusy:      ui.NewSignal(false),
+		DiscoveredApps:     ui.NewSignalFunc([]string{}, nil),
+		AppsBusy:           ui.NewSignal(false),
+		CustomRunAsOpen:    ui.NewSignal(false),
 		CustomDaemonOpen:   ui.NewSignal(false),
 		DiscoveryModalOpen: ui.NewSignal(false),
 	}
@@ -221,6 +231,9 @@ func (a *AppState) resetADBNewConnUI() {
 	st.PairBusy.Set(false)
 	st.PairResultMsg.Set("")
 	st.PairResultErr.Set(false)
+	st.RemoteSSHBusy.Set(false)
+	st.AppsBusy.Set(false)
+	st.CustomRunAsOpen.Set(false)
 	st.CustomDaemonOpen.Set(false)
 	st.autoScanned.Store(false)
 }
@@ -269,6 +282,119 @@ func (a *AppState) TriggerADBDaemonScan() {
 				return
 			}
 			st.DiscoveredDevs.Set(devs)
+		})
+	}()
+}
+
+// TriggerADBRemoteSSHScan tunnels through the selected SSH jump host to discover remote attached Android devices.
+func (a *AppState) TriggerADBRemoteSSHScan() {
+	if a == nil {
+		return
+	}
+	st := a.ensureADBNewConnUI()
+	if st.RemoteSSHBusy.Peek() {
+		return
+	}
+	var cfg adb.EndpointConfig
+	cfg.Mode = adb.ModeSSHTunnel
+	if st.SSHSourceMode.Peek() == "saved" {
+		selID := strings.TrimSpace(st.SavedSSHID.Peek())
+		cfg.SSHBookmarkID = selID
+		for _, opt := range a.collectPVESSHOptions() {
+			if opt.ID == selID {
+				cfg.SSHHost = opt.Host
+				cfg.SSHPort = opt.Port
+				cfg.SSHUser = opt.User
+				break
+			}
+		}
+	} else {
+		cfg.SSHHost = strings.TrimSpace(st.SSHHost.Peek())
+		cfg.SSHUser = strings.TrimSpace(st.SSHUser.Peek())
+		if p, err := strconv.Atoi(strings.TrimSpace(st.SSHPort.Peek())); err == nil && p > 0 {
+			cfg.SSHPort = p
+		} else {
+			cfg.SSHPort = 22
+		}
+	}
+	if cfg.SSHHost == "" && cfg.SSHBookmarkID == "" {
+		a.ToastWarn("SSH", a.TP("adb.err_ssh_required"))
+		return
+	}
+	srvAddr := strings.TrimSpace(st.DaemonAddr.Peek())
+	if srvAddr == "" {
+		srvAddr = adb.DefaultDaemonAddr
+	}
+	gen := st.opGen.Add(1)
+	st.RemoteSSHBusy.Set(true)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		dialer, err := a.resolveADBSSHTransport(ctx, cfg)
+		var devs []adb.DeviceInfo
+		if err == nil && dialer != nil {
+			devs, err = adb.ListDaemonDevices(ctx, dialer.DialContext, srvAddr)
+		}
+		a.PostUI(func() {
+			if st.opGen.Load() != gen {
+				return
+			}
+			st.RemoteSSHBusy.Set(false)
+			if err != nil {
+				st.RemoteSSHDevs.Set(nil)
+				a.ToastError("ADB SSH", err.Error())
+				return
+			}
+			st.RemoteSSHDevs.Set(devs)
+		})
+	}()
+}
+
+// TriggerADBNewConnAppsScan queries installed user debuggable/third-party packages from the active local USB device.
+func (a *AppState) TriggerADBNewConnAppsScan() {
+	if a == nil {
+		return
+	}
+	st := a.ensureADBNewConnUI()
+	if st.AppsBusy.Peek() {
+		return
+	}
+	srvAddr := strings.TrimSpace(st.DaemonAddr.Peek())
+	if srvAddr == "" {
+		srvAddr = adb.DefaultDaemonAddr
+	}
+	serial := strings.TrimSpace(st.SelectedSerial.Peek())
+	st.AppsBusy.Set(true)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		probeURI := (adb.EndpointConfig{
+			Scheme:     "adb",
+			Mode:       adb.ModeSmartSocket,
+			ServerAddr: srvAddr,
+			Serial:     serial,
+		}).FormatURI()
+		var names []string
+		if a.Registry != nil {
+			if rawSess, err := a.Registry.OpenURI(ctx, probeURI); err == nil && rawSess != nil {
+				if adbSess, ok := rawSess.(*adb.Session); ok && adbSess != nil {
+					if pkgs, lErr := adb.ListPackages(ctx, adbSess.Backend(), false); lErr == nil {
+						for _, p := range pkgs {
+							if p.PackageName != "" {
+								names = append(names, p.PackageName)
+							}
+						}
+					}
+				}
+				_ = rawSess.Close()
+			}
+		}
+		a.PostUI(func() {
+			st.AppsBusy.Set(false)
+			st.DiscoveredApps.Set(names)
+			if len(names) > 0 && strings.TrimSpace(st.RunAsPkg.Peek()) == "" {
+				st.RunAsPkg.Set(names[0])
+			}
 		})
 	}()
 }
@@ -603,7 +729,18 @@ func RenderNewConnADBSection(app *AppState, d *NewConnDialogState) {
 			).Children(func() {
 				ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
 					labeledFlexControl(func() string { return app.T("adb.init_dir") }, func() {
-						ui.TextInput(st.InitialDir).Placeholder("/sdcard").Style(s.Width(s.Fill))
+						ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+							ui.TextInput(st.InitialDir).Placeholder("/sdcard").Style(s.Width(s.Fill))
+							curDir := strings.TrimSpace(st.InitialDir.Get())
+							ui.Row().Style(s.Gap(4), s.Wrap(true)).Children(func() {
+								for _, preset := range []string{"/sdcard", "/sdcard/Download", "/sdcard/DCIM", "/data/local/tmp"} {
+									dirVal := preset
+									GhostPillButton(dirVal, dirVal, curDir == dirVal, func() {
+										st.InitialDir.Set(dirVal)
+									})
+								}
+							})
+						})
 					})
 					labeledFlexControl(func() string { return app.T("adb.priv_label") }, func() {
 						opts := []string{"", "su", "run-as"}
@@ -616,6 +753,10 @@ func RenderNewConnADBSection(app *AppState, d *NewConnDialogState) {
 							default:
 								return app.T("adb.priv_shell")
 							}
+						}).OnChange(func() {
+							if st.PrivMode.Peek() == "run-as" && len(st.DiscoveredApps.Peek()) == 0 {
+								app.TriggerADBNewConnAppsScan()
+							}
 						}).Style(s.Width(s.Fill))
 					})
 					labeledFlexControl(func() string { return app.T("adb.screen_fps") }, func() {
@@ -624,8 +765,42 @@ func RenderNewConnADBSection(app *AppState, d *NewConnDialogState) {
 					})
 				})
 				if priv == "run-as" {
-					labeledFullWidthControl(func() string { return app.T("adb.runas_pkg") }, func() {
-						ui.TextInput(st.RunAsPkg).Placeholder("com.example.app").Style(s.Width(s.Fill))
+					apps := st.DiscoveredApps.Get()
+					customPkg := st.CustomRunAsOpen.Get()
+					ui.Column().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
+						ui.Row().Style(s.Gap(8), s.Align(s.End), s.Width(s.Fill)).Children(func() {
+							if len(apps) > 0 && !customPkg {
+								curPkg := strings.TrimSpace(st.RunAsPkg.Peek())
+								choices := append([]string(nil), apps...)
+								if curPkg != "" {
+									seen := false
+									for _, aName := range choices {
+										if aName == curPkg {
+											seen = true
+											break
+										}
+									}
+									if !seen {
+										choices = append([]string{curPkg}, choices...)
+									}
+								}
+								labeledFlexControl(func() string { return app.T("adb.runas_pick_app") }, func() {
+									ui.Select(st.RunAsPkg, choices).Style(s.Width(s.Fill))
+								})
+							} else {
+								labeledFlexControl(func() string { return app.T("adb.runas_pkg") }, func() {
+									ui.TextInput(st.RunAsPkg).Placeholder("com.example.app").Style(s.Width(s.Fill))
+								})
+							}
+							SecondaryButtonSM(app.T("adb.runas_load_apps"), func() {
+								app.TriggerADBNewConnAppsScan()
+							})
+							if len(apps) > 0 {
+								GhostPillButton(app.T("adb.runas_custom_toggle"), "", customPkg, func() {
+									st.CustomRunAsOpen.Update(func(v bool) bool { return !v })
+								})
+							}
+						})
 					})
 				}
 			})
@@ -701,17 +876,14 @@ func renderADBDaemonForm(app *AppState, st *ADBNewConnUIState) {
 			})
 		})
 
-		// 3. Collapsed Optional Advanced Custom Daemon / Manual Serial Overrides
+		// 3. Collapsed Optional Custom Daemon Address (zero manual serial typing needed)
 		ui.Dynamic(func() {
 			if !st.CustomDaemonOpen.Get() {
 				return
 			}
 			ui.Row().Style(s.Gap(10), s.Align(s.End), s.Width(s.Fill)).Children(func() {
 				labeledFlexControl(func() string { return app.T("adb.daemon_addr") }, func() {
-					ui.TextInput(st.DaemonAddr).Placeholder(adb.DefaultDaemonAddr).Style(s.Width(s.Fill))
-				})
-				labeledFlexControl(func() string { return app.T("adb.device_serial") }, func() {
-					ui.TextInput(st.SelectedSerial).Placeholder(app.TP("adb.device_auto")).Style(s.Width(s.Fill))
+					ui.TextInput(st.DaemonAddr).Placeholder(adb.DefaultDaemonAddr).Label("ADB Daemon Addr").Style(s.Width(s.Fill))
 				})
 			})
 		})
@@ -838,19 +1010,14 @@ func renderInlineWirelessPairingCard(app *AppState, st *ADBNewConnUIState) {
 func renderADBSSHJumpForm(app *AppState, st *ADBNewConnUIState) {
 	ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 		opts := app.collectPVESSHOptions()
-		ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
-			labeledFlexControl(func() string { return app.T("adb.ssh_source") }, func() {
-				srcOpts := []string{"saved", "custom"}
-				ui.SelectNamed(st.SSHSourceMode, srcOpts, func(v string) string {
-					if v == "custom" {
-						return app.T("adb.ssh_custom")
-					}
-					return app.T("adb.ssh_saved")
-				}).Style(s.Width(s.Fill))
-			})
-			labeledFlexControl(func() string { return app.T("adb.device_serial") }, func() {
-				ui.TextInput(st.SelectedSerial).Placeholder(app.TP("adb.device_auto")).Style(s.Width(s.Fill))
-			})
+		labeledFullWidthControl(func() string { return app.T("adb.ssh_source") }, func() {
+			srcOpts := []string{"saved", "custom"}
+			ui.SelectNamed(st.SSHSourceMode, srcOpts, func(v string) string {
+				if v == "custom" {
+					return app.T("adb.ssh_custom")
+				}
+				return app.T("adb.ssh_saved")
+			}).Style(s.Width(s.Fill))
 		})
 
 		ui.Dynamic(func() {
@@ -886,6 +1053,33 @@ func renderADBSSHJumpForm(app *AppState, st *ADBNewConnUIState) {
 				})
 			})
 		})
+
+		// Remote Device Auto-Discovery Strip (zero manual serial typing required!)
+		ui.Dynamic(func() {
+			_ = app.Locale.Get()
+			rDevs := st.RemoteSSHDevs.Get()
+			curSer := strings.TrimSpace(st.SelectedSerial.Get())
+			busy := st.RemoteSSHBusy.Get()
+			ui.Row().Style(s.Gap(6), s.Wrap(true), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+				GhostPillButton(app.T("adb.ssh_auto_chip"), "", curSer == "", func() {
+					st.SelectedSerial.Set("")
+				})
+				for _, dv := range rDevs {
+					dev := dv
+					GhostPillButton(dev.DisplayLabel(), dev.Serial, curSer == dev.Serial, func() {
+						st.SelectedSerial.Set(dev.Serial)
+					})
+				}
+				ui.Spacer()
+				scanLbl := app.T("adb.btn_scan_remote_ssh")
+				if busy {
+					scanLbl = app.T("adb.scanning")
+				}
+				GhostPillButton(scanLbl, scanLbl, false, func() {
+					app.TriggerADBRemoteSSHScan()
+				})
+			})
+		})
 	})
 }
 
@@ -899,6 +1093,7 @@ func (a *AppState) OpenADBDeviceDiscoveryModal() {
 	st.PairOpen.Set(true)
 	st.DiscoveryModalOpen.Set(true)
 	a.TriggerADBDaemonScan()
+	a.TriggerADBMDNSScan()
 }
 
 // RenderADBDeviceDiscoveryModal mounts the standalone ADB Device Discovery & Wireless Pairing modal.
@@ -939,16 +1134,28 @@ func RenderADBDeviceDiscoveryModal(app *AppState) {
 
 			ui.ScrollView().Style(s.Grow(1), s.Shrink(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
 				ui.Column().Style(s.Gap(12), s.Width(s.Fill), s.Padding(2, 4)).Children(func() {
-					// 1. Daemon & LAN mDNS Scan Toolbar
-					ui.Row().Style(s.Gap(8), s.Align(s.End), s.Width(s.Fill)).Children(func() {
-						labeledFlexControl(func() string { return app.T("adb.daemon_addr") }, func() {
-							ui.TextInput(st.DaemonAddr).Placeholder(adb.DefaultDaemonAddr).Style(s.Width(s.Fill))
-						})
-						SecondaryButtonSM(app.T("adb.btn_scan_devices"), func() {
-							app.TriggerADBDaemonScan()
-						})
-						SecondaryButtonSM(app.T("adb.btn_scan_mdns"), func() {
-							app.TriggerADBMDNSScan()
+					// 1. Zero-Config USB & LAN Wireless Scan Toolbar (daemon port collapsed unless toggled)
+					ui.Dynamic(func() {
+						_ = app.Locale.Get()
+						customOpen := st.CustomDaemonOpen.Get()
+						ui.Column().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
+							ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+								SecondaryButtonSM(app.T("adb.btn_scan_devices"), func() {
+									app.TriggerADBDaemonScan()
+								})
+								SecondaryButtonSM(app.T("adb.btn_scan_mdns"), func() {
+									app.TriggerADBMDNSScan()
+								})
+								ui.Spacer()
+								GhostPillButton(app.T("adb.custom_daemon_toggle"), adb.DefaultDaemonAddr, customOpen, func() {
+									st.CustomDaemonOpen.Update(func(v bool) bool { return !v })
+								})
+							})
+							if customOpen {
+								labeledFullWidthControl(func() string { return app.T("adb.daemon_addr") }, func() {
+									ui.TextInput(st.DaemonAddr).Placeholder(adb.DefaultDaemonAddr).Label("ADB Modal Daemon Addr").Style(s.Width(s.Fill))
+								})
+							}
 						})
 					})
 
@@ -1019,7 +1226,7 @@ func RenderADBDeviceDiscoveryModal(app *AppState) {
 									s.Width(s.Fill),
 								).Children(func() {
 									ui.Column().Style(s.Gap(2), s.MinWidth(0), s.Grow(1)).Children(func() {
-										ui.Text(ep.InstanceName + " (" + ep.Addr() + ")").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true))
+										ui.Text(ep.InstanceName+" ("+ep.Addr()+")").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.SingleLine(true))
 										ui.Text(u).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 									})
 									ui.PrimaryButton(app.T("adb.disc_connect_btn")).OnClick(func() {

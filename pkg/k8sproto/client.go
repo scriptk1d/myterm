@@ -87,15 +87,17 @@ type WorkloadSummary struct {
 }
 
 type PodSummary struct {
-	Namespace    string
-	Name         string
-	Phase        string
-	ReadyText    string // e.g. "2/2"
-	Restarts     int
-	NodeName     string
-	PodIP        string
-	Containers   []string
-	Age          string
+	Namespace      string
+	Name           string
+	Phase          string
+	ReadyText      string // e.g. "2/2"
+	Restarts       int
+	NodeName       string
+	PodIP          string
+	Containers     []string
+	ContainerPorts []int
+	Labels         map[string]string
+	Age            string
 }
 
 type ServiceSummary struct {
@@ -105,6 +107,8 @@ type ServiceSummary struct {
 	ClusterIP  string
 	ExternalIP string
 	Ports      string
+	TargetPort int
+	Selector   map[string]string
 	Age        string
 }
 
@@ -128,8 +132,8 @@ type PortForwardInfo struct {
 }
 
 type activeK8sForward struct {
-	info PortForwardInfo
-	ln   net.Listener
+	info  PortForwardInfo
+	ln    net.Listener
 	conns atomic.Int32
 }
 
@@ -208,8 +212,8 @@ func NewClient(cfg EndpointConfig, dial DialFunc) (*Client, error) {
 	}, nil
 }
 
-func (c *Client) BaseURL() string          { return c.baseURL }
-func (c *Client) Config() EndpointConfig   { return c.cfg }
+func (c *Client) BaseURL() string        { return c.baseURL }
+func (c *Client) Config() EndpointConfig { return c.cfg }
 
 func (c *Client) authHeaders() http.Header {
 	h := make(http.Header)
@@ -571,14 +575,18 @@ func (c *Client) ListPods(ctx context.Context, namespace string) ([]PodSummary, 
 	var resp struct {
 		Items []struct {
 			Metadata struct {
-				Name              string `json:"name"`
-				Namespace         string `json:"namespace"`
-				CreationTimestamp string `json:"creationTimestamp"`
+				Name              string            `json:"name"`
+				Namespace         string            `json:"namespace"`
+				Labels            map[string]string `json:"labels"`
+				CreationTimestamp string            `json:"creationTimestamp"`
 			} `json:"metadata"`
 			Spec struct {
 				NodeName   string `json:"nodeName"`
 				Containers []struct {
-					Name string `json:"name"`
+					Name  string `json:"name"`
+					Ports []struct {
+						ContainerPort int `json:"containerPort"`
+					} `json:"ports"`
 				} `json:"containers"`
 			} `json:"spec"`
 			Status struct {
@@ -599,8 +607,16 @@ func (c *Client) ListPods(ctx context.Context, namespace string) ([]PodSummary, 
 	for _, p := range resp.Items {
 		total := len(p.Spec.Containers)
 		var containers []string
+		var cPorts []int
+		seenPorts := make(map[int]bool)
 		for _, ct := range p.Spec.Containers {
 			containers = append(containers, ct.Name)
+			for _, pt := range ct.Ports {
+				if pt.ContainerPort > 0 && !seenPorts[pt.ContainerPort] {
+					seenPorts[pt.ContainerPort] = true
+					cPorts = append(cPorts, pt.ContainerPort)
+				}
+			}
 		}
 		readyCnt := 0
 		restarts := 0
@@ -611,15 +627,17 @@ func (c *Client) ListPods(ctx context.Context, namespace string) ([]PodSummary, 
 			restarts += cs.RestartCount
 		}
 		out = append(out, PodSummary{
-			Namespace:  p.Metadata.Namespace,
-			Name:       p.Metadata.Name,
-			Phase:      p.Status.Phase,
-			ReadyText:  fmt.Sprintf("%d/%d", readyCnt, total),
-			Restarts:   restarts,
-			NodeName:   p.Spec.NodeName,
-			PodIP:      p.Status.PodIP,
-			Containers: containers,
-			Age:        formatK8sAge(p.Metadata.CreationTimestamp),
+			Namespace:      p.Metadata.Namespace,
+			Name:           p.Metadata.Name,
+			Phase:          p.Status.Phase,
+			ReadyText:      fmt.Sprintf("%d/%d", readyCnt, total),
+			Restarts:       restarts,
+			NodeName:       p.Spec.NodeName,
+			PodIP:          p.Status.PodIP,
+			Containers:     containers,
+			ContainerPorts: cPorts,
+			Labels:         p.Metadata.Labels,
+			Age:            formatK8sAge(p.Metadata.CreationTimestamp),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -803,8 +821,9 @@ func (c *Client) ListServices(ctx context.Context, namespace string) ([]ServiceS
 				CreationTimestamp string `json:"creationTimestamp"`
 			} `json:"metadata"`
 			Spec struct {
-				Type      string `json:"type"`
-				ClusterIP string `json:"clusterIP"`
+				Type      string            `json:"type"`
+				ClusterIP string            `json:"clusterIP"`
+				Selector  map[string]string `json:"selector"`
 				Ports     []struct {
 					Port       int    `json:"port"`
 					NodePort   int    `json:"nodePort"`
@@ -828,10 +847,26 @@ func (c *Client) ListServices(ctx context.Context, namespace string) ([]ServiceS
 	out := make([]ServiceSummary, 0, len(resp.Items))
 	for _, sv := range resp.Items {
 		var portStrs []string
+		targetPort := 0
 		for _, pt := range sv.Spec.Ports {
 			proto := pt.Protocol
 			if proto == "" {
 				proto = "TCP"
+			}
+			if targetPort == 0 {
+				switch tv := pt.TargetPort.(type) {
+				case float64:
+					if int(tv) > 0 {
+						targetPort = int(tv)
+					}
+				case string:
+					if parsed, pErr := strconv.Atoi(strings.TrimSpace(tv)); pErr == nil && parsed > 0 {
+						targetPort = parsed
+					}
+				}
+				if targetPort == 0 && pt.Port > 0 {
+					targetPort = pt.Port
+				}
 			}
 			if pt.NodePort > 0 {
 				portStrs = append(portStrs, fmt.Sprintf("%d:%d/%s", pt.Port, pt.NodePort, proto))
@@ -855,6 +890,8 @@ func (c *Client) ListServices(ctx context.Context, namespace string) ([]ServiceS
 			ClusterIP:  sv.Spec.ClusterIP,
 			ExternalIP: extIP,
 			Ports:      strings.Join(portStrs, ", "),
+			TargetPort: targetPort,
+			Selector:   sv.Spec.Selector,
 			Age:        formatK8sAge(sv.Metadata.CreationTimestamp),
 		})
 	}

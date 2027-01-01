@@ -14,10 +14,15 @@ package workbench
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -143,11 +148,12 @@ type IPMINewConnUIState struct {
 	Password    *ui.Signal[string]
 	Insecure    *ui.Signal[bool]
 
-	SSHSourceMode *ui.Signal[string] // "saved" or "custom"
-	SavedSSHID    *ui.Signal[string]
-	SSHHost       *ui.Signal[string]
-	SSHPort       *ui.Signal[string]
-	SSHUser       *ui.Signal[string]
+	SSHSourceMode   *ui.Signal[string] // "saved" or "custom"
+	SavedSSHID      *ui.Signal[string]
+	SSHHost         *ui.Signal[string]
+	SSHPort         *ui.Signal[string]
+	SSHUser         *ui.Signal[string]
+	CustomPortsOpen *ui.Signal[bool]
 }
 
 var ipmiNewConnUIStore sync.Map // map[*AppState]*IPMINewConnUIState
@@ -166,24 +172,28 @@ func (a *AppState) ensureIPMINewConnUI() *IPMINewConnUIState {
 
 func newIPMINewConnUIState() *IPMINewConnUIState {
 	return &IPMINewConnUIState{
-		ConnMode:      ui.NewSignal("bmc"),
-		Host:          ui.NewSignal(""),
-		RedfishPort:   ui.NewSignal("443"),
-		IPMIPort:      ui.NewSignal("623"),
-		Username:      ui.NewSignal("ADMIN"),
-		Password:      ui.NewSignal(""),
-		Insecure:      ui.NewSignal(true),
-		SSHSourceMode: ui.NewSignal("saved"),
-		SavedSSHID:    ui.NewSignal(""),
-		SSHHost:       ui.NewSignal(""),
-		SSHPort:       ui.NewSignal("22"),
-		SSHUser:       ui.NewSignal("root"),
+		ConnMode:        ui.NewSignal("bmc"),
+		Host:            ui.NewSignal(""),
+		RedfishPort:     ui.NewSignal("443"),
+		IPMIPort:        ui.NewSignal("623"),
+		Username:        ui.NewSignal("ADMIN"),
+		Password:        ui.NewSignal(""),
+		Insecure:        ui.NewSignal(true),
+		SSHSourceMode:   ui.NewSignal("saved"),
+		SavedSSHID:      ui.NewSignal(""),
+		SSHHost:         ui.NewSignal(""),
+		SSHPort:         ui.NewSignal("22"),
+		SSHUser:         ui.NewSignal("root"),
+		CustomPortsOpen: ui.NewSignal(false),
 	}
 }
 
 func (a *AppState) resetIPMINewConnUI() {
 	st := a.ensureIPMINewConnUI()
 	st.Password.Set("")
+	rf := strings.TrimSpace(st.RedfishPort.Peek())
+	ip := strings.TrimSpace(st.IPMIPort.Peek())
+	st.CustomPortsOpen.Set((rf != "" && rf != "443") || (ip != "" && ip != "623"))
 }
 
 // SyncIPMINewConnIntoSnapshot projects IPMINewConnUIState into protocol.ConfigMap and returns (scheme, canonicalURI).
@@ -251,6 +261,9 @@ func (a *AppState) SyncIPMINewConnIntoSnapshot(d *NewConnDialogState, snap proto
 		snap["port"] = rfPort
 	}
 
+	if d != nil && d.SelectedScheme.Peek() != cfg.Scheme {
+		d.SelectedScheme.Set(cfg.Scheme)
+	}
 	snap["ipmi_port"] = ipPort
 	snap["user"] = cfg.Username
 	snap["password"] = cfg.Password
@@ -280,6 +293,9 @@ func (a *AppState) LoadIPMIBookmarkIntoDialog(bm Bookmark) bool {
 	}
 	st.Password.Set(cfg.Password)
 	st.Insecure.Set(cfg.InsecureTLS)
+	nonStdRF := cfg.RedfishPort > 0 && cfg.RedfishPort != ipmi.DefaultRedfishPort
+	nonStdIP := cfg.IPMIPort > 0 && cfg.IPMIPort != ipmi.DefaultIPMIPort
+	st.CustomPortsOpen.Set(nonStdRF || nonStdIP)
 
 	switch {
 	case cfg.Scheme == "redfish+ssh":
@@ -398,28 +414,51 @@ func RenderNewConnIPMISection(app *AppState, d *NewConnDialogState) {
 					}
 				}
 
-				ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
+				RenderNewConnKeyringBar(app, d, "ipmi")
+
+				customPorts := st.CustomPortsOpen.Get()
+				ui.Row().Style(s.Gap(10), s.Align(s.End), s.Width(s.Fill)).Children(func() {
 					labeledFlexControl(func() string { return app.T("ipmi.bmc_host") + " *" }, func() {
 						ui.TextInput(st.Host).Placeholder("10.0.100.50").Label("BMC Host").Style(s.Width(s.Fill))
 					})
-					if mode != "sol" {
-						labeledFlexControl(func() string { return app.T("ipmi.redfish_port") }, func() {
-							ui.TextInput(st.RedfishPort).Placeholder("443").Keyboard(ui.KeyboardNumber).Label("BMC Redfish Port").Style(s.Width(s.Fill))
-						})
-					}
-					if mode != "ssh" {
-						labeledFlexControl(func() string { return app.T("ipmi.rmcp_port") }, func() {
-							ui.TextInput(st.IPMIPort).Placeholder("623").Keyboard(ui.KeyboardNumber).Label("BMC IPMI Port").Style(s.Width(s.Fill))
-						})
-					}
+					GhostPillButton(app.T("ipmi.custom_ports_toggle"), "443 / 623", customPorts, func() {
+						st.CustomPortsOpen.Update(func(v bool) bool { return !v })
+					})
 				})
 
-				ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
-					labeledFlexControl(func() string { return app.T("ipmi.username") }, func() {
-						ui.TextInput(st.Username).Placeholder("ADMIN").Label("BMC Username").Style(s.Width(s.Fill))
+				if customPorts {
+					ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
+						if mode != "sol" {
+							labeledFlexControl(func() string { return app.T("ipmi.redfish_port") }, func() {
+								ui.TextInput(st.RedfishPort).Placeholder("443").Keyboard(ui.KeyboardNumber).Label("BMC Redfish Port").Style(s.Width(s.Fill))
+							})
+						}
+						if mode != "ssh" {
+							labeledFlexControl(func() string { return app.T("ipmi.rmcp_port") }, func() {
+								ui.TextInput(st.IPMIPort).Placeholder("623").Keyboard(ui.KeyboardNumber).Label("BMC IPMI Port").Style(s.Width(s.Fill))
+							})
+						}
 					})
-					labeledFlexControl(func() string { return app.T("ipmi.password") }, func() {
-						ui.TextInput(st.Password).Password(true).Placeholder("BMC Password").Label("BMC Password").Style(s.Width(s.Fill))
+				}
+
+				ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+					ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
+						labeledFlexControl(func() string { return app.T("ipmi.username") }, func() {
+							ui.TextInput(st.Username).Placeholder("ADMIN").Label("BMC Username").Style(s.Width(s.Fill))
+						})
+						labeledFlexControl(func() string { return app.T("ipmi.password") }, func() {
+							ui.TextInput(st.Password).Password(true).Placeholder("BMC Password").Label("BMC Password").Style(s.Width(s.Fill))
+						})
+					})
+					curUser := strings.TrimSpace(st.Username.Get())
+					ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Wrap(true)).Children(func() {
+						ui.Text(app.T("ipmi.user_presets")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+						for _, uName := range []string{"ADMIN", "root", "Administrator", "admin"} {
+							uVal := uName
+							GhostPillButton(uVal, uVal, curUser == uVal, func() {
+								st.Username.Set(uVal)
+							})
+						}
 					})
 				})
 
@@ -470,6 +509,8 @@ type BMCStudioState struct {
 	// Virtual Media & SEL controls (mounted outside Summary.Get() so typing never jumps)
 	VirtualMediaURL *ui.Signal[string]
 	SELFilter       *ui.Signal[string]
+	isoSrv          *http.Server
+	isoLn           net.Listener
 
 	// Non-jumping background auto-refresh
 	AutoRefresh    *ui.Signal[bool]
@@ -517,6 +558,7 @@ func cleanupBMCStudioForTab(tab *TabSession) {
 	}
 	if v, ok := bmcStudioStore.LoadAndDelete(tab); ok {
 		st := v.(*BMCStudioState)
+		st.stopLocalISOStream()
 		st.mu.Lock()
 		cli := st.client
 		st.client = nil
@@ -529,6 +571,111 @@ func cleanupBMCStudioForTab(tab *TabSession) {
 			}()
 		}
 	}
+}
+
+func (st *BMCStudioState) stopLocalISOStream() {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	srv := st.isoSrv
+	ln := st.isoLn
+	st.isoSrv = nil
+	st.isoLn = nil
+	st.mu.Unlock()
+	if srv != nil {
+		_ = srv.Close()
+	}
+	if ln != nil {
+		_ = ln.Close()
+	}
+}
+
+func resolveOutboundIPForBMC(bmcHost string) string {
+	cleanHost := strings.Trim(strings.TrimSpace(bmcHost), "[]")
+	if h, _, err := net.SplitHostPort(cleanHost); err == nil {
+		cleanHost = strings.Trim(h, "[]")
+	}
+	if cleanHost == "" || cleanHost == "localhost" || cleanHost == "127.0.0.1" || cleanHost == "::1" {
+		return "127.0.0.1"
+	}
+	conn, err := net.DialTimeout("udp", net.JoinHostPort(cleanHost, "80"), 400*time.Millisecond)
+	if err == nil && conn != nil {
+		defer conn.Close()
+		if udpAddr, ok := conn.LocalAddr().(*net.UDPAddr); ok && udpAddr.IP != nil && !udpAddr.IP.IsUnspecified() {
+			return udpAddr.IP.String()
+		}
+	}
+	return "127.0.0.1"
+}
+
+func (st *BMCStudioState) startLocalISOStreamForBMC(localISOPath string) (string, error) {
+	cleanPath := strings.TrimSpace(localISOPath)
+	stInfo, err := os.Stat(cleanPath)
+	if err != nil || stInfo.IsDir() {
+		if err != nil {
+			return "", err
+		}
+		return "", errors.New("selected path is a directory, expected an ISO image file")
+	}
+	st.stopLocalISOStream()
+
+	var tokBytes [16]byte
+	if _, rErr := rand.Read(tokBytes[:]); rErr != nil {
+		return "", rErr
+	}
+	token := hex.EncodeToString(tokBytes[:])
+	baseName := filepath.Base(cleanPath)
+	if baseName == "" || baseName == "." {
+		baseName = "virtual-media.iso"
+	}
+	routePath := "/vmedia/" + token + "/" + url.PathEscape(baseName)
+
+	bindIP := resolveOutboundIPForBMC(st.Host.Peek())
+	ln, err := net.Listen("tcp", net.JoinHostPort(bindIP, "0"))
+	if err != nil {
+		ln, err = net.Listen("tcp", "0.0.0.0:0")
+		if err != nil {
+			return "", err
+		}
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc(routePath, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		f, oErr := os.Open(cleanPath)
+		if oErr != nil {
+			http.Error(w, "iso unavailable", http.StatusNotFound)
+			return
+		}
+		defer f.Close()
+		fi, sErr := f.Stat()
+		if sErr != nil {
+			http.Error(w, "iso stat failed", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		http.ServeContent(w, r, baseName, fi.ModTime(), f)
+	})
+
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	st.mu.Lock()
+	st.isoSrv = srv
+	st.isoLn = ln
+	st.mu.Unlock()
+
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+
+	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	return "http://" + net.JoinHostPort(bindIP, portStr) + routePath, nil
 }
 
 // OpenBMCWorkbenchTab opens or activates a Main-View TabKindBMC Server BMC Manager tab.
@@ -1187,7 +1334,7 @@ func renderBMCPowerBootSubtab(app *AppState, st *BMCStudioState) {
 					renderBMCInfoRow(app.T("ipmi.lbl_cpu_ram"), fmt.Sprintf("%d x %s  ·  %d GiB ECC RAM", sum.CPUCount, sum.CPUModel, sum.MemoryGiB))
 
 					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Padding(4, 0, 0, 0), s.Wrap(true)).Children(func() {
-						ui.Text(app.T("ipmi.lbl_uid_led") + ":").Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+						ui.Text(app.T("ipmi.lbl_uid_led")+":").Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
 						for _, ledOpt := range []struct {
 							val string
 							key string
@@ -1343,66 +1490,89 @@ func renderBMCMediaSELSubtab(app *AppState, st *BMCStudioState) {
 				ui.Dynamic(func() {
 					_ = app.Locale.Get()
 					sum := st.Summary.Get()
-					ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Width(s.Fill)).Children(func() {
-						ui.Text(app.T("ipmi.sec_vmedia")).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Hex(ipmiAccentHex)))
+					ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12), s.Width(s.Fill)).Children(func() {
+						ui.Text(app.T("ipmi.sec_vmedia")).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Hex(ipmiAccentHex)), s.SingleLine(true), s.Shrink(0))
 						statusTxt := app.T("ipmi.vmedia_empty")
 						statusCol := s.Palette.TextMuted
 						if sum != nil && sum.VirtualMedia.Inserted {
 							statusTxt = "CD1: " + sum.VirtualMedia.ImageURL
 							statusCol = s.Hex("#22c55e")
 						}
-						ui.Text(statusTxt).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(statusCol), s.SingleLine(true))
+						ui.Box().Style(s.MinWidth(0), s.Shrink(1)).Children(func() {
+							ui.Text(statusTxt).Style(s.Font("monospace"), s.FontSize(11), s.TextColor(statusCol), s.SingleLine(true))
+						})
 					})
 				})
 
 				ui.Dynamic(func() {
 					_ = app.Locale.Get()
-					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+					mountRemoteISO := func(isoURL string) {
+						isoURL = strings.TrimSpace(isoURL)
+						if !isValidVirtualMediaURL(isoURL) {
+							st.ErrorText.Set(app.TP("ipmi.err_iso_required"))
+							app.ToastError("Virtual Media", app.TP("ipmi.err_iso_required"))
+							return
+						}
+						st.ErrorText.Set("")
+						st.mu.Lock()
+						cli := st.client
+						st.mu.Unlock()
+						if cli == nil {
+							return
+						}
+						go func() {
+							ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+							defer cancel()
+							err := cli.InsertVirtualMedia(ctx, isoURL)
+							app.PostUI(func() {
+								if err != nil {
+									st.ErrorText.Set(err.Error())
+									app.ToastError("Virtual Media", err.Error())
+									return
+								}
+								app.ToastSuccess("Virtual Media", app.TP("ipmi.vmedia_mounted"))
+								st.pollBurst.Trigger(10 * time.Second)
+								RefreshBMCStudioSilent(app, st)
+							})
+						}()
+					}
+					ui.Row().Style(s.Gap(8), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
 						ui.TextInput(st.VirtualMediaURL).
 							Placeholder(app.T("ipmi.vmedia_url_ph")).
 							Label("Virtual Media ISO URL").
-							Style(s.Grow(1))
+							Style(s.Grow(1), s.MinWidth(220))
+						SecondaryButtonSM(app.T("ipmi.btn_pick_local_iso"), func() {
+							defDir := ""
+							if home, err := os.UserHomeDir(); err == nil {
+								defDir = home
+							}
+							app.OpenVisualFilePicker(PickerOpenFile, app.TP("ipmi.btn_pick_local_iso"), defDir, []string{".iso", ".img"}, func(chosen string) {
+								hostedURL, hErr := st.startLocalISOStreamForBMC(chosen)
+								if hErr != nil {
+									app.ToastError("Virtual Media", hErr.Error())
+									return
+								}
+								st.VirtualMediaURL.Set(hostedURL)
+								app.ToastInfo("Virtual Media", fmt.Sprintf(app.TP("ipmi.vmedia_local_hosted"), filepath.Base(chosen)))
+								mountRemoteISO(hostedURL)
+							})
+						})
 						ipmiPrimaryButtonSM(app.T("ipmi.btn_mount_iso"), func() {
-							isoURL := strings.TrimSpace(st.VirtualMediaURL.Peek())
-							if !isValidVirtualMediaURL(isoURL) {
-								st.ErrorText.Set(app.TP("ipmi.err_iso_required"))
-								app.ToastError("Virtual Media", app.TP("ipmi.err_iso_required"))
-								return
-							}
-							st.ErrorText.Set("")
-							st.mu.Lock()
-							cli := st.client
-							st.mu.Unlock()
-							if cli == nil {
-								return
-							}
-							go func() {
-								ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-								defer cancel()
-								err := cli.InsertVirtualMedia(ctx, isoURL)
-								app.PostUI(func() {
-									if err != nil {
-										st.ErrorText.Set(err.Error())
-										app.ToastError("Virtual Media", err.Error())
-										return
-									}
-									app.ToastSuccess("Virtual Media", app.TP("ipmi.vmedia_mounted"))
-									st.pollBurst.Trigger(10 * time.Second)
-									RefreshBMCStudioSilent(app, st)
-								})
-							}()
+							mountRemoteISO(st.VirtualMediaURL.Peek())
 						})
 						SecondaryButtonSM(app.T("ipmi.btn_eject_iso"), func() {
 							st.mu.Lock()
 							cli := st.client
 							st.mu.Unlock()
 							if cli == nil {
+								st.stopLocalISOStream()
 								return
 							}
 							go func() {
 								ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 								defer cancel()
 								err := cli.EjectVirtualMedia(ctx)
+								st.stopLocalISOStream()
 								app.PostUI(func() {
 									if err != nil {
 										app.ToastError("Virtual Media", err.Error())
@@ -1492,9 +1662,9 @@ func renderBMCMediaSELSubtab(app *AppState, st *BMCStudioState) {
 								s.BorderWidth(1), s.BorderColor(s.Palette.Border),
 								s.Width(s.Fill),
 							).Children(func() {
-								ui.Text("#" + entry.ID).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
+								ui.Text("#"+entry.ID).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
 								ui.Text(entry.Created).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
-								ui.Text("[" + entry.Severity + "]").Style(s.Font("monospace"), s.FontSize(10.5), s.FontWeight(s.Bold), s.TextColor(s.Hex(sevCol)), s.Shrink(0))
+								ui.Text("["+entry.Severity+"]").Style(s.Font("monospace"), s.FontSize(10.5), s.FontWeight(s.Bold), s.TextColor(s.Hex(sevCol)), s.Shrink(0))
 								ui.Text(entry.Message).Style(s.Font("monospace"), s.FontSize(11.5), s.Grow(1))
 							})
 						}

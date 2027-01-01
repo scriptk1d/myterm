@@ -913,6 +913,15 @@ func (a *AppState) ApplyKeyringEntryToNewConnDraft(d *NewConnDialogState, drvNam
 	if a == nil || d == nil {
 		return
 	}
+	if drvName == "ipmi" {
+		ipSt := a.ensureIPMINewConnUI()
+		if e.Username != "" {
+			ipSt.Username.Set(e.Username)
+		}
+		if e.Password != "" {
+			ipSt.Password.Set(e.Password)
+		}
+	}
 	if e.Username != "" {
 		d.strSig(drvName, "user").Set(e.Username)
 	}
@@ -950,7 +959,7 @@ func (a *AppState) ApplyKeyringEntryToNewConnDraft(d *NewConnDialogState, drvNam
 // DriverSupportsKeyringCredentials reports whether drvName accepts user/password/key/token credentials.
 func DriverSupportsKeyringCredentials(drvName string) bool {
 	switch drvName {
-	case "ssh", "sftp", "mydesk", "rdp", "vnc", "libvirt", "ftp", "s3":
+	case "ssh", "sftp", "mydesk", "rdp", "vnc", "libvirt", "ftp", "s3", "ipmi":
 		return true
 	default:
 		return false
@@ -1048,7 +1057,7 @@ func RenderNewConnKeyringBar(app *AppState, d *NewConnDialogState, drvName strin
 				})
 		})
 		if st.ConnBoundKeyringID.Get() != "" {
-			ui.Text("[OK] " + app.T("kr.conn_bound_hint")).
+			ui.Text("[OK] "+app.T("kr.conn_bound_hint")).
 				Style(s.FontSize(10), s.TextColor(s.Hex("#10b981")), s.Padding(1, 4))
 		}
 	})
@@ -1997,7 +2006,7 @@ func renderKeyringVaultsThreeColumnBody(app *AppState, st *KeyringStudioState) {
 									ui.Column().Style(s.Gap(3), s.Width(s.Fill)).Children(func() {
 										ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(4), s.Width(s.Fill)).Children(func() {
 											if isMultiPicked {
-												ui.Text("[" + app.T("kr.tag_selected") + "]").
+												ui.Text("["+app.T("kr.tag_selected")+"]").
 													Style(s.FontSize(9.5), s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent), s.Shrink(0))
 											}
 											ui.Text(e.Title).Style(s.FontSize(11.5), s.FontWeight(s.Semibold), s.SingleLine(true), s.Grow(1), s.MinWidth(0))
@@ -2035,7 +2044,7 @@ func renderKeyringVaultsThreeColumnBody(app *AppState, st *KeyringStudioState) {
 													timeLabel = fmt.Sprintf("%ds/%ds", rem, period)
 												}
 												ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-													ui.Text("OTP " + formatGroupedOTPCode(code)).
+													ui.Text("OTP "+formatGroupedOTPCode(code)).
 														Style(s.Font("monospace"), s.FontSize(10.5), s.FontWeight(s.Bold), s.TextColor(otpCol))
 													ui.Text(timeLabel).
 														Style(s.Font("monospace"), s.FontSize(9.5), s.TextColor(otpCol))
@@ -2648,10 +2657,10 @@ func renderKeyringEntryEditorColumn(app *AppState, st *KeyringStudioState) {
 					return
 				}
 				DangerButtonSM(app.T("kr.btn_delete_entry"), func() {
-						if e, ok := st.Mgr.Lookup(id); ok {
-							_ = st.DeleteSingleEntry(app, e)
-						}
-					})
+					if e, ok := st.Mgr.Lookup(id); ok {
+						_ = st.DeleteSingleEntry(app, e)
+					}
+				})
 			})
 		})
 	})

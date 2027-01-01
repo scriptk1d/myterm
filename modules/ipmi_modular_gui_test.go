@@ -4,7 +4,10 @@
 package modules_test
 
 import (
+	"io"
+	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -167,14 +170,21 @@ func TestIPMIFullGUIAndOutOfOrderReliabilitySuite(t *testing.T) {
 	// Switch back to BMC Workbench (Redfish + SOL) mode and enter real MockBMC endpoints
 	clickTextCenter(t, tt, app.T("ipmi.mode_bmc"))
 	tt.Advance(40 * time.Millisecond)
+	// Verify custom Redfish/IPMI ports & redundant scheme selector are hidden by default!
+	if _, leaked := tt.Find(app.T("ipmi.redfish_port")); leaked {
+		t.Fatal("expected Redfish/IPMI ports collapsed by default behind custom_ports_toggle")
+	}
 	typeField("BMC Host", mockBMC.Host())
-	typeField("BMC Redfish Port", strconv.Itoa(mockBMC.RedfishPort()))
-	typeField("BMC IPMI Port", strconv.Itoa(mockBMC.IPMIPort()))
 	typeField("BMC Username", mockBMC.ValidUser)
 	typeField("BMC Password", mockBMC.ValidPass)
-	app.DraftState.SaveBookmark.Set(true)
-	tt.Advance(50 * time.Millisecond)
+	tt.Advance(40 * time.Millisecond)
 	saveGUIShot(t, tt, shotDir, "01_new_connection_virt_ipmi_bmc_zh.png")
+	clickTextCenter(t, tt, app.T("ipmi.custom_ports_toggle"))
+	tt.Advance(30 * time.Millisecond)
+	typeField("BMC Redfish Port", strconv.Itoa(mockBMC.RedfishPort()))
+	typeField("BMC IPMI Port", strconv.Itoa(mockBMC.IPMIPort()))
+	app.DraftState.SaveBookmark.Set(true)
+	tt.Advance(30 * time.Millisecond)
 
 	// =========================================================================
 	// Flow 2: Wrong BMC Password Rejection -> Valid BMC Connection & Edit Bookmark Round-Trip
@@ -208,6 +218,10 @@ func TestIPMIFullGUIAndOutOfOrderReliabilitySuite(t *testing.T) {
 	app.DraftState.SelectedDriver.Set("ipmi")
 	tt.Advance(40 * time.Millisecond)
 	typeField("BMC Host", mockBMC.Host())
+	if _, vis := tt.Find(app.T("ipmi.redfish_port")); !vis {
+		clickTextCenter(t, tt, app.T("ipmi.custom_ports_toggle"))
+		tt.Advance(30 * time.Millisecond)
+	}
 	typeField("BMC Redfish Port", strconv.Itoa(mockBMC.RedfishPort()))
 	typeField("BMC IPMI Port", strconv.Itoa(mockBMC.IPMIPort()))
 	typeField("BMC Username", mockBMC.ValidUser)
@@ -339,6 +353,32 @@ func TestIPMIFullGUIAndOutOfOrderReliabilitySuite(t *testing.T) {
 		_, ok := tt.Find("CD1: " + validISO)
 		return ok
 	}, "Virtual Media CD1 ISO mounted and reflected in BMC header")
+
+	// Also exercise 1-Click Local ISO File Mount ("选择本地 ISO 一键挂载…"): streams local .iso directly to BMC!
+	localISO := filepath.Join(t.TempDir(), "ubuntu-24.04-live-server.iso")
+	isoPayload := "ISO9660-LOCAL-STREAMED-BOOT-IMAGE"
+	if wErr := os.WriteFile(localISO, []byte(isoPayload), 0o644); wErr != nil {
+		t.Fatalf("write localISO: %v", wErr)
+	}
+	app.NativeFilePickerHook = func(mode workbench.FilePickerMode, title, initialPath string, exts []string) (string, bool) {
+		return localISO, true
+	}
+	clickTextCenter(t, tt, app.T("ipmi.btn_pick_local_iso"))
+	app.NativeFilePickerHook = nil
+	waitUntil(func() bool {
+		ins, u := mockBMC.MountedISO()
+		return ins && strings.Contains(u, "ubuntu-24.04-live-server.iso")
+	}, "1-Click Local ISO hosted on ephemeral HTTP stream and mounted on BMC")
+	_, streamedURL := mockBMC.MountedISO()
+	hResp, hErr := http.Get(streamedURL)
+	if hErr != nil {
+		t.Fatalf("BMC HTTP GET local streamed ISO %s failed: %v", streamedURL, hErr)
+	}
+	gotBytes, _ := io.ReadAll(hResp.Body)
+	_ = hResp.Body.Close()
+	if string(gotBytes) != isoPayload {
+		t.Fatalf("expected streamed ISO payload %q, got %q", isoPayload, string(gotBytes))
+	}
 	tt.Advance(80 * time.Millisecond)
 	saveGUIShot(t, tt, shotDir, "06_bmc_studio_virtual_media_and_sel_zh.png")
 

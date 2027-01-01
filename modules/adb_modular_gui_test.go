@@ -332,7 +332,13 @@ func TestADBFullGUIAndAdversarialChaosSuite(t *testing.T) {
 	}, "ADB SYNC VFS /sdcard directory rendered in Files mode")
 
 	// Escalate privilege context to App Sandbox (run-as) right inside Files toolbar!
+	// Verify installed user packages auto-populate into the dropdown picker (no manual com.example.app typing)!
 	clickTextCenter(t, tt, app.T("adb.priv_runas"))
+	waitUntil(func() bool {
+		_, ok1 := tt.Find("com.installed.screen_drop")
+		_, ok2 := tt.Find("com.myterm.demo")
+		return ok1 || ok2
+	}, "App Sandbox run-as auto-populated installed app dropdown")
 	tt.Advance(50 * time.Millisecond)
 	saveGUIShot(t, tt, shotDir, "07_adb_vfs_files_with_privilege_bar.png")
 
@@ -415,7 +421,8 @@ func TestADBFullGUIAndAdversarialChaosSuite(t *testing.T) {
 	}
 	tt.Key(ui.Ctrl, ui.KeyA)
 	tt.Key(0, ui.KeyBackspace)
-	for _, r := range "tcp:" + busyPort {
+	// Enter plain human port number (zero 'tcp:' wire-prefix typing required!)
+	for _, r := range busyPort {
 		tt.Type(string(r))
 	}
 	tt.Advance(30 * time.Millisecond)

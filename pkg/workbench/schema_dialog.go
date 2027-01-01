@@ -18,10 +18,10 @@ import (
 	"github.com/scriptk1d/nothing/ui"
 
 	"myterm/pkg/adb"
+	"myterm/pkg/framer"
 	"myterm/pkg/hdc"
 	"myterm/pkg/ipmi"
 	"myterm/pkg/k8sproto"
-	"myterm/pkg/framer"
 	"myterm/pkg/mydesk"
 	"myterm/pkg/protocol"
 )
@@ -33,12 +33,12 @@ type NewConnDialogState struct {
 	App *AppState
 	Reg *protocol.ProtocolRegistry
 
-	SelectedCategory *ui.Signal[string] // "shell", "desktop", "vfs", "raw"
-	ActiveSection    *ui.Signal[string] // "basic", "framing", "proxy"
-	SessionTitle     *ui.Signal[string]
-	TargetFolder     *ui.Signal[string]
-	SelectedDriver   *ui.Signal[string]
-	SelectedScheme   *ui.Signal[string]
+	SelectedCategory  *ui.Signal[string] // "shell", "desktop", "vfs", "raw"
+	ActiveSection     *ui.Signal[string] // "basic", "framing", "proxy"
+	SessionTitle      *ui.Signal[string]
+	TargetFolder      *ui.Signal[string]
+	SelectedDriver    *ui.Signal[string]
+	SelectedScheme    *ui.Signal[string]
 	InitialView       *ui.Signal[string]
 	SaveBookmark      *ui.Signal[bool]
 	EditingBookmarkID *ui.Signal[string] // Non-empty when editing an existing saved Bookmark
@@ -105,28 +105,28 @@ func NewConnDialogStateFor(reg *protocol.ProtocolRegistry) *NewConnDialogState {
 	initFam := FamilyForDriver(firstDriver)
 
 	st := &NewConnDialogState{
-		Reg:              reg,
-		SelectedCategory: ui.NewSignal(string(initFam)),
-		ActiveSection:    ui.NewSignal("basic"),
-		SessionTitle:     ui.NewSignal(""),
-		TargetFolder:     ui.NewSignal(""),
-		SelectedDriver:   ui.NewSignal(firstDriver),
-		SelectedScheme:   ui.NewSignal(firstScheme),
+		Reg:               reg,
+		SelectedCategory:  ui.NewSignal(string(initFam)),
+		ActiveSection:     ui.NewSignal("basic"),
+		SessionTitle:      ui.NewSignal(""),
+		TargetFolder:      ui.NewSignal(""),
+		SelectedDriver:    ui.NewSignal(firstDriver),
+		SelectedScheme:    ui.NewSignal(firstScheme),
 		InitialView:       ui.NewSignal(string(initCaps.DefaultView)),
 		SaveBookmark:      ui.NewSignal(true),
 		EditingBookmarkID: ui.NewSignal(""),
 		ValidationErr:     ui.NewSignal(""),
-		ProxyMode:        ui.NewSignal("direct"),
-		SOCKS5Addr:       ui.NewSignal("127.0.0.1:1080"),
-		SOCKS5User:       ui.NewSignal(""),
-		SOCKS5Pass:       ui.NewSignal(""),
-		WrapTLS:          ui.NewSignal(false),
-		TLSSkipVerify:    ui.NewSignal(true),
-		SerialPicker:     NewSerialPickerState(),
-		strSignals:       make(map[string]*ui.Signal[string]),
-		boolSignals:      make(map[string]*ui.Signal[bool]),
-		initNS:           make(map[string]bool),
-		framerSchema:     framer.Schema(),
+		ProxyMode:         ui.NewSignal("direct"),
+		SOCKS5Addr:        ui.NewSignal("127.0.0.1:1080"),
+		SOCKS5User:        ui.NewSignal(""),
+		SOCKS5Pass:        ui.NewSignal(""),
+		WrapTLS:           ui.NewSignal(false),
+		TLSSkipVerify:     ui.NewSignal(true),
+		SerialPicker:      NewSerialPickerState(),
+		strSignals:        make(map[string]*ui.Signal[string]),
+		boolSignals:       make(map[string]*ui.Signal[bool]),
+		initNS:            make(map[string]bool),
+		framerSchema:      framer.Schema(),
 	}
 
 	st.initRouteSignals()
@@ -236,7 +236,6 @@ func (d *NewConnDialogState) activeCapabilities() SessionCapabilities {
 	exp := d.App != nil && d.App.ExperimentalEnabled()
 	return FilterCapabilitiesForMode(CapabilitiesForDriver(drvName, scheme), exp)
 }
-
 
 // ResetForNewConnection scrubs all previously typed connection parameters, credentials, proxy options,
 // serial picker inputs, titles, and validation errors back to clean schema defaults so opening the
@@ -637,7 +636,7 @@ func RenderNewConnectionDialog(app *AppState) {
 				})
 				ui.ButtonBase().
 					Label(app.T("conn.close")).
-					Tooltip(app.TP("conn.close") + " (Esc)").
+					Tooltip(app.TP("conn.close")+" (Esc)").
 					OnClick(func() {
 						d.ValidationErr.Set("")
 						d.EditingBookmarkID.Set("")
@@ -747,378 +746,378 @@ func RenderNewConnectionDialog(app *AppState) {
 			// Elastic Scrollable Body: wraps protocol selector, section switcher, form fields, and URI preview
 			// so top header/category bar and bottom connect/cancel footer NEVER clip on small windows or 150% DPI zoom!
 			ui.ScrollView().KeepScrollbars(true).Style(s.Grow(1), s.Shrink(1), s.MinHeight(0), s.Width(s.Fill)).Children(func() {
-			ui.Column().Style(s.Gap(8), s.Padding(2, 10, 10, 2), s.Width(s.Fill)).Children(func() {
+				ui.Column().Style(s.Gap(8), s.Padding(2, 10, 10, 2), s.Width(s.Fill)).Children(func() {
 
-			// Smart Conditional Selector Row: hides redundant single-option `URI Scheme` or `Initial View` columns
-			ui.Dynamic(func() {
-				_ = app.Locale.Get()
-				fam := ConnFamily(d.SelectedCategory.Get())
-				driverNames := DriversInFamily(d.Reg, fam)
-				if len(driverNames) == 0 {
-					for _, m := range d.Reg.List() {
-						driverNames = append(driverNames, m.Name)
-					}
-				}
-				drvName := d.SelectedDriver.Get()
-				drv, hasDrv := d.Reg.DriverByName(drvName)
-				var schemes []string
-				if hasDrv {
-					schemes = drv.Meta().Schemes
-					if len(schemes) > 0 && resolveValidScheme(schemes, d.SelectedScheme.Peek()) != d.SelectedScheme.Peek() {
-						d.SelectedScheme.Set(schemes[0])
-					}
-				}
-				caps := d.activeCapabilities()
-				allowed := caps.AllowedViewStrings()
-				if !caps.SupportsView(ViewMode(d.InitialView.Peek())) {
-					d.InitialView.Set(string(caps.DefaultView))
-				}
-				showScheme := len(schemes) > 1 && drvName != "adb" && drvName != "hdc" && drvName != "k8s"
-				showInitView := len(allowed) > 1 && drvName != "k8s"
-
-				ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
-					ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
-						ui.Text(func() string { return app.T("conn.driver") }).
-							Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-						ui.SelectNamed(d.SelectedDriver, driverNames, DriverHumanLabel).Style(s.Width(s.Fill))
-					})
-					if showScheme {
-						ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
-							ui.Text(func() string { return app.T("conn.scheme") }).
-								Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-							ui.SelectNamed(d.SelectedScheme, schemes, func(sc string) string {
-								return sc + "://"
-							}).Style(s.Width(s.Fill))
-						})
-					}
-					if showInitView {
-						ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
-							ui.Text(func() string { return app.T("conn.init_view") }).
-								Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-							ui.SelectNamed(d.InitialView, allowed, func(v string) string {
-								return viewModeDisplayLabelForDriver(app, drvName, ViewMode(v))
-							}).Style(s.Width(s.Fill))
-						})
-					}
-				})
-			})
-
-			// Capability-Gated Section Switcher (Connection | Framing & CRC | Route & Tunnel)
-			ui.Dynamic(func() {
-				_ = app.Locale.Get()
-				caps := d.activeCapabilities()
-				allowRoute := schemeSupportsNetworkRoute(caps.Scheme)
-				curSec := d.ActiveSection.Peek()
-				if curSec == "framing" && !caps.AllowFraming {
-					d.ActiveSection.Set("basic")
-				} else if curSec == "proxy" && !allowRoute {
-					d.ActiveSection.Set("basic")
-				}
-				if !caps.AllowFraming && !allowRoute {
-					return
-				}
-				_ = WireGuardState(app).Revision.Get()
-				badge := d.ShortRouteBadge()
-				ui.Row().Style(
-					s.Gap(4),
-					s.Padding(3),
-					s.Radius(4),
-					s.Background(s.Palette.Background),
-					s.Width(s.Fill),
-				).Children(func() {
-					renderDialogTabChip(d.ActiveSection, "basic", func() string { return app.T("conn.tab_basic") })
-					if caps.AllowFraming {
-						renderDialogTabChip(d.ActiveSection, "framing", func() string { return app.T("conn.tab_framing") })
-					}
-					if allowRoute {
-						renderDialogTabChip(d.ActiveSection, "proxy", func() string {
-							if badge != "" {
-								return fmt.Sprintf(app.T("route.tab_active_fmt"), badge)
-							}
-							return app.T("route.tab_title")
-						})
-					}
-				})
-			})
-
-			// Pinned above-the-fold Active Tunnel Banner (visible on ALL tabs without scrolling; 1-click Clear Tunnel!)
-			RenderPinnedActiveRouteBanner(app, d)
-
-			// Active Tab Form Content
-			ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+					// Smart Conditional Selector Row: hides redundant single-option `URI Scheme` or `Initial View` columns
 					ui.Dynamic(func() {
-						lang := app.Locale.Get()
-						caps := d.activeCapabilities()
-						sec := d.ActiveSection.Get()
-
-						switch {
-						case sec == "framing" && caps.AllowFraming:
-							fSnap := d.SnapshotConfig("framer", d.framerSchema)
-							renderSchemaSectionResponsive(d, "framer", d.framerSchema, fSnap, lang)
-
-						case sec == "proxy" && schemeSupportsNetworkRoute(caps.Scheme):
-							renderProxyAndTLSSection(app, d)
-
-						default:
-							ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
-								ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
-									ui.Text(func() string { return app.T("conn.display_name") }).
-										Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-									ui.TextInput(d.SessionTitle).
-										Placeholder(app.TP("conn.display_name_ph")).
-										Style(s.Width(s.Fill))
-								})
-								ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
-									ui.Text(func() string { return app.T("conn.target_folder") }).
-										Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
-									RenderConnectionFolderSelector(app, d.TargetFolder)
-								})
-							})
-
-							drvName := d.SelectedDriver.Get()
-							if drvName == "serial" {
-								RenderSerialHardwarePickerSection(app, d, lang)
-								return
-							}
-							if drvName == "libvirt" {
-								RenderNewConnLibvirtSection(app, d)
-								return
-							}
-							if drvName == "pve" {
-								RenderNewConnPVESection(app, d)
-								return
-							}
-				if drvName == "vsphere" {
-								RenderNewConnVSphereSection(app, d)
-								return
-							}
-							if drvName == "k8s" {
-								RenderNewConnK8sSection(app, d)
-								return
-							}
-							if drvName == "ipmi" {
-								RenderNewConnIPMISection(app, d)
-								return
-							}
-							if drvName == "adb" {
-								RenderNewConnADBSection(app, d)
-								return
-							}
-							if drvName == "hdc" {
-								RenderNewConnHDCSection(app, d)
-								return
-							}
-							if drvName == "s3" {
-								RenderNewConnS3PresetHelper(app, d)
-							}
-							if drvName == "mydesk" {
-								RenderNewConnMyDeskDiscoveryHelper(app, d)
-							}
-							RenderNewConnKeyringBar(app, d, drvName)
-							drv, ok := d.Reg.DriverByName(drvName)
-							if !ok {
-								return
-							}
-							schema := drv.Schema()
-							snap := d.SnapshotConfig(drvName, schema)
-							if drvName == "mydesk" {
-								if app.ensureMyDeskRelayMgr().NewConnMode.Get() == myDeskModeRelayID {
-									renderMyDeskRelayIDFormCompact(d, schema, lang)
-								} else {
-									renderMyDeskLANDirectFormCompact(d, schema, lang)
-								}
-							} else {
-								renderSchemaSectionResponsive(d, drvName, schema, snap, lang)
+						_ = app.Locale.Get()
+						fam := ConnFamily(d.SelectedCategory.Get())
+						driverNames := DriversInFamily(d.Reg, fam)
+						if len(driverNames) == 0 {
+							for _, m := range d.Reg.List() {
+								driverNames = append(driverNames, m.Name)
 							}
 						}
-					})
-				})
+						drvName := d.SelectedDriver.Get()
+						drv, hasDrv := d.Reg.DriverByName(drvName)
+						var schemes []string
+						if hasDrv {
+							schemes = drv.Meta().Schemes
+							if len(schemes) > 0 && resolveValidScheme(schemes, d.SelectedScheme.Peek()) != d.SelectedScheme.Peek() {
+								d.SelectedScheme.Set(schemes[0])
+							}
+						}
+						caps := d.activeCapabilities()
+						allowed := caps.AllowedViewStrings()
+						if !caps.SupportsView(ViewMode(d.InitialView.Peek())) {
+							d.InitialView.Set(string(caps.DefaultView))
+						}
+						showScheme := len(schemes) > 1 && drvName != "adb" && drvName != "hdc" && drvName != "k8s" && drvName != "ipmi"
+						showInitView := len(allowed) > 1 && drvName != "k8s"
 
-			// Live Canonical Session URI Preview Bar
-			ui.Dynamic(func() {
-				drvName := d.SelectedDriver.Get()
-				drv, ok := d.Reg.DriverByName(drvName)
-				if !ok {
-					return
-				}
-				schema := drv.Schema()
-				snap := d.SnapshotConfig(drvName, schema)
-				if krID := strings.TrimSpace(app.KeyringState().ConnBoundKeyringID.Get()); krID != "" && DriverSupportsKeyringCredentials(drvName) {
-					snap["keyring_id"] = krID
-				}
-				if drvName == "mydesk" {
-					mgr := app.ensureMyDeskRelayMgr()
-					_ = mgr.NewConnMode.Get()
-					_ = mgr.SelectedConnectRelayID.Get()
-					_ = mgr.Servers.Get()
-					normalizeMyDeskDialogSnapshot(app, snap)
-				}
-				scheme := resolveValidScheme(drv.Meta().Schemes, d.SelectedScheme.Get())
-				if drvName == "serial" && d.SerialPicker != nil {
-					_ = d.SerialPicker.TargetMode.Get()
-					_ = d.SerialPicker.RemoteHost.Get()
-					_ = d.SerialPicker.RemotePort.Get()
-					_ = d.SerialPicker.RemoteUser.Get()
-					_ = d.SerialPicker.UseSudo.Get()
-					scheme, _ = app.SyncSerialRemoteConfigIntoSnapshot(d, snap)
-				}
-				if drvName == "libvirt" {
-					aux := app.ensureKVMAux()
-					_ = aux.ConnHostMode.Get()
-					_ = aux.ConnSavedSSHID.Get()
-					_ = aux.ConnSSHHost.Get()
-					_ = aux.ConnSSHPort.Get()
-					_ = aux.ConnSSHUser.Get()
-					_ = aux.ConnVMTarget.Get()
-					_ = aux.ConnViewMode.Get()
-					_ = aux.ConnAutoStart.Get()
-					_ = aux.ConnGuestUser.Get()
-					scheme = app.SyncLibvirtNewConnIntoSnapshot(d, snap)
-				}
-				var pvePreviewURI string
-				if drvName == "pve" {
-					uiSt := app.ensurePVENewConnUI()
-					_ = uiSt.ConnMode.Get()
-					_ = uiSt.AuthMode.Get()
-					_ = uiSt.SSHSubMode.Get()
-					_ = uiSt.Host.Get()
-					_ = uiSt.Port.Get()
-					_ = uiSt.TokenID.Get()
-					_ = uiSt.Username.Get()
-					_ = uiSt.SavedSSHID.Get()
-					_ = uiSt.SSHHost.Get()
-					_ = uiSt.SSHPort.Get()
-					_ = uiSt.SSHUser.Get()
-					_ = uiSt.Insecure.Get()
-					scheme, pvePreviewURI, _ = app.SyncPVENewConnIntoSnapshot(d, snap)
-				}
-				d.ApplyUnifiedRouteToConfig(scheme, snap, false)
-				previewURI := formatConnectionPreviewURI(scheme, snap, &schema)
-				if drvName == "pve" && pvePreviewURI != "" {
-					previewURI = pvePreviewURI
-				}
-				if drvName == "vsphere" {
-					uiSt := app.ensureVSphereNewConnUI()
-					_ = uiSt.Mode.Get()
-					_ = uiSt.Host.Get()
-					_ = uiSt.Port.Get()
-					_ = uiSt.Username.Get()
-					_ = uiSt.Datacenter.Get()
-					_ = uiSt.Insecure.Get()
-					var vsPreview string
-					scheme, vsPreview = app.SyncVSphereNewConnIntoSnapshot(d, snap)
-					if vsPreview != "" {
-						previewURI = vsPreview
-					}
-				}
-				if drvName == "k8s" {
-					uiSt := app.ensureK8sNewConnUI()
-					_ = uiSt.ConnMode.Get()
-					_ = uiSt.Host.Get()
-					_ = uiSt.Port.Get()
-					_ = uiSt.Token.Get()
-					_ = uiSt.KubeconfigPath.Get()
-					_ = uiSt.ContextName.Get()
-					_ = uiSt.Namespace.Get()
-					_ = uiSt.Insecure.Get()
-					_ = uiSt.SSHSourceMode.Get()
-					_ = uiSt.SavedSSHID.Get()
-					_ = uiSt.SSHHost.Get()
-					_ = uiSt.SSHPort.Get()
-					_ = uiSt.SSHUser.Get()
-					var k8sPreview string
-					scheme, k8sPreview = app.SyncK8sNewConnIntoSnapshot(d, snap)
-					if k8sPreview != "" {
-						previewURI = k8sPreview
-					}
-				}
-				if drvName == "ipmi" {
-					uiSt := app.ensureIPMINewConnUI()
-					_ = uiSt.ConnMode.Get()
-					_ = uiSt.Host.Get()
-					_ = uiSt.RedfishPort.Get()
-					_ = uiSt.IPMIPort.Get()
-					_ = uiSt.Username.Get()
-					_ = uiSt.Password.Get()
-					_ = uiSt.Insecure.Get()
-					_ = uiSt.SSHSourceMode.Get()
-					_ = uiSt.SavedSSHID.Get()
-					_ = uiSt.SSHHost.Get()
-					_ = uiSt.SSHPort.Get()
-					_ = uiSt.SSHUser.Get()
-					var ipmiPreview string
-					scheme, ipmiPreview = app.SyncIPMINewConnIntoSnapshot(d, snap)
-					if ipmiPreview != "" {
-						previewURI = ipmiPreview
-					}
-				}
-				if drvName == "adb" {
-					uiSt := app.ensureADBNewConnUI()
-					_ = uiSt.TransportMode.Get()
-					_ = uiSt.DaemonAddr.Get()
-					_ = uiSt.SelectedSerial.Get()
-					_ = uiSt.DirectHost.Get()
-					_ = uiSt.DirectPort.Get()
-					_ = uiSt.DirectUseTLS.Get()
-					_ = uiSt.SSHSourceMode.Get()
-					_ = uiSt.SavedSSHID.Get()
-					_ = uiSt.SSHHost.Get()
-					_ = uiSt.SSHPort.Get()
-					_ = uiSt.SSHUser.Get()
-					_ = uiSt.InitialDir.Get()
-					_ = uiSt.PrivMode.Get()
-					_ = uiSt.RunAsPkg.Get()
-					_ = uiSt.ScreenFPS.Get()
-					var adbPreview string
-					scheme, adbPreview = app.SyncADBNewConnIntoSnapshot(d, snap)
-					if adbPreview != "" {
-						previewURI = adbPreview
-					}
-				}
-				if drvName == "hdc" {
-					uiSt := app.ensureHDCNewConnUI()
-					_ = uiSt.TransportMode.Get()
-					_ = uiSt.ServerAddr.Get()
-					_ = uiSt.SelectedKey.Get()
-					_ = uiSt.DirectHost.Get()
-					_ = uiSt.DirectPort.Get()
-					_ = uiSt.SSHSourceMode.Get()
-					_ = uiSt.SavedSSHID.Get()
-					_ = uiSt.SSHHost.Get()
-					_ = uiSt.SSHPort.Get()
-					_ = uiSt.SSHUser.Get()
-					_ = uiSt.InitialDir.Get()
-					_ = uiSt.PrivMode.Get()
-					_ = uiSt.ScreenFPS.Get()
-					var hdcPreview string
-					scheme, hdcPreview = app.SyncHDCNewConnIntoSnapshot(d, snap)
-					if hdcPreview != "" {
-						previewURI = hdcPreview
-					}
-				}
-
-				ui.Column().Style(
-					s.Padding(7, 12),
-					s.Radius(4),
-					s.Background(s.Palette.Background),
-					s.BorderWidth(1),
-					s.BorderColor(s.Palette.Border),
-					s.Gap(2),
-					s.Width(s.Fill),
-				).Children(func() {
-					ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
-						ui.Text(func() string { return app.T("conn.uri_preview") }).
-							Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
-						SecondaryButtonSM(app.T("conn.copy_uri"), func() {
-							app.CopyTextToClipboard(previewURI)
-							app.StatusBanner.Set(app.TP("conn.copied_uri"))
+						ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
+							ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+								ui.Text(func() string { return app.T("conn.driver") }).
+									Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+								ui.SelectNamed(d.SelectedDriver, driverNames, DriverHumanLabel).Style(s.Width(s.Fill))
+							})
+							if showScheme {
+								ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+									ui.Text(func() string { return app.T("conn.scheme") }).
+										Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+									ui.SelectNamed(d.SelectedScheme, schemes, func(sc string) string {
+										return sc + "://"
+									}).Style(s.Width(s.Fill))
+								})
+							}
+							if showInitView {
+								ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+									ui.Text(func() string { return app.T("conn.init_view") }).
+										Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+									ui.SelectNamed(d.InitialView, allowed, func(v string) string {
+										return viewModeDisplayLabelForDriver(app, drvName, ViewMode(v))
+									}).Style(s.Width(s.Fill))
+								})
+							}
 						})
 					})
-					ui.Text(previewURI).
-						Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(s.Palette.Accent), s.SingleLine(true))
+
+					// Capability-Gated Section Switcher (Connection | Framing & CRC | Route & Tunnel)
+					ui.Dynamic(func() {
+						_ = app.Locale.Get()
+						caps := d.activeCapabilities()
+						allowRoute := schemeSupportsNetworkRoute(caps.Scheme)
+						curSec := d.ActiveSection.Peek()
+						if curSec == "framing" && !caps.AllowFraming {
+							d.ActiveSection.Set("basic")
+						} else if curSec == "proxy" && !allowRoute {
+							d.ActiveSection.Set("basic")
+						}
+						if !caps.AllowFraming && !allowRoute {
+							return
+						}
+						_ = WireGuardState(app).Revision.Get()
+						badge := d.ShortRouteBadge()
+						ui.Row().Style(
+							s.Gap(4),
+							s.Padding(3),
+							s.Radius(4),
+							s.Background(s.Palette.Background),
+							s.Width(s.Fill),
+						).Children(func() {
+							renderDialogTabChip(d.ActiveSection, "basic", func() string { return app.T("conn.tab_basic") })
+							if caps.AllowFraming {
+								renderDialogTabChip(d.ActiveSection, "framing", func() string { return app.T("conn.tab_framing") })
+							}
+							if allowRoute {
+								renderDialogTabChip(d.ActiveSection, "proxy", func() string {
+									if badge != "" {
+										return fmt.Sprintf(app.T("route.tab_active_fmt"), badge)
+									}
+									return app.T("route.tab_title")
+								})
+							}
+						})
+					})
+
+					// Pinned above-the-fold Active Tunnel Banner (visible on ALL tabs without scrolling; 1-click Clear Tunnel!)
+					RenderPinnedActiveRouteBanner(app, d)
+
+					// Active Tab Form Content
+					ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+						ui.Dynamic(func() {
+							lang := app.Locale.Get()
+							caps := d.activeCapabilities()
+							sec := d.ActiveSection.Get()
+
+							switch {
+							case sec == "framing" && caps.AllowFraming:
+								fSnap := d.SnapshotConfig("framer", d.framerSchema)
+								renderSchemaSectionResponsive(d, "framer", d.framerSchema, fSnap, lang)
+
+							case sec == "proxy" && schemeSupportsNetworkRoute(caps.Scheme):
+								renderProxyAndTLSSection(app, d)
+
+							default:
+								ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
+									ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+										ui.Text(func() string { return app.T("conn.display_name") }).
+											Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+										ui.TextInput(d.SessionTitle).
+											Placeholder(app.TP("conn.display_name_ph")).
+											Style(s.Width(s.Fill))
+									})
+									ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+										ui.Text(func() string { return app.T("conn.target_folder") }).
+											Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+										RenderConnectionFolderSelector(app, d.TargetFolder)
+									})
+								})
+
+								drvName := d.SelectedDriver.Get()
+								if drvName == "serial" {
+									RenderSerialHardwarePickerSection(app, d, lang)
+									return
+								}
+								if drvName == "libvirt" {
+									RenderNewConnLibvirtSection(app, d)
+									return
+								}
+								if drvName == "pve" {
+									RenderNewConnPVESection(app, d)
+									return
+								}
+								if drvName == "vsphere" {
+									RenderNewConnVSphereSection(app, d)
+									return
+								}
+								if drvName == "k8s" {
+									RenderNewConnK8sSection(app, d)
+									return
+								}
+								if drvName == "ipmi" {
+									RenderNewConnIPMISection(app, d)
+									return
+								}
+								if drvName == "adb" {
+									RenderNewConnADBSection(app, d)
+									return
+								}
+								if drvName == "hdc" {
+									RenderNewConnHDCSection(app, d)
+									return
+								}
+								if drvName == "s3" {
+									RenderNewConnS3PresetHelper(app, d)
+								}
+								if drvName == "mydesk" {
+									RenderNewConnMyDeskDiscoveryHelper(app, d)
+								}
+								RenderNewConnKeyringBar(app, d, drvName)
+								drv, ok := d.Reg.DriverByName(drvName)
+								if !ok {
+									return
+								}
+								schema := drv.Schema()
+								snap := d.SnapshotConfig(drvName, schema)
+								if drvName == "mydesk" {
+									if app.ensureMyDeskRelayMgr().NewConnMode.Get() == myDeskModeRelayID {
+										renderMyDeskRelayIDFormCompact(d, schema, lang)
+									} else {
+										renderMyDeskLANDirectFormCompact(d, schema, lang)
+									}
+								} else {
+									renderSchemaSectionResponsive(d, drvName, schema, snap, lang)
+								}
+							}
+						})
+					})
+
+					// Live Canonical Session URI Preview Bar
+					ui.Dynamic(func() {
+						drvName := d.SelectedDriver.Get()
+						drv, ok := d.Reg.DriverByName(drvName)
+						if !ok {
+							return
+						}
+						schema := drv.Schema()
+						snap := d.SnapshotConfig(drvName, schema)
+						if krID := strings.TrimSpace(app.KeyringState().ConnBoundKeyringID.Get()); krID != "" && DriverSupportsKeyringCredentials(drvName) {
+							snap["keyring_id"] = krID
+						}
+						if drvName == "mydesk" {
+							mgr := app.ensureMyDeskRelayMgr()
+							_ = mgr.NewConnMode.Get()
+							_ = mgr.SelectedConnectRelayID.Get()
+							_ = mgr.Servers.Get()
+							normalizeMyDeskDialogSnapshot(app, snap)
+						}
+						scheme := resolveValidScheme(drv.Meta().Schemes, d.SelectedScheme.Get())
+						if drvName == "serial" && d.SerialPicker != nil {
+							_ = d.SerialPicker.TargetMode.Get()
+							_ = d.SerialPicker.RemoteHost.Get()
+							_ = d.SerialPicker.RemotePort.Get()
+							_ = d.SerialPicker.RemoteUser.Get()
+							_ = d.SerialPicker.UseSudo.Get()
+							scheme, _ = app.SyncSerialRemoteConfigIntoSnapshot(d, snap)
+						}
+						if drvName == "libvirt" {
+							aux := app.ensureKVMAux()
+							_ = aux.ConnHostMode.Get()
+							_ = aux.ConnSavedSSHID.Get()
+							_ = aux.ConnSSHHost.Get()
+							_ = aux.ConnSSHPort.Get()
+							_ = aux.ConnSSHUser.Get()
+							_ = aux.ConnVMTarget.Get()
+							_ = aux.ConnViewMode.Get()
+							_ = aux.ConnAutoStart.Get()
+							_ = aux.ConnGuestUser.Get()
+							scheme = app.SyncLibvirtNewConnIntoSnapshot(d, snap)
+						}
+						var pvePreviewURI string
+						if drvName == "pve" {
+							uiSt := app.ensurePVENewConnUI()
+							_ = uiSt.ConnMode.Get()
+							_ = uiSt.AuthMode.Get()
+							_ = uiSt.SSHSubMode.Get()
+							_ = uiSt.Host.Get()
+							_ = uiSt.Port.Get()
+							_ = uiSt.TokenID.Get()
+							_ = uiSt.Username.Get()
+							_ = uiSt.SavedSSHID.Get()
+							_ = uiSt.SSHHost.Get()
+							_ = uiSt.SSHPort.Get()
+							_ = uiSt.SSHUser.Get()
+							_ = uiSt.Insecure.Get()
+							scheme, pvePreviewURI, _ = app.SyncPVENewConnIntoSnapshot(d, snap)
+						}
+						d.ApplyUnifiedRouteToConfig(scheme, snap, false)
+						previewURI := formatConnectionPreviewURI(scheme, snap, &schema)
+						if drvName == "pve" && pvePreviewURI != "" {
+							previewURI = pvePreviewURI
+						}
+						if drvName == "vsphere" {
+							uiSt := app.ensureVSphereNewConnUI()
+							_ = uiSt.Mode.Get()
+							_ = uiSt.Host.Get()
+							_ = uiSt.Port.Get()
+							_ = uiSt.Username.Get()
+							_ = uiSt.Datacenter.Get()
+							_ = uiSt.Insecure.Get()
+							var vsPreview string
+							scheme, vsPreview = app.SyncVSphereNewConnIntoSnapshot(d, snap)
+							if vsPreview != "" {
+								previewURI = vsPreview
+							}
+						}
+						if drvName == "k8s" {
+							uiSt := app.ensureK8sNewConnUI()
+							_ = uiSt.ConnMode.Get()
+							_ = uiSt.Host.Get()
+							_ = uiSt.Port.Get()
+							_ = uiSt.Token.Get()
+							_ = uiSt.KubeconfigPath.Get()
+							_ = uiSt.ContextName.Get()
+							_ = uiSt.Namespace.Get()
+							_ = uiSt.Insecure.Get()
+							_ = uiSt.SSHSourceMode.Get()
+							_ = uiSt.SavedSSHID.Get()
+							_ = uiSt.SSHHost.Get()
+							_ = uiSt.SSHPort.Get()
+							_ = uiSt.SSHUser.Get()
+							var k8sPreview string
+							scheme, k8sPreview = app.SyncK8sNewConnIntoSnapshot(d, snap)
+							if k8sPreview != "" {
+								previewURI = k8sPreview
+							}
+						}
+						if drvName == "ipmi" {
+							uiSt := app.ensureIPMINewConnUI()
+							_ = uiSt.ConnMode.Get()
+							_ = uiSt.Host.Get()
+							_ = uiSt.RedfishPort.Get()
+							_ = uiSt.IPMIPort.Get()
+							_ = uiSt.Username.Get()
+							_ = uiSt.Password.Get()
+							_ = uiSt.Insecure.Get()
+							_ = uiSt.SSHSourceMode.Get()
+							_ = uiSt.SavedSSHID.Get()
+							_ = uiSt.SSHHost.Get()
+							_ = uiSt.SSHPort.Get()
+							_ = uiSt.SSHUser.Get()
+							var ipmiPreview string
+							scheme, ipmiPreview = app.SyncIPMINewConnIntoSnapshot(d, snap)
+							if ipmiPreview != "" {
+								previewURI = ipmiPreview
+							}
+						}
+						if drvName == "adb" {
+							uiSt := app.ensureADBNewConnUI()
+							_ = uiSt.TransportMode.Get()
+							_ = uiSt.DaemonAddr.Get()
+							_ = uiSt.SelectedSerial.Get()
+							_ = uiSt.DirectHost.Get()
+							_ = uiSt.DirectPort.Get()
+							_ = uiSt.DirectUseTLS.Get()
+							_ = uiSt.SSHSourceMode.Get()
+							_ = uiSt.SavedSSHID.Get()
+							_ = uiSt.SSHHost.Get()
+							_ = uiSt.SSHPort.Get()
+							_ = uiSt.SSHUser.Get()
+							_ = uiSt.InitialDir.Get()
+							_ = uiSt.PrivMode.Get()
+							_ = uiSt.RunAsPkg.Get()
+							_ = uiSt.ScreenFPS.Get()
+							var adbPreview string
+							scheme, adbPreview = app.SyncADBNewConnIntoSnapshot(d, snap)
+							if adbPreview != "" {
+								previewURI = adbPreview
+							}
+						}
+						if drvName == "hdc" {
+							uiSt := app.ensureHDCNewConnUI()
+							_ = uiSt.TransportMode.Get()
+							_ = uiSt.ServerAddr.Get()
+							_ = uiSt.SelectedKey.Get()
+							_ = uiSt.DirectHost.Get()
+							_ = uiSt.DirectPort.Get()
+							_ = uiSt.SSHSourceMode.Get()
+							_ = uiSt.SavedSSHID.Get()
+							_ = uiSt.SSHHost.Get()
+							_ = uiSt.SSHPort.Get()
+							_ = uiSt.SSHUser.Get()
+							_ = uiSt.InitialDir.Get()
+							_ = uiSt.PrivMode.Get()
+							_ = uiSt.ScreenFPS.Get()
+							var hdcPreview string
+							scheme, hdcPreview = app.SyncHDCNewConnIntoSnapshot(d, snap)
+							if hdcPreview != "" {
+								previewURI = hdcPreview
+							}
+						}
+
+						ui.Column().Style(
+							s.Padding(7, 12),
+							s.Radius(4),
+							s.Background(s.Palette.Background),
+							s.BorderWidth(1),
+							s.BorderColor(s.Palette.Border),
+							s.Gap(2),
+							s.Width(s.Fill),
+						).Children(func() {
+							ui.Row().Style(s.Justify(s.SpaceBetween), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+								ui.Text(func() string { return app.T("conn.uri_preview") }).
+									Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+								SecondaryButtonSM(app.T("conn.copy_uri"), func() {
+									app.CopyTextToClipboard(previewURI)
+									app.StatusBanner.Set(app.TP("conn.copied_uri"))
+								})
+							})
+							ui.Text(previewURI).
+								Style(s.Font("monospace"), s.FontSize(11.5), s.TextColor(s.Palette.Accent), s.SingleLine(true))
+						})
+					})
 				})
-			})
-			})
 			})
 
 			ui.Show(func() bool { return d.ValidationErr.Get() != "" }, func() {
@@ -1730,8 +1729,6 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 		return
 	}
 
-
-
 	if drvName == "pve" {
 		app.OpenPVEWorkbenchTab(uri, pveBoundSSHTab)
 		return
@@ -1972,7 +1969,6 @@ func DeriveDefaultConnectionTitle(scheme string, cfg map[string]any, rawURI stri
 	}
 	return path
 }
-
 
 // renderMyDeskLANDirectFormCompact renders ONLY Direct IP/Tunnel-relevant MyDesk fields in a clean 2-column grid,
 // hiding Public Relay Device-ID / Relay Override / Relay Auth Token clutter when Direct LAN IP mode is active.

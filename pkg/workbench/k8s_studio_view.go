@@ -194,9 +194,20 @@ func (a *AppState) resetK8sNewConnUI() {
 }
 
 func (a *AppState) loadKubeconfigContextsIntoSignal(kcPath string, optsSig *ui.Signal[[]string], selSig *ui.Signal[string]) {
-	kc, err := k8sproto.LoadKubeconfigFile(kcPath)
+	a.loadKubeconfigContextsInternal(kcPath, optsSig, selSig, nil, false)
+}
+
+func (a *AppState) loadKubeconfigContextsInternal(kcPath string, optsSig *ui.Signal[[]string], selSig *ui.Signal[string], nsSig *ui.Signal[string], silent bool) {
+	cleanPath := strings.TrimSpace(kcPath)
+	if cleanPath == "" {
+		if !silent && a != nil {
+			a.ToastError("Kubeconfig", a.TP("k8s.err_target_required"))
+		}
+		return
+	}
+	kc, err := k8sproto.LoadKubeconfigFile(cleanPath)
 	if err != nil {
-		if a != nil {
+		if !silent && a != nil {
 			a.ToastError("Kubeconfig", err.Error())
 		}
 		return
@@ -207,11 +218,26 @@ func (a *AppState) loadKubeconfigContextsIntoSignal(kcPath string, optsSig *ui.S
 	}
 	sort.Strings(names)
 	optsSig.Set(names)
-	if strings.TrimSpace(selSig.Peek()) == "" {
+	curSel := strings.TrimSpace(selSig.Peek())
+	found := false
+	for _, n := range names {
+		if n == curSel {
+			found = true
+			break
+		}
+	}
+	if !found {
 		if kc.CurrentContext != "" {
-			selSig.Set(kc.CurrentContext)
+			curSel = kc.CurrentContext
+			selSig.Set(curSel)
 		} else if len(names) > 0 {
-			selSig.Set(names[0])
+			curSel = names[0]
+			selSig.Set(curSel)
+		}
+	}
+	if nsSig != nil && curSel != "" {
+		if ctxEntry, ok := kc.Contexts[curSel]; ok && strings.TrimSpace(ctxEntry.Namespace) != "" {
+			nsSig.Set(strings.TrimSpace(ctxEntry.Namespace))
 		}
 	}
 }
@@ -338,6 +364,7 @@ func (a *AppState) LoadK8sBookmarkIntoDialog(bm Bookmark) bool {
 		st.ConnMode.Set("kubeconfig")
 		st.KubeconfigPath.Set(cfg.KubeconfigPath)
 		st.ContextName.Set(cfg.ContextName)
+		a.loadKubeconfigContextsInternal(cfg.KubeconfigPath, st.ContextOptions, st.ContextName, nil, true)
 	default:
 		st.ConnMode.Set("token")
 		st.Host.Set(cfg.Host)
@@ -389,6 +416,9 @@ func RenderNewConnK8sSection(app *AppState, d *NewConnDialogState) {
 					ui.ButtonBase().Label(lbl).OnClick(func() {
 						st.ConnMode.Set(mID)
 						d.ValidationErr.Set("")
+						if mID == "kubeconfig" && len(st.ContextOptions.Peek()) == 0 {
+							app.loadKubeconfigContextsInternal(st.KubeconfigPath.Peek(), st.ContextOptions, st.ContextName, st.Namespace, true)
+						}
 					}).Style(
 						s.Grow(1), s.Basis(0), s.MinWidth(110), s.Height(26), s.Padding(0, 8),
 						s.Align(s.Center), s.Justify(s.Center), s.Radius(3),
@@ -404,20 +434,33 @@ func RenderNewConnK8sSection(app *AppState, d *NewConnDialogState) {
 			_ = app.Locale.Get()
 			switch st.ConnMode.Get() {
 			case "kubeconfig":
+				if len(st.ContextOptions.Peek()) == 0 && strings.TrimSpace(st.KubeconfigPath.Peek()) != "" {
+					app.loadKubeconfigContextsInternal(st.KubeconfigPath.Peek(), st.ContextOptions, st.ContextName, st.Namespace, true)
+				}
 				ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 					ui.Row().Style(s.Gap(8), s.Align(s.End), s.Width(s.Fill)).Children(func() {
 						labeledFlexControl(func() string { return app.T("k8s.kubeconfig_path") + " *" }, func() {
-							ui.TextInput(st.KubeconfigPath).Placeholder("~/.kube/config").Label("K8s Kubeconfig Path").Style(s.Width(s.Fill))
+							ui.TextInput(st.KubeconfigPath).Placeholder("~/.kube/config").OnSubmit(func() {
+								app.loadKubeconfigContextsInternal(st.KubeconfigPath.Peek(), st.ContextOptions, st.ContextName, st.Namespace, false)
+							}).Label("K8s Kubeconfig Path").Style(s.Width(s.Fill))
+						})
+						SecondaryButtonSM(app.T("k8s.btn_browse_kc"), func() {
+							app.OpenVisualFilePicker(PickerOpenFile, app.TP("k8s.kubeconfig_path"), st.KubeconfigPath.Peek(), []string{".yaml", ".yml", ".conf"}, func(chosen string) {
+								st.KubeconfigPath.Set(chosen)
+								app.loadKubeconfigContextsInternal(chosen, st.ContextOptions, st.ContextName, st.Namespace, false)
+							})
 						})
 						SecondaryButtonSM(app.T("k8s.btn_load_ctx"), func() {
-							app.loadKubeconfigContextsIntoSignal(st.KubeconfigPath.Peek(), st.ContextOptions, st.ContextName)
+							app.loadKubeconfigContextsInternal(st.KubeconfigPath.Peek(), st.ContextOptions, st.ContextName, st.Namespace, false)
 						})
 					})
 					ui.Dynamic(func() {
 						ctxs := st.ContextOptions.Get()
 						labeledFullWidthControl(func() string { return app.T("k8s.kubeconfig_ctx") }, func() {
 							if len(ctxs) > 0 {
-								ui.Select(st.ContextName, ctxs).Style(s.Width(s.Fill))
+								ui.Select(st.ContextName, ctxs).OnChange(func() {
+									app.loadKubeconfigContextsInternal(st.KubeconfigPath.Peek(), st.ContextOptions, st.ContextName, st.Namespace, true)
+								}).Style(s.Width(s.Fill))
 							} else {
 								ui.TextInput(st.ContextName).Placeholder("current-context").Label("K8s Context").Style(s.Width(s.Fill))
 							}
@@ -494,18 +537,29 @@ func RenderNewConnK8sSection(app *AppState, d *NewConnDialogState) {
 
 		ui.Dynamic(func() {
 			_ = app.Locale.Get()
-			ui.Row().Style(s.Gap(10), s.Align(s.End), s.Width(s.Fill)).Children(func() {
-				labeledFlexControl(func() string { return app.T("k8s.default_ns") }, func() {
-					ui.TextInput(st.Namespace).Placeholder("default").Label("K8s Default Namespace").Style(s.Width(s.Fill))
+			curNS := strings.TrimSpace(st.Namespace.Get())
+			ui.Column().Style(s.Gap(4), s.Width(s.Fill)).Children(func() {
+				ui.Row().Style(s.Gap(10), s.Align(s.End), s.Width(s.Fill)).Children(func() {
+					labeledFlexControl(func() string { return app.T("k8s.default_ns") }, func() {
+						ui.TextInput(st.Namespace).Placeholder("default").Label("K8s Default Namespace").Style(s.Width(s.Fill))
+					})
+					ui.Row().Style(
+						s.Grow(1), s.Basis(0), s.Height(30), s.Padding(0, 10),
+						s.Align(s.Center), s.Justify(s.SpaceBetween),
+						s.Radius(4), s.Background(s.Palette.Background),
+						s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+					).Children(func() {
+						ui.Text(app.T("k8s.skip_tls")).Style(s.FontSize(11.5), s.SingleLine(true))
+						ui.Switch(st.Insecure, "").Label("K8s Skip TLS")
+					})
 				})
-				ui.Row().Style(
-					s.Grow(1), s.Basis(0), s.Height(30), s.Padding(0, 10),
-					s.Align(s.Center), s.Justify(s.SpaceBetween),
-					s.Radius(4), s.Background(s.Palette.Background),
-					s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-				).Children(func() {
-					ui.Text(app.T("k8s.skip_tls")).Style(s.FontSize(11.5), s.SingleLine(true))
-					ui.Switch(st.Insecure, "").Label("K8s Skip TLS")
+				ui.Row().Style(s.Gap(5), s.Wrap(true)).Children(func() {
+					for _, nsPreset := range []string{"default", "kube-system"} {
+						nsVal := nsPreset
+						GhostPillButton(nsVal, nsVal, curNS == nsVal, func() {
+							st.Namespace.Set(nsVal)
+						})
+					}
 				})
 			})
 		})
@@ -534,26 +588,26 @@ type K8sStudioState struct {
 	ErrorText   *ui.Signal[string]
 	ClusterInfo *ui.Signal[string]
 
-	ActiveTab    *ui.Signal[string] // "overview", "workloads", "pods", "network"
-	Namespace    *ui.Signal[string] // "all" or specific namespace
-	SearchQuery  *ui.Signal[string]
-	Inventory    *ui.Signal[*k8sproto.ClusterInventory]
+	ActiveTab   *ui.Signal[string] // "overview", "workloads", "pods", "network"
+	Namespace   *ui.Signal[string] // "all" or specific namespace
+	SearchQuery *ui.Signal[string]
+	Inventory   *ui.Signal[*k8sproto.ClusterInventory]
 
 	// Workloads
 	SelectedWorkloadKey *ui.Signal[string] // "Kind/Namespace/Name"
 	ScaleInput          *ui.Signal[string]
 
 	// Pods & Live Logs / Manifest Inspector
-	SelectedPodKey       *ui.Signal[string] // "Namespace/Name"
-	SelectedContainer    *ui.Signal[string]
-	PodDetailMode        *ui.Signal[string] // "logs" or "manifest"
-	PodLogs              *ui.Signal[[]string]
-	PodLogPaused         *ui.Signal[bool]
-	PodLogFilter         *ui.Signal[string]
-	ManifestText         *ui.Signal[string]
-	logMu                sync.Mutex
-	logCancel            context.CancelFunc
-	logBoundTarget       string
+	SelectedPodKey    *ui.Signal[string] // "Namespace/Name"
+	SelectedContainer *ui.Signal[string]
+	PodDetailMode     *ui.Signal[string] // "logs" or "manifest"
+	PodLogs           *ui.Signal[[]string]
+	PodLogPaused      *ui.Signal[bool]
+	PodLogFilter      *ui.Signal[string]
+	ManifestText      *ui.Signal[string]
+	logMu             sync.Mutex
+	logCancel         context.CancelFunc
+	logBoundTarget    string
 
 	// Port-Forward
 	PFPodKey     *ui.Signal[string]
@@ -1164,9 +1218,18 @@ func renderK8sInlineConnCard(app *AppState, tab *TabSession, st *K8sStudioState)
 		ui.Dynamic(func() {
 			_ = app.Locale.Get()
 			if st.Mode.Get() == "kubeconfig" {
+				if len(st.ContextOptions.Peek()) == 0 && strings.TrimSpace(st.KubeconfigPath.Peek()) != "" {
+					app.loadKubeconfigContextsInternal(st.KubeconfigPath.Peek(), st.ContextOptions, st.ContextName, nil, true)
+				}
 				ui.Row().Style(s.Gap(8), s.Align(s.End), s.Width(s.Fill)).Children(func() {
 					labeledFlexControl(func() string { return app.T("k8s.kubeconfig_path") }, func() {
 						ui.TextInput(st.KubeconfigPath).Placeholder("~/.kube/config").Label("Studio Kubeconfig Path").Style(s.Width(s.Fill))
+					})
+					SecondaryButtonSM(app.T("k8s.btn_browse_kc"), func() {
+						app.OpenVisualFilePicker(PickerOpenFile, app.TP("k8s.kubeconfig_path"), st.KubeconfigPath.Peek(), []string{".yaml", ".yml", ".conf"}, func(chosen string) {
+							st.KubeconfigPath.Set(chosen)
+							app.loadKubeconfigContextsIntoSignal(chosen, st.ContextOptions, st.ContextName)
+						})
 					})
 					SecondaryButtonSM(app.T("k8s.btn_load_ctx"), func() {
 						app.loadKubeconfigContextsIntoSignal(st.KubeconfigPath.Peek(), st.ContextOptions, st.ContextName)
@@ -1267,7 +1330,7 @@ func renderK8sOverviewSubtab(app *AppState, st *K8sStudioState) {
 							ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
 								ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 									ui.Text(n.Name).Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Semibold))
-									ui.Text("[" + n.Roles + "]").Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+									ui.Text("["+n.Roles+"]").Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
 									ui.Text(stTxt).Style(s.Font("monospace"), s.FontSize(10.5), s.FontWeight(s.Bold), s.TextColor(s.Hex(stCol)))
 								})
 								ui.Text(fmt.Sprintf("%s · CPU %s · RAM %s · %s (%s)", n.InternalIP, n.CPUCapacity, n.MemCapacity, n.Version, n.OSImage)).
@@ -1320,8 +1383,8 @@ func renderK8sOverviewSubtab(app *AppState, st *K8sStudioState) {
 						}
 						ui.Row().Style(s.Gap(8), s.Align(s.Start), s.Padding(4, 6), s.Width(s.Fill)).Children(func() {
 							ui.Text(ev.Type).Style(s.Font("monospace"), s.FontSize(10.5), s.FontWeight(s.Bold), s.TextColor(s.Hex(col)), s.Shrink(0))
-							ui.Text(ev.Namespace + "/" + ev.InvolvedObject).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
-							ui.Text(ev.Reason + ": " + ev.Message).Style(s.Font("monospace"), s.FontSize(10.5), s.SingleLine(true))
+							ui.Text(ev.Namespace+"/"+ev.InvolvedObject).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.Shrink(0))
+							ui.Text(ev.Reason+": "+ev.Message).Style(s.Font("monospace"), s.FontSize(10.5), s.SingleLine(true))
 						})
 					}
 				})
@@ -1468,7 +1531,7 @@ func renderK8sWorkloadsSubtab(app *AppState, st *K8sStudioState) {
 							border = s.Hex(k8sAccentHex)
 						}
 						ui.Row().
-							Label("K8s Workload: " + wKey).
+							Label("K8s Workload: "+wKey).
 							OnClick(func() {
 								st.SelectedWorkloadKey.Set(wKey)
 								st.ScaleInput.Set(strconv.Itoa(w.DesiredReplicas))
@@ -1484,8 +1547,8 @@ func renderK8sWorkloadsSubtab(app *AppState, st *K8sStudioState) {
 							Children(func() {
 								ui.Column().Style(s.Gap(2), s.Grow(1), s.MinWidth(0)).Children(func() {
 									ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-										ui.Text("[" + w.Kind + "]").Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Hex(k8sAccentHex)))
-										ui.Text(w.Namespace + "/" + w.Name).Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Semibold))
+										ui.Text("["+w.Kind+"]").Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Hex(k8sAccentHex)))
+										ui.Text(w.Namespace+"/"+w.Name).Style(s.Font("monospace"), s.FontSize(12), s.FontWeight(s.Semibold))
 									})
 									ui.Text(w.Images).Style(s.Font("monospace"), s.FontSize(10.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 								})
@@ -1527,13 +1590,15 @@ func renderK8sPodsSubtab(app *AppState, st *K8sStudioState) {
 				s.Background(s.Palette.Surface),
 				s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border),
 			).Children(func() {
-				ui.Text(selPod).Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Hex(k8sAccentHex)))
+				ui.Box().Style(s.MinWidth(0), s.Shrink(1)).Children(func() {
+					ui.Text(selPod).Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Semibold), s.TextColor(s.Hex(k8sAccentHex)), s.SingleLine(true))
+				})
 				if len(containers) > 0 {
 					ui.Select(st.SelectedContainer, containers).OnChange(func() {
 						if st.PodDetailMode.Peek() == "logs" {
 							ensureK8sPodLogStream(app, st)
 						}
-					}).Style(s.Width(135))
+					}).Style(s.Width(96))
 				}
 				ui.Spacer()
 
@@ -1557,6 +1622,18 @@ func renderK8sPodsSubtab(app *AppState, st *K8sStudioState) {
 				})
 				SecondaryButtonSM(app.T("k8s.btn_pod_files"), func() {
 					openPodTab(ViewModeVFS)
+				})
+				SecondaryButtonSM(app.T("k8s.btn_pod_pf"), func() {
+					pKey := strings.TrimSpace(st.SelectedPodKey.Peek())
+					parts := strings.SplitN(pKey, "/", 2)
+					if len(parts) != 2 {
+						return
+					}
+					targetPort := resolvePodDefaultPort(st.Inventory.Peek(), parts[0], parts[1])
+					st.PFPodKey.Set(pKey)
+					st.PFLocalPort.Set("0")
+					st.PFRemotePort.Set(strconv.Itoa(targetPort))
+					startK8sQuickPortForwardAsync(app, st, parts[0], parts[1], 0, targetPort)
 				})
 				GhostPillButton(app.T("k8s.btn_pod_logs"), "", curDetail == "logs", func() {
 					st.PodDetailMode.Set("logs")
@@ -1647,7 +1724,7 @@ func renderK8sPodsSubtab(app *AppState, st *K8sStudioState) {
 							border = s.Hex(k8sAccentHex)
 						}
 						ui.Row().
-							Label("K8s Pod: " + pKey).
+							Label("K8s Pod: "+pKey).
 							OnClick(func() {
 								st.SelectedPodKey.Set(pKey)
 								if len(p.Containers) > 0 {
@@ -1686,7 +1763,10 @@ func renderK8sPodsSubtab(app *AppState, st *K8sStudioState) {
 		ui.Show(func() bool { return st.PodDetailMode.Get() == "logs" }, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).Children(func() {
 				ui.Row().Style(s.Width(s.Fill), s.Padding(4, 12), s.Gap(6), s.Align(s.Center), s.Background(s.Palette.Surface)).Children(func() {
-					ui.Dynamic(func() { _ = app.Locale.Get(); ui.TextInput(st.PodLogFilter).Placeholder(app.T("k8s.log_filter_ph")).Label("K8s Pod Log Filter").Style(s.Grow(1)) })
+					ui.Dynamic(func() {
+						_ = app.Locale.Get()
+						ui.TextInput(st.PodLogFilter).Placeholder(app.T("k8s.log_filter_ph")).Label("K8s Pod Log Filter").Style(s.Grow(1))
+					})
 					ui.Dynamic(func() {
 						paused := st.PodLogPaused.Get()
 						lbl := app.T("adb.log_pause")
@@ -1757,6 +1837,118 @@ func renderK8sPodsSubtab(app *AppState, st *K8sStudioState) {
 	})
 }
 
+func resolvePodDetectedPorts(inv *k8sproto.ClusterInventory, ns, podName string) []int {
+	if inv == nil {
+		return nil
+	}
+	for _, p := range inv.Pods {
+		if p.Namespace == ns && p.Name == podName {
+			return p.ContainerPorts
+		}
+	}
+	return nil
+}
+
+func resolvePodDefaultPort(inv *k8sproto.ClusterInventory, ns, podName string) int {
+	if ports := resolvePodDetectedPorts(inv, ns, podName); len(ports) > 0 && ports[0] > 0 {
+		return ports[0]
+	}
+	return 8080
+}
+
+func resolveBackingPodForService(inv *k8sproto.ClusterInventory, sv k8sproto.ServiceSummary) (podName string, targetPort int) {
+	if inv == nil {
+		return "", 0
+	}
+	// 1. Exact Kubernetes label selector match
+	if len(sv.Selector) > 0 {
+		for _, p := range inv.Pods {
+			if p.Namespace != sv.Namespace || p.Phase != "Running" {
+				continue
+			}
+			matched := true
+			for k, v := range sv.Selector {
+				if p.Labels[k] != v {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				port := sv.TargetPort
+				if port <= 0 && len(p.ContainerPorts) > 0 {
+					port = p.ContainerPorts[0]
+				}
+				if port <= 0 {
+					port = parseFirstPortNumber(sv.Ports)
+				}
+				return p.Name, port
+			}
+		}
+	}
+	// 2. Ergonomic name-stem fallback when selector is omitted
+	stem := sv.Name
+	for _, suf := range []string{"-svc", "-service", "-headless", "-lb", "-internal"} {
+		stem = strings.TrimSuffix(stem, suf)
+	}
+	for _, p := range inv.Pods {
+		if p.Namespace != sv.Namespace {
+			continue
+		}
+		if strings.HasPrefix(p.Name, stem) || strings.HasPrefix(p.Name, sv.Name) {
+			port := sv.TargetPort
+			if len(p.ContainerPorts) > 0 && (port <= 0 || port == 443 || port == 80) {
+				port = p.ContainerPorts[0]
+			}
+			if port <= 0 {
+				port = parseFirstPortNumber(sv.Ports)
+			}
+			if port <= 0 {
+				port = 8080
+			}
+			return p.Name, port
+		}
+	}
+	return "", 0
+}
+
+func parseFirstPortNumber(portsText string) int {
+	tok := strings.TrimSpace(portsText)
+	for i, r := range tok {
+		if r < '0' || r > '9' {
+			tok = tok[:i]
+			break
+		}
+	}
+	p, _ := strconv.Atoi(tok)
+	return p
+}
+
+func startK8sQuickPortForwardAsync(app *AppState, st *K8sStudioState, ns, podName string, localPort, remotePort int) {
+	st.mu.Lock()
+	cli := st.client
+	st.mu.Unlock()
+	if cli == nil {
+		return
+	}
+	if remotePort <= 0 {
+		remotePort = 8080
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		info, err := cli.StartPortForward(ctx, ns, podName, localPort, remotePort)
+		app.PostUI(func() {
+			if err != nil {
+				app.ToastError("Port-Forward", err.Error())
+				return
+			}
+			app.ToastSuccess("Port-Forward", fmt.Sprintf("%s -> %s:%d", info.LocalAddr, info.PodName, info.RemotePort))
+			st.pollBurst.Trigger(10 * time.Second)
+			RefreshK8sStudioSilent(app, st)
+		})
+	}()
+}
+
 func renderK8sNetworkSubtab(app *AppState, st *K8sStudioState) {
 	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Grow(1)).Children(func() {
 		ui.Column().Style(s.Padding(12, 14), s.Gap(12), s.Width(s.Fill)).Children(func() {
@@ -1779,9 +1971,23 @@ func renderK8sNetworkSubtab(app *AppState, st *K8sStudioState) {
 								podKeys = append(podKeys, p.Namespace+"/"+p.Name)
 							}
 						}
+						if len(podKeys) > 0 && strings.TrimSpace(st.PFPodKey.Peek()) == "" {
+							st.PFPodKey.Set(podKeys[0])
+							if parts := strings.SplitN(podKeys[0], "/", 2); len(parts) == 2 {
+								if dp := resolvePodDefaultPort(inv, parts[0], parts[1]); dp > 0 {
+									st.PFRemotePort.Set(strconv.Itoa(dp))
+								}
+							}
+						}
 						labeledFlexControl(func() string { return app.T("k8s.pf_pod") }, func() {
 							if len(podKeys) > 0 {
-								ui.Select(st.PFPodKey, podKeys).Style(s.Width(s.Fill))
+								ui.Select(st.PFPodKey, podKeys).OnChange(func() {
+									if parts := strings.SplitN(strings.TrimSpace(st.PFPodKey.Peek()), "/", 2); len(parts) == 2 {
+										if dp := resolvePodDefaultPort(st.Inventory.Peek(), parts[0], parts[1]); dp > 0 {
+											st.PFRemotePort.Set(strconv.Itoa(dp))
+										}
+									}
+								}).Style(s.Width(s.Fill))
 							} else {
 								ui.TextInput(st.PFPodKey).Placeholder("default/pod-name").Label("K8s PF Pod").Style(s.Width(s.Fill))
 							}
@@ -1796,33 +2002,40 @@ func renderK8sNetworkSubtab(app *AppState, st *K8sStudioState) {
 					ui.Dynamic(func() {
 						_ = app.Locale.Get()
 						ui.PrimaryButton(app.T("k8s.pf_start_btn")).OnClick(func() {
-							st.mu.Lock()
-							cli := st.client
-							st.mu.Unlock()
-							if cli == nil {
-								return
-							}
 							parts := strings.SplitN(strings.TrimSpace(st.PFPodKey.Peek()), "/", 2)
 							if len(parts) != 2 {
-								app.ToastError("Port-Forward", "Please select a valid namespace/pod target")
+								app.ToastError("Port-Forward", "Please select a valid Pod target")
 								return
 							}
 							lp, _ := strconv.Atoi(strings.TrimSpace(st.PFLocalPort.Peek()))
 							rp, _ := strconv.Atoi(strings.TrimSpace(st.PFRemotePort.Peek()))
-							go func() {
-								ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-								defer cancel()
-								info, err := cli.StartPortForward(ctx, parts[0], parts[1], lp, rp)
-								app.PostUI(func() {
-									if err != nil {
-										app.ToastError("Port-Forward", err.Error())
-										return
-									}
-									app.ToastSuccess("Port-Forward", fmt.Sprintf("%s -> %s:%d", info.LocalAddr, info.PodName, info.RemotePort))
-									RefreshK8sStudioSilent(app, st)
-								})
-							}()
+							startK8sQuickPortForwardAsync(app, st, parts[0], parts[1], lp, rp)
 						})
+					})
+				})
+
+				// Detected Container Ports Quick-Pick Pills for Selected Pod
+				ui.Dynamic(func() {
+					_ = app.Locale.Get()
+					inv := st.Inventory.Get()
+					pKey := strings.TrimSpace(st.PFPodKey.Get())
+					curRP := strings.TrimSpace(st.PFRemotePort.Get())
+					parts := strings.SplitN(pKey, "/", 2)
+					var ports []int
+					if len(parts) == 2 {
+						ports = resolvePodDetectedPorts(inv, parts[0], parts[1])
+					}
+					if len(ports) == 0 {
+						ports = []int{8080, 80, 443, 3000, 6379, 5432}
+					}
+					ui.Row().Style(s.Gap(5), s.Align(s.Center), s.Wrap(true), s.Width(s.Fill)).Children(func() {
+						ui.Text(app.T("k8s.pf_detected_ports")).Style(s.FontSize(10.5), s.TextColor(s.Palette.TextMuted))
+						for _, pNum := range ports {
+							pStr := strconv.Itoa(pNum)
+							GhostPillButton(pStr, "Port "+pStr, curRP == pStr, func() {
+								st.PFRemotePort.Set(pStr)
+							})
+						}
 					})
 				})
 
@@ -1845,14 +2058,20 @@ func renderK8sNetworkSubtab(app *AppState, st *K8sStudioState) {
 							).Children(func() {
 								ui.Text(fmt.Sprintf("%s -> %s/%s:%d", pf.LocalAddr, pf.Namespace, pf.PodName, pf.RemotePort)).
 									Style(s.Font("monospace"), s.FontSize(11.5))
-								SecondaryButtonSM(app.T("k8s.pf_stop_btn"), func() {
-									st.mu.Lock()
-									cli := st.client
-									st.mu.Unlock()
-									if cli != nil {
-										_ = cli.StopPortForward(pf.ID)
-										RefreshK8sStudioSilent(app, st)
-									}
+								ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+									GhostPillButton(app.T("k8s.pf_copy_addr"), pf.LocalAddr, false, func() {
+										app.CopyTextToClipboard(pf.LocalAddr)
+										app.ToastSuccess(app.TP("k8s.pf_copy_addr"), pf.LocalAddr)
+									})
+									SecondaryButtonSM(app.T("k8s.pf_stop_btn"), func() {
+										st.mu.Lock()
+										cli := st.client
+										st.mu.Unlock()
+										if cli != nil {
+											_ = cli.StopPortForward(pf.ID)
+											RefreshK8sStudioSilent(app, st)
+										}
+									})
 								})
 							})
 						}
@@ -1860,7 +2079,7 @@ func renderK8sNetworkSubtab(app *AppState, st *K8sStudioState) {
 				})
 			})
 
-			// 2. Cluster Services Table Card
+			// 2. Cluster Services Table Card with 1-Click Local Port-Forward
 			ui.Dynamic(func() {
 				_ = app.Locale.Get()
 				inv := st.Inventory.Get()
@@ -1875,7 +2094,8 @@ func renderK8sNetworkSubtab(app *AppState, st *K8sStudioState) {
 					s.Gap(6), s.Width(s.Fill),
 				).Children(func() {
 					ui.Text(app.T("k8s.sec_services")).Style(s.FontSize(12.5), s.FontWeight(s.Semibold), s.TextColor(s.Hex(k8sAccentHex)))
-					for _, sv := range inv.Services {
+					for _, svItem := range inv.Services {
+						sv := svItem
 						if q != "" && !strings.Contains(strings.ToLower(sv.Name), q) && !strings.Contains(strings.ToLower(sv.ClusterIP), q) {
 							continue
 						}
@@ -1886,10 +2106,23 @@ func renderK8sNetworkSubtab(app *AppState, st *K8sStudioState) {
 							s.BorderWidth(1), s.BorderColor(s.Palette.Border),
 							s.Width(s.Fill),
 						).Children(func() {
-							ui.Text(fmt.Sprintf("[%s] %s/%s", sv.Type, sv.Namespace, sv.Name)).
-								Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Semibold))
-							ui.Text(fmt.Sprintf("ClusterIP: %s · Ext: %s · %s", sv.ClusterIP, sv.ExternalIP, sv.Ports)).
-								Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.TextMuted))
+							ui.Column().Style(s.Gap(2), s.MinWidth(0), s.Grow(1)).Children(func() {
+								ui.Text(fmt.Sprintf("[%s] %s/%s", sv.Type, sv.Namespace, sv.Name)).
+									Style(s.Font("monospace"), s.FontSize(11.5), s.FontWeight(s.Semibold), s.SingleLine(true))
+								ui.Text(fmt.Sprintf("ClusterIP: %s · Ext: %s · %s", sv.ClusterIP, sv.ExternalIP, sv.Ports)).
+									Style(s.Font("monospace"), s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
+							})
+							SecondaryButtonSM(app.T("k8s.btn_svc_pf"), func() {
+								podName, targetPort := resolveBackingPodForService(st.Inventory.Peek(), sv)
+								if podName == "" {
+									app.ToastWarn(sv.Name, fmt.Sprintf(app.TP("k8s.err_svc_no_pod"), sv.Namespace))
+									return
+								}
+								st.PFPodKey.Set(sv.Namespace + "/" + podName)
+								st.PFLocalPort.Set("0")
+								st.PFRemotePort.Set(strconv.Itoa(targetPort))
+								startK8sQuickPortForwardAsync(app, st, sv.Namespace, podName, 0, targetPort)
+							})
 						})
 					}
 				})
