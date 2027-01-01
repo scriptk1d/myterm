@@ -16,6 +16,8 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/hex"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -125,9 +127,10 @@ func ReadWirePacket(r io.Reader) (WirePacket, error) {
 
 // Identity holds the client RSA-2048 keypair and self-signed TLS certificate for ADB AUTH and STLS.
 type Identity struct {
-	PrivateKey *rsa.PrivateKey
-	CertTLS    tls.Certificate
-	ADBPubLine []byte // Null-terminated Base64 Android RSAPublicKey struct + " myterm@host\x00"
+	PrivateKey    *rsa.PrivateKey
+	CertTLS       tls.Certificate
+	ADBPubLine    []byte // Null-terminated Base64 Android RSAPublicKey struct + " myterm@host\x00"
+	SPKISHA256Hex string // Uppercase SHA-256 hex of DER SubjectPublicKeyInfo for Android AdbKey-0 matching
 }
 
 var (
@@ -137,6 +140,73 @@ var (
 
 // DefaultIdentity loads or generates a persistent RSA-2048 ADB keypair under the user's config directory
 // (falling back cleanly to an in-memory keypair if disk storage is unavailable).
+func candidateLocalADBKeyPaths() []string {
+	var paths []string
+	if vendor := strings.TrimSpace(os.Getenv("ADB_VENDOR_KEYS")); vendor != "" {
+		for _, p := range filepath.SplitList(vendor) {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			if st, err := os.Stat(p); err == nil && st.IsDir() {
+				paths = append(paths, filepath.Join(p, "adbkey"))
+			} else {
+				paths = append(paths, p)
+			}
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		paths = append(paths, filepath.Join(home, ".android", "adbkey"))
+	}
+	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
+		paths = append(paths, filepath.Join(cfgDir, "myterm", "adb_rsa_key.pem"))
+	}
+	return paths
+}
+
+// AllLocalIdentities loads all valid RSA-2048 ADB identities from $ADB_VENDOR_KEYS, ~/.android/adbkey, and myterm config.
+func AllLocalIdentities() []*Identity {
+	var out []*Identity
+	seen := make(map[string]bool)
+	for _, p := range candidateLocalADBKeyPaths() {
+		if pemBytes, err := os.ReadFile(p); err == nil {
+			if id, pErr := IdentityFromPEM(pemBytes); pErr == nil && !seen[id.SPKISHA256Hex] {
+				seen[id.SPKISHA256Hex] = true
+				out = append(out, id)
+			}
+		}
+	}
+	return out
+}
+
+func selectClientCertificateHook(primary *Identity) func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+	candidates := AllLocalIdentities()
+	return func(cri *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		if cri != nil && len(cri.AcceptableCAs) > 0 {
+			all := make([]*Identity, 0, 1+len(candidates))
+			if primary != nil {
+				all = append(all, primary)
+			}
+			all = append(all, candidates...)
+			for _, caRaw := range cri.AcceptableCAs {
+				caUpper := strings.ToUpper(string(caRaw))
+				for _, cand := range all {
+					if cand != nil && cand.SPKISHA256Hex != "" && strings.Contains(caUpper, cand.SPKISHA256Hex) {
+						return &cand.CertTLS, nil
+					}
+				}
+			}
+		}
+		if primary != nil {
+			return &primary.CertTLS, nil
+		}
+		if len(candidates) > 0 {
+			return &candidates[0].CertTLS, nil
+		}
+		return &tls.Certificate{}, nil
+	}
+}
+
 func DefaultIdentity() (*Identity, error) {
 	defaultIdentityMu.Lock()
 	defer defaultIdentityMu.Unlock()
@@ -144,25 +214,19 @@ func DefaultIdentity() (*Identity, error) {
 		return cachedIdentity, nil
 	}
 
-	var keyPath string
-	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
-		keyPath = filepath.Join(cfgDir, "myterm", "adb_rsa_key.pem")
-		if pemBytes, rErr := os.ReadFile(keyPath); rErr == nil {
+	// Prioritize $ADB_VENDOR_KEYS and ~/.android/adbkey FIRST so we share the exact trusted key as system adb!
+	for _, p := range candidateLocalADBKeyPaths() {
+		if pemBytes, rErr := os.ReadFile(p); rErr == nil {
 			if id, pErr := IdentityFromPEM(pemBytes); pErr == nil {
 				cachedIdentity = id
 				return id, nil
 			}
 		}
 	}
-	// Also reuse standard ~/.android/adbkey if already authorized on the host workstation!
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		stdKey := filepath.Join(home, ".android", "adbkey")
-		if pemBytes, rErr := os.ReadFile(stdKey); rErr == nil {
-			if id, pErr := IdentityFromPEM(pemBytes); pErr == nil {
-				cachedIdentity = id
-				return id, nil
-			}
-		}
+
+	var keyPath string
+	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
+		keyPath = filepath.Join(cfgDir, "myterm", "adb_rsa_key.pem")
 	}
 
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -226,13 +290,19 @@ func buildIdentity(priv *rsa.PrivateKey) (*Identity, error) {
 	if err != nil {
 		return nil, err
 	}
+	var spkiHex string
+	if spkiDER, sErr := x509.MarshalPKIXPublicKey(&priv.PublicKey); sErr == nil {
+		sum := sha256.Sum256(spkiDER)
+		spkiHex = strings.ToUpper(hex.EncodeToString(sum[:]))
+	}
 	return &Identity{
 		PrivateKey: priv,
 		CertTLS: tls.Certificate{
 			Certificate: [][]byte{der},
 			PrivateKey:  priv,
 		},
-		ADBPubLine: pubLine,
+		ADBPubLine:    pubLine,
+		SPKISHA256Hex: spkiHex,
 	}, nil
 }
 
@@ -396,9 +466,9 @@ func ConnectDirectWire(ctx context.Context, dial DialFunc, deviceAddr string, fo
 				return nil, err
 			}
 			tlsConn := tls.Client(b.conn, &tls.Config{
-				Certificates:       []tls.Certificate{id.CertTLS},
-				InsecureSkipVerify: true,
-				MinVersion:         tls.VersionTLS12,
+				GetClientCertificate: selectClientCertificateHook(id),
+				InsecureSkipVerify:   true,
+				MinVersion:           tls.VersionTLS12,
 			})
 			if err := tlsConn.HandshakeContext(ctx); err != nil {
 				_ = b.conn.Close()
@@ -454,8 +524,12 @@ func ConnectDirectWire(ctx context.Context, dial DialFunc, deviceAddr string, fo
 
 func parseCNXNBanner(payload []byte, fallback string) string {
 	s := string(bytes.TrimRight(payload, "\x00"))
+	props := s
+	if idx := strings.Index(s, "::"); idx >= 0 {
+		props = s[idx+2:]
+	}
 	// Format: "device::ro.product.name=...;ro.product.model=Pixel 8;ro.product.device=...;features=..."
-	for _, part := range strings.Split(s, ";") {
+	for _, part := range strings.Split(props, ";") {
 		if strings.HasPrefix(part, "ro.product.model=") {
 			if m := strings.TrimSpace(strings.TrimPrefix(part, "ro.product.model=")); m != "" {
 				return m

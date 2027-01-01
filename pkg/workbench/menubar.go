@@ -361,6 +361,9 @@ func PopulateSessionMenu(m *ui.Menu, app *AppState) {
 		hasTopAction = true
 	}
 	if app.HasFeature(FeatADB) {
+		m.Item(app.TP("adb.menu_usb_quick")).OnClick(func() {
+			app.OpenADBDeviceSession("adb://usb", "", ViewModeVT)
+		})
 		m.Item(app.TP("adb.menu_discover")).OnClick(func() {
 			app.OpenADBDeviceDiscoveryModal()
 		})
@@ -797,6 +800,9 @@ func PopulateToolsMenu(m *ui.Menu, app *AppState) {
 		hasStudioLaunchers = true
 	}
 	if app.HasFeature(FeatADB) {
+		m.Item(app.TP("adb.menu_usb_quick")).OnClick(func() {
+			app.OpenADBDeviceSession("adb://usb", "", ViewModeVT)
+		})
 		m.Item(app.TP("adb.menu_discover")).OnClick(func() {
 			app.OpenADBDeviceDiscoveryModal()
 		})
@@ -1188,10 +1194,16 @@ func BuildMacOSApplicationMenu(app *AppState) *mygo.Menu {
 		})
 	}
 	if app.HasFeature(FeatADB) {
-		sessItems = append(sessItems, &mygo.MenuItem{
-			Label: app.TP("adb.menu_discover"),
-			Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenADBDeviceDiscoveryModal() }) },
-		})
+		sessItems = append(sessItems,
+			&mygo.MenuItem{
+				Label: app.TP("adb.menu_usb_quick"),
+				Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenADBDeviceSession("adb://usb", "", ViewModeVT) }) },
+			},
+			&mygo.MenuItem{
+				Label: app.TP("adb.menu_discover"),
+				Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenADBDeviceDiscoveryModal() }) },
+			},
+		)
 	}
 	if app.HasFeature(FeatHDC) {
 		sessItems = append(sessItems, &mygo.MenuItem{

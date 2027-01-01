@@ -152,7 +152,9 @@ type HDCNewConnUIState struct {
 	PrivMode        *ui.Signal[string] // "" or "root"
 	ScreenFPS       *ui.Signal[string]
 
+	CustomServerOpen   *ui.Signal[bool]
 	DiscoveryModalOpen *ui.Signal[bool]
+	autoScanned        atomic.Bool
 	opGen              atomic.Uint64
 }
 
@@ -191,6 +193,7 @@ func newHDCNewConnUIState() *HDCNewConnUIState {
 		InitialDir:         ui.NewSignal("/data/local/tmp"),
 		PrivMode:           ui.NewSignal(""),
 		ScreenFPS:          ui.NewSignal("12"),
+		CustomServerOpen:   ui.NewSignal(false),
 		DiscoveryModalOpen: ui.NewSignal(false),
 	}
 }
@@ -202,6 +205,8 @@ func (a *AppState) resetHDCNewConnUI() {
 	st.TConnBusy.Set(false)
 	st.TConnResultMsg.Set("")
 	st.TConnResultErr.Set(false)
+	st.CustomServerOpen.Set(false)
+	st.autoScanned.Store(false)
 }
 
 // OpenHDCDeviceSession opens a unified 4-mode OpenHarmony HDC session tab (Terminal | Screen | Files | Studio).
@@ -211,7 +216,7 @@ func (a *AppState) OpenHDCDeviceSession(rawURI, customTitle string, initialView 
 	}
 	rawURI = strings.TrimSpace(rawURI)
 	if rawURI == "" {
-		rawURI = "hdc://localhost"
+		rawURI = "hdc://usb"
 	}
 	caps := CapabilitiesForURI(rawURI)
 	mode := caps.SanitizeView(initialView)
@@ -228,9 +233,6 @@ func (a *AppState) TriggerHDCServerScan() {
 		return
 	}
 	st := a.ensureHDCNewConnUI()
-	if st.DiscoverBusy.Peek() {
-		return
-	}
 	gen := st.opGen.Add(1)
 	srvAddr := strings.TrimSpace(st.ServerAddr.Peek())
 	if srvAddr == "" {
@@ -476,6 +478,9 @@ func (a *AppState) LoadHDCBookmarkIntoDialog(bm Bookmark) bool {
 // RenderNewConnHDCSection renders the OpenHarmony HDC connection form inside New Connection -> Devices.
 func RenderNewConnHDCSection(app *AppState, d *NewConnDialogState) {
 	st := app.ensureHDCNewConnUI()
+	if st.TransportMode.Peek() == "server" && st.autoScanned.CompareAndSwap(false, true) {
+		app.TriggerHDCServerScan()
+	}
 
 	ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 		// 1. Transport Mode Segmented Switcher (Local Server :8710 | Direct TCP :55555 | Remote SSH Jump)
@@ -568,33 +573,50 @@ func RenderNewConnHDCSection(app *AppState, d *NewConnDialogState) {
 }
 
 func renderHDCServerForm(app *AppState, st *HDCNewConnUIState) {
+	launchInstantUSB := func(view ViewMode) {
+		_, uri := app.SyncHDCNewConnIntoSnapshot(app.DraftState, protocol.ConfigMap{})
+		app.resetHDCNewConnUI()
+		if app.DraftState != nil {
+			app.DraftState.ValidationErr.Set("")
+			app.DraftState.EditingBookmarkID.Set("")
+		}
+		app.NewConnOpen.Set(false)
+		app.OpenHDCDeviceSession(uri, "", view)
+	}
+
 	ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
-		ui.Row().Style(s.Gap(10), s.Align(s.End), s.Width(s.Fill)).Children(func() {
-			labeledFlexControl(func() string { return app.T("hdc.server_addr") }, func() {
-				ui.TextInput(st.ServerAddr).Placeholder(hdc.DefaultServerAddr).Label("HDC Server Addr").Style(s.Width(s.Fill))
+		ui.Row().Style(
+			s.Padding(8, 10), s.Radius(4),
+			s.Background(s.Palette.Background),
+			s.BorderWidth(1), s.BorderColor(s.Hex(hdcAccentHex)),
+			s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Wrap(true), s.Width(s.Fill),
+		).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Grow(1), s.MinWidth(200)).Children(func() {
+				ui.Icon(IconDeviceMobile).Style(s.Width(15), s.Height(15), s.TextColor(s.Hex(hdcAccentHex)), s.Shrink(0))
+				ui.Text(func() string { return app.T("adb.usb_plug_hint") }).
+					Style(s.FontSize(11.5), s.TextColor(s.Palette.Text))
 			})
-			labeledFlexControl(func() string { return app.T("hdc.connect_key") }, func() {
-				ui.TextInput(st.SelectedKey).Placeholder(app.TP("hdc.connect_key_auto")).Label("HDC ConnectKey").Style(s.Width(s.Fill))
-			})
-			ui.Dynamic(func() {
-				busy := st.DiscoverBusy.Get()
-				lbl := app.T("hdc.btn_scan_targets")
-				if busy {
-					lbl = app.T("adb.scanning")
-				}
-				SecondaryButtonSM(lbl, func() {
-					app.TriggerHDCServerScan()
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				SecondaryButtonSM(app.T("adb.usb_quick_screen"), func() {
+					launchInstantUSB(ViewModeDesktop)
+				})
+				ui.PrimaryButton(app.T("adb.usb_quick_vt")).OnClick(func() {
+					launchInstantUSB(ViewModeVT)
 				})
 			})
 		})
 
 		ui.Dynamic(func() {
+			_ = app.Locale.Get()
 			devs := st.DiscoveredDevs.Get()
-			curKey := st.SelectedKey.Get()
-			if len(devs) == 0 {
-				return
-			}
+			curKey := strings.TrimSpace(st.SelectedKey.Get())
+			busy := st.DiscoverBusy.Get()
+			customOpen := st.CustomServerOpen.Get()
+
 			ui.Row().Style(s.Gap(6), s.Wrap(true), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+				GhostPillButton(app.T("adb.usb_auto_chip"), "hdc://usb", curKey == "", func() {
+					st.SelectedKey.Set("")
+				})
 				for _, dv := range devs {
 					dev := dv
 					active := curKey == dev.ConnectKey
@@ -602,6 +624,31 @@ func renderHDCServerForm(app *AppState, st *HDCNewConnUIState) {
 						st.SelectedKey.Set(dev.ConnectKey)
 					})
 				}
+				ui.Spacer()
+				scanLbl := app.T("hdc.btn_scan_targets")
+				if busy {
+					scanLbl = app.T("adb.scanning")
+				}
+				GhostPillButton(scanLbl, scanLbl, false, func() {
+					app.TriggerHDCServerScan()
+				})
+				GhostPillButton(app.T("adb.custom_daemon_toggle"), hdc.DefaultServerAddr, customOpen, func() {
+					st.CustomServerOpen.Update(func(v bool) bool { return !v })
+				})
+			})
+		})
+
+		ui.Dynamic(func() {
+			if !st.CustomServerOpen.Get() {
+				return
+			}
+			ui.Row().Style(s.Gap(10), s.Align(s.End), s.Width(s.Fill)).Children(func() {
+				labeledFlexControl(func() string { return app.T("hdc.server_addr") }, func() {
+					ui.TextInput(st.ServerAddr).Placeholder(hdc.DefaultServerAddr).Label("HDC Server Addr").Style(s.Width(s.Fill))
+				})
+				labeledFlexControl(func() string { return app.T("hdc.connect_key") }, func() {
+					ui.TextInput(st.SelectedKey).Placeholder(app.TP("hdc.connect_key_auto")).Label("HDC ConnectKey").Style(s.Width(s.Fill))
+				})
 			})
 		})
 	})

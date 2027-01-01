@@ -16,6 +16,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -138,7 +142,65 @@ func ReadSmartString(r io.Reader) (string, error) {
 	return string(buf), nil
 }
 
-func dialDaemonCommand(ctx context.Context, dial DialFunc, serverAddr, cmd string) (string, error) {
+func isLocalDefaultDaemon(addr string) bool {
+	h, p, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil || p != "5037" {
+		return false
+	}
+	h = strings.Trim(h, "[]")
+	return h == "127.0.0.1" || strings.EqualFold(h, "localhost") || h == "::1"
+}
+
+func findLocalADBBinary() string {
+	exeName := "adb"
+	if runtime.GOOS == "windows" {
+		exeName = "adb.exe"
+	}
+	if p, err := exec.LookPath(exeName); err == nil && p != "" {
+		return p
+	}
+	var candidates []string
+	for _, envKey := range []string{"ANDROID_HOME", "ANDROID_SDK_ROOT"} {
+		if root := strings.TrimSpace(os.Getenv(envKey)); root != "" {
+			candidates = append(candidates, filepath.Join(root, "platform-tools", exeName))
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, "Android", "Sdk", "platform-tools", exeName),
+			filepath.Join(home, "Library", "Android", "sdk", "platform-tools", exeName),
+			filepath.Join(home, "AppData", "Local", "Android", "Sdk", "platform-tools", exeName),
+		)
+	}
+	if localApp := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localApp != "" {
+		candidates = append(candidates, filepath.Join(localApp, "Android", "Sdk", "platform-tools", exeName))
+	}
+	candidates = append(candidates,
+		"/opt/homebrew/bin/"+exeName,
+		"/usr/local/bin/"+exeName,
+		"/usr/bin/"+exeName,
+	)
+	for _, c := range candidates {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			return c
+		}
+	}
+	return ""
+}
+
+func tryAutoStartLocalADBDaemon(ctx context.Context) bool {
+	bin := findLocalADBBinary()
+	if bin == "" {
+		return false
+	}
+	startCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(startCtx, bin, "start-server")
+	_ = cmd.Run()
+	return true
+}
+
+func dialDaemonSocketWithAutoStart(ctx context.Context, dial DialFunc, serverAddr string) (net.Conn, error) {
 	if dial == nil {
 		dial = defaultDialFunc
 	}
@@ -146,6 +208,19 @@ func dialDaemonCommand(ctx context.Context, dial DialFunc, serverAddr, cmd strin
 		serverAddr = DefaultDaemonAddr
 	}
 	conn, err := dial(ctx, "tcp", serverAddr)
+	if err != nil && isLocalDefaultDaemon(serverAddr) {
+		if tryAutoStartLocalADBDaemon(ctx) {
+			conn, err = dial(ctx, "tcp", serverAddr)
+		}
+	}
+	return conn, err
+}
+
+func dialDaemonCommand(ctx context.Context, dial DialFunc, serverAddr, cmd string) (string, error) {
+	if strings.TrimSpace(serverAddr) == "" {
+		serverAddr = DefaultDaemonAddr
+	}
+	conn, err := dialDaemonSocketWithAutoStart(ctx, dial, serverAddr)
 	if err != nil {
 		return "", err
 	}
@@ -269,9 +344,12 @@ func NewSmartSocketBackend(ctx context.Context, dial DialFunc, serverAddr, reque
 	if err != nil {
 		return nil, err
 	}
+	isPhysicalUSB := func(d DeviceInfo) bool {
+		return !hasExplicitPort(d.Serial) && !strings.HasPrefix(strings.ToLower(d.Serial), "emulator-")
+	}
 	req := strings.TrimSpace(requestedSerial)
 	var chosen *DeviceInfo
-	if req != "" {
+	if req != "" && !strings.EqualFold(req, "usb") {
 		for i := range devs {
 			if devs[i].Serial == req {
 				chosen = &devs[i]
@@ -294,16 +372,25 @@ func NewSmartSocketBackend(ctx context.Context, dial DialFunc, serverAddr, reque
 			return nil, fmt.Errorf("adb: device %q not found on daemon %s", req, serverAddr)
 		}
 	} else {
-		// Pick the first online "device", or report clear status if only unauthorized/offline exist.
+		// 1. Prioritize physical USB-attached online devices first (just like `adb -d shell` / plug-and-play USB!).
 		for i := range devs {
-			if devs[i].State == "device" || devs[i].State == "recovery" {
+			if (devs[i].State == "device" || devs[i].State == "recovery") && isPhysicalUSB(devs[i]) {
 				chosen = &devs[i]
 				break
 			}
 		}
+		// 2. Fall back to any other online Android device (wireless/emulator) if no physical USB device is online.
+		if chosen == nil {
+			for i := range devs {
+				if devs[i].State == "device" || devs[i].State == "recovery" {
+					chosen = &devs[i]
+					break
+				}
+			}
+		}
 		if chosen == nil {
 			if len(devs) == 0 {
-				return nil, fmt.Errorf("adb: no Android devices attached to daemon %s", serverAddr)
+				return nil, fmt.Errorf("adb: no Android devices detected (plug in via USB and enable USB Debugging)")
 			}
 			return nil, fmt.Errorf("adb: device %s is %s (authorize USB/Wireless debugging on device screen)", devs[0].Serial, devs[0].State)
 		}
@@ -336,7 +423,7 @@ func (b *SmartSocketBackend) Close() error           { return nil }
 
 // OpenService dials :5037, switches to the bound device transport, and opens the requested service stream.
 func (b *SmartSocketBackend) OpenService(ctx context.Context, service string) (io.ReadWriteCloser, error) {
-	conn, err := b.dial(ctx, "tcp", b.serverAddr)
+	conn, err := dialDaemonSocketWithAutoStart(ctx, b.dial, b.serverAddr)
 	if err != nil {
 		return nil, err
 	}

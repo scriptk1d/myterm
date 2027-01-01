@@ -375,9 +375,35 @@ func ParseSmartConnectionInput(raw string) (SmartConnectionSpec, bool) {
 		}
 	}
 
-	// 2. Full `ssh ...` or `sftp ...` CLI command line
+	// 2. Full `adb ...`, `hdc ...`, `ssh ...`, or `sftp ...` CLI command line
 	tokens := tokenizeCLIRespectingQuotes(trimmed)
+	if len(tokens) == 1 {
+		c0 := strings.ToLower(tokens[0])
+		if c0 == "adb" || c0 == "adb.exe" {
+			return SmartConnectionSpec{Driver: "adb", Scheme: "adb", Host: "usb"}, true
+		}
+		if c0 == "hdc" || c0 == "hdc.exe" {
+			return SmartConnectionSpec{Driver: "hdc", Scheme: "hdc", Host: "usb"}, true
+		}
+	}
 	if len(tokens) >= 2 {
+		c0 := strings.ToLower(tokens[0])
+		if c0 == "adb" || c0 == "adb.exe" {
+			if strings.EqualFold(tokens[1], "shell") || strings.EqualFold(tokens[1], "usb") || tokens[1] == "-d" {
+				return SmartConnectionSpec{Driver: "adb", Scheme: "adb", Host: "usb"}, true
+			}
+			if tokens[1] == "-s" && len(tokens) >= 3 {
+				return SmartConnectionSpec{Driver: "adb", Scheme: "adb", Host: tokens[2]}, true
+			}
+		}
+		if c0 == "hdc" || c0 == "hdc.exe" {
+			if strings.EqualFold(tokens[1], "shell") || strings.EqualFold(tokens[1], "usb") {
+				return SmartConnectionSpec{Driver: "hdc", Scheme: "hdc", Host: "usb"}, true
+			}
+			if tokens[1] == "-t" && len(tokens) >= 3 {
+				return SmartConnectionSpec{Driver: "hdc", Scheme: "hdc", Host: tokens[2]}, true
+			}
+		}
 		cmd0 := strings.ToLower(tokens[0])
 		if (cmd0 == "hdc" || cmd0 == "hdc.exe") && len(tokens) >= 3 && strings.EqualFold(tokens[1], "tconn") {
 			h, p := splitHostAndOptionalPort(tokens[2])
@@ -678,8 +704,10 @@ func ApplySmartConnectionToDraft(d *NewConnDialogState, raw string) bool {
 			}
 		default:
 			st.TransportMode.Set("server")
-			if spec.Host != "" && spec.Host != "localhost" && spec.Host != "127.0.0.1" {
+			if spec.Host != "" && spec.Host != "localhost" && spec.Host != "127.0.0.1" && !strings.EqualFold(spec.Host, "usb") {
 				st.SelectedKey.Set(spec.Host)
+			} else {
+				st.SelectedKey.Set("")
 			}
 		}
 	}
@@ -705,8 +733,10 @@ func ApplySmartConnectionToDraft(d *NewConnDialogState, raw string) bool {
 			}
 		default:
 			st.TransportMode.Set("daemon")
-			if spec.Host != "" && spec.Host != "localhost" && spec.Host != "127.0.0.1" {
+			if spec.Host != "" && spec.Host != "localhost" && spec.Host != "127.0.0.1" && !strings.EqualFold(spec.Host, "usb") {
 				st.SelectedSerial.Set(spec.Host)
+			} else {
+				st.SelectedSerial.Set("")
 			}
 		}
 	}

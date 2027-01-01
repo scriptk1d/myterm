@@ -62,7 +62,6 @@ func (d *Driver) Schema() protocol.ConfigSchema {
 				Label:   "Port (5037 Daemon / 5555 TCP / TLS Port)",
 				Group:   "Basic",
 				Type:    protocol.FieldInt,
-				Default: 5037,
 			},
 			{
 				Key:         "serial",
@@ -170,8 +169,18 @@ func (d *Driver) Open(ctx context.Context, req protocol.OpenRequest) (protocol.S
 	switch cfg.Mode {
 	case ModeDirectTCP:
 		backend, err = ConnectDirectWire(ctx, dial, cfg.DeviceAddr, false, id)
+		if err != nil && protocol.IsDirectTransport(req.Transport) {
+			if fb, fbErr := NewSmartSocketBackend(ctx, dial, DefaultDaemonAddr, cfg.DeviceAddr); fbErr == nil {
+				backend, err = fb, nil
+			}
+		}
 	case ModeDirectTLS:
 		backend, err = ConnectDirectWire(ctx, dial, cfg.DeviceAddr, true, id)
+		if err != nil && protocol.IsDirectTransport(req.Transport) {
+			if fb, fbErr := NewSmartSocketBackend(ctx, dial, DefaultDaemonAddr, cfg.DeviceAddr); fbErr == nil {
+				backend, err = fb, nil
+			}
+		}
 	default:
 		backend, err = NewSmartSocketBackend(ctx, dial, cfg.ServerAddr, cfg.Serial)
 	}

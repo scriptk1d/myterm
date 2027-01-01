@@ -205,6 +205,41 @@ func renderExplorerPanelBody(app *AppState) {
 			})
 		})
 
+		// 1-Click USB Device Quick-Connect Strip when Device Debugging category is active
+		ui.Dynamic(func() {
+			_ = app.Locale.Get()
+			if ConnFamily(app.ExplorerCategory.Get()) != FamilyDevice {
+				return
+			}
+			if !app.HasFeature(FeatADB) && !app.HasFeature(FeatHDC) {
+				return
+			}
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(5, 6),
+				s.Gap(5),
+				s.Wrap(true),
+				s.Align(s.Center),
+				s.Background(s.Palette.Surface),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(s.Palette.Border),
+			).Children(func() {
+				if app.HasFeature(FeatADB) {
+					GhostPillButton("ADB · "+app.T("adb.usb_quick_vt"), "adb://usb", true, func() {
+						app.OpenADBDeviceSession("adb://usb", "", ViewModeVT)
+					})
+					GhostPillButton("ADB · "+app.T("adb.usb_quick_screen"), "adb://usb", false, func() {
+						app.OpenADBDeviceSession("adb://usb", "", ViewModeDesktop)
+					})
+				}
+				if app.HasFeature(FeatHDC) {
+					GhostPillButton("HDC · USB", "hdc://usb", false, func() {
+						app.OpenHDCDeviceSession("hdc://usb", "", ViewModeVT)
+					})
+				}
+			})
+		})
+
 		// Unified Hierarchical Folder -> Optional Protocol Categories -> Bookmark Tree (100% Value-Comparable Row Struct!)
 		type explorerRowKind uint8
 		const (

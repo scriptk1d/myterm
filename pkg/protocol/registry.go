@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -80,6 +81,7 @@ type openOptions struct {
 	sessionID       string
 	hostKeyCallback ssh.HostKeyCallback
 	authPrompt      AuthPromptCallback
+	rawURI          string
 }
 
 // WithHostKeyCallback attaches an OpenSSH known_hosts TOFU, strict, and `@cert-authority` host key verifier to SSH and SFTP handshakes.
@@ -236,12 +238,58 @@ func (r *ProtocolRegistry) ListByCapability(requiredCap CapabilityMask) []Driver
 
 // OpenURI parses rawURI, resolves the matching Driver, validates config against its Schema,
 // executes any pre-connect hooks, composes the TransportChain, and opens the Session.
+func withRawURI(raw string) OpenOption {
+	return func(o *openOptions) { o.rawURI = strings.TrimSpace(raw) }
+}
+
+func redactOriginalURISecrets(raw string, schema *ConfigSchema) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" {
+		return raw
+	}
+	if u.User != nil {
+		if un := u.User.Username(); un != "" {
+			u.User = url.User(un)
+		} else {
+			u.User = nil
+		}
+	}
+	if u.RawQuery != "" {
+		secretKeys := map[string]bool{"password": true, "passphrase": true, "token": true, "private_key_pem": true}
+		if schema != nil {
+			for _, f := range schema.Fields {
+				if f.Type == FieldSecret {
+					secretKeys[f.Key] = true
+				}
+			}
+		}
+		q := u.Query()
+		mutated := false
+		for k := range q {
+			if secretKeys[k] {
+				q.Del(k)
+				mutated = true
+			} else if k == "proxy_url" || k == "jump_host" {
+				q.Set(k, RedactProxyChainSecrets(q.Get(k)))
+				mutated = true
+			}
+		}
+		if mutated {
+			u.RawQuery = q.Encode()
+		}
+	}
+	return u.String()
+}
+
 func (r *ProtocolRegistry) OpenURI(ctx context.Context, rawURI string, opts ...OpenOption) (Session, error) {
 	scheme, cfg, err := ParseURI(rawURI)
 	if err != nil {
 		return nil, err
 	}
-	return r.Open(ctx, scheme, cfg, opts...)
+	mergedOpts := make([]OpenOption, 0, len(opts)+1)
+	mergedOpts = append(mergedOpts, withRawURI(rawURI))
+	mergedOpts = append(mergedOpts, opts...)
+	return r.Open(ctx, scheme, cfg, mergedOpts...)
 }
 
 func (r *ProtocolRegistry) prepareOpenRequest(ctx context.Context, scheme string, cfg ConfigMap, opts ...OpenOption) (Driver, OpenRequest, error) {
@@ -361,6 +409,12 @@ func (r *ProtocolRegistry) prepareOpenRequest(ctx context.Context, scheme string
 		}
 	}
 	safeURI := FormatURI(normScheme, cleanForFormat, false, &schema)
+	if o.rawURI != "" {
+		switch driver.Meta().Name {
+		case "adb", "hdc", "k8s", "ipmi", "libvirt", "pve", "vsphere":
+			safeURI = redactOriginalURISecrets(o.rawURI, &schema)
+		}
+	}
 	return driver, OpenRequest{
 		SessionID:       sessID,
 		Scheme:          normScheme,

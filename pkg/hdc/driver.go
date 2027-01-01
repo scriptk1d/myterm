@@ -57,7 +57,6 @@ func (d *Driver) Schema() protocol.ConfigSchema {
 				Label:   "Port (8710 Server / 55555 Direct TCP)",
 				Group:   "Basic",
 				Type:    protocol.FieldInt,
-				Default: 8710,
 			},
 			{
 				Key:         "key",

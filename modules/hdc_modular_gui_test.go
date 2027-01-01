@@ -162,6 +162,8 @@ func TestHDCFullGUIAndAdversarialChaosSuite(t *testing.T) {
 	// Switch back to Local Server (:8710), point at mockOHOS.ServerAddr(), scan targets, save bookmark & connect!
 	clickTextCenter(t, tt, app.T("hdc.mode_server"))
 	tt.Advance(40 * time.Millisecond)
+	clickTextCenter(t, tt, app.T("adb.custom_daemon_toggle"))
+	tt.Advance(40 * time.Millisecond)
 	if err := tt.Focus("HDC Server Addr"); err != nil {
 		t.Fatalf("Focus HDC Server Addr: %v", err)
 	}
@@ -171,11 +173,16 @@ func TestHDCFullGUIAndAdversarialChaosSuite(t *testing.T) {
 		tt.Type(string(ch))
 	}
 	tt.Advance(40 * time.Millisecond)
-	clickTextCenter(t, tt, app.T("hdc.btn_scan_targets"))
+	if _, ok := tt.Find(app.T("hdc.btn_scan_targets")); ok {
+		clickTextCenter(t, tt, app.T("hdc.btn_scan_targets"))
+	} else {
+		clickTextCenter(t, tt, app.T("adb.scanning"))
+	}
 	waitUntil(func() bool {
 		_, ok := tt.Find("hdc://" + mockOHOS.ServerAddr() + "/" + mockOHOS.ConnectKey)
 		return ok
-	}, "HDC :8710 server target discovered in New Connection form")
+	}, "HDC :8710 server target chip discovered in New Connection form")
+	// Do NOT even click the device chip — verify zero-enumeration Plug-and-Play auto-connects directly!
 	saveGUIShot(t, tt, shotDir, "02_hdc_new_conn_target_discovered_zh.png")
 
 	app.DraftState.SaveBookmark.Set(true)

@@ -192,22 +192,44 @@ func ParseURI(raw string) (EndpointConfig, error) {
 		cfg.Mode = ModeSmartSocket
 		hostPart := strings.TrimSpace(u.Host)
 		if hostPart != "" {
-			// Distinguish explicit daemon host:port (e.g. 127.0.0.1:5037) vs device serial (e.g. R58M42ABCDE or emulator-5554).
-			if hasExplicitPort(hostPart) && (cleanPath != "" || strings.HasSuffix(hostPart, ":5037") || q.Get("server") == "") {
-				if cleanPath != "" || strings.HasSuffix(hostPart, ":5037") {
+			if strings.EqualFold(hostPart, "localhost") {
+				cfg.ServerAddr = DefaultDaemonAddr
+				if cfg.Serial == "" && cleanPath != "" {
+					cfg.Serial = cleanPath
+				}
+			} else if strings.EqualFold(hostPart, "usb") {
+				cfg.ServerAddr = DefaultDaemonAddr
+				if cfg.Serial == "" {
+					if cleanPath != "" {
+						cfg.Serial = cleanPath
+					} else {
+						cfg.Serial = "usb"
+					}
+				}
+			} else if hasExplicitPort(hostPart) {
+				hOnly, pOnly, _ := net.SplitHostPort(hostPart)
+				if cleanPath != "" {
 					cfg.ServerAddr = hostPart
-					if cfg.Serial == "" && cleanPath != "" {
+					if cfg.Serial == "" {
 						cfg.Serial = cleanPath
 					}
+				} else if pOnly == "5037" && isLikelyDaemonHost(hOnly) {
+					cfg.ServerAddr = hostPart
+				} else if pOnly == "5037" && !isLikelyDaemonHost(hOnly) {
+					// Legacy mangled bookmark e.g. adb://3B162B003MQ00000:5037 -> treat hOnly as USB serial on local 127.0.0.1:5037!
+					cfg.ServerAddr = DefaultDaemonAddr
+					if cfg.Serial == "" {
+						cfg.Serial = hOnly
+					}
 				} else {
-					// e.g. adb://192.168.1.20:5555 -> device serial over local :5037 daemon
+					// e.g. adb://192.168.1.20:5555 -> wireless device serial attached to local :5037 daemon
 					if cfg.Serial == "" {
 						cfg.Serial = hostPart
 					}
 				}
-			} else if strings.EqualFold(hostPart, "localhost") && cleanPath != "" {
-				cfg.ServerAddr = "127.0.0.1:5037"
-				if cfg.Serial == "" {
+			} else if net.ParseIP(strings.Trim(hostPart, "[]")) != nil {
+				cfg.ServerAddr = ensureHostPort(hostPart, 5037)
+				if cfg.Serial == "" && cleanPath != "" {
 					cfg.Serial = cleanPath
 				}
 			} else if cfg.Serial == "" {
@@ -300,14 +322,12 @@ func (c EndpointConfig) FormatURI() string {
 			if c.Serial != "" {
 				base += "/" + url.PathEscape(c.Serial)
 			}
+		} else if strings.EqualFold(c.Serial, "usb") {
+			base = "adb://usb"
 		} else if c.Serial != "" {
-			if hasExplicitPort(c.Serial) {
-				base = "adb://" + DefaultDaemonAddr + "/" + url.PathEscape(c.Serial)
-			} else {
-				base = "adb://" + url.PathEscape(c.Serial)
-			}
+			base = "adb://" + DefaultDaemonAddr + "/" + url.PathEscape(c.Serial)
 		} else {
-			base = "adb://localhost"
+			base = "adb://usb"
 		}
 	}
 
@@ -345,4 +365,15 @@ func splitHostPortDefault(addr string, defaultPort int) (string, int) {
 func hasExplicitPort(addr string) bool {
 	_, _, err := net.SplitHostPort(strings.TrimSpace(addr))
 	return err == nil
+}
+
+func isLikelyDaemonHost(h string) bool {
+	h = strings.Trim(strings.TrimSpace(h), "[]")
+	if h == "" {
+		return false
+	}
+	if strings.EqualFold(h, "localhost") || net.ParseIP(h) != nil || strings.Contains(h, ".") {
+		return true
+	}
+	return false
 }

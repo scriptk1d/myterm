@@ -172,17 +172,40 @@ func ParseURI(raw string) (EndpointConfig, error) {
 		cfg.Mode = ModeServerSocket
 		hostPart := strings.TrimSpace(u.Host)
 		if hostPart != "" {
-			if hasExplicitPort(hostPart) && (cleanPath != "" || strings.HasSuffix(hostPart, ":8710")) {
-				cfg.ServerAddr = hostPart
+			if strings.EqualFold(hostPart, "localhost") {
+				cfg.ServerAddr = DefaultServerAddr
 				if cfg.ConnectKey == "" && cleanPath != "" {
 					cfg.ConnectKey = cleanPath
 				}
-			} else if strings.EqualFold(hostPart, "localhost") && cleanPath != "" {
+			} else if strings.EqualFold(hostPart, "usb") {
 				cfg.ServerAddr = DefaultServerAddr
-				if cfg.ConnectKey == "" {
+				if cfg.ConnectKey == "" && cleanPath != "" {
 					cfg.ConnectKey = cleanPath
 				}
-			} else if !strings.EqualFold(hostPart, "localhost") {
+			} else if hasExplicitPort(hostPart) {
+				hOnly, pOnly, _ := net.SplitHostPort(hostPart)
+				isDaemon := strings.EqualFold(hOnly, "localhost") || net.ParseIP(strings.Trim(hOnly, "[]")) != nil || strings.Contains(hOnly, ".")
+				if cleanPath != "" {
+					cfg.ServerAddr = hostPart
+					if cfg.ConnectKey == "" {
+						cfg.ConnectKey = cleanPath
+					}
+				} else if pOnly == "8710" && isDaemon {
+					cfg.ServerAddr = hostPart
+				} else if pOnly == "8710" && !isDaemon {
+					cfg.ServerAddr = DefaultServerAddr
+					if cfg.ConnectKey == "" {
+						cfg.ConnectKey = hOnly
+					}
+				} else if cfg.ConnectKey == "" {
+					cfg.ConnectKey = hostPart
+				}
+			} else if net.ParseIP(strings.Trim(hostPart, "[]")) != nil {
+				cfg.ServerAddr = ensureHostPort(hostPart, 8710)
+				if cfg.ConnectKey == "" && cleanPath != "" {
+					cfg.ConnectKey = cleanPath
+				}
+			} else {
 				if cfg.ConnectKey == "" {
 					cfg.ConnectKey = hostPart
 				}
@@ -268,14 +291,10 @@ func (c EndpointConfig) FormatURI() string {
 			if c.ConnectKey != "" {
 				base += "/" + url.PathEscape(c.ConnectKey)
 			}
-		} else if c.ConnectKey != "" {
-			if hasExplicitPort(c.ConnectKey) {
-				base = "hdc://" + DefaultServerAddr + "/" + url.PathEscape(c.ConnectKey)
-			} else {
-				base = "hdc://" + url.PathEscape(c.ConnectKey)
-			}
+		} else if c.ConnectKey != "" && !strings.EqualFold(c.ConnectKey, "usb") {
+			base = "hdc://" + DefaultServerAddr + "/" + url.PathEscape(c.ConnectKey)
 		} else {
-			base = "hdc://localhost"
+			base = "hdc://usb"
 		}
 	}
 

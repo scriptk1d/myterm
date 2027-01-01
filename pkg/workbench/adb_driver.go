@@ -160,7 +160,9 @@ type ADBNewConnUIState struct {
 	RunAsPkg   *ui.Signal[string]
 	ScreenFPS  *ui.Signal[string]
 
+	CustomDaemonOpen   *ui.Signal[bool]
 	DiscoveryModalOpen *ui.Signal[bool]
+	autoScanned        atomic.Bool
 	opGen              atomic.Uint64
 }
 
@@ -206,6 +208,7 @@ func newADBNewConnUIState() *ADBNewConnUIState {
 		PrivMode:           ui.NewSignal(""),
 		RunAsPkg:           ui.NewSignal(""),
 		ScreenFPS:          ui.NewSignal("15"),
+		CustomDaemonOpen:   ui.NewSignal(false),
 		DiscoveryModalOpen: ui.NewSignal(false),
 	}
 }
@@ -218,6 +221,8 @@ func (a *AppState) resetADBNewConnUI() {
 	st.PairBusy.Set(false)
 	st.PairResultMsg.Set("")
 	st.PairResultErr.Set(false)
+	st.CustomDaemonOpen.Set(false)
+	st.autoScanned.Store(false)
 }
 
 // OpenADBDeviceSession opens a unified 4-mode ADB session tab (Terminal | Screen | Files | Studio).
@@ -227,7 +232,7 @@ func (a *AppState) OpenADBDeviceSession(rawURI, customTitle string, initialView 
 	}
 	rawURI = strings.TrimSpace(rawURI)
 	if rawURI == "" {
-		rawURI = "adb://localhost"
+		rawURI = "adb://usb"
 	}
 	caps := CapabilitiesForURI(rawURI)
 	mode := caps.SanitizeView(initialView)
@@ -244,9 +249,6 @@ func (a *AppState) TriggerADBDaemonScan() {
 		return
 	}
 	st := a.ensureADBNewConnUI()
-	if st.DiscoverBusy.Peek() {
-		return
-	}
 	gen := st.opGen.Add(1)
 	srvAddr := strings.TrimSpace(st.DaemonAddr.Peek())
 	if srvAddr == "" {
@@ -254,7 +256,7 @@ func (a *AppState) TriggerADBDaemonScan() {
 	}
 	st.DiscoverBusy.Set(true)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer cancel()
 		devs, err := adb.ListDaemonDevices(ctx, nil, srvAddr)
 		a.PostUI(func() {
@@ -267,10 +269,6 @@ func (a *AppState) TriggerADBDaemonScan() {
 				return
 			}
 			st.DiscoveredDevs.Set(devs)
-			cur := strings.TrimSpace(st.SelectedSerial.Peek())
-			if cur == "" && len(devs) == 1 {
-				st.SelectedSerial.Set(devs[0].Serial)
-			}
 		})
 	}()
 }
@@ -515,7 +513,12 @@ func (a *AppState) LoadADBBookmarkIntoDialog(bm Bookmark) bool {
 	default:
 		st.TransportMode.Set("daemon")
 		st.DaemonAddr.Set(cfg.ServerAddr)
-		st.SelectedSerial.Set(cfg.Serial)
+		st.CustomDaemonOpen.Set(cfg.ServerAddr != "" && cfg.ServerAddr != adb.DefaultDaemonAddr)
+		if strings.EqualFold(cfg.Serial, "usb") {
+			st.SelectedSerial.Set("")
+		} else {
+			st.SelectedSerial.Set(cfg.Serial)
+		}
 	}
 	return true
 }
@@ -524,6 +527,9 @@ func (a *AppState) LoadADBBookmarkIntoDialog(bm Bookmark) bool {
 // inside New Connection -> Devices & Debug.
 func RenderNewConnADBSection(app *AppState, d *NewConnDialogState) {
 	st := app.ensureADBNewConnUI()
+	if st.TransportMode.Peek() == "daemon" && st.autoScanned.CompareAndSwap(false, true) {
+		app.TriggerADBDaemonScan()
+	}
 
 	ui.Column().Style(s.Gap(9), s.Width(s.Fill)).Children(func() {
 		// 1. 3-Mode Transport Switcher: Local Daemon (:5037) | Direct Wireless / TCP | Remote SSH Jump
@@ -628,33 +634,52 @@ func RenderNewConnADBSection(app *AppState, d *NewConnDialogState) {
 }
 
 func renderADBDaemonForm(app *AppState, st *ADBNewConnUIState) {
+	launchInstantUSB := func(view ViewMode) {
+		_, uri := app.SyncADBNewConnIntoSnapshot(app.DraftState, protocol.ConfigMap{})
+		app.resetADBNewConnUI()
+		if app.DraftState != nil {
+			app.DraftState.ValidationErr.Set("")
+			app.DraftState.EditingBookmarkID.Set("")
+		}
+		app.NewConnOpen.Set(false)
+		app.OpenADBDeviceSession(uri, "", view)
+	}
+
 	ui.Column().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
-		ui.Row().Style(s.Gap(10), s.Align(s.End), s.Width(s.Fill)).Children(func() {
-			labeledFlexControl(func() string { return app.T("adb.daemon_addr") }, func() {
-				ui.TextInput(st.DaemonAddr).Placeholder(adb.DefaultDaemonAddr).Style(s.Width(s.Fill))
+		// 1. Zero-Config USB Plug & Play Instant Launch Bar (no IP/port or enumeration needed!)
+		ui.Row().Style(
+			s.Padding(8, 10), s.Radius(4),
+			s.Background(s.Palette.Background),
+			s.BorderWidth(1), s.BorderColor(s.Hex(adbAccentHex)),
+			s.Justify(s.SpaceBetween), s.Align(s.Center), s.Gap(8), s.Wrap(true), s.Width(s.Fill),
+		).Children(func() {
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Grow(1), s.MinWidth(200)).Children(func() {
+				ui.Icon(IconDeviceMobile).Style(s.Width(15), s.Height(15), s.TextColor(s.Hex(adbAccentHex)), s.Shrink(0))
+				ui.Text(func() string { return app.T("adb.usb_plug_hint") }).
+					Style(s.FontSize(11.5), s.TextColor(s.Palette.Text))
 			})
-			labeledFlexControl(func() string { return app.T("adb.device_serial") }, func() {
-				ui.TextInput(st.SelectedSerial).Placeholder(app.TP("adb.device_auto")).Style(s.Width(s.Fill))
-			})
-			ui.Dynamic(func() {
-				busy := st.DiscoverBusy.Get()
-				lbl := app.T("adb.btn_scan_devices")
-				if busy {
-					lbl = app.T("adb.scanning")
-				}
-				SecondaryButtonSM(lbl, func() {
-					app.TriggerADBDaemonScan()
+			ui.Row().Style(s.Gap(6), s.Align(s.Center), s.Wrap(true)).Children(func() {
+				SecondaryButtonSM(app.T("adb.usb_quick_screen"), func() {
+					launchInstantUSB(ViewModeDesktop)
+				})
+				ui.PrimaryButton(app.T("adb.usb_quick_vt")).OnClick(func() {
+					launchInstantUSB(ViewModeVT)
 				})
 			})
 		})
 
+		// 2. Auto USB Target Chip (active by default) + Optional Multi-Phone Selector & Refresh
 		ui.Dynamic(func() {
+			_ = app.Locale.Get()
 			devs := st.DiscoveredDevs.Get()
-			curSer := st.SelectedSerial.Get()
-			if len(devs) == 0 {
-				return
-			}
+			curSer := strings.TrimSpace(st.SelectedSerial.Get())
+			busy := st.DiscoverBusy.Get()
+			customOpen := st.CustomDaemonOpen.Get()
+
 			ui.Row().Style(s.Gap(6), s.Wrap(true), s.Align(s.Center), s.Width(s.Fill)).Children(func() {
+				GhostPillButton(app.T("adb.usb_auto_chip"), "adb://usb", curSer == "", func() {
+					st.SelectedSerial.Set("")
+				})
 				for _, dv := range devs {
 					dev := dv
 					active := curSer == dev.Serial
@@ -662,6 +687,32 @@ func renderADBDaemonForm(app *AppState, st *ADBNewConnUIState) {
 						st.SelectedSerial.Set(dev.Serial)
 					})
 				}
+				ui.Spacer()
+				scanLbl := app.T("adb.btn_scan_devices")
+				if busy {
+					scanLbl = app.T("adb.scanning")
+				}
+				GhostPillButton(scanLbl, scanLbl, false, func() {
+					app.TriggerADBDaemonScan()
+				})
+				GhostPillButton(app.T("adb.custom_daemon_toggle"), adb.DefaultDaemonAddr, customOpen, func() {
+					st.CustomDaemonOpen.Update(func(v bool) bool { return !v })
+				})
+			})
+		})
+
+		// 3. Collapsed Optional Advanced Custom Daemon / Manual Serial Overrides
+		ui.Dynamic(func() {
+			if !st.CustomDaemonOpen.Get() {
+				return
+			}
+			ui.Row().Style(s.Gap(10), s.Align(s.End), s.Width(s.Fill)).Children(func() {
+				labeledFlexControl(func() string { return app.T("adb.daemon_addr") }, func() {
+					ui.TextInput(st.DaemonAddr).Placeholder(adb.DefaultDaemonAddr).Style(s.Width(s.Fill))
+				})
+				labeledFlexControl(func() string { return app.T("adb.device_serial") }, func() {
+					ui.TextInput(st.SelectedSerial).Placeholder(app.TP("adb.device_auto")).Style(s.Width(s.Fill))
+				})
 			})
 		})
 	})

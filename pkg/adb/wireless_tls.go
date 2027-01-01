@@ -154,10 +154,10 @@ func pairWirelessDirectTLS(ctx context.Context, dial DialFunc, pairAddr, pairing
 	}
 
 	tlsConn := tls.Client(rawConn, &tls.Config{
-		Certificates:       []tls.Certificate{id.CertTLS},
-		InsecureSkipVerify: true,
-		MinVersion:         tls.VersionTLS13,
-		MaxVersion:         tls.VersionTLS13,
+		GetClientCertificate: selectClientCertificateHook(id),
+		InsecureSkipVerify:   true,
+		MinVersion:           tls.VersionTLS13,
+		MaxVersion:           tls.VersionTLS13,
 	})
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		return "", fmt.Errorf("adb: wireless pairing TLS 1.3 handshake failed: %w", err)
