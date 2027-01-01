@@ -166,6 +166,12 @@ func (a *AppState) HasBlockingModalOpenPeek() bool {
 	if a.ConfirmDialogOpenPeek() {
 		return true
 	}
+	if v, ok := adbNewConnUIStore.Load(a); ok && v.(*ADBNewConnUIState).DiscoveryModalOpen.Peek() {
+		return true
+	}
+	if v, ok := hdcNewConnUIStore.Load(a); ok && v.(*HDCNewConnUIState).DiscoveryModalOpen.Peek() {
+		return true
+	}
 	return false
 }
 

@@ -17,6 +17,10 @@ import (
 	s "github.com/scriptk1d/nothing/style"
 	"github.com/scriptk1d/nothing/ui"
 
+	"myterm/pkg/adb"
+	"myterm/pkg/hdc"
+	"myterm/pkg/ipmi"
+	"myterm/pkg/k8sproto"
 	"myterm/pkg/framer"
 	"myterm/pkg/mydesk"
 	"myterm/pkg/protocol"
@@ -371,6 +375,64 @@ func (a *AppState) OpenEditConnectionDialog(bm Bookmark) bool {
 		return false
 	}
 	d := a.DraftState
+	if hdc.IsHDCURI(bm.URI) && a.LoadHDCBookmarkIntoDialog(bm) {
+		scheme := ExtractURIScheme(bm.URI)
+		caps := CapabilitiesForURI(bm.URI)
+		d.SelectedCategory.Set(string(FamilyDevice))
+		d.SelectedDriver.Set("hdc")
+		d.SelectedScheme.Set(scheme)
+		d.InitialView.Set(string(caps.SanitizeView(bm.DefaultMode)))
+		d.EditingBookmarkID.Set(bm.ID)
+		d.SessionTitle.Set(bm.Name)
+		d.TargetFolder.Set(NormalizeFolderPath(bm.Folder))
+		d.SaveBookmark.Set(true)
+		d.ValidationErr.Set("")
+		d.ActiveSection.Set("basic")
+		a.NewConnOpen.Set(true)
+		return true
+	}
+	if adb.IsADBURI(bm.URI) && a.LoadADBBookmarkIntoDialog(bm) {
+		scheme := ExtractURIScheme(bm.URI)
+		caps := CapabilitiesForURI(bm.URI)
+		d.SelectedCategory.Set(string(FamilyDevice))
+		d.SelectedDriver.Set("adb")
+		d.SelectedScheme.Set(scheme)
+		d.InitialView.Set(string(caps.SanitizeView(bm.DefaultMode)))
+		d.EditingBookmarkID.Set(bm.ID)
+		d.SessionTitle.Set(bm.Name)
+		d.TargetFolder.Set(NormalizeFolderPath(bm.Folder))
+		d.SaveBookmark.Set(true)
+		d.ValidationErr.Set("")
+		d.ActiveSection.Set("basic")
+		a.NewConnOpen.Set(true)
+		return true
+	}
+	if ipmi.IsIPMIURI(bm.URI) && a.LoadIPMIBookmarkIntoDialog(bm) {
+		d.SelectedCategory.Set(string(FamilyVirt))
+		d.SelectedDriver.Set("ipmi")
+		d.SelectedScheme.Set(ExtractURIScheme(bm.URI))
+		d.InitialView.Set(string(ViewModeVT))
+		d.EditingBookmarkID.Set(bm.ID)
+		d.SessionTitle.Set(bm.Name)
+		d.TargetFolder.Set(NormalizeFolderPath(bm.Folder))
+		d.SaveBookmark.Set(true)
+		d.ValidationErr.Set("")
+		a.NewConnOpen.Set(true)
+		return true
+	}
+	if k8sproto.IsK8sURI(bm.URI) && a.LoadK8sBookmarkIntoDialog(bm) {
+		d.SelectedCategory.Set(string(FamilyVirt))
+		d.SelectedDriver.Set("k8s")
+		d.SelectedScheme.Set(ExtractURIScheme(bm.URI))
+		d.InitialView.Set(string(ViewModeVT))
+		d.EditingBookmarkID.Set(bm.ID)
+		d.SessionTitle.Set(bm.Name)
+		d.TargetFolder.Set(NormalizeFolderPath(bm.Folder))
+		d.SaveBookmark.Set(true)
+		d.ValidationErr.Set("")
+		a.NewConnOpen.Set(true)
+		return true
+	}
 	if IsVSphereScheme(bm.URI) && a.LoadVSphereBookmarkIntoDialog(bm) {
 		d.SelectedCategory.Set(string(FamilyVirt))
 		d.SelectedDriver.Set("vsphere")
@@ -629,6 +691,7 @@ func RenderNewConnectionDialog(app *AppState) {
 					s.Gap(4),
 					s.Padding(3),
 					s.Radius(4),
+					s.Wrap(true),
 					s.Background(s.Palette.Background),
 					s.BorderWidth(1),
 					s.BorderColor(s.Palette.Border),
@@ -657,6 +720,7 @@ func RenderNewConnectionDialog(app *AppState) {
 							Style(
 								s.Grow(1),
 								s.Basis(0),
+								s.MinWidth(68),
 								s.Height(26),
 								s.Padding(0, 6),
 								s.Align(s.Center),
@@ -709,8 +773,8 @@ func RenderNewConnectionDialog(app *AppState) {
 				if !caps.SupportsView(ViewMode(d.InitialView.Peek())) {
 					d.InitialView.Set(string(caps.DefaultView))
 				}
-				showScheme := len(schemes) > 1
-				showInitView := len(allowed) > 1
+				showScheme := len(schemes) > 1 && drvName != "adb" && drvName != "hdc" && drvName != "k8s"
+				showInitView := len(allowed) > 1 && drvName != "k8s"
 
 				ui.Row().Style(s.Gap(10), s.Align(s.Start), s.Width(s.Fill)).Children(func() {
 					ui.Column().Style(s.Gap(4), s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
@@ -732,7 +796,7 @@ func RenderNewConnectionDialog(app *AppState) {
 							ui.Text(func() string { return app.T("conn.init_view") }).
 								Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 							ui.SelectNamed(d.InitialView, allowed, func(v string) string {
-								return viewModeDisplayLabel(ViewMode(v))
+								return viewModeDisplayLabelForDriver(app, drvName, ViewMode(v))
 							}).Style(s.Width(s.Fill))
 						})
 					}
@@ -824,8 +888,24 @@ func RenderNewConnectionDialog(app *AppState) {
 								RenderNewConnPVESection(app, d)
 								return
 							}
-							if drvName == "vsphere" {
+				if drvName == "vsphere" {
 								RenderNewConnVSphereSection(app, d)
+								return
+							}
+							if drvName == "k8s" {
+								RenderNewConnK8sSection(app, d)
+								return
+							}
+							if drvName == "ipmi" {
+								RenderNewConnIPMISection(app, d)
+								return
+							}
+							if drvName == "adb" {
+								RenderNewConnADBSection(app, d)
+								return
+							}
+							if drvName == "hdc" {
+								RenderNewConnHDCSection(app, d)
 								return
 							}
 							if drvName == "s3" {
@@ -929,6 +1009,91 @@ func RenderNewConnectionDialog(app *AppState) {
 					scheme, vsPreview = app.SyncVSphereNewConnIntoSnapshot(d, snap)
 					if vsPreview != "" {
 						previewURI = vsPreview
+					}
+				}
+				if drvName == "k8s" {
+					uiSt := app.ensureK8sNewConnUI()
+					_ = uiSt.ConnMode.Get()
+					_ = uiSt.Host.Get()
+					_ = uiSt.Port.Get()
+					_ = uiSt.Token.Get()
+					_ = uiSt.KubeconfigPath.Get()
+					_ = uiSt.ContextName.Get()
+					_ = uiSt.Namespace.Get()
+					_ = uiSt.Insecure.Get()
+					_ = uiSt.SSHSourceMode.Get()
+					_ = uiSt.SavedSSHID.Get()
+					_ = uiSt.SSHHost.Get()
+					_ = uiSt.SSHPort.Get()
+					_ = uiSt.SSHUser.Get()
+					var k8sPreview string
+					scheme, k8sPreview = app.SyncK8sNewConnIntoSnapshot(d, snap)
+					if k8sPreview != "" {
+						previewURI = k8sPreview
+					}
+				}
+				if drvName == "ipmi" {
+					uiSt := app.ensureIPMINewConnUI()
+					_ = uiSt.ConnMode.Get()
+					_ = uiSt.Host.Get()
+					_ = uiSt.RedfishPort.Get()
+					_ = uiSt.IPMIPort.Get()
+					_ = uiSt.Username.Get()
+					_ = uiSt.Password.Get()
+					_ = uiSt.Insecure.Get()
+					_ = uiSt.SSHSourceMode.Get()
+					_ = uiSt.SavedSSHID.Get()
+					_ = uiSt.SSHHost.Get()
+					_ = uiSt.SSHPort.Get()
+					_ = uiSt.SSHUser.Get()
+					var ipmiPreview string
+					scheme, ipmiPreview = app.SyncIPMINewConnIntoSnapshot(d, snap)
+					if ipmiPreview != "" {
+						previewURI = ipmiPreview
+					}
+				}
+				if drvName == "adb" {
+					uiSt := app.ensureADBNewConnUI()
+					_ = uiSt.TransportMode.Get()
+					_ = uiSt.DaemonAddr.Get()
+					_ = uiSt.SelectedSerial.Get()
+					_ = uiSt.DirectHost.Get()
+					_ = uiSt.DirectPort.Get()
+					_ = uiSt.DirectUseTLS.Get()
+					_ = uiSt.SSHSourceMode.Get()
+					_ = uiSt.SavedSSHID.Get()
+					_ = uiSt.SSHHost.Get()
+					_ = uiSt.SSHPort.Get()
+					_ = uiSt.SSHUser.Get()
+					_ = uiSt.InitialDir.Get()
+					_ = uiSt.PrivMode.Get()
+					_ = uiSt.RunAsPkg.Get()
+					_ = uiSt.ScreenFPS.Get()
+					var adbPreview string
+					scheme, adbPreview = app.SyncADBNewConnIntoSnapshot(d, snap)
+					if adbPreview != "" {
+						previewURI = adbPreview
+					}
+				}
+				if drvName == "hdc" {
+					uiSt := app.ensureHDCNewConnUI()
+					_ = uiSt.TransportMode.Get()
+					_ = uiSt.ServerAddr.Get()
+					_ = uiSt.SelectedKey.Get()
+					_ = uiSt.DirectHost.Get()
+					_ = uiSt.DirectPort.Get()
+					_ = uiSt.SSHSourceMode.Get()
+					_ = uiSt.SavedSSHID.Get()
+					_ = uiSt.SSHHost.Get()
+					_ = uiSt.SSHPort.Get()
+					_ = uiSt.SSHUser.Get()
+					_ = uiSt.InitialDir.Get()
+					_ = uiSt.PrivMode.Get()
+					_ = uiSt.ScreenFPS.Get()
+					var hdcPreview string
+					scheme, hdcPreview = app.SyncHDCNewConnIntoSnapshot(d, snap)
+					if hdcPreview != "" {
+						previewURI = hdcPreview
 					}
 				}
 
@@ -1278,6 +1443,103 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 	var pveCanonicalURI string
 	var pveBoundSSHTab *TabSession
 	var vsphereCanonicalURI string
+	var ipmiCanonicalURI string
+	if drvName == "ipmi" {
+		uiSt := app.ensureIPMINewConnUI()
+		m := uiSt.ConnMode.Peek()
+		scheme, ipmiCanonicalURI = app.SyncIPMINewConnIntoSnapshot(d, rawCfg)
+		if strings.TrimSpace(uiSt.Host.Peek()) == "" {
+			d.ActiveSection.Set("basic")
+			d.ValidationErr.Set(app.TP("ipmi.err_host_required"))
+			return
+		}
+		if m == "ssh" {
+			if uiSt.SSHSourceMode.Peek() == "saved" && strings.TrimSpace(uiSt.SavedSSHID.Peek()) == "" {
+				d.ActiveSection.Set("basic")
+				d.ValidationErr.Set(app.TP("ipmi.err_ssh_required"))
+				return
+			}
+			if uiSt.SSHSourceMode.Peek() == "custom" && strings.TrimSpace(uiSt.SSHHost.Peek()) == "" {
+				d.ActiveSection.Set("basic")
+				d.ValidationErr.Set(app.TP("ipmi.err_ssh_required"))
+				return
+			}
+		}
+	}
+	var k8sCanonicalURI string
+	if drvName == "k8s" {
+		uiSt := app.ensureK8sNewConnUI()
+		m := uiSt.ConnMode.Peek()
+		scheme, k8sCanonicalURI = app.SyncK8sNewConnIntoSnapshot(d, rawCfg)
+		if m == "token" && strings.TrimSpace(uiSt.Host.Peek()) == "" {
+			d.ActiveSection.Set("basic")
+			d.ValidationErr.Set(app.TP("k8s.err_target_required"))
+			return
+		}
+		if m == "kubeconfig" && strings.TrimSpace(uiSt.KubeconfigPath.Peek()) == "" {
+			d.ActiveSection.Set("basic")
+			d.ValidationErr.Set(app.TP("k8s.err_target_required"))
+			return
+		}
+		if m == "ssh" {
+			if uiSt.SSHSourceMode.Peek() == "saved" && strings.TrimSpace(uiSt.SavedSSHID.Peek()) == "" {
+				d.ActiveSection.Set("basic")
+				d.ValidationErr.Set(app.TP("k8s.err_ssh_required"))
+				return
+			}
+			if uiSt.SSHSourceMode.Peek() == "custom" && strings.TrimSpace(uiSt.SSHHost.Peek()) == "" {
+				d.ActiveSection.Set("basic")
+				d.ValidationErr.Set(app.TP("k8s.err_ssh_required"))
+				return
+			}
+		}
+	}
+	var adbCanonicalURI string
+	var hdcCanonicalURI string
+	if drvName == "hdc" {
+		uiSt := app.ensureHDCNewConnUI()
+		tMode := uiSt.TransportMode.Peek()
+		scheme, hdcCanonicalURI = app.SyncHDCNewConnIntoSnapshot(d, rawCfg)
+		if tMode == "direct" && strings.TrimSpace(uiSt.DirectHost.Peek()) == "" {
+			d.ActiveSection.Set("basic")
+			d.ValidationErr.Set(app.TP("hdc.err_host_required"))
+			return
+		}
+		if tMode == "ssh" {
+			if uiSt.SSHSourceMode.Peek() == "saved" && strings.TrimSpace(uiSt.SavedSSHID.Peek()) == "" {
+				d.ActiveSection.Set("basic")
+				d.ValidationErr.Set(app.TP("hdc.err_ssh_required"))
+				return
+			}
+			if uiSt.SSHSourceMode.Peek() == "custom" && strings.TrimSpace(uiSt.SSHHost.Peek()) == "" {
+				d.ActiveSection.Set("basic")
+				d.ValidationErr.Set(app.TP("hdc.err_ssh_required"))
+				return
+			}
+		}
+	}
+	if drvName == "adb" {
+		uiSt := app.ensureADBNewConnUI()
+		tMode := uiSt.TransportMode.Peek()
+		scheme, adbCanonicalURI = app.SyncADBNewConnIntoSnapshot(d, rawCfg)
+		if tMode == "direct" && strings.TrimSpace(uiSt.DirectHost.Peek()) == "" {
+			d.ActiveSection.Set("basic")
+			d.ValidationErr.Set(app.TP("adb.err_host_required"))
+			return
+		}
+		if tMode == "ssh" {
+			if uiSt.SSHSourceMode.Peek() == "saved" && strings.TrimSpace(uiSt.SavedSSHID.Peek()) == "" {
+				d.ActiveSection.Set("basic")
+				d.ValidationErr.Set(app.TP("adb.err_ssh_required"))
+				return
+			}
+			if uiSt.SSHSourceMode.Peek() == "custom" && strings.TrimSpace(uiSt.SSHHost.Peek()) == "" {
+				d.ActiveSection.Set("basic")
+				d.ValidationErr.Set(app.TP("adb.err_ssh_required"))
+				return
+			}
+		}
+	}
 	if drvName == "vsphere" {
 		scheme, vsphereCanonicalURI = app.SyncVSphereNewConnIntoSnapshot(d, rawCfg)
 		if strings.TrimSpace(rawCfg.String("host")) == "" {
@@ -1365,6 +1627,18 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 	if drvName == "vsphere" && vsphereCanonicalURI != "" {
 		uri = vsphereCanonicalURI
 	}
+	if drvName == "k8s" && k8sCanonicalURI != "" {
+		uri = k8sCanonicalURI
+	}
+	if drvName == "ipmi" && ipmiCanonicalURI != "" {
+		uri = ipmiCanonicalURI
+	}
+	if drvName == "adb" && adbCanonicalURI != "" {
+		uri = adbCanonicalURI
+	}
+	if drvName == "hdc" && hdcCanonicalURI != "" {
+		uri = hdcCanonicalURI
+	}
 	title := strings.TrimSpace(d.SessionTitle.Peek())
 	editIDPreview := strings.TrimSpace(d.EditingBookmarkID.Peek())
 	if editIDPreview == "" && title != "" {
@@ -1444,6 +1718,10 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 	if d.App != nil {
 		d.App.resetPVENewConnUI()
 		d.App.resetVSphereNewConnUI()
+		d.App.resetK8sNewConnUI()
+		d.App.resetIPMINewConnUI()
+		d.App.resetADBNewConnUI()
+		d.App.resetHDCNewConnUI()
 	}
 	d.ValidationErr.Set("")
 	d.EditingBookmarkID.Set("")
@@ -1460,6 +1738,14 @@ func submitConnectionDialog(app *AppState, d *NewConnDialogState, connectNow boo
 	}
 	if drvName == "vsphere" {
 		app.OpenVSphereWorkbenchTab(uri)
+		return
+	}
+	if drvName == "k8s" && !k8sproto.IsPodSessionURI(uri) {
+		app.OpenK8sWorkbenchTab(uri)
+		return
+	}
+	if drvName == "ipmi" && !ipmi.IsDirectSOLURI(uri) {
+		app.OpenBMCWorkbenchTab(uri)
 		return
 	}
 	app.OpenProtocolSessionWithBoundSSHAsync(title, uri, badgeHex, mode, framerRaw, mws, boundSerialSSH)
@@ -1601,6 +1887,53 @@ func DeriveDefaultConnectionTitle(scheme string, cfg map[string]any, rawURI stri
 			return devID
 		}
 		return "MyDesk"
+	case "adb", "adb+tcp", "adb+tls", "adb+ssh":
+		if parsedADB, aErr := adb.ParseURI(rawURI); aErr == nil {
+			if parsedADB.Serial != "" {
+				return "ADB · " + parsedADB.Serial
+			}
+			if parsedADB.DeviceAddr != "" {
+				return "ADB · " + parsedADB.DeviceAddr
+			}
+			if parsedADB.SSHHost != "" {
+				return "ADB · " + parsedADB.SSHHost
+			}
+		}
+		return "Android ADB"
+	case "hdc", "hdc+tcp", "hdc+ssh":
+		if parsedHDC, hErr := hdc.ParseURI(rawURI); hErr == nil {
+			if parsedHDC.ConnectKey != "" {
+				return "HDC · " + parsedHDC.ConnectKey
+			}
+			if parsedHDC.DeviceAddr != "" {
+				return "HDC · " + parsedHDC.DeviceAddr
+			}
+			if parsedHDC.SSHHost != "" {
+				return "HDC · " + parsedHDC.SSHHost
+			}
+		}
+		return "OpenHarmony HDC"
+	case "ipmi", "redfish", "redfish+ssh":
+		if parsedBMC, bErr := ipmi.ParseURI(rawURI); bErr == nil && parsedBMC.Host != "" {
+			if parsedBMC.OpenSOL {
+				return "SOL · " + parsedBMC.Host
+			}
+			return "BMC · " + parsedBMC.Host
+		}
+		return "Server BMC"
+	case "k8s", "k8s+ssh":
+		if parsedK8s, kErr := k8sproto.ParseURI(rawURI); kErr == nil {
+			if parsedK8s.PodName != "" {
+				return "Pod · " + parsedK8s.PodName
+			}
+			if parsedK8s.ContextName != "" {
+				return "K8s · " + parsedK8s.ContextName
+			}
+			if parsedK8s.Host != "" {
+				return "K8s · " + parsedK8s.Host
+			}
+		}
+		return "Kubernetes"
 	case "vsphere", "esxi":
 		if host != "" {
 			if scheme == "esxi" {

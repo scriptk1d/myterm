@@ -8,11 +8,15 @@ package main
 import (
 	"log"
 
+	"myterm/modules/adb"
+	"myterm/modules/hdc"
 	"myterm/modules/automation"
 	"myterm/modules/cryptolab"
 	"myterm/modules/editor"
 	"myterm/modules/filer"
 	"myterm/modules/keepass"
+	"myterm/modules/ipmi"
+	"myterm/modules/k8s"
 	"myterm/modules/kvm"
 	"myterm/modules/mydesk"
 	"myterm/modules/nettopo"
@@ -44,6 +48,10 @@ func main() {
 			kvm.New(),
 			pve.New(),
 			vsphere.New(),
+			k8s.New(),
+			ipmi.New(),
+			adb.New(),
+			hdc.New(),
 			wireguard.New(),
 			cryptolab.New(),
 			serialpkt.New(),

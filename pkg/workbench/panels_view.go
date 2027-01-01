@@ -1182,6 +1182,21 @@ func renderCategorizedBookmarkRow(app *AppState, slotKey string, bm Bookmark, vi
 								app.OpenProtocolSessionAsync(bm.Name, bm.URI, dotHex, ViewModeSplit, bm.FramerCfg, nil)
 							})
 						}
+						if caps.SupportsView(ViewModeDesktop) {
+							m.Item(app.TP("explorer.connect_screen")).OnClick(func() {
+								app.OpenProtocolSessionAsync(bm.Name, bm.URI, dotHex, ViewModeDesktop, bm.FramerCfg, nil)
+							})
+						}
+						if caps.SupportsView(ViewModeVFS) {
+							m.Item(app.TP("explorer.connect_vfs")).OnClick(func() {
+								app.OpenProtocolSessionAsync(bm.Name, bm.URI, dotHex, ViewModeVFS, bm.FramerCfg, nil)
+							})
+						}
+						if caps.SupportsView(ViewModeDevice) {
+							m.Item(app.TP("explorer.connect_studio")).OnClick(func() {
+								app.OpenProtocolSessionAsync(bm.Name, bm.URI, dotHex, ViewModeDevice, bm.FramerCfg, nil)
+							})
+						}
 						if caps.SupportsView(ViewModeHex) {
 							m.Item(app.TP("explorer.connect_hex")).OnClick(func() {
 								app.OpenProtocolSessionAsync(bm.Name, bm.URI, dotHex, ViewModeHex, bm.FramerCfg, nil)

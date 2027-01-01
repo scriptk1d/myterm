@@ -351,6 +351,14 @@ func renderSingleTabBody(app *AppState, tab *TabSession) {
 		RenderVSphereStudioTab(app, tab)
 		return
 	}
+	if tab.Kind == TabKindK8s {
+		RenderK8sStudioTab(app, tab)
+		return
+	}
+	if tab.Kind == TabKindBMC {
+		RenderBMCStudioTab(app, tab)
+		return
+	}
 	if tab.Kind == TabKindTopology {
 		RenderNetworkTopologyTab(app, tab)
 		return
@@ -811,7 +819,7 @@ func renderTabStrip(app *AppState) {
 					})
 					return
 				}
-				if tab.Kind == TabKindCustom || tab.Kind == TabKindPacket || tab.Kind == TabKindInspector || tab.Kind == TabKindCrypto || tab.Kind == TabKindKVM || tab.Kind == TabKindPVE || tab.Kind == TabKindVSphere || tab.Kind == TabKindTopology || tab.Kind == TabKindRemoteTopo {
+				if tab.Kind == TabKindCustom || tab.Kind == TabKindPacket || tab.Kind == TabKindInspector || tab.Kind == TabKindCrypto || tab.Kind == TabKindKVM || tab.Kind == TabKindPVE || tab.Kind == TabKindVSphere || tab.Kind == TabKindK8s || tab.Kind == TabKindBMC || tab.Kind == TabKindTopology || tab.Kind == TabKindRemoteTopo {
 					return
 				}
 				if sch := ExtractURIScheme(tab.RawURI); sch == "libvirt" || sch == "libvirt+ssh" {
@@ -862,7 +870,7 @@ func renderTabStrip(app *AppState) {
 						s.Background(s.Palette.Background),
 					).Children(func() {
 						for _, vm := range caps.AllowedViews {
-							renderSegmentedModeChip(tab, vm, viewModeDisplayLabel(vm))
+							renderSegmentedModeChip(tab, vm, viewModeDisplayLabelForTab(app, tab, vm))
 						}
 					})
 				}
@@ -899,9 +907,34 @@ func viewModeDisplayLabel(vm ViewMode) string {
 		return "VFS"
 	case ViewModeDesktop:
 		return "Desktop"
+	case ViewModeDevice:
+		return "Studio"
 	default:
 		return strings.ToUpper(string(vm))
 	}
+}
+
+func viewModeDisplayLabelForDriver(app *AppState, drvName string, vm ViewMode) string {
+	if (strings.EqualFold(strings.TrimSpace(drvName), "adb") || strings.EqualFold(strings.TrimSpace(drvName), "hdc")) && app != nil {
+		switch vm {
+		case ViewModeVT:
+			return app.T("view.adb_vt")
+		case ViewModeDesktop:
+			return app.T("view.adb_screen")
+		case ViewModeVFS:
+			return app.T("view.adb_files")
+		case ViewModeDevice:
+			return app.T("view.adb_studio")
+		}
+	}
+	return viewModeDisplayLabel(vm)
+}
+
+func viewModeDisplayLabelForTab(app *AppState, tab *TabSession, vm ViewMode) string {
+	if tab != nil && isDeviceURI(tab.RawURI) {
+		return viewModeDisplayLabelForDriver(app, "adb", vm)
+	}
+	return viewModeDisplayLabel(vm)
 }
 
 func renderSegmentedModeChip(tab *TabSession, target ViewMode, label string) {
@@ -1367,6 +1400,7 @@ func renderActiveTabWorkspace(app *AppState, tab *TabSession) {
 			caps := tab.Capabilities()
 			ps := tab.Session()
 			isSerial := caps.AllowSerialPin && ps != nil
+			isIPMISOL := ps != nil && ps.Protocol() == "ipmi"
 			var guiSnap protocol.GUIForwardSnapshot
 			hasActiveGUI := false
 			if caps.AllowGUIForward && ps != nil {
@@ -1377,7 +1411,7 @@ func renderActiveTabWorkspace(app *AppState, tab *TabSession) {
 			}
 			xferMsg := tab.TransferMsg.Get()
 			zmActive := tab.ZModemActive != nil && tab.ZModemActive.Get()
-			if !isSerial && !hasActiveGUI && xferMsg == "" && !zmActive {
+			if !isSerial && !isIPMISOL && !hasActiveGUI && xferMsg == "" && !zmActive {
 				return
 			}
 			ui.Row().Style(
@@ -1390,6 +1424,25 @@ func renderActiveTabWorkspace(app *AppState, tab *TabSession) {
 				s.BorderWidth(0, 0, 1, 0),
 				s.BorderColor(s.Palette.Border),
 			).Children(func() {
+				if isIPMISOL {
+					if stSess, ok := ps.(protocol.StreamSession); ok {
+						ui.Text("IPMI v2.0 SOL").Style(s.Font("monospace"), s.FontSize(10.5), s.FontWeight(s.Bold), s.TextColor(s.Hex(ipmiAccentHex)), s.Shrink(0))
+						ui.Box().Style(s.Width(1), s.Height(14), s.Background(s.Palette.Border))
+						GhostPillButton(app.T("ipmi.btn_send_break"), app.TP("ipmi.btn_send_break"), false, func() {
+							ss := stSess
+							go func() {
+								if err := ss.SendBreak(250 * time.Millisecond); err != nil {
+									app.PostUI(func() { app.ToastError("SOL", err.Error()) })
+									return
+								}
+								app.PostUI(func() { app.ToastSuccess("SOL", app.TP("ipmi.break_sent")) })
+							}()
+						})
+						GhostPillButton(app.T("ipmi.btn_open_bmc"), app.TP("ipmi.btn_open_bmc"), false, func() {
+							app.OpenBMCWorkbenchTab(tab.RawURI)
+						})
+					}
+				}
 				if isSerial {
 					if stSess, ok := ps.(protocol.StreamSession); ok {
 						// In-place Hardware UART Port & Baud Rate Switcher Menus
@@ -1595,6 +1648,21 @@ func renderActiveTabWorkspace(app *AppState, tab *TabSession) {
 			mode := caps.SanitizeView(ViewMode(tab.Mode.Get()))
 
 			switch mode {
+			case ViewModeDesktop:
+				if isDeviceURI(tab.RawURI) {
+					RenderADBScreenControlPane(app, tab)
+				} else {
+					tab.EnsureDesktopView()
+					RenderRemoteDesktopPane(app, tab)
+				}
+			case ViewModeVFS:
+				if isDeviceURI(tab.RawURI) {
+					RenderADBVFSWorkbenchPane(app, tab)
+				} else {
+					RenderDedicatedVFSWorkbench(app, tab)
+				}
+			case ViewModeDevice:
+				RenderADBDeviceStudioPane(app, tab)
 			case ViewModeHex:
 				renderHexAnalyzerPane(app, tab)
 			case ViewModeSplit:

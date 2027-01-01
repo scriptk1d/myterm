@@ -105,10 +105,16 @@ func CapabilitiesForDriver(driverName, scheme string) SessionCapabilities {
 		return CapabilitiesForScheme("pve")
 	case "vsphere", "esxi":
 		return CapabilitiesForScheme("vsphere")
+	case "k8s":
+		return CapabilitiesForScheme("k8s")
+	case "ipmi":
+		return CapabilitiesForScheme("ipmi")
 	case "sftp", "s3", "ftp", "tftp", "webdav", "rsync":
 		return CapabilitiesForScheme("sftp")
 	case "serial":
 		return CapabilitiesForScheme("serial")
+	case "adb", "hdc":
+		return CapabilitiesForScheme("adb")
 	case "telnet":
 		return CapabilitiesForScheme("telnet")
 	case "websocket":
@@ -172,6 +178,46 @@ func CapabilitiesForScheme(scheme string) SessionCapabilities {
 			AllowSyncInput:  true,
 			AllowDiskLog:    true,
 			AllowFind:       true,
+		}
+
+	case "adb", "adb+tcp", "adb+tls", "adb+ssh", "hdc", "hdc+tcp", "hdc+ssh":
+		return SessionCapabilities{
+			Scheme:          s,
+			DefaultView:     ViewModeVT,
+			AllowedViews:    []ViewMode{ViewModeVT, ViewModeDesktop, ViewModeVFS, ViewModeDevice},
+			AllowVT:         true,
+			AllowVFSFiler:   true,
+			AllowNetForward: true,
+			AllowLocalBar:   true,
+			AllowSyncInput:  true,
+			AllowDiskLog:    true,
+			AllowFind:       true,
+		}
+
+	case "k8s", "k8s+ssh":
+		return SessionCapabilities{
+			Scheme:          s,
+			DefaultView:     ViewModeVT,
+			AllowedViews:    []ViewMode{ViewModeVT, ViewModeVFS},
+			AllowVT:         true,
+			AllowVFSFiler:   true,
+			AllowNetForward: true,
+			AllowLocalBar:   true,
+			AllowSyncInput:  true,
+			AllowDiskLog:    true,
+			AllowFind:       true,
+		}
+
+	case "ipmi", "redfish", "redfish+ssh":
+		return SessionCapabilities{
+			Scheme:         s,
+			DefaultView:    ViewModeVT,
+			AllowedViews:   []ViewMode{ViewModeVT},
+			AllowVT:        true,
+			AllowLocalBar:  true,
+			AllowSyncInput: true,
+			AllowDiskLog:   true,
+			AllowFind:      true,
 		}
 
 	case "pve", "proxmox", "pve+ssh", "proxmox+ssh", "vsphere", "esxi":

@@ -379,6 +379,34 @@ func ParseSmartConnectionInput(raw string) (SmartConnectionSpec, bool) {
 	tokens := tokenizeCLIRespectingQuotes(trimmed)
 	if len(tokens) >= 2 {
 		cmd0 := strings.ToLower(tokens[0])
+		if (cmd0 == "hdc" || cmd0 == "hdc.exe") && len(tokens) >= 3 && strings.EqualFold(tokens[1], "tconn") {
+			h, p := splitHostAndOptionalPort(tokens[2])
+			if h != "" {
+				if p <= 0 {
+					p = 55555
+				}
+				return SmartConnectionSpec{
+					Driver: "hdc",
+					Scheme: "hdc+tcp",
+					Host:   h,
+					Port:   p,
+				}, true
+			}
+		}
+		if (cmd0 == "adb" || cmd0 == "adb.exe") && len(tokens) >= 3 && strings.EqualFold(tokens[1], "connect") {
+			h, p := splitHostAndOptionalPort(tokens[2])
+			if h != "" {
+				if p <= 0 {
+					p = 5555
+				}
+				return SmartConnectionSpec{
+					Driver: "adb",
+					Scheme: "adb+tcp",
+					Host:   h,
+					Port:   p,
+				}, true
+			}
+		}
 		if cmd0 == "ssh" || cmd0 == "ssh.exe" || cmd0 == "sftp" || cmd0 == "sftp.exe" {
 			spec := SmartConnectionSpec{
 				Driver: "ssh",
@@ -509,6 +537,14 @@ func ParseSmartConnectionInput(raw string) (SmartConnectionSpec, bool) {
 				spec.Driver = "raw-udp"
 			case "serial":
 				spec.Driver = "serial"
+			case "adb", "adb+tcp", "adb+tls", "adb+ssh":
+				spec.Driver = "adb"
+			case "hdc", "hdc+tcp", "hdc+ssh":
+				spec.Driver = "hdc"
+			case "k8s", "k8s+ssh":
+				spec.Driver = "k8s"
+			case "ipmi", "redfish", "redfish+ssh":
+				spec.Driver = "ipmi"
 			default:
 				return SmartConnectionSpec{}, false
 			}
@@ -540,6 +576,14 @@ func ParseSmartConnectionInput(raw string) (SmartConnectionSpec, bool) {
 				drv, sc = "vnc", "vnc"
 			} else if user == "" && p == 23 {
 				drv, sc = "telnet", "telnet"
+			} else if user == "" && p == 5555 {
+				drv, sc = "adb", "adb+tcp"
+			} else if user == "" && p == 55555 {
+				drv, sc = "hdc", "hdc+tcp"
+			} else if user == "" && p == 6443 {
+				drv, sc = "k8s", "k8s"
+			} else if p == 623 {
+				drv, sc = "ipmi", "ipmi"
 			}
 			return SmartConnectionSpec{
 				Driver: drv,
@@ -574,6 +618,98 @@ func ApplySmartConnectionToDraft(d *NewConnDialogState, raw string) bool {
 	d.InitialView.Set(string(caps.DefaultView))
 	d.ValidationErr.Set("")
 
+	if spec.Driver == "ipmi" && d.App != nil {
+		st := d.App.ensureIPMINewConnUI()
+		st.Host.Set(spec.Host)
+		if spec.User != "" {
+			st.Username.Set(spec.User)
+		}
+		if spec.Scheme == "ipmi" {
+			st.ConnMode.Set("sol")
+			if spec.Port > 0 {
+				st.IPMIPort.Set(strconv.Itoa(spec.Port))
+			}
+		} else if spec.Scheme == "redfish+ssh" {
+			st.ConnMode.Set("ssh")
+			st.SSHSourceMode.Set("custom")
+			st.SSHHost.Set(spec.Host)
+		} else {
+			st.ConnMode.Set("bmc")
+			if spec.Port > 0 {
+				st.RedfishPort.Set(strconv.Itoa(spec.Port))
+			}
+		}
+	}
+	if spec.Driver == "k8s" && d.App != nil {
+		st := d.App.ensureK8sNewConnUI()
+		if spec.Scheme == "k8s+ssh" {
+			st.ConnMode.Set("ssh")
+			st.SSHSourceMode.Set("custom")
+			st.SSHHost.Set(spec.Host)
+			if spec.Port > 0 {
+				st.SSHPort.Set(strconv.Itoa(spec.Port))
+			}
+		} else {
+			st.ConnMode.Set("token")
+			st.Host.Set(spec.Host)
+			if spec.Port > 0 {
+				st.Port.Set(strconv.Itoa(spec.Port))
+			}
+		}
+	}
+	if spec.Driver == "hdc" && d.App != nil {
+		st := d.App.ensureHDCNewConnUI()
+		switch spec.Scheme {
+		case "hdc+tcp":
+			st.TransportMode.Set("direct")
+			st.DirectHost.Set(spec.Host)
+			if spec.Port > 0 {
+				st.DirectPort.Set(strconv.Itoa(spec.Port))
+			}
+		case "hdc+ssh":
+			st.TransportMode.Set("ssh")
+			st.SSHSourceMode.Set("custom")
+			st.SSHHost.Set(spec.Host)
+			if spec.Port > 0 {
+				st.SSHPort.Set(strconv.Itoa(spec.Port))
+			}
+			if spec.User != "" {
+				st.SSHUser.Set(spec.User)
+			}
+		default:
+			st.TransportMode.Set("server")
+			if spec.Host != "" && spec.Host != "localhost" && spec.Host != "127.0.0.1" {
+				st.SelectedKey.Set(spec.Host)
+			}
+		}
+	}
+	if spec.Driver == "adb" && d.App != nil {
+		st := d.App.ensureADBNewConnUI()
+		switch spec.Scheme {
+		case "adb+tcp", "adb+tls":
+			st.TransportMode.Set("direct")
+			st.DirectUseTLS.Set(spec.Scheme == "adb+tls")
+			st.DirectHost.Set(spec.Host)
+			if spec.Port > 0 {
+				st.DirectPort.Set(strconv.Itoa(spec.Port))
+			}
+		case "adb+ssh":
+			st.TransportMode.Set("ssh")
+			st.SSHSourceMode.Set("custom")
+			st.SSHHost.Set(spec.Host)
+			if spec.Port > 0 {
+				st.SSHPort.Set(strconv.Itoa(spec.Port))
+			}
+			if spec.User != "" {
+				st.SSHUser.Set(spec.User)
+			}
+		default:
+			st.TransportMode.Set("daemon")
+			if spec.Host != "" && spec.Host != "localhost" && spec.Host != "127.0.0.1" {
+				st.SelectedSerial.Set(spec.Host)
+			}
+		}
+	}
 	ns := spec.Driver
 	if spec.Host != "" {
 		d.strSig(ns, "host").Set(spec.Host)

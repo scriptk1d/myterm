@@ -348,6 +348,30 @@ func PopulateSessionMenu(m *ui.Menu, app *AppState) {
 		})
 		hasTopAction = true
 	}
+	if app.HasFeature(FeatK8s) {
+		m.Item(app.TP("k8s.menu_studio")).OnClick(func() {
+			app.OpenK8sWorkbenchTab("")
+		})
+		hasTopAction = true
+	}
+	if app.HasFeature(FeatIPMI) {
+		m.Item(app.TP("ipmi.menu_studio")).OnClick(func() {
+			app.OpenBMCWorkbenchTab("")
+		})
+		hasTopAction = true
+	}
+	if app.HasFeature(FeatADB) {
+		m.Item(app.TP("adb.menu_discover")).OnClick(func() {
+			app.OpenADBDeviceDiscoveryModal()
+		})
+		hasTopAction = true
+	}
+	if app.HasFeature(FeatHDC) {
+		m.Item(app.TP("hdc.menu_discover")).OnClick(func() {
+			app.OpenHDCDeviceDiscoveryModal()
+		})
+		hasTopAction = true
+	}
 	_ = hasTopAction
 
 	// 2. Saved Bookmarks, SSH Config Import, Multi-Client Migration & Workspace Profiles
@@ -772,6 +796,18 @@ func PopulateToolsMenu(m *ui.Menu, app *AppState) {
 		})
 		hasStudioLaunchers = true
 	}
+	if app.HasFeature(FeatADB) {
+		m.Item(app.TP("adb.menu_discover")).OnClick(func() {
+			app.OpenADBDeviceDiscoveryModal()
+		})
+		hasStudioLaunchers = true
+	}
+	if app.HasFeature(FeatHDC) {
+		m.Item(app.TP("hdc.menu_discover")).OnClick(func() {
+			app.OpenHDCDeviceDiscoveryModal()
+		})
+		hasStudioLaunchers = true
+	}
 	if app.HasFeature(FeatCryptoLab) {
 		m.Item(app.TP("menu.cryptolab_studio")).OnClick(func() {
 			app.OpenCryptoLabStudio("")
@@ -1137,6 +1173,30 @@ func BuildMacOSApplicationMenu(app *AppState) *mygo.Menu {
 		sessItems = append(sessItems, &mygo.MenuItem{
 			Label: app.TP("vsphere.menu_studio"),
 			Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenVSphereWorkbenchTab("") }) },
+		})
+	}
+	if app.HasFeature(FeatK8s) {
+		sessItems = append(sessItems, &mygo.MenuItem{
+			Label: app.TP("k8s.menu_studio"),
+			Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenK8sWorkbenchTab("") }) },
+		})
+	}
+	if app.HasFeature(FeatIPMI) {
+		sessItems = append(sessItems, &mygo.MenuItem{
+			Label: app.TP("ipmi.menu_studio"),
+			Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenBMCWorkbenchTab("") }) },
+		})
+	}
+	if app.HasFeature(FeatADB) {
+		sessItems = append(sessItems, &mygo.MenuItem{
+			Label: app.TP("adb.menu_discover"),
+			Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenADBDeviceDiscoveryModal() }) },
+		})
+	}
+	if app.HasFeature(FeatHDC) {
+		sessItems = append(sessItems, &mygo.MenuItem{
+			Label: app.TP("hdc.menu_discover"),
+			Click: func(*mygo.MenuItem, *mygo.Window) { app.PostUI(func() { if app.ScreenLocked.Peek() { return }; app.OpenHDCDeviceDiscoveryModal() }) },
 		})
 	}
 	if app.HasFeature(FeatNetTopo) {

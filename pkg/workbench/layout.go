@@ -381,6 +381,12 @@ func RenderRootView(app *AppState) {
 							RenderKVMModals(app)
 						})
 					}
+					if app.HasFeature(FeatADB) {
+						RenderADBDeviceDiscoveryModal(app)
+					}
+					if app.HasFeature(FeatHDC) {
+						RenderHDCDeviceDiscoveryModal(app)
+					}
 					RenderVisualFilePickerModal(app)
 					RenderSudoPromptDialog(app)
 					RenderWorkbenchConfirmDialog(app)

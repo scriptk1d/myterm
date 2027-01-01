@@ -28,6 +28,10 @@ var (
 	// AppBrandBitmap is the full-color anti-aliased RGBA `myterm` emblem decoded once from `appicon.PNG256()`.
 	AppBrandBitmap = mustDecodeAppBrandBitmap()
 
+	// IconDeviceMobile is the dedicated mobile/smart-device vector emblem for FamilyDevice & ADB.
+	IconDeviceMobile = ui.MustParseSVG([]byte(
+		`<svg viewBox="0 0 16 16"><path d="M4.5 1.25h7c.83 0 1.5.67 1.5 1.5v10.5c0 .83-.67 1.5-1.5 1.5h-7c-.83 0-1.5-.67-1.5-1.5V2.75c0-.83.67-1.5 1.5-1.5zm0 1.4v9.6h7v-9.6zm2.25 10.45h2.5v.8h-2.5z"/></svg>`))
+
 	// IconProtoMyDesk is the dedicated MyDesk zero-trust E2EE remote desktop emblem (display screen + center security shield).
 	IconProtoMyDesk = ui.MustParseSVG([]byte(
 		`<svg viewBox="0 0 16 16"><path d="M2.25 1.75h11.5c.69 0 1.25.56 1.25 1.25v7.5c0 .69-.56 1.25-1.25 1.25H9v1.5h2.5v1.25h-7v-1.25H7v-1.5H2.25C1.56 11.75 1 11.19 1 10.5V3c0-.69.56-1.25 1.25-1.25zm.25 1.5v7h11v-7zm5.5.85 2.85 1.1v2.1c0 1.65-1.18 2.86-2.85 3.35-1.67-.49-2.85-1.7-2.85-3.35V5.2zm-.35 3.65 1.85-1.85-.8-.8-1.05 1.05-.55-.55-.8.8z"/></svg>`))

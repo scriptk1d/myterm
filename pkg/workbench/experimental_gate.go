@@ -88,6 +88,7 @@ func init() {
 var CoreConnFamilies = []ConnFamily{
 	FamilyShell,
 	FamilySerial,
+	FamilyDevice,
 	FamilyDesktop,
 	FamilyVirt,
 	FamilyVFS,
@@ -99,6 +100,7 @@ var CoreExplorerFilterFamilies = []ConnFamily{
 	FamilyAll,
 	FamilyShell,
 	FamilySerial,
+	FamilyDevice,
 	FamilyDesktop,
 	FamilyVirt,
 	FamilyVFS,

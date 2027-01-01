@@ -398,6 +398,10 @@ func StageLocalFilesForRDPDesktop(app *AppState, tab *TabSession, localPaths []s
 	if app == nil || tab == nil || len(localPaths) == 0 {
 		return
 	}
+	if isDeviceURI(tab.RawURI) {
+		handleADBFileDrop(app, tab, localPaths)
+		return
+	}
 	fcs, ok := tab.Session().(remotedesk.DesktopFileClipboardSession)
 	if !ok || fcs == nil {
 		app.StatusBanner.Set("Active desktop protocol does not support file clipboard redirection")
@@ -2555,7 +2559,7 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 						}
 						if !dv.CanvasMouseCaptured.Peek() {
 							dv.CanvasMouseCaptured.Set(true)
-							if pe.Button == 0 {
+							if pe.Button == 0 && !isDeviceURI(tab.RawURI) {
 								if !dv.ViewOnly.Peek() && !tab.Disconnected.Peek() {
 									if ds, ok := tab.Session().(remotedesk.DesktopSession); ok && ds != nil {
 										if rx, ry, valid := mapLocalToRemote(pe.X, pe.Y, ds, false); valid {

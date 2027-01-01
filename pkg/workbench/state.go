@@ -45,6 +45,8 @@ import (
 	"myterm/pkg/mydesk"
 	"myterm/pkg/oskeychain"
 	"myterm/pkg/playbook"
+	"myterm/pkg/ipmi"
+	"myterm/pkg/k8sproto"
 	"myterm/pkg/protocol"
 	"myterm/pkg/relay"
 	"myterm/pkg/remotedesk"
@@ -77,6 +79,7 @@ const (
 	ViewModeSplit   ViewMode = "split"   // 50/50 Side-by-side VT Terminal + Live Hex Spy
 	ViewModeVFS     ViewMode = "vfs"     // Dedicated Remote File System card for pure VFS protocols
 	ViewModeDesktop ViewMode = "desktop" // Interactive GPU VNC (RFB 3.8) & RDP (X.224/MCS) Remote Desktop
+	ViewModeDevice  ViewMode = "device"  // Unified Device Debugging Studio (Logcat, APK Manager, Port Rules, Telemetry)
 )
 
 // Bookmark represents an entry in the Explorer session list.
@@ -2647,6 +2650,12 @@ func (a *AppState) openProtocolSessionInternal(
 	if IsVSphereScheme(rawURI) {
 		return a.OpenVSphereWorkbenchTab(rawURI)
 	}
+	if k8sproto.IsK8sURI(rawURI) && !k8sproto.IsPodSessionURI(rawURI) {
+		return a.OpenK8sWorkbenchTab(rawURI)
+	}
+	if ipmi.IsIPMIURI(rawURI) && !ipmi.IsDirectSOLURI(rawURI) {
+		return a.OpenBMCWorkbenchTab(rawURI)
+	}
 	caps := CapabilitiesForURI(rawURI)
 	safeMode := caps.SanitizeView(defaultMode)
 	if !caps.AllowFraming {
@@ -2932,6 +2941,13 @@ func (a *AppState) CloseTab(tabID string) {
 			if t.Kind == TabKindVSphere {
 				cleanupVSphereStudioForTab(t)
 			}
+			if t.Kind == TabKindK8s {
+				cleanupK8sStudioForTab(t)
+			}
+			if t.Kind == TabKindBMC {
+				cleanupBMCStudioForTab(t)
+			}
+			cleanupADBStudioForTab(t)
 			ResetSessionAuthPasswordSudoAttempt(t.ID)
 			if t.Kind == TabKindPacket && a.NetDiag != nil {
 				a.RequestClosePacketAnalyzer(func() {

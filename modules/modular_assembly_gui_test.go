@@ -16,11 +16,15 @@ import (
 
 	"github.com/scriptk1d/nothing/ui"
 
+	adbmod "myterm/modules/adb"
+	hdcmod "myterm/modules/hdc"
 	"myterm/modules/automation"
 	"myterm/modules/cryptolab"
 	"myterm/modules/editor"
 	"myterm/modules/filer"
 	"myterm/modules/keepass"
+	ipmimod "myterm/modules/ipmi"
+	k8smod "myterm/modules/k8s"
 	"myterm/modules/kvm"
 	"myterm/modules/mydesk"
 	"myterm/modules/nettopo"
@@ -420,6 +424,10 @@ func TestModularWorkbenchAssembliesEndToEndGUI(t *testing.T) {
 			kvm.New(),
 			pve.New(),
 			vsphere.New(),
+			k8smod.New(),
+			ipmimod.New(),
+			adbmod.New(),
+			hdcmod.New(),
 			wireguard.New(),
 			cryptolab.New(),
 			serialpkt.New(),
@@ -442,11 +450,11 @@ func TestModularWorkbenchAssembliesEndToEndGUI(t *testing.T) {
 		}
 		defer k.Shutdown()
 
-		if len(k.MountedModules()) != 18 || !k.App.HasAllBuiltinFeatures() {
-			t.Fatalf("expected all 18 builtin features active, got modules=%v all=%v", k.MountedModules(), k.App.HasAllBuiltinFeatures())
+		if len(k.MountedModules()) != 22 || !k.App.HasAllBuiltinFeatures() {
+			t.Fatalf("expected all 22 builtin features active, got modules=%v all=%v", k.MountedModules(), k.App.HasAllBuiltinFeatures())
 		}
-		if len(k.App.VisibleConnFamiliesPeek()) != 6 {
-			t.Fatalf("expected all 6 connection families in full myterm, got %v", k.App.VisibleConnFamiliesPeek())
+		if len(k.App.VisibleConnFamiliesPeek()) != 7 {
+			t.Fatalf("expected all 7 connection families in full myterm, got %v", k.App.VisibleConnFamiliesPeek())
 		}
 
 		tt := ui.NewTester(func() {

@@ -48,6 +48,10 @@ const (
 	FeatKVM        FeatureID = "kvm"
 	FeatPVE        FeatureID = "pve"
 	FeatVSphere    FeatureID = "vsphere"
+	FeatK8s        FeatureID = "k8s"
+	FeatIPMI       FeatureID = "ipmi"
+	FeatADB        FeatureID = "adb"
+	FeatHDC        FeatureID = "hdc"
 	FeatWireGuard  FeatureID = "wireguard"
 	FeatCryptoLab  FeatureID = "cryptolab"
 	FeatSerialPkt  FeatureID = "serialpkt"
@@ -71,6 +75,10 @@ func AllFeatureIDs() []FeatureID {
 		FeatKVM,
 		FeatPVE,
 		FeatVSphere,
+		FeatK8s,
+		FeatIPMI,
+		FeatADB,
+		FeatHDC,
 		FeatWireGuard,
 		FeatCryptoLab,
 		FeatSerialPkt,
@@ -248,6 +256,10 @@ func registerPostAppDriversForProfile(st *AppState, reg *protocol.ProtocolRegist
 		RegisterLibvirtDriver(st, reg)
 		RegisterPVEDriver(st, reg)
 		RegisterVSphereDriver(st, reg)
+		RegisterK8sDriver(st, reg)
+		RegisterIPMIDriver(st, reg)
+		RegisterADBDriver(st, reg)
+		RegisterHDCDriver(st, reg)
 		_ = reg.Register(rsync.NewDriver())
 		return
 	}
@@ -259,6 +271,18 @@ func registerPostAppDriversForProfile(st *AppState, reg *protocol.ProtocolRegist
 	}
 	if prof.Features[FeatVSphere] {
 		RegisterVSphereDriver(st, reg)
+	}
+	if prof.Features[FeatK8s] {
+		RegisterK8sDriver(st, reg)
+	}
+	if prof.Features[FeatIPMI] {
+		RegisterIPMIDriver(st, reg)
+	}
+	if prof.Features[FeatADB] {
+		RegisterADBDriver(st, reg)
+	}
+	if prof.Features[FeatHDC] {
+		RegisterHDCDriver(st, reg)
 	}
 	if prof.Features[FeatRemote] {
 		_ = reg.Register(rsync.NewDriver())
@@ -510,7 +534,7 @@ func (a *AppState) HasAnyToolsMenuEntries() bool {
 		return true
 	}
 	for _, f := range []FeatureID{
-		FeatNetTopo, FeatKVM, FeatPVE, FeatVSphere, FeatCryptoLab, FeatKeePass, FeatRemote,
+		FeatNetTopo, FeatKVM, FeatPVE, FeatVSphere, FeatK8s, FeatIPMI, FeatADB, FeatHDC, FeatCryptoLab, FeatKeePass, FeatRemote,
 		FeatS3Cloud, FeatFiler, FeatOpsMon, FeatEditor, FeatAutomation,
 		FeatQuickCmd, FeatSerialPkt, FeatTunnels, FeatMyDesk, FeatWireGuard, FeatTerm,
 	} {
