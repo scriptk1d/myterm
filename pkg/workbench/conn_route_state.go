@@ -542,7 +542,7 @@ func RegisterWorkbenchProxyMiddlewares(app *AppState) {
 						hopURI = uHop.String()
 					}
 				}
-				selfMW, sErr := protocol.ProxyURIMiddleware(hopURI)
+				selfMW, sErr := protocol.ProxyURIMiddlewareDirect(hopURI)
 				if sErr != nil {
 					return nil, sErr
 				}

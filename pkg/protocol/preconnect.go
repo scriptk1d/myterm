@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"myterm/pkg/sshconfig"
 )
 
 // CustomProxyMiddlewareResolver resolves a custom-scheme proxy URI (e.g. ssh-bm://<id>, chain://<id>)
@@ -268,6 +270,16 @@ func splitProxyChainSpec(raw string) []string {
 // `http://[user:pass@]host:port`, `ssh://[user[:pass]@]host:port`, `wg://<id-or-name>`, `ssh-bm://<id>`,
 // or `chain://<id>`) into a composable `TransportMiddleware`.
 func ProxyURIMiddleware(rawProxyURL string) (TransportMiddleware, error) {
+	return proxyURIMiddlewareInternal(rawProxyURL, true)
+}
+
+// ProxyURIMiddlewareDirect parses an upstream proxy URL without performing OpenSSH config
+// or saved-bookmark alias expansion on ssh:// hosts (used internally to prevent recursion).
+func ProxyURIMiddlewareDirect(rawProxyURL string) (TransportMiddleware, error) {
+	return proxyURIMiddlewareInternal(rawProxyURL, false)
+}
+
+func proxyURIMiddlewareInternal(rawProxyURL string, allowAliasLookup bool) (TransportMiddleware, error) {
 	trimmed := strings.TrimSpace(rawProxyURL)
 	if trimmed == "" || strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "direct") {
 		return nil, nil
@@ -305,6 +317,42 @@ func ProxyURIMiddleware(rawProxyURL string) (TransportMiddleware, error) {
 		}
 		return HTTPConnectMiddleware(net.JoinHostPort(host, port), auth), nil
 	case "ssh":
+		if allowAliasLookup {
+			// 1. Resolve OpenSSH ~/.ssh/config Host aliases (including multi-hop ProxyJump chains).
+			if resolved := sshconfig.ResolveProxyJumpFromFile(trimmed, ""); resolved != "" && resolved != trimmed {
+				hops := splitProxyChainSpec(resolved)
+				if len(hops) > 0 {
+					mws := make([]TransportMiddleware, 0, len(hops))
+					for _, h := range hops {
+						if !strings.Contains(h, "://") {
+							h = "ssh://" + h
+						}
+						subMW, subErr := proxyURIMiddlewareInternal(h, false)
+						if subErr != nil {
+							return nil, subErr
+						}
+						if subMW != nil {
+							mws = append(mws, subMW)
+						}
+					}
+					if len(mws) == 1 {
+						return mws[0], nil
+					}
+					if len(mws) > 1 {
+						return func(base TransportDialer) TransportDialer {
+							return ChainTransport(base, mws...)
+						}, nil
+					}
+				}
+			}
+			// 2. Fallback: if host is an alias matching a saved SSH bookmark (e.g. imported from a custom sshconfig file),
+			// resolve it via the registered ssh-bm:// middleware without recursion.
+			if net.ParseIP(host) == nil {
+				if bmMW, found, bmErr := resolveCustomProxyMiddleware("ssh-bm", "ssh-bm://"+host); found && bmErr == nil && bmMW != nil {
+					return bmMW, nil
+				}
+			}
+		}
 		if port == "" {
 			port = "22"
 		}

@@ -394,3 +394,78 @@ Host my-internal-target
 		t.Fatalf("Flow 4: double-bracket IPv6 bug regressed: %q", dialedAddr)
 	}
 }
+
+func TestSSHProxyURLAliasResolutionWithCustomPortAndBookmarkFallback(t *testing.T) {
+	tmpHome := t.TempDir()
+	sshDir := filepath.Join(tmpHome, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+
+	jumpKeyPath, jumpPub, _ := generateTestEd25519Key(t, sshDir, "id_zhao_jump")
+	_, targetPub, _ := generateTestEd25519Key(t, sshDir, "id_zhao_target")
+	_, _, hostSigner := generateTestEd25519Key(t, sshDir, "id_zhao_host")
+
+	jumpSrv := startMockSSHJumpServer(t, "zhaouser", jumpPub, hostSigner)
+	_, targetPort := startMockSSHTargetServer(t, "root", targetPub, hostSigner)
+
+	// Replicate exact user scenario: proxy_url=ssh://zhao-lab-aio where zhao-lab-aio is in ~/.ssh/config with custom non-22 port!
+	cfgPath := filepath.Join(sshDir, "config")
+	body := fmt.Sprintf(`
+Host zhao-lab-aio
+    HostName 127.0.0.1
+    Port %d
+    User zhaouser
+    IdentityFile %s
+`, jumpSrv.port, jumpKeyPath)
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mws, err := ChainProxyMiddlewares("ssh://zhao-lab-aio")
+	if err != nil {
+		t.Fatalf("ChainProxyMiddlewares(ssh://zhao-lab-aio) failed: %v", err)
+	}
+	if len(mws) == 0 {
+		t.Fatal("expected non-empty proxy middleware")
+	}
+	tx := ChainTransport(&DirectTransport{}, mws...)
+	if strings.Contains(tx.Name(), "zhao-lab-aio:22") {
+		t.Fatalf("proxy_url did not resolve alias+port! transport=%q", tx.Name())
+	}
+	expectedHostPort := fmt.Sprintf("127.0.0.1:%d", jumpSrv.port)
+	if !strings.Contains(tx.Name(), expectedHostPort) {
+		t.Fatalf("expected resolved custom port %q in transport name, got %q", expectedHostPort, tx.Name())
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := tx.DialContext(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", targetPort))
+	if err != nil {
+		t.Fatalf("dial via resolved proxy_url ssh://zhao-lab-aio failed: %v", err)
+	}
+	_ = conn.Close()
+	if jumpSrv.forwardCount.Load() < 1 {
+		t.Fatalf("expected jump server forwardCount >= 1, got %d", jumpSrv.forwardCount.Load())
+	}
+
+	// Now test bookmark fallback when ~/.ssh/config does NOT exist (e.g. custom imported file)
+	_ = os.Remove(cfgPath)
+	RegisterCustomProxyMiddleware("ssh-bm", func(rawURI string) (TransportMiddleware, error) {
+		id := strings.TrimPrefix(rawURI, "ssh-bm://")
+		if strings.EqualFold(id, "custom-bm-alias") {
+			return ProxyURIMiddlewareDirect(fmt.Sprintf("ssh://zhaouser@127.0.0.1:%d?auth_method=key&key_path=%s&host_key_policy=ignore", jumpSrv.port, jumpKeyPath))
+		}
+		return nil, fmt.Errorf("not found: %s", id)
+	})
+	mwBM, err := ProxyURIMiddleware("ssh://custom-bm-alias")
+	if err != nil {
+		t.Fatalf("ProxyURIMiddleware bookmark fallback failed: %v", err)
+	}
+	txBM := mwBM(&DirectTransport{})
+	if !strings.Contains(txBM.Name(), expectedHostPort) {
+		t.Fatalf("bookmark fallback did not resolve custom port %q: %q", expectedHostPort, txBM.Name())
+	}
+}

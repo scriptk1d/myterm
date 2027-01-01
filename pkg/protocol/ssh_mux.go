@@ -261,7 +261,7 @@ func computeSSHMuxKey(addr string, cfg ConfigMap, transport TransportDialer) str
 		cfg.String("identity_agent"),
 		cfg.Bool("forward_agent"),
 		sshconfig.ResolveProxyJumpFromFile(strings.TrimSpace(cfg.String("jump_host")), ""),
-		strings.TrimSpace(cfg.String("proxy_url")),
+		sshconfig.ResolveProxyJumpFromFile(strings.TrimSpace(cfg.String("proxy_url")), ""),
 		tName,
 		cfg.String("password"),
 		cfg.String("passphrase"),

@@ -426,14 +426,31 @@ func importSingleSSHConfigItem(app *AppState, item migration.ImportedSession) bo
 		return false
 	}
 	curBMs := append([]Bookmark(nil), app.Bookmarks.Peek()...)
-	for _, bm := range curBMs {
-		if bm.URI == item.URI {
-			return false
-		}
-	}
 	fld := strings.Trim(strings.TrimSpace(item.Folder), "/")
 	if fld != "" {
 		fld = app.CreateBookmarkFolder(fld)
+	}
+	for idx, bm := range curBMs {
+		if bm.URI == item.URI {
+			return false
+		}
+		if NormalizeFolderPath(bm.Folder) == NormalizeFolderPath(fld) && strings.EqualFold(bm.Name, item.Name) {
+			curBMs[idx].URI = item.URI
+			if len(item.Forwards) > 0 {
+				var fwSpecs []vault.StoredPortForwardSpec
+				for _, fw := range item.Forwards {
+					fwSpecs = append(fwSpecs, vault.StoredPortForwardSpec{
+						Type:       fw.Type,
+						BindAddr:   fw.BindAddr,
+						TargetAddr: fw.TargetAddr,
+					})
+				}
+				curBMs[idx].Forwards = fwSpecs
+			}
+			app.Bookmarks.Set(curBMs)
+			_ = app.SaveVault()
+			return true
+		}
 	}
 	fam := FamilyForURI(item.URI)
 	var fwSpecs []vault.StoredPortForwardSpec

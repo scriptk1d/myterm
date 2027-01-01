@@ -285,22 +285,17 @@ func (a *AppState) ImportOpenSSHConfigFile(configPath, targetFolder string) (add
 	normFolder := a.CreateBookmarkFolder(targetFolder)
 	existing := a.Bookmarks.Peek()
 	seenURI := make(map[string]bool, len(existing))
-	seenNameInFolder := make(map[string]bool, len(existing))
-	for _, bm := range existing {
+	idxByNameInFolder := make(map[string]int, len(existing))
+	for idx, bm := range existing {
 		seenURI[bm.URI] = true
 		if NormalizeFolderPath(bm.Folder) == normFolder {
-			seenNameInFolder[strings.ToLower(bm.Name)] = true
+			idxByNameInFolder[strings.ToLower(bm.Name)] = idx
 		}
 	}
 
 	next := append([]Bookmark{}, existing...)
 	for i, ent := range entries {
 		uri := ent.ToURI()
-		if seenURI[uri] || seenNameInFolder[strings.ToLower(ent.Alias)] {
-			continue
-		}
-		seenURI[uri] = true
-		seenNameInFolder[strings.ToLower(ent.Alias)] = true
 		var fwSpecs []vault.StoredPortForwardSpec
 		for _, fw := range ent.Forwards {
 			fwSpecs = append(fwSpecs, vault.StoredPortForwardSpec{
@@ -309,6 +304,24 @@ func (a *AppState) ImportOpenSSHConfigFile(configPath, targetFolder string) (add
 				TargetAddr: fw.TargetAddr,
 			})
 		}
+		lowAlias := strings.ToLower(ent.Alias)
+		if existingIdx, ok := idxByNameInFolder[lowAlias]; ok {
+			// Refresh existing imported bookmark if its resolved URI changed (e.g. updated HostName/Port/ProxyJump).
+			if next[existingIdx].URI != uri {
+				next[existingIdx].URI = uri
+				if len(fwSpecs) > 0 {
+					next[existingIdx].Forwards = fwSpecs
+				}
+				seenURI[uri] = true
+				added++
+			}
+			continue
+		}
+		if seenURI[uri] {
+			continue
+		}
+		seenURI[uri] = true
+		idxByNameInFolder[lowAlias] = len(next)
 		next = append(next, Bookmark{
 			ID:          fmt.Sprintf("bm-sshcfg-%d-%d", time.Now().UnixNano(), i),
 			Name:        ent.Alias,

@@ -76,6 +76,26 @@ func ImportFile(filePath string, explicitFormat FormatKind) (FormatKind, []Impor
 		return "", nil, fmt.Errorf("migration: import file exceeds %d MiB safety limit", maxImportFileBytes>>20)
 	}
 	text := decodeTextWithUTF16Support(raw)
+	detected := explicitFormat
+	if detected == "" || detected == FormatAuto {
+		detected = DetectFormat(filepath.Base(filePath), strings.TrimSpace(text))
+	}
+	if detected == FormatOpenSSH {
+		entries, pErr := sshconfig.ParseFile(filePath)
+		if pErr == nil {
+			out := make([]ImportedSession, 0, len(entries))
+			for _, e := range entries {
+				out = append(out, ImportedSession{
+					Name:     e.Alias,
+					Folder:   "OpenSSH Config",
+					Scheme:   "ssh",
+					URI:      e.ToURI(),
+					Forwards: e.Forwards,
+				})
+			}
+			return FormatOpenSSH, out, nil
+		}
+	}
 	return DetectAndImport(filepath.Base(filePath), text, explicitFormat)
 }
 
