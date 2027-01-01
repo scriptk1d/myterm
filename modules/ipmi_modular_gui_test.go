@@ -354,7 +354,7 @@ func TestIPMIFullGUIAndOutOfOrderReliabilitySuite(t *testing.T) {
 		return ok
 	}, "Virtual Media CD1 ISO mounted and reflected in BMC header")
 
-	// Also exercise 1-Click Local ISO File Mount ("选择本地 ISO 一键挂载…"): streams local .iso directly to BMC!
+	// Also exercise 1-Click Local ISO File Mount (btn_pick_local_iso): streams local .iso directly to BMC!
 	localISO := filepath.Join(t.TempDir(), "ubuntu-24.04-live-server.iso")
 	isoPayload := "ISO9660-LOCAL-STREAMED-BOOT-IMAGE"
 	if wErr := os.WriteFile(localISO, []byte(isoPayload), 0o644); wErr != nil {
