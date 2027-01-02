@@ -307,6 +307,7 @@ func TestDiscussion47_Finding5_DirectWireFlowControlBackpressure(t *testing.T) {
 	st.onRemoteOkay(9)
 
 	var okaysSent atomic.Int32
+	okayCh := make(chan struct{}, 1)
 	go func() {
 		for {
 			pkt, err := ReadWirePacket(c2)
@@ -315,6 +316,10 @@ func TestDiscussion47_Finding5_DirectWireFlowControlBackpressure(t *testing.T) {
 			}
 			if pkt.Command == CmdOKAY {
 				okaysSent.Add(1)
+				select {
+				case okayCh <- struct{}{}:
+				default:
+				}
 			}
 		}
 	}()
@@ -353,7 +358,11 @@ func TestDiscussion47_Finding5_DirectWireFlowControlBackpressure(t *testing.T) {
 		t.Fatalf("expected transient >1 MiB rxBuf capacity to be released, still %d", capAfter)
 	}
 	if okaysSent.Load() == 0 {
-		t.Fatal("expected deferred CmdOKAY to be transmitted once drained below low-water mark")
+		select {
+		case <-okayCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected deferred CmdOKAY to be transmitted once drained below low-water mark")
+		}
 	}
 }
 
