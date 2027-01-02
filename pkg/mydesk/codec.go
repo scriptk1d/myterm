@@ -170,6 +170,8 @@ type FrameDeltaEncoder struct {
 	prevHashes      []uint64
 	tileWasLossy    []bool
 	tileStaticTicks []uint8
+	tileLastModSeq  []uint64
+	frameSeq        uint64
 	hasPrevPixels   bool
 	prevRGBA        *image.RGBA
 
@@ -186,11 +188,33 @@ type FrameDeltaEncoder struct {
 	rgbScratch    []byte
 }
 
+// ackFlagNeedTileHeal requests selective re-transmission of tiles modified after ackSeq
+// instead of triggering a monolithic full-screen keyframe spike.
+const ackFlagNeedTileHeal byte = 0x02
+
 // NewFrameDeltaEncoder creates a stateful per-viewer hybrid delta encoder.
 func NewFrameDeltaEncoder() *FrameDeltaEncoder {
 	return &FrameDeltaEncoder{
 		rgbScratch: make([]byte, TileSize*TileSize*3),
 	}
+}
+
+// MarkTilesUnackedAfter invalidates the cached hash only for tiles whose last modification
+// sequence is strictly greater than lastConsistentSeq, causing the next encoded frame to
+// re-send just those affected tiles (selective self-healing without a full keyframe spike).
+func (e *FrameDeltaEncoder) MarkTilesUnackedAfter(lastConsistentSeq uint64) int {
+	if e == nil || len(e.prevHashes) == 0 || len(e.tileLastModSeq) != len(e.prevHashes) {
+		return 0
+	}
+	healed := 0
+	for i, modSeq := range e.tileLastModSeq {
+		if modSeq > lastConsistentSeq {
+			// Flip hash bits so the next delta pass unconditionally re-encodes this tile.
+			e.prevHashes[i] = 0
+			healed++
+		}
+	}
+	return healed
 }
 
 // SetAllowCopyRect enables or disables `tileEncCopyRect = 0x04` motion-vector records according to peer `ProtoCaps`.
@@ -283,6 +307,7 @@ func (e *FrameDeltaEncoder) EncodeWithHints(
 	rows := (h + TileSize - 1) / TileSize
 	totalTiles = cols * rows
 
+	e.frameSeq++
 	isKeyframe := forceKey || e.prevW != w || e.prevH != h || len(e.prevHashes) != totalTiles
 	if isKeyframe {
 		e.prevW = w
@@ -309,6 +334,12 @@ func (e *FrameDeltaEncoder) EncodeWithHints(
 			e.tileStaticTicks = e.tileStaticTicks[:totalTiles]
 		}
 		clear(e.tileStaticTicks)
+		if cap(e.tileLastModSeq) < totalTiles {
+			e.tileLastModSeq = make([]uint64, totalTiles)
+		} else {
+			e.tileLastModSeq = e.tileLastModSeq[:totalTiles]
+		}
+		clear(e.tileLastModSeq)
 	}
 	if e.prevRGBA == nil || e.prevRGBA.Bounds().Dx() != w || e.prevRGBA.Bounds().Dy() != h {
 		e.prevRGBA = image.NewRGBA(image.Rect(0, 0, w, h))
@@ -381,7 +412,7 @@ func (e *FrameDeltaEncoder) EncodeWithHints(
 		for tx := 0; tx < cols; tx++ {
 			idx := rowBase + tx
 			h64 := e.evalGrid[idx].hash
-			if !isKeyframe && e.prevHashes[idx] == h64 {
+			if !isKeyframe && e.prevHashes[idx] != 0 && e.prevHashes[idx] == h64 {
 				if e.tileWasLossy[idx] && e.tileStaticTicks[idx] < 3 {
 					nextTick := e.tileStaticTicks[idx] + 1
 					if nextTick == 2 {
@@ -411,6 +442,9 @@ func (e *FrameDeltaEncoder) EncodeWithHints(
 				continue
 			}
 			e.tileStaticTicks[idx] = 0
+			if idx < len(e.tileLastModSeq) {
+				e.tileLastModSeq[idx] = e.frameSeq
+			}
 			e.evalGrid[idx].dirty = true
 			anyDirty = true
 		}
@@ -653,6 +687,9 @@ func (e *FrameDeltaEncoder) EncodeWithHints(
 				}
 				e.tileWasLossy[idx] = srcLossy
 				e.tileStaticTicks[idx] = 0
+			if idx < len(e.tileLastModSeq) {
+				e.tileLastModSeq[idx] = e.frameSeq
+			}
 			}
 		}
 	}
@@ -680,6 +717,9 @@ func (e *FrameDeltaEncoder) EncodeWithHints(
 				}
 				e.tileWasLossy[idx] = false
 				e.tileStaticTicks[idx] = 0
+			if idx < len(e.tileLastModSeq) {
+				e.tileLastModSeq[idx] = e.frameSeq
+			}
 
 				var subHdr [9]byte
 				binary.BigEndian.PutUint16(subHdr[0:2], uint16(x0))
@@ -737,6 +777,9 @@ func (e *FrameDeltaEncoder) EncodeWithHints(
 				tw := min(TileSize, w-x0)
 				e.tileWasLossy[idx] = true
 				e.tileStaticTicks[idx] = 0
+			if idx < len(e.tileLastModSeq) {
+				e.tileLastModSeq[idx] = e.frameSeq
+			}
 				copyTileRGBAToPrev(rgba, b.Min.X+x0, b.Min.Y+y0, e.prevRGBA, x0, y0, tw, th)
 			}
 		}
@@ -1280,7 +1323,41 @@ func ApplyFramePatch(prev *image.RGBA, packet []byte) (*image.RGBA, int, error) 
 // ApplyFramePatchInto decodes a `MsgFramePatch` packet into reusable `dst` (double-buffered zero-allocation path
 // when `dst` already has dimensions `w x h` and `dst != prev`), supporting v1 per-tile chunks, v2 consolidated
 // inter-frame temporal delta batches + parallel `YCbCr 4:2:0` macro-rectangles, and v3 `tileEncCopyRect` motion vectors.
+func copyRectsRGBA(dst, src *image.RGBA, rects []image.Rectangle) {
+	if dst == nil || src == nil || dst == src || len(rects) == 0 {
+		return
+	}
+	b := dst.Bounds()
+	w, h := b.Dx(), b.Dy()
+	for _, r := range rects {
+		x0 := max(0, r.Min.X)
+		y0 := max(0, r.Min.Y)
+		x1 := min(w, r.Max.X)
+		y1 := min(h, r.Max.Y)
+		if x1 <= x0 || y1 <= y0 {
+			continue
+		}
+		rowBytes := (x1 - x0) * 4
+		for y := y0; y < y1; y++ {
+			off := y*dst.Stride + x0*4
+			copy(dst.Pix[off:off+rowBytes], src.Pix[off:off+rowBytes])
+		}
+	}
+}
+
 func ApplyFramePatchInto(dst, prev *image.RGBA, packet []byte) (*image.RGBA, int, error) {
+	return ApplyFramePatchWithDirtyRects(dst, prev, nil, false, packet, nil)
+}
+
+// ApplyFramePatchWithDirtyRects decodes a MsgFramePatch packet into dst.
+// When useSyncRects is true and dst already holds a recent frame from the triple-buffer ring,
+// only syncRects (the dirty regions modified by the intervening frames) are copied from prev
+// instead of copying the entire 16.38 MB framebuffer. Newly modified rectangles are appended
+// to outRects (reset before decoding).
+func ApplyFramePatchWithDirtyRects(dst, prev *image.RGBA, syncRects []image.Rectangle, useSyncRects bool, packet []byte, outRects *[]image.Rectangle) (*image.RGBA, int, error) {
+	if outRects != nil {
+		*outRects = (*outRects)[:0]
+	}
 	if len(packet) < 7 {
 		return prev, 0, errors.New("mydesk: truncated frame header")
 	}
@@ -1304,6 +1381,9 @@ func ApplyFramePatchInto(dst, prev *image.RGBA, packet []byte) (*image.RGBA, int
 		if err != nil {
 			return prev, 0, err
 		}
+		if outRects != nil {
+			*outRects = append(*outRects, image.Rect(0, 0, w, h))
+		}
 		if dst != nil && dst != prev && dst.Rect.Min.X == 0 && dst.Rect.Min.Y == 0 && dst.Bounds().Dx() == w && dst.Bounds().Dy() == h {
 			blitDecodedImageToRGBA(dst, 0, 0, img)
 			return dst, 1, nil
@@ -1318,8 +1398,12 @@ func ApplyFramePatchInto(dst, prev *image.RGBA, packet []byte) (*image.RGBA, int
 		next = image.NewRGBA(image.Rect(0, 0, w, h))
 	}
 	if prev != nil && prev.Bounds().Dx() == w && prev.Bounds().Dy() == h && (flags&frameFlagKeyframe == 0) {
-		copy(next.Pix, prev.Pix)
-	} else if next == dst {
+		if useSyncRects && next == dst {
+			copyRectsRGBA(next, prev, syncRects)
+		} else {
+			copy(next.Pix, prev.Pix)
+		}
+	} else if next == dst && (flags&frameFlagKeyframe != 0) {
 		clear(next.Pix)
 	}
 
@@ -1359,6 +1443,9 @@ func ApplyFramePatchInto(dst, prev *image.RGBA, packet []byte) (*image.RGBA, int
 				return prev, appliedTiles, errors.New("mydesk: invalid copyrect source bounds")
 			}
 			blitCopyRectRGBA(next, x0, y0, prev, srcX, srcY, tw, th)
+			if outRects != nil {
+				*outRects = append(*outRects, image.Rect(x0, y0, x0+tw, y0+th))
+			}
 			appliedTiles += max(1, ((tw+TileSize-1)/TileSize)*((th+TileSize-1)/TileSize))
 
 		case tileEncBatchDeltaZstd:
@@ -1409,6 +1496,9 @@ func ApplyFramePatchInto(dst, prev *image.RGBA, packet []byte) (*image.RGBA, int
 				} else {
 					unpackTileSpatialSub(next, sx, sy, sw, sh, subData)
 				}
+				if outRects != nil {
+					*outRects = append(*outRects, image.Rect(sx, sy, sx+sw, sy+sh))
+				}
 				appliedTiles++
 			}
 			if cap(rawBatch) <= 8*1024*1024 {
@@ -1436,6 +1526,9 @@ func ApplyFramePatchInto(dst, prev *image.RGBA, packet []byte) (*image.RGBA, int
 				return prev, appliedTiles, fmt.Errorf("mydesk: zstd tile decode failed: %w", err)
 			}
 			unpackTileRGB(next, x0, y0, tw, th, rgb)
+			if outRects != nil {
+				*outRects = append(*outRects, image.Rect(x0, y0, x0+tw, y0+th))
+			}
 			appliedTiles++
 
 		case tileEncJPEG:
@@ -1451,6 +1544,9 @@ func ApplyFramePatchInto(dst, prev *image.RGBA, packet []byte) (*image.RGBA, int
 					extraJPEGs = append(extraJPEGs, firstJPEG)
 				}
 				extraJPEGs = append(extraJPEGs, job)
+			}
+			if outRects != nil {
+				*outRects = append(*outRects, image.Rect(x0, y0, x0+tw, y0+th))
 			}
 			jpegCount++
 			appliedTiles += max(1, ((tw+TileSize-1)/TileSize)*((th+TileSize-1)/TileSize))

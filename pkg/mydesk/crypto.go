@@ -27,6 +27,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
@@ -186,9 +187,15 @@ type EncryptedConn struct {
 	readMu      sync.Mutex
 	sendSeq     uint64
 	recvSeq     uint64
-	txBuf       []byte
-	txZstdBuf   []byte
-	rxCipherBuf []byte
+	txBuf           []byte
+	txZstdBuf       []byte
+	rxCipherBuf     []byte
+	mediaSend       cipher.AEAD
+	mediaRecv       cipher.AEAD
+	mediaFrameSeq   atomic.Uint32
+	mediaFramesSent atomic.Uint64
+	mediaFragsSent  atomic.Uint64
+	mediaAuthFail   atomic.Uint64
 }
 
 // CipherSuite returns the negotiated AEAD cipher suite name (`"AES-256-GCM"` or `"ChaCha20-Poly1305"`).
@@ -404,6 +411,24 @@ func deriveSessionKeys(ecdhSecret, serverSalt, clientSalt []byte, accessPassword
 	}
 	fp := fmt.Sprintf("%02X%02X-%02X%02X-%02X%02X", material[96], material[97], material[98], material[99], material[100], material[101])
 	return material[0:32], material[32:64], material[64:96], fp, nil
+}
+
+// deriveMediaPlaneKey derives the dedicated 32-byte MRDP v2 media datagram key from HKDF bytes
+// [112:144], keeping bytes [0:112] identical to MRDP v1 for backward compatibility.
+func deriveMediaPlaneKey(ecdhSecret, serverSalt, clientSalt []byte, accessPassword string) ([]byte, error) {
+	saltHash := sha256.New()
+	saltHash.Write(serverSalt)
+	saltHash.Write(clientSalt)
+	saltHash.Write([]byte("MRDP-V1-ACCESS:"))
+	saltHash.Write([]byte(strings.TrimSpace(accessPassword)))
+	combinedSalt := saltHash.Sum(nil)
+
+	kdf := hkdf.New(sha256.New, ecdhSecret, combinedSalt, []byte("myterm-mydesk-e2ee-v1"))
+	material := make([]byte, 112+32)
+	if _, err := io.ReadFull(kdf, material); err != nil {
+		return nil, err
+	}
+	return material[112:144], nil
 }
 
 func computeAuthMAC(authKey []byte, role string, pubA, pubB, saltA, saltB []byte) []byte {
@@ -667,13 +692,19 @@ func PerformServerHandshakeWithPolicyV2(
 	if err != nil {
 		return nil, out, err
 	}
-	return &EncryptedConn{
+	ec := &EncryptedConn{
 		raw:         conn,
 		send:        sendAEAD,
 		recv:        recvAEAD,
 		cipherName:  cName,
 		zstdEnabled: (out.NegotiatedCap & ProtoCapZstdRecord) != 0,
-	}, out, nil
+	}
+	if (out.NegotiatedCap & ProtoCapMediaDatagramV2) != 0 {
+		if mediaKey, mErr := deriveMediaPlaneKey(shared, srvSalt[:], cliSalt, accessPassword); mErr == nil {
+			_ = ec.EnableMediaPlane(mediaKey, useAES)
+		}
+	}
+	return ec, out, nil
 }
 
 // PerformClientHandshake runs the Viewer side of the MRDP v1 X25519 + Mutual HMAC + AEAD handshake.
@@ -886,14 +917,20 @@ func PerformClientHandshakeWithTracer(
 		tracer.Debugf(1, "mrdp", "[%s] Mutual E2EE verified: fingerprint=%s cipher=%s zstd=%v perms=0x%02x screen=%dx%d",
 			StatusOK, out.Fingerprint, cName, zstdOn, out.InitPermFlags, out.InitWidth, out.InitHeight)
 	}
-	return &EncryptedConn{
+	ec := &EncryptedConn{
 		raw:         conn,
 		send:        sendAEAD,
 		recv:        recvAEAD,
 		cipherName:  cName,
 		zstdEnabled: zstdOn,
 		tracer:      tracer,
-	}, out, nil
+	}
+	if (out.NegotiatedCap & ProtoCapMediaDatagramV2) != 0 {
+		if mediaKey, mErr := deriveMediaPlaneKey(shared, srvSalt, cliSalt[:], accessPassword); mErr == nil {
+			_ = ec.EnableMediaPlane(mediaKey, useAES)
+		}
+	}
+	return ec, out, nil
 }
 
 func describeUnexpectedWireMagic(prefix []byte) string {

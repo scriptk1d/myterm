@@ -522,6 +522,7 @@ func (s *HostServer) Start(cfg HostConfig) (string, error) {
 		go s.acceptLoop(ctx, udpLn, TransportLANDirectUDP)
 	}
 	go s.captureBroadcastLoop(ctx)
+	go s.uipiPermissionWatcherLoop(ctx)
 	go s.hostClipboardWatchLoop(ctx)
 
 	return actualAddr, nil
@@ -2093,12 +2094,16 @@ func (s *HostServer) viewerReadLoop(ctx context.Context, v *hostViewer) {
 			}
 			v.wakeEncoder()
 			if len(payload) >= 16 {
+				ackSeq := binary.BigEndian.Uint64(payload[0:8])
 				sentNano := int64(binary.BigEndian.Uint64(payload[8:16]))
 				if sentNano > 0 {
 					rttUs := time.Since(time.Unix(0, sentNano)).Microseconds()
 					if rttUs >= 0 {
 						v.rttMicros.Store(rttUs)
 					}
+				}
+				if len(payload) >= 17 && (payload[16]&ackFlagNeedTileHeal) != 0 && v.encoder != nil {
+					v.encoder.MarkTilesUnackedAfter(ackSeq)
 				}
 			}
 
@@ -2215,7 +2220,8 @@ func (s *HostServer) viewerReadLoop(ctx context.Context, v *hostViewer) {
 				if strings.TrimSpace(upd.SourceDisplay) != "" && s.viewerCanInput(v) {
 					s.SetSourceDisplay(upd.SourceDisplay)
 				} else if !hostResSwitched {
-					v.forceKey.Store(true)
+					// Avoid forcing a monolithic full-screen keyframe spike on quality/FPS-only updates;
+					// send the updated display list and let the next delta pass adapt smoothly.
 					s.pushDisplayListToViewer(v)
 					s.wakeCapture()
 				}
@@ -2482,9 +2488,6 @@ func (s *HostServer) captureBroadcastLoop(ctx context.Context) {
 
 			nowNs := time.Now().UnixNano()
 			frameSeq++
-			if frameSeq%20 == 1 && s.activeViewers.Load() > 0 && s.allowInput.Load() {
-				s.refreshUIPIStatusIfChanged()
-			}
 
 			snap = &capturedDesktopFrame{
 				seq:       frameSeq,
@@ -2697,6 +2700,16 @@ func (s *HostServer) viewerSendLoop(ctx context.Context, v *hostViewer) {
 		case wire := <-v.txFrameCh:
 			if len(wire) == 0 || v.closed.Load() {
 				return
+			}
+			if v.encConn.MediaPlaneActive() {
+				isKey := len(wire) > 16 && (wire[16]&frameFlagKeyframe) != 0
+				if _, mErr := v.encConn.SendMediaFrameDatagrams(isKey, wire); mErr == nil {
+					v.sentFrames.Add(1)
+					v.sentBytes.Add(uint64(len(wire)))
+					s.totalFrames.Add(1)
+					s.totalTXBytes.Add(uint64(len(wire)))
+					continue
+				}
 			}
 			_ = v.encConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 			if wErr := v.encConn.WriteMessage(MsgFramePatch, wire); wErr != nil {
@@ -3059,6 +3072,23 @@ func (s *HostServer) probeMacPermDenied() (screenDenied, accessDenied bool) {
 	screenDenied = !st.ScreenRecordingGranted
 	accessDenied = s.allowInput.Load() && !st.AccessibilityGranted
 	return screenDenied, accessDenied
+}
+
+// uipiPermissionWatcherLoop polls UIPI / macOS permission state asynchronously every 1.5 s
+// so synchronous OS probes never stall the real-time capture loop.
+func (s *HostServer) uipiPermissionWatcherLoop(ctx context.Context) {
+	ticker := time.NewTicker(1500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if s.activeViewers.Load() > 0 && s.allowInput.Load() {
+				s.refreshUIPIStatusIfChanged()
+			}
+		}
+	}
 }
 
 func (s *HostServer) refreshUIPIStatusIfChanged() {

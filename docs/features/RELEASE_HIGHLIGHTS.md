@@ -4,6 +4,11 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.4.3-beta.9 (2027-01-02)
+- **Dual-Plane Low-Latency MyDesk Media Transport**: Upgraded MyDesk direct UDP sessions with a dedicated, encrypted media datagram channel that delivers newer frames immediately without waiting on lost fragments from older frames, backed by a bounded out-of-order reassembly window, replay protection, and tightened packet recovery—while keeping full backward compatibility with existing hosts and relay connections.
+- **Steady Frame Pacing & Selective Screen Healing**: Eliminated periodic single-frame hitches on high-resolution sessions with persistent triple-buffered delta decoding, dirty-region-only synchronization, per-tile selective recovery instead of full-frame refreshes after transient packet loss, background permission monitoring off the capture loop, non-disruptive quality/frame-rate changes, and event-driven UI frame presentation.
+- **Lower-Overhead Linux Desktop Capture**: Bypassed redundant intermediate image re-encoding on Linux Wayland PipeWire sessions with direct frame-buffer sharing and added shared-memory screen capture acceleration with damage-tracking initialization on Linux X11 (with automatic fallback for remote or unsupported displays).
+
 ## v2.4.3-beta.8 (2027-01-02)
 - **Encrypted & Adaptive-Compressed Remote Desktop, Relay & Port Tunnel Transport**: Upgraded MyDesk direct, relay, and public port-tunnel protocols with forward-secret end-to-end encryption across signaling, device lookup, and tunnel streams, hardware-accelerated session ciphers, adaptive wire compression with zero expansion on incompressible files, compact binary file/clipboard framing, and concurrent sliding-window file & clipboard transfers—delivering up to 15x–19x faster wide-area file transfers while preserving backward compatibility with existing hosts and standalone relay agents.
 - **Hardware-Accelerated Desktop & Mobile Screen Processing**: Added vectorized pixel format conversion and dirty-region delta scanning across x86-64 and ARM64 desktops alongside smoother, lower-latency Android screen streaming, aspect-ratio-accurate device scaling, and zero-stall stream recovery.

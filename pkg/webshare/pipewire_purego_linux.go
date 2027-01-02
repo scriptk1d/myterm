@@ -1207,9 +1207,8 @@ func convertSPAVideoFrameIntoRGBA(dst *image.RGBA, raw []byte, vfmt uint32, srcW
 }
 
 func (s *nativePipeWireStream) runEncodeLoop() {
-	var jpegBuf bytes.Buffer
-	var rgbaScratch *image.RGBA
-	var ycbcrScratch image.YCbCr
+	var rgbaRing [3]*image.RGBA
+	var ringIdx int
 	for {
 		select {
 		case <-s.stopCh:
@@ -1222,23 +1221,22 @@ func (s *nativePipeWireStream) runEncodeLoop() {
 			if rf == nil {
 				continue
 			}
-			rgbaScratch = convertSPAVideoFrameIntoRGBA(rgbaScratch, rf.data, rf.format, rf.width, rf.height, rf.stride, 2560)
+			// Publish raw RGBA straight into a persistent 3-slot ring buffer without
+			// paying a synchronous 30 ms JPEG encode + 20 ms decode round-trip on the
+			// real-time MyDesk streaming path. WebShare HTTP MJPEG clients encode lazily.
+			slot := rgbaRing[ringIdx]
+			slot = convertSPAVideoFrameIntoRGBA(slot, rf.data, rf.format, rf.width, rf.height, rf.stride, 2560)
 			s.releaseRawBuffer(rf.data)
-			if rgbaScratch == nil {
+			if slot == nil {
 				continue
 			}
-			b := rgbaScratch.Bounds()
-			simdimg.FillYCbCr420FromRGBA(&ycbcrScratch, rgbaScratch, 0, 0, b.Dx(), b.Dy())
-			jpegBuf.Reset()
-			if err := jpeg.Encode(&jpegBuf, &ycbcrScratch, &jpeg.Options{Quality: s.jpegQuality}); err != nil {
-				continue
-			}
-			jpg := make([]byte, jpegBuf.Len())
-			copy(jpg, jpegBuf.Bytes())
+			rgbaRing[ringIdx] = slot
+			ringIdx = (ringIdx + 1) % len(rgbaRing)
+			b := slot.Bounds()
 
 			if s.owner != nil {
 				s.owner.frameMu.Lock()
-				s.owner.latestJPG = jpg
+				s.owner.latestRGBA = slot
 				s.owner.latestW = b.Dx()
 				s.owner.latestH = b.Dy()
 				s.owner.frameSeq++

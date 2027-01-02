@@ -127,13 +127,20 @@ type ClientSession struct {
 	plog       *remotedesk.ProtoLogBuffer
 	tracer     *ProtoTracer
 
-	fbMu      sync.RWMutex
-	fb        *image.RGBA
-	fbScratch *image.RGBA
-	width     int
-	height    int
-	title     string
-	seq       atomic.Uint64
+	fbMu         sync.RWMutex
+	fb           *image.RGBA
+	fbRing       [3]*image.RGBA
+	fbDirtyHist  [3][]image.Rectangle
+	fbRingIdx    int
+	fbRingValid  [3]bool
+	fbRingW      int
+	fbRingH      int
+	fbScratch    *image.RGBA
+	width        int
+	height       int
+	title        string
+	seq          atomic.Uint64
+	onFrameReady atomic.Pointer[func()]
 
 	ctrlMu           sync.RWMutex
 	displays         []DisplayOption
@@ -526,6 +533,11 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 	plog.Logf("[%s] E2EE channel verified (fingerprint %s, cipher=%s, zstd=%v, remote %s %s, input=%v, caps=0x%x)",
 		StatusOK, outcome.Fingerprint, encConn.CipherSuite(), encConn.CompressionEnabled(), title, cs.remoteOS, outcome.AllowInput, outcome.NegotiatedCap)
 
+	// Attach MRDP v2 explicit-nonce UDP media datagram handler before starting loops.
+	cs.encConn.SetMediaDatagramCallback(func(_ uint32, _ bool, payload []byte, droppedBefore bool) {
+		cs.applyDecodedFramePatch(payload, len(payload), true, droppedBefore)
+	})
+
 	// Request an immediate full keyframe right after handshake
 	_ = cs.RequestKeyframe()
 
@@ -879,6 +891,116 @@ func (c *ClientSession) SnapshotRGBA() *image.RGBA {
 	c.fbMu.RLock()
 	defer c.fbMu.RUnlock()
 	return c.fb
+}
+
+// SetOnFrameReady registers an optional callback invoked whenever a new video frame or
+// out-of-band cursor update finishes decoding, allowing event-driven UI repaints.
+func (c *ClientSession) SetOnFrameReady(fn func()) {
+	if c == nil {
+		return
+	}
+	if fn == nil {
+		c.onFrameReady.Store(nil)
+		return
+	}
+	c.onFrameReady.Store(&fn)
+}
+
+func (c *ClientSession) notifyFrameReady() {
+	if fp := c.onFrameReady.Load(); fp != nil && *fp != nil {
+		(*fp)()
+	}
+}
+
+func (c *ClientSession) applyDecodedFramePatch(payload []byte, wireLen int, isMediaDatagram bool, droppedBefore bool) {
+	if len(payload) < 16+7 {
+		return
+	}
+	var ackHdr [17]byte
+	copy(ackHdr[:16], payload[0:16])
+	if isMediaDatagram && droppedBefore {
+		ackHdr[16] = ackFlagNeedTileHeal
+		_ = c.sendEncrypted(MsgFrameAck, ackHdr[:17])
+	} else {
+		_ = c.sendEncrypted(MsgFrameAck, ackHdr[:16])
+	}
+
+	pkt := payload[16:]
+	flags := pkt[0]
+	w := int(binary.BigEndian.Uint16(pkt[1:3]))
+	h := int(binary.BigEndian.Uint16(pkt[3:5]))
+	if w <= 0 || h <= 0 || w > 16384 || h > 16384 {
+		return
+	}
+
+	c.fbMu.RLock()
+	prev := c.fb
+	c.fbMu.RUnlock()
+
+	slotIdx := c.fbRingIdx
+	if c.fbRingW != w || c.fbRingH != h {
+		c.fbRingW = w
+		c.fbRingH = h
+		for i := range c.fbRing {
+			c.fbRing[i] = nil
+			c.fbDirtyHist[i] = c.fbDirtyHist[i][:0]
+			c.fbRingValid[i] = false
+		}
+	}
+	dst := c.fbRing[slotIdx]
+	if dst == nil || dst == prev || dst.Bounds().Dx() != w || dst.Bounds().Dy() != h || dst.Stride != w*4 {
+		dst = image.NewRGBA(image.Rect(0, 0, w, h))
+		c.fbRing[slotIdx] = dst
+		c.fbRingValid[slotIdx] = false
+	}
+
+	// Copy only the dirty rects written by the other two ring slots since dst was last used,
+	// avoiding a 16.38 MB full-frame memcpy on steady-state 2560x1600 delta frames.
+	useSync := c.fbRingValid[slotIdx] && prev != nil && (flags&frameFlagKeyframe == 0) && (flags&frameFlagFullJPEG == 0)
+	var syncRects []image.Rectangle
+	if useSync {
+		prev1 := (slotIdx + 1) % len(c.fbRing)
+		prev2 := (slotIdx + 2) % len(c.fbRing)
+		if len(c.fbDirtyHist[prev1])+len(c.fbDirtyHist[prev2]) <= 256 {
+			syncRects = make([]image.Rectangle, 0, len(c.fbDirtyHist[prev1])+len(c.fbDirtyHist[prev2]))
+			syncRects = append(syncRects, c.fbDirtyHist[prev1]...)
+			syncRects = append(syncRects, c.fbDirtyHist[prev2]...)
+		} else {
+			useSync = false
+		}
+	}
+
+	nextFB, _, decErr := ApplyFramePatchWithDirtyRects(dst, prev, syncRects, useSync, pkt, &c.fbDirtyHist[slotIdx])
+	if decErr != nil || nextFB == nil {
+		_ = c.RequestKeyframe()
+		return
+	}
+	c.fbRing[slotIdx] = nextFB
+	c.fbRingValid[slotIdx] = true
+	c.fbRingIdx = (slotIdx + 1) % len(c.fbRing)
+
+	b := nextFB.Bounds()
+	c.fbMu.Lock()
+	c.fb = nextFB
+	c.width = b.Dx()
+	c.height = b.Dy()
+	c.fbMu.Unlock()
+	c.seq.Add(1)
+
+	c.rateMu.Lock()
+	c.windowFrames++
+	c.windowBytes += uint64(wireLen)
+	now := time.Now()
+	if elapsed := now.Sub(c.rateWindowAt).Seconds(); elapsed >= 1.0 {
+		c.liveFPS = float64(c.windowFrames) / elapsed
+		c.liveBitrateBps = uint64(float64(c.windowBytes) / elapsed)
+		c.windowFrames = 0
+		c.windowBytes = 0
+		c.rateWindowAt = now
+	}
+	c.rateMu.Unlock()
+
+	c.notifyFrameReady()
 }
 
 // ProtocolLogs returns recent handshake and session diagnostic entries.
@@ -1239,45 +1361,7 @@ func (c *ClientSession) readLoop() {
 			c.failStream(NewProtocolError(StatusSessionClosed, "session", c.remoteHost, "mydesk: "+reason, ErrSessionClosedByHost))
 			return
 		case MsgFramePatch:
-			if len(payload) < 16+7 {
-				continue
-			}
-			var ackHdr [16]byte
-			copy(ackHdr[:], payload[0:16])
-			_ = c.sendEncrypted(MsgFrameAck, ackHdr[:])
-
-			c.fbMu.RLock()
-			prev := c.fb
-			c.fbMu.RUnlock()
-
-			// Allocate a fresh target RGBA frame (dst=nil) so previously published `c.fb` snapshots
-			// held concurrently by UI or test readers remain immutable and completely race-free.
-			nextFB, _, decErr := ApplyFramePatchInto(nil, prev, payload[16:])
-			if decErr != nil || nextFB == nil {
-				// Request a fresh keyframe if any delta desynchronization ever occurs
-				_ = c.RequestKeyframe()
-				continue
-			}
-			b := nextFB.Bounds()
-			c.fbMu.Lock()
-			c.fb = nextFB
-			c.width = b.Dx()
-			c.height = b.Dy()
-			c.fbMu.Unlock()
-			c.seq.Add(1)
-
-			c.rateMu.Lock()
-			c.windowFrames++
-			c.windowBytes += wireLen
-			now := time.Now()
-			if elapsed := now.Sub(c.rateWindowAt).Seconds(); elapsed >= 1.0 {
-				c.liveFPS = float64(c.windowFrames) / elapsed
-				c.liveBitrateBps = uint64(float64(c.windowBytes) / elapsed)
-				c.windowFrames = 0
-				c.windowBytes = 0
-				c.rateWindowAt = now
-			}
-			c.rateMu.Unlock()
+			c.applyDecodedFramePatch(payload, int(wireLen), false, false)
 
 		case MsgCursorShape:
 			if sh, sErr := DecodeCursorShapePayload(payload); sErr == nil && sh != nil {

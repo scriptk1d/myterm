@@ -127,10 +127,11 @@ const (
 	ProtoCapZstdRecord uint32 = 1 << 3 // Supports adaptive Zstandard record-layer compression (`msgType | 0x80`)
 	ProtoCapAES256GCM  uint32 = 1 << 4 // Supports hardware-accelerated `AES-256-GCM` AEAD record cipher when both CPUs have AES/CLMUL
 	ProtoCapBinaryVFS  uint32 = 1 << 5 // Supports zero-Base64 compact binary envelope (`0x00` prefix) for VFS & File Clipboard chunks
-	ProtoCapEncBanner  uint32 = 1 << 6 // Supports AEAD-encrypted `ClientBanner` (`ENC1` envelope) during MRDP handshake
+	ProtoCapEncBanner       uint32 = 1 << 6 // Supports AEAD-encrypted `ClientBanner` (`ENC1` envelope) during MRDP handshake
+	ProtoCapMediaDatagramV2 uint32 = 1 << 7 // Supports MRDP v2 explicit-nonce UDP media datagram plane (`udpPktMEDIA = 0x07`)
 
 	ProtoCapsCurrent uint32 = ProtoCapCopyRect | ProtoCapOOBCursor | ProtoCapStatusV2 |
-		ProtoCapZstdRecord | ProtoCapBinaryVFS | ProtoCapEncBanner
+		ProtoCapZstdRecord | ProtoCapBinaryVFS | ProtoCapEncBanner | ProtoCapMediaDatagramV2
 )
 
 // ErrApprovalTimeout indicates that password verification succeeded, but the remote Host operator did not click Approve within 30s.

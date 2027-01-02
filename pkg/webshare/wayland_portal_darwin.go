@@ -28,6 +28,7 @@ func (w *waylandPortalCapturer) Close()                                         
 func (w *waylandPortalCapturer) AuthorizeAndStart(_ context.Context, _ int) error             { return fmt.Errorf("wayland unsupported on darwin") }
 func (w *waylandPortalCapturer) AuthorizeAndStartEx(_ context.Context, _ int, _ bool) error   { return fmt.Errorf("wayland unsupported on darwin") }
 func (w *waylandPortalCapturer) LatestFrame() ([]byte, int, int, string, error)               { return nil, 0, 0, "", fmt.Errorf("wayland unsupported on darwin") }
+func (w *waylandPortalCapturer) LatestFrameRGBA(_ uint64) (*image.RGBA, uint64, int, int, string, bool, error) { return nil, 0, 0, 0, "", false, fmt.Errorf("wayland unsupported on darwin") }
 func (w *waylandPortalCapturer) LatestFrameGeometry() (image.Rectangle, bool)                 { return image.Rectangle{}, false }
 func (w *waylandPortalCapturer) InjectPointer(_, _, _, _ int, _ uint8) bool                   { return false }
 func (w *waylandPortalCapturer) InjectKey(_ uint32, _ bool) bool                              { return false }

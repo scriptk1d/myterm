@@ -117,9 +117,10 @@ type HostScreenCapturer struct {
 	nativeGrab nativePlatformGrabber
 	wayland    waylandPortalCapturer
 
-	mu       sync.RWMutex
-	displays []HostDisplay
-	x11Disp  string // Optional override for testing against dedicated Xtigervnc / Xvfb displays
+	mu             sync.RWMutex
+	displays       []HostDisplay
+	x11Disp        string // Optional override for testing against dedicated Xtigervnc / Xvfb displays
+	lastWaylandSeq uint64
 }
 
 // NewHostScreenCapturer creates a reusable Host OS Physical Computer Screen Capturer.
@@ -401,6 +402,36 @@ func (c *HostScreenCapturer) CaptureDesktopEx(sourceMode string, jpegQuality int
 
 	if dispRes, handled, dErr := c.tryPlatformDisplayServerCapture(targetKey, crop, origin, label, separateCursor); handled {
 		return dispRes, dErr
+	}
+
+	if IsWaylandSession() && c.wayland.IsAuthorized() {
+		c.mu.RLock()
+		prevSeq := c.lastWaylandSeq
+		c.mu.RUnlock()
+		if wRGBA, wSeq, wW, wH, wTitle, wUnchanged, wErr := c.wayland.LatestFrameRGBA(prevSeq); wErr == nil {
+			c.mu.Lock()
+			c.lastWaylandSeq = wSeq
+			c.mu.Unlock()
+			var logicalBounds image.Rectangle
+			if pBounds, ok := c.wayland.LatestFrameGeometry(); ok {
+				logicalBounds = pBounds
+				origin = pBounds.Min
+			}
+			if logicalBounds.Empty() && crop.Dx() > 0 && crop.Dy() > 0 && targetKey != "all" {
+				logicalBounds = crop
+				origin = crop.Min
+			}
+			return DesktopCaptureResult{
+				RGBA:          wRGBA,
+				Width:         wW,
+				Height:        wH,
+				Origin:        origin,
+				LogicalBounds: logicalBounds,
+				Title:         wTitle,
+				Backend:       "wayland",
+				Unchanged:     wUnchanged,
+			}, nil
+		}
 	}
 
 	rgba, jpg, w, h, orig, ttl, err := c.captureLegacyFallback(sourceMode, jpegQuality, targetKey, crop, label, monIdx, origin)

@@ -1,6 +1,6 @@
 # myterm P2P Traversal and Relay Protocol Specification
 
-- **Release**: `v2.4.3-beta.8`
+- **Release**: `v2.4.3-beta.9`
 - **License**: `MIT AND LicenseRef-MITNC-1.0`
 - **Wire Protocols**:
   - `MRLY v1 / v2` (TCP Relay, Device Discovery, NAT Signaling & Forward-Secret Encrypted/Compressed Port Tunnels)
@@ -194,3 +194,30 @@ MRDP v1 AEAD Record:
 ## 5. Exhaustive Diagnostic Status Taxonomy (`MRDP-*` / `MRLY-*`)
 
 Every socket errno, DNS failure, wire status byte, AEAD tag or Zstandard record integrity check (`MRDP-507`), keepalive timeout (`MRDP-508`), and graceful teardown (`MRDP-410`) maps deterministically to a canonical `MRDP-*` or `MRLY-*` code surfaced in `ProtoTracer` (`-v` / `-vv` / `-vvv`) and localized UI recovery overlays.
+
+## MRDP v2 Dual-Plane Real-Time Media Datagram Extension (`ProtoCapMediaDatagramV2`)
+
+To eliminate single-stream Head-of-Line (HOL) blocking over lossy Wi-Fi links and periodic full-frame GC pauses on high-resolution (`2560×1600+`) displays, `MRDP` negotiates capability bit `ProtoCapMediaDatagramV2` (`1 << 7`, `0x80`).
+
+### 1. Explicit-Nonce Media Datagram Wire Format (`MUDP` Packet Type `0x07`)
+
+When `ProtoCapMediaDatagramV2` is negotiated over a direct `MUDP` UDP session, both peers derive a dedicated 32-byte `mediaS2CKey` from HKDF bytes `[112:144]` (leaving `[0:112]` unchanged for full v1 compatibility) and exchange video frame fragments independently of the reliable control/input stream:
+
+| Offset | Size | Field | Description |
+| --- | --- | --- | --- |
+| `0` | 2 B | Magic | `'M', 'U'` |
+| `2` | 1 B | Type | `0x07` (`udpPktMEDIA`) |
+| `3` | 1 B | Flags | `bit 0`: keyframe (`mediaFlagKeyframe`) |
+| `4` | 8 B | ConnID | Big-endian MUDP connection identifier |
+| `12` | 4 B | FrameID | Monotonic 32-bit video frame counter |
+| `16` | 2 B | FragIdx | 0-based fragment index |
+| `18` | 2 B | FragTotal | Total fragments in frame (`1..4096`) |
+| `20` | 4 B | SentMicros | Sender microsecond timestamp for jitter tracking |
+| `24` | `<= 1180 B` | Ciphertext | AEAD-encrypted fragment (`AES-256-GCM` or `ChaCha20-Poly1305`) |
+| end | 16 B | Tag | AEAD authentication tag (`hdr[12:24]` = explicit nonce, `hdr[0:24]` = AAD) |
+
+### 2. Zero-HOL Reassembly, Replay Protection & Selective Tile Healing
+
+- **Bounded 4-Slot Assembler**: Incomplete frames older than a newly completed frame or `14 ms` are evicted immediately so a single dropped Wi-Fi packet never blocks newer video frames, pointer events, or keepalives.
+- **64-Frame Sliding Replay Window**: Replayed `frameID` values and frames older than `maxCompleted - 63` are silently dropped before decode.
+- **Per-Tile Selective Healing (`ackFlagNeedTileHeal = 0x02`)**: When a client detects a frame gap, it appends `0x02` as byte `16` of `MsgFrameAck`. The host calls `FrameDeltaEncoder.MarkTilesUnackedAfter(ackSeq)` to invalidate and re-send only tiles modified after `ackSeq`, eliminating monolithic full-screen keyframe spikes.

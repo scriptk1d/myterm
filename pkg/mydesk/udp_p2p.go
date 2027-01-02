@@ -21,6 +21,7 @@ import (
 	"io"
 	"math/bits"
 	"net"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -183,8 +184,19 @@ type UDPStreamConn struct {
 	synAckOnce    sync.Once
 	lastActivityN atomic.Int64
 
+	mediaHandler atomic.Pointer[func([]byte, time.Time)]
+	mediaRx      mediaFrameAssembler
+
 	closeOnce sync.Once
 	closedCh  chan struct{}
+}
+
+func (c *UDPStreamConn) setMediaPacketHandler(fn func([]byte, time.Time)) {
+	if fn == nil {
+		c.mediaHandler.Store(nil)
+		return
+	}
+	c.mediaHandler.Store(&fn)
 }
 
 var _ net.Conn = (*UDPStreamConn)(nil)
@@ -395,6 +407,12 @@ func (c *UDPStreamConn) deliverWirePacket(pkt []byte) {
 	}
 	c.lastActivityN.Store(time.Now().UnixNano())
 	pktType := pkt[2]
+	if pktType == udpPktMEDIA {
+		if hp := c.mediaHandler.Load(); hp != nil && *hp != nil {
+			(*hp)(pkt, time.Now())
+		}
+		return
+	}
 	seq := binary.BigEndian.Uint32(pkt[12:16])
 	ack := binary.BigEndian.Uint32(pkt[16:20])
 	sack := binary.BigEndian.Uint64(pkt[20:28])
@@ -533,7 +551,7 @@ func (c *UDPStreamConn) deliverWirePacket(pkt []byte) {
 }
 
 func (c *UDPStreamConn) retransmitAndKeepaliveLoop() {
-	ticker := time.NewTicker(18 * time.Millisecond)
+	ticker := time.NewTicker(6 * time.Millisecond)
 	defer ticker.Stop()
 	ticks := 0
 	for {
@@ -574,7 +592,7 @@ func (c *UDPStreamConn) retransmitAndKeepaliveLoop() {
 				sort.Slice(seqs, func(i, j int) bool { return seqs[i] < seqs[j] })
 				for _, s := range seqs {
 					seg := c.txUnacked[s]
-					rto := time.Duration(45+min(seg.retries, 5)*45) * time.Millisecond
+					rto := time.Duration(22+min(seg.retries, 5)*28) * time.Millisecond
 					if now.Sub(seg.sentAt) >= rto {
 						if seg.retries >= 16 {
 							timedOut = true
@@ -711,8 +729,8 @@ func (c *UDPStreamConn) Write(p []byte) (int, error) {
 		total += len(chunk)
 		p = p[len(chunk):]
 		burstSent++
-		if burstSent%32 == 0 && len(p) > 0 && inFlightNow >= 48 {
-			time.Sleep(200 * time.Microsecond)
+		if burstSent%64 == 0 && len(p) > 0 && inFlightNow >= 64 {
+			runtime.Gosched()
 		}
 	}
 	return total, nil

@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	mygo "github.com/scriptk1d/nothing/desktop"
@@ -1299,14 +1300,30 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 		}
 	}
 
+	// Event-driven coalesced wakeup: repaint immediately when ClientSession finishes decoding
+	// a frame or cursor update, eliminating 6 ms timer phase-beating against VSync.
+	var uiWakePending atomic.Bool
+	var hookedMD *mydesk.ClientSession
+	if ds, ok := tab.Session().(*mydesk.ClientSession); ok && ds != nil {
+		hookedMD = ds
+		ds.SetOnFrameReady(func() {
+			if uiWakePending.CompareAndSwap(false, true) {
+				app.PostUI(func() {
+					uiWakePending.Store(false)
+					syncFrameOnce()
+				})
+			}
+		})
+	}
+
 	var diagTick uint32
 	var tick func()
 	var stopTick func()
 	tick = func() {
-		stopTick = c.After(6*time.Millisecond, func() {
+		stopTick = c.After(24*time.Millisecond, func() {
 			syncFrameOnce()
 			diagTick++
-			if diagTick%24 == 1 {
+			if diagTick%6 == 1 {
 				syncRemoteDesktopDiagnosticLogs(app, tab, dv)
 			}
 			tick()
@@ -1314,6 +1331,9 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 	}
 	tick()
 	ui.OnCleanup(func() {
+		if hookedMD != nil {
+			hookedMD.SetOnFrameReady(nil)
+		}
 		if stopTick != nil {
 			stopTick()
 		}

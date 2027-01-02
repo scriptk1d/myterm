@@ -50,9 +50,14 @@ type x11DesktopGrabber struct {
 	rootWin     uint32
 	rootW       int
 	rootH       int
-	maxReqBytes int
-	vis         x11VisualFormat
-	bandBuf     []byte
+	maxReqBytes  int
+	ridBase      uint32
+	vis          x11VisualFormat
+	bandBuf      []byte
+	shm          x11SHMState
+	fbRing       [3]*image.RGBA
+	fbIdx        int
+	geomSkipLeft int
 }
 
 func maskLowBitShift(mask uint32) uint {
@@ -166,9 +171,11 @@ func (g *x11DesktopGrabber) Close() {
 
 func (g *x11DesktopGrabber) closeLocked() {
 	if g.conn != nil {
+		g.shm.close(g.conn)
 		_ = g.conn.Close()
 		g.conn = nil
 	}
+	g.geomSkipLeft = 0
 }
 
 func (g *x11DesktopGrabber) ensureConnectedLocked(displaySpec string) error {
@@ -183,10 +190,14 @@ func (g *x11DesktopGrabber) ensureConnectedLocked(displaySpec string) error {
 	}
 
 	var conn net.Conn
+	isLocalUnix := false
 	dialer := net.Dialer{Timeout: 1200 * time.Millisecond}
 	if host == "" || host == "unix" || host == "localhost" {
 		sockPath := fmt.Sprintf("/tmp/.X11-unix/X%d", dispNum)
 		conn, err = dialer.Dial("unix", sockPath)
+		if err == nil && conn != nil {
+			isLocalUnix = true
+		}
 	}
 	if conn == nil {
 		tcpHost := host
@@ -330,12 +341,15 @@ func (g *x11DesktopGrabber) ensureConnectedLocked(displaySpec string) error {
 	}
 
 	_ = conn.SetDeadline(time.Time{})
+	ridBase := binary.LittleEndian.Uint32(body[4:8])
 	g.displaySpec = displaySpec
 	g.conn = conn
 	g.rootWin = chosenRoot
 	g.rootW = chosenW
 	g.rootH = chosenH
 	g.maxReqBytes = maxBytes
+	g.ridBase = ridBase
+	g.geomSkipLeft = 60
 	g.vis = x11VisualFormat{
 		id:        chosenRootVisID,
 		depth:     chosenRootDepth,
@@ -349,6 +363,7 @@ func (g *x11DesktopGrabber) ensureConnectedLocked(displaySpec string) error {
 		greenShft: maskLowBitShift(masks[1]),
 		blueShift: maskLowBitShift(masks[2]),
 	}
+	g.shm.initExtensions(conn, ridBase, isLocalUnix)
 	return nil
 }
 
@@ -395,25 +410,31 @@ func (g *x11DesktopGrabber) captureRectLocked(crop image.Rectangle, separateCurs
 		}
 	}()
 
-	// Query live root window geometry via GetGeometry (opcode 14) in case display resolution changed dynamically!
-	var geoReq [8]byte
-	geoReq[0] = 14 // GetGeometry
-	binary.LittleEndian.PutUint16(geoReq[2:4], 2)
-	binary.LittleEndian.PutUint32(geoReq[4:8], g.rootWin)
-	if _, err := g.conn.Write(geoReq[:]); err != nil {
-		return nil, nil, err
-	}
-	var geoResp [32]byte
-	if _, err := io.ReadFull(g.conn, geoResp[:]); err != nil {
-		return nil, nil, err
-	}
-	if geoResp[0] == 1 {
-		rw := int(binary.LittleEndian.Uint16(geoResp[16:18]))
-		rh := int(binary.LittleEndian.Uint16(geoResp[18:20]))
-		if rw > 0 && rh > 0 {
-			g.rootW = rw
-			g.rootH = rh
+	// Re-query root window geometry periodically (every 60 frames) rather than every frame
+	// to avoid an extra synchronous X11 socket RTT on the hot path.
+	if g.geomSkipLeft <= 0 {
+		var geoReq [8]byte
+		geoReq[0] = 14 // GetGeometry
+		binary.LittleEndian.PutUint16(geoReq[2:4], 2)
+		binary.LittleEndian.PutUint32(geoReq[4:8], g.rootWin)
+		if _, err := g.conn.Write(geoReq[:]); err != nil {
+			return nil, nil, err
 		}
+		var geoResp [32]byte
+		if _, err := io.ReadFull(g.conn, geoResp[:]); err != nil {
+			return nil, nil, err
+		}
+		if geoResp[0] == 1 {
+			rw := int(binary.LittleEndian.Uint16(geoResp[16:18]))
+			rh := int(binary.LittleEndian.Uint16(geoResp[18:20]))
+			if rw > 0 && rh > 0 {
+				g.rootW = rw
+				g.rootH = rh
+			}
+		}
+		g.geomSkipLeft = 60
+	} else {
+		g.geomSkipLeft--
 	}
 
 	rootRect := image.Rect(0, 0, g.rootW, g.rootH)
@@ -427,7 +448,13 @@ func (g *x11DesktopGrabber) captureRectLocked(crop image.Rectangle, separateCurs
 
 	w := target.Dx()
 	h := target.Dy()
-	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	// Reuse a persistent 3-slot RGBA ring buffer so steady-state capture allocates 0 B/frame.
+	dst := g.fbRing[g.fbIdx]
+	if dst == nil || dst.Bounds().Dx() != w || dst.Bounds().Dy() != h || dst.Stride != w*4 {
+		dst = image.NewRGBA(image.Rect(0, 0, w, h))
+		g.fbRing[g.fbIdx] = dst
+	}
+	g.fbIdx = (g.fbIdx + 1) % len(g.fbRing)
 
 	bytesPerPixel := int(g.vis.bpp) / 8
 	if bytesPerPixel < 2 {
@@ -438,58 +465,69 @@ func (g *x11DesktopGrabber) captureRectLocked(crop image.Rectangle, separateCurs
 		padBytes = 4
 	}
 	stride := ((w*bytesPerPixel + padBytes - 1) / padBytes) * padBytes
-	// Grab in horizontal bands (~2 MB per band) so 4K monitors work cleanly on any X server
-	rowsPerBand := max(1, min(h, (2*1024*1024)/max(1, stride)))
 
-	for yOff := 0; yOff < h; yOff += rowsPerBand {
-		bandH := min(rowsPerBand, h-yOff)
+	usedSHM := false
+	if g.shm.ensureAttached(g.conn, g.ridBase, w, h, stride) {
+		if rawSHM, shmErr := g.shm.shmGetImage(g.conn, g.rootWin, target.Min.X, target.Min.Y, w, h); shmErr == nil {
+			decodeX11BandToRGBA(dst, 0, w, h, stride, bytesPerPixel, g.vis, rawSHM)
+			usedSHM = true
+		} else {
+			g.shm.detachSHM(g.conn)
+		}
+	}
 
-		// GetImage request (opcode 73): format=2 (ZPixmap), len=5 (20 bytes)
-		var req [20]byte
-		req[0] = 73
-		req[1] = 2 // ZPixmap
-		binary.LittleEndian.PutUint16(req[2:4], 5)
-		binary.LittleEndian.PutUint32(req[4:8], g.rootWin)
-		binary.LittleEndian.PutUint16(req[8:10], uint16(int16(target.Min.X)))
-		binary.LittleEndian.PutUint16(req[10:12], uint16(int16(target.Min.Y+yOff)))
-		binary.LittleEndian.PutUint16(req[12:14], uint16(w))
-		binary.LittleEndian.PutUint16(req[14:16], uint16(bandH))
-		binary.LittleEndian.PutUint32(req[16:20], 0xFFFFFFFF)
+	if !usedSHM {
+		// Fallback: grab in horizontal bands (~2 MB per band) so 4K monitors work on any X server.
+		rowsPerBand := max(1, min(h, (2*1024*1024)/max(1, stride)))
+		for yOff := 0; yOff < h; yOff += rowsPerBand {
+			bandH := min(rowsPerBand, h-yOff)
 
-		if _, err := g.conn.Write(req[:]); err != nil {
-			return nil, nil, err
-		}
+			var req [20]byte
+			req[0] = 73 // GetImage
+			req[1] = 2  // ZPixmap
+			binary.LittleEndian.PutUint16(req[2:4], 5)
+			binary.LittleEndian.PutUint32(req[4:8], g.rootWin)
+			binary.LittleEndian.PutUint16(req[8:10], uint16(int16(target.Min.X)))
+			binary.LittleEndian.PutUint16(req[10:12], uint16(int16(target.Min.Y+yOff)))
+			binary.LittleEndian.PutUint16(req[12:14], uint16(w))
+			binary.LittleEndian.PutUint16(req[14:16], uint16(bandH))
+			binary.LittleEndian.PutUint32(req[16:20], 0xFFFFFFFF)
 
-		var repHdr [32]byte
-		if _, err := io.ReadFull(g.conn, repHdr[:]); err != nil {
-			return nil, nil, err
-		}
-		if repHdr[0] == 0 {
-			return nil, nil, fmt.Errorf("X11 GetImage error code=%d", repHdr[1])
-		}
-		if repHdr[0] != 1 {
-			return nil, nil, fmt.Errorf("unexpected X11 reply type=%d", repHdr[0])
-		}
-		replyWords := uint64(binary.LittleEndian.Uint32(repHdr[4:8]))
-		replyBytes := replyWords * 4
-		const maxX11BandReplyBytes = 32 << 20
-		maxExpected := uint64(stride)*uint64(bandH) + 4096
-		if maxExpected < maxX11BandReplyBytes {
-			maxExpected = maxX11BandReplyBytes
-		}
-		if replyBytes > maxX11BandReplyBytes || replyBytes > maxExpected {
-			return nil, nil, fmt.Errorf("X11 GetImage reply too large (%d bytes)", replyBytes)
-		}
-		needBytes := int(replyBytes)
-		if cap(g.bandBuf) < needBytes {
-			g.bandBuf = make([]byte, needBytes)
-		}
-		rawPix := g.bandBuf[:needBytes]
-		if _, err := io.ReadFull(g.conn, rawPix); err != nil {
-			return nil, nil, err
-		}
+			if _, err := g.conn.Write(req[:]); err != nil {
+				return nil, nil, err
+			}
 
-		decodeX11BandToRGBA(dst, yOff, w, bandH, stride, bytesPerPixel, g.vis, rawPix)
+			var repHdr [32]byte
+			if _, err := io.ReadFull(g.conn, repHdr[:]); err != nil {
+				return nil, nil, err
+			}
+			if repHdr[0] == 0 {
+				return nil, nil, fmt.Errorf("X11 GetImage error code=%d", repHdr[1])
+			}
+			if repHdr[0] != 1 {
+				return nil, nil, fmt.Errorf("unexpected X11 reply type=%d", repHdr[0])
+			}
+			replyWords := uint64(binary.LittleEndian.Uint32(repHdr[4:8]))
+			replyBytes := replyWords * 4
+			const maxX11BandReplyBytes = 32 << 20
+			maxExpected := uint64(stride)*uint64(bandH) + 4096
+			if maxExpected < maxX11BandReplyBytes {
+				maxExpected = maxX11BandReplyBytes
+			}
+			if replyBytes > maxX11BandReplyBytes || replyBytes > maxExpected {
+				return nil, nil, fmt.Errorf("X11 GetImage reply too large (%d bytes)", replyBytes)
+			}
+			needBytes := int(replyBytes)
+			if cap(g.bandBuf) < needBytes {
+				g.bandBuf = make([]byte, needBytes)
+			}
+			rawPix := g.bandBuf[:needBytes]
+			if _, err := io.ReadFull(g.conn, rawPix); err != nil {
+				return nil, nil, err
+			}
+
+			decodeX11BandToRGBA(dst, yOff, w, bandH, stride, bytesPerPixel, g.vis, rawPix)
+		}
 	}
 
 	var outCur *HardwareCursorFrame

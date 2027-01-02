@@ -388,6 +388,9 @@ func FormatProtoCaps(caps uint32) string {
 	if (caps & ProtoCapEncBanner) != 0 {
 		names = append(names, "EncBanner")
 	}
+	if (caps & ProtoCapMediaDatagramV2) != 0 {
+		names = append(names, "MediaDatagramV2")
+	}
 	if len(names) == 0 {
 		return fmt.Sprintf("0x%x", caps)
 	}

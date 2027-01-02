@@ -995,7 +995,9 @@ type waylandPortalCapturer struct {
 	streamHasPos bool
 	streamWidth  int
 	streamHeight int
+	latestRGBA   *image.RGBA
 	latestJPG    []byte
+	latestJPGSeq uint64
 	latestW      int
 	latestH      int
 	frameSeq     uint64
@@ -1168,7 +1170,9 @@ func (w *waylandPortalCapturer) closeLocked() {
 	w.streamHasPos = false
 	w.streamWidth = 0
 	w.streamHeight = 0
+	w.latestRGBA = nil
 	w.latestJPG = nil
+	w.latestJPGSeq = 0
 	w.latestW = 0
 	w.latestH = 0
 	w.frameMu.Unlock()
@@ -2031,17 +2035,53 @@ func (w *waylandPortalCapturer) pumpMJPEGStream(r io.ReadCloser, firstFrameCh ch
 	}
 }
 
+// LatestFrameRGBA returns the latest direct RGBA frame from the PipeWire ring without JPEG
+// encoding/decoding. When lastSeq matches the current frame sequence, unchanged is true.
+func (w *waylandPortalCapturer) LatestFrameRGBA(lastSeq uint64) (rgba *image.RGBA, seq uint64, fw, fh int, title string, unchanged bool, err error) {
+	w.frameMu.RLock()
+	rgba = w.latestRGBA
+	seq = w.frameSeq
+	fw = w.latestW
+	fh = w.latestH
+	w.frameMu.RUnlock()
+
+	if rgba != nil && fw > 0 && fh > 0 {
+		title = fmt.Sprintf("Wayland 电脑屏幕 (%d×%d)", fw, fh)
+		if lastSeq != 0 && seq == lastSeq {
+			return nil, seq, fw, fh, title, true, nil
+		}
+		return rgba, seq, fw, fh, title, false, nil
+	}
+	return nil, 0, 0, 0, "", false, fmt.Errorf("Wayland PipeWire frame not ready")
+}
+
 func (w *waylandPortalCapturer) LatestFrame() ([]byte, int, int, string, error) {
 	w.frameMu.RLock()
 	jpg := w.latestJPG
+	jpgSeq := w.latestJPGSeq
+	rgba := w.latestRGBA
+	seq := w.frameSeq
 	fw := w.latestW
 	fh := w.latestH
 	w.frameMu.RUnlock()
 
-	if len(jpg) == 0 {
-		return nil, 0, 0, "", fmt.Errorf("Wayland PipeWire 屏幕共享尚未就绪")
+	if len(jpg) > 0 && (rgba == nil || jpgSeq == seq) {
+		return jpg, fw, fh, fmt.Sprintf("Wayland 电脑屏幕 (%d×%d)", fw, fh), nil
 	}
-	return jpg, fw, fh, fmt.Sprintf("Wayland 电脑屏幕 (%d×%d)", fw, fh), nil
+	if rgba != nil && fw > 0 && fh > 0 {
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, rgba, &jpeg.Options{Quality: 78}); err == nil && buf.Len() > 0 {
+			encoded := buf.Bytes()
+			w.frameMu.Lock()
+			if w.frameSeq == seq {
+				w.latestJPG = encoded
+				w.latestJPGSeq = seq
+			}
+			w.frameMu.Unlock()
+			return encoded, fw, fh, fmt.Sprintf("Wayland 电脑屏幕 (%d×%d)", fw, fh), nil
+		}
+	}
+	return nil, 0, 0, "", fmt.Errorf("Wayland PipeWire 屏幕共享尚未就绪")
 }
 
 // LatestFrameGeometry returns the compositor-reported logical bounds (`position` + `size`)
