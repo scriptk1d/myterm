@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"myterm/pkg/mydesk"
+	"myterm/pkg/vault"
 )
 
 func (a *AppState) appIDForServiceIPC() string {
@@ -34,13 +35,38 @@ func (a *AppState) ownsEmbeddedControlSocket(sock string) bool {
 	return filepath.Clean(ipc.SocketPath()) == filepath.Clean(sock)
 }
 
+func (a *AppState) shouldUseGlobalServiceIPC() bool {
+	if a == nil {
+		return false
+	}
+	if strings.TrimSpace(os.Getenv("MYTERM_SERVICE_SOCK")) != "" {
+		return true
+	}
+	vp := strings.TrimSpace(a.VaultPath)
+	if vp == "" {
+		return false
+	}
+	cleanVP := filepath.Clean(vp)
+	cleanTmp := filepath.Clean(os.TempDir())
+	if cleanVP == cleanTmp || strings.HasPrefix(cleanVP, cleanTmp+string(os.PathSeparator)) {
+		return false
+	}
+	return true
+}
+
 // ProbeExternalMyDeskOwnerIPC checks whether an independent Background or Windows SCM session-worker owner
 // is active on the local authenticated IPC socket (excluding this AppState's own embedded HostServer).
 func (a *AppState) ProbeExternalMyDeskOwnerIPC() (mydesk.ControlIPCResponse, string, bool) {
+	if !a.shouldUseGlobalServiceIPC() {
+		return mydesk.ControlIPCResponse{}, "", false
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 	defer cancel()
 	resp, sock, ok := mydesk.ProbeActiveOwnerIPC(ctx, "", a.appIDForServiceIPC())
 	if !ok || a.ownsEmbeddedControlSocket(sock) {
+		return mydesk.ControlIPCResponse{}, "", false
+	}
+	if strings.TrimSpace(os.Getenv("MYTERM_SERVICE_SOCK")) == "" && resp.Status.OwnerPID == os.Getpid() {
 		return mydesk.ControlIPCResponse{}, "", false
 	}
 	return resp, sock, true
@@ -154,9 +180,9 @@ func (a *AppState) BindEmbeddedMyDeskOwnerIPC() {
 	if a == nil || a.MyDeskHost == nil || a.MyDeskUI == nil {
 		return
 	}
-	// Do not bind user control socket during ephemeral headless unit tests without an on-disk VaultPath
+	// Do not bind global user control socket during ephemeral temp-dir unit tests
 	// unless MYTERM_SERVICE_SOCK was explicitly configured for the test.
-	if strings.TrimSpace(a.VaultPath) == "" && strings.TrimSpace(os.Getenv("MYTERM_SERVICE_SOCK")) == "" {
+	if !a.shouldUseGlobalServiceIPC() {
 		return
 	}
 	u := a.MyDeskUI
@@ -297,7 +323,7 @@ func (h *guiEmbeddedIPCHandler) HandleControlIPC(_ context.Context, req mydesk.C
 			Viewers:          viewers,
 			PendingApprovals: pend,
 		}
-	case "start":
+	case "start", "restart":
 		st := h.buildStatus()
 		if strings.TrimSpace(req.TargetDisplay) != "" {
 			return mydesk.ControlIPCResponse{
@@ -330,6 +356,29 @@ func (h *guiEmbeddedIPCHandler) HandleControlIPC(_ context.Context, req mydesk.C
 		}
 		return mydesk.ControlIPCResponse{OK: true, ExitCode: 0, Status: h.buildStatus()}
 	case "reload_config":
+		if h.app != nil && h.app.MyDeskHost != nil && h.app.MyDeskHost.IsRunning() && strings.TrimSpace(h.app.VaultPath) != "" {
+			if stored, _, err := vault.LoadMyDeskSection(h.app.VaultPath, h.app.MasterPassword); err == nil {
+				cfg, _, _ := mydesk.BuildHostConfigFromStored(stored)
+				h.app.MyDeskHost.SetAllowInput(cfg.AllowInput)
+				h.app.MyDeskHost.SetAllowFiles(cfg.AllowFiles)
+				h.app.MyDeskHost.SetAllowShell(cfg.AllowShell)
+				h.app.MyDeskHost.SetRequireApproval(cfg.RequireApproval)
+				h.app.MyDeskHost.SetAllowMultipleViewers(cfg.AllowMultipleViewers)
+				h.app.MyDeskHost.SetAutoConsoleHandoff(cfg.AutoConsoleHandoff)
+				h.app.MyDeskHost.SetAllowViewOnlyDowngrade(cfg.AllowViewOnlyDowngrade)
+				h.app.MyDeskHost.SetSharedRootDir(cfg.SharedRootDir)
+				h.app.MyDeskHost.SetQualityMode(cfg.QualityMode)
+				h.app.MyDeskHost.SetTargetFPS(cfg.TargetFPS)
+				h.app.MyDeskHost.SetPreferUDPP2P(!cfg.DisableUDP)
+				if strings.TrimSpace(cfg.AccessPassword) != "" {
+					_ = h.app.MyDeskHost.SetAccessPassword(cfg.AccessPassword)
+				}
+				if mydesk.NormalizeDeviceID(cfg.DeviceID) != "" {
+					_, _ = h.app.MyDeskHost.SetDeviceID(cfg.DeviceID)
+				}
+				_ = h.app.MyDeskHost.SetRelayConfig(cfg.RelayAddr, cfg.RelayToken)
+			}
+		}
 		return mydesk.ControlIPCResponse{OK: true, ExitCode: 0, Status: h.buildStatus()}
 	default:
 		return mydesk.ControlIPCResponse{OK: false, ExitCode: 11, ReasonCode: "ERR_FORBIDDEN_METHOD", Error: "forbidden method"}

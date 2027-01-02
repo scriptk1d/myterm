@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+// Copyright (c) 2026 scriptk1d
+
 /**
  * @file x11cap.go
  * @brief Pure-Go (`CGO_ENABLED=0`) X11 Root Window & Live Mouse Cursor screen capture client (`GetImage` + `QueryPointer`),
- *        supporting `MIT-MAGIC-COOKIE-1` `.Xauthority` authentication, chunked 4K scanline strips, and multi-monitor cropping.
+ *        supporting `MIT-MAGIC-COOKIE-1` `.Xauthority` authentication, reusable zero-churn band buffers,
+ *        hardware SIMD (`AVX2`/`NEON`) pixel unswizzling, and multi-monitor cropping.
  * @ingroup webshare
  */
 package webshare
@@ -13,6 +17,7 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"myterm/pkg/simdimg"
 	"net"
 	"os"
 	"path/filepath"
@@ -47,6 +52,7 @@ type x11DesktopGrabber struct {
 	rootH       int
 	maxReqBytes int
 	vis         x11VisualFormat
+	bandBuf     []byte
 }
 
 func maskLowBitShift(mask uint32) uint {
@@ -239,30 +245,17 @@ func (g *x11DesktopGrabber) ensureConnectedLocked(displaySpec string) error {
 		return fmt.Errorf("X11 setup response truncated (%d bytes)", len(body))
 	}
 
-	maxReqUnits := int(binary.LittleEndian.Uint16(body[16:18]))
-	numScreens := int(body[20])
-	numFormats := int(body[21])
-	imageByteOrder := body[22]
-	vendorLen := int(binary.LittleEndian.Uint16(body[16-0:18]))
-	_ = vendorLen
-	actualVendorLen := int(binary.LittleEndian.Uint16(body[16:18]))
-	_ = actualVendorLen
-
 	// X11 Connection Setup Success body offsets (after 8-byte header):
-	// 0..3: release-number
-	// 4..7: resource-id-base
-	// 8..11: resource-id-mask
-	// 12..15: motion-buffer-size
 	// 16..17: length-of-vendor
 	// 18..19: maximum-request-length (in 4-byte units)
 	// 20: number-of-screens-in-roots
 	// 21: number-of-formats-in-pixmap-formats
 	// 22: image-byte-order (0=LSBFirst, 1=MSBFirst)
 	vLen := int(binary.LittleEndian.Uint16(body[16:18]))
-	maxReqUnits = int(binary.LittleEndian.Uint16(body[18:20]))
-	numScreens = int(body[20])
-	numFormats = int(body[21])
-	imageByteOrder = body[22]
+	maxReqUnits := int(binary.LittleEndian.Uint16(body[18:20]))
+	numScreens := int(body[20])
+	numFormats := int(body[21])
+	imageByteOrder := body[22]
 
 	pos := 32 + vLen + pad4(vLen)
 	depthToFormat := make(map[uint8][2]uint8) // depth -> {bpp, scanlinePad}
@@ -487,7 +480,11 @@ func (g *x11DesktopGrabber) captureRectLocked(crop image.Rectangle, separateCurs
 		if replyBytes > maxX11BandReplyBytes || replyBytes > maxExpected {
 			return nil, nil, fmt.Errorf("X11 GetImage reply too large (%d bytes)", replyBytes)
 		}
-		rawPix := make([]byte, int(replyBytes))
+		needBytes := int(replyBytes)
+		if cap(g.bandBuf) < needBytes {
+			g.bandBuf = make([]byte, needBytes)
+		}
+		rawPix := g.bandBuf[:needBytes]
 		if _, err := io.ReadFull(g.conn, rawPix); err != nil {
 			return nil, nil, err
 		}
@@ -532,8 +529,12 @@ func (g *x11DesktopGrabber) captureRectLocked(crop image.Rectangle, separateCurs
 }
 
 func decodeX11BandToRGBA(dst *image.RGBA, dstYStart, w, bandH, srcStride, bytesPerPx int, vis x11VisualFormat, raw []byte) {
-	// Fast path for standard LSBFirst 32-bpp BGRX (red=0xFF0000, green=0x00FF00, blue=0x0000FF)
+	// Hardware SIMD fast paths for standard 32-bpp X11 ZPixmap formats:
 	isFastBGRX := bytesPerPx == 4 && vis.byteOrder == 0 &&
+		vis.redMask == 0x00FF0000 && vis.greenMask == 0x0000FF00 && vis.blueMask == 0x000000FF
+	isFastRGBX := bytesPerPx == 4 && vis.byteOrder == 0 &&
+		vis.redMask == 0x000000FF && vis.greenMask == 0x0000FF00 && vis.blueMask == 0x00FF0000
+	isFastXRGBBig := bytesPerPx == 4 && vis.byteOrder == 1 &&
 		vis.redMask == 0x00FF0000 && vis.greenMask == 0x0000FF00 && vis.blueMask == 0x000000FF
 
 	for row := 0; row < bandH; row++ {
@@ -543,14 +544,15 @@ func decodeX11BandToRGBA(dst *image.RGBA, dstYStart, w, bandH, srcStride, bytesP
 			break
 		}
 		if isFastBGRX {
-			sRow := raw[srcRowOff : srcRowOff+w*4]
-			dRow := dst.Pix[dstRowOff : dstRowOff+w*4]
-			for i := 0; i < w*4; i += 4 {
-				dRow[i+0] = sRow[i+2] // R
-				dRow[i+1] = sRow[i+1] // G
-				dRow[i+2] = sRow[i+0] // B
-				dRow[i+3] = 0xFF
-			}
+			simdimg.ConvertBGRAToRGBAOpaque(dst.Pix[dstRowOff:dstRowOff+w*4], raw[srcRowOff:srcRowOff+w*4], w)
+			continue
+		}
+		if isFastRGBX {
+			simdimg.CopyAndForceOpaqueRGBA(dst.Pix[dstRowOff:dstRowOff+w*4], raw[srcRowOff:srcRowOff+w*4], w)
+			continue
+		}
+		if isFastXRGBBig {
+			simdimg.ConvertARGBToRGBAOpaque(dst.Pix[dstRowOff:dstRowOff+w*4], raw[srcRowOff:srcRowOff+w*4], w)
 			continue
 		}
 

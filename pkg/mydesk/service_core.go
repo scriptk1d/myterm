@@ -5,14 +5,19 @@ package mydesk
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"image"
+	"net"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"myterm/pkg/vault"
 )
@@ -37,6 +42,7 @@ type ServiceCoreConfig struct {
 	VaultPath                 string
 	MasterPassword            string
 	ControlSocketPath         string
+	QuietStandbyBanner        bool
 	HostServer                *HostServer
 	Indicator                 LocalIndicatorDriver
 	CustomCapture             func() (rgba *image.RGBA, jpegBytes []byte, width, height int, err error)
@@ -48,6 +54,83 @@ type ServiceCoreConfig struct {
 	CustomPrepareHook         func(ctx context.Context) error
 }
 
+// HostConfigView is a credential-free projection of persisted MyDesk Host settings and runtime state.
+// Plaintext `AccessPassword`, `RelayToken`, `WaylandRestoreToken`, and `MasterPassword` are never included.
+type HostConfigView struct {
+	SchemaVersion          int                    `json:"schema_version"`
+	ServiceID              string                 `json:"service_id"`
+	AppID                  string                 `json:"app_id"`
+	VaultPath              string                 `json:"vault_path,omitempty"`
+	VaultEncrypted         bool                   `json:"vault_encrypted"`
+	DeviceID               string                 `json:"device_id"`
+	PasswordConfigured     bool                   `json:"password_configured"`
+	BindAddr               string                 `json:"bind_addr"`
+	SourceDisplay          string                 `json:"source_display"`
+	QualityMode            string                 `json:"quality_mode"`
+	TargetFPS              int                    `json:"target_fps"`
+	AllowInput             bool                   `json:"allow_input"`
+	AllowFiles             bool                   `json:"allow_files"`
+	AllowShell             bool                   `json:"allow_shell"`
+	RequireApproval        bool                   `json:"require_approval"`
+	AllowMultipleViewers   bool                   `json:"allow_multiple_viewers"`
+	AllowViewOnlyDowngrade bool                   `json:"allow_view_only_downgrade"`
+	PreferUDPP2P           bool                   `json:"prefer_udp_p2p"`
+	AutoConsoleHandoff     bool                   `json:"auto_console_handoff"`
+	SharedRootDir          string                 `json:"shared_root_dir"`
+	RelayAddr              string                 `json:"relay_addr,omitempty"`
+	RelayTokenConfigured   bool                   `json:"relay_token_configured"`
+	Launcher               PlatformLauncherStatus `json:"launcher"`
+	ActiveOwnerPhase       string                 `json:"active_owner_phase,omitempty"`
+	ActiveOwnerKind        string                 `json:"active_owner_kind,omitempty"`
+	LiveReloaded           bool                   `json:"live_reloaded,omitempty"`
+	RestartRequired        bool                   `json:"restart_required,omitempty"`
+	UpdatedAt              string                 `json:"updated_at"`
+}
+
+// HostConfigPatch specifies selective CLI configuration updates to persist under the Single-Writer Vault lock.
+type HostConfigPatch struct {
+	DeviceID               *string
+	RegenerateDeviceID     bool
+	BindAddr               *string
+	SourceDisplay          *string
+	QualityMode            *string
+	TargetFPS              *int
+	AllowInput             *bool
+	AllowFiles             *bool
+	AllowShell             *bool
+	RequireApproval        *bool
+	AllowMultipleViewers   *bool
+	AllowViewOnlyDowngrade *bool
+	PreferUDPP2P           *bool
+	AutoConsoleHandoff     *bool
+	SharedRootDir          *string
+	RelayAddr              *string
+	RelayToken             *string
+	ClearRelayToken        bool
+}
+
+// HasMutations reports whether at least one field in `p` modifies persisted configuration.
+func (p HostConfigPatch) HasMutations() bool {
+	return p.DeviceID != nil ||
+		p.RegenerateDeviceID ||
+		p.BindAddr != nil ||
+		p.SourceDisplay != nil ||
+		p.QualityMode != nil ||
+		p.TargetFPS != nil ||
+		p.AllowInput != nil ||
+		p.AllowFiles != nil ||
+		p.AllowShell != nil ||
+		p.RequireApproval != nil ||
+		p.AllowMultipleViewers != nil ||
+		p.AllowViewOnlyDowngrade != nil ||
+		p.PreferUDPP2P != nil ||
+		p.AutoConsoleHandoff != nil ||
+		p.SharedRootDir != nil ||
+		p.RelayAddr != nil ||
+		p.RelayToken != nil ||
+		p.ClearRelayToken
+}
+
 type startOperation struct {
 	epoch  uint64
 	cancel context.CancelFunc
@@ -55,7 +138,7 @@ type startOperation struct {
 	err    error
 }
 
-// ServiceCore implements the unified 6-phase lifecycle (`stopped`, `starting`, `authorizing`, `running`, `blocked`, `stopping`, `failed`),
+// ServiceCore implements the unified lifecycle (`stopped`, `starting`, `authorizing`, `running`, `blocked`, `stopping`, `failed`),
 // 4-dimension health telemetry (`capture`, `input`, `approval`, `relay`), single-owner local IPC control handler,
 // and Single-Writer Vault synchronization for MyDesk Host.
 type ServiceCore struct {
@@ -67,6 +150,9 @@ type ServiceCore struct {
 	reasonCode         string
 	detail             string
 	sessInfo           PlatformSessionInfo
+	cachedDeviceID     string
+	cachedBindAddr     string
+	cachedViewOnly     bool
 	epochSeq           uint64
 	stopRequestedEpoch uint64
 	inFlight           *startOperation
@@ -97,10 +183,12 @@ func NewServiceCore(cfg ServiceCoreConfig) *ServiceCore {
 		srv = NewHostServer()
 	}
 	core := &ServiceCore{
-		cfg:   cfg,
-		srv:   srv,
-		phase: "stopped",
+		cfg:            cfg,
+		srv:            srv,
+		phase:          "stopped",
+		cachedViewOnly: true,
 	}
+	core.refreshCachedIdentityFromVault()
 	srv.SetRevocationCallback(func(reasonCode, detail string) {
 		core.mu.Lock()
 		if core.phase == "running" || core.phase == "blocked" || core.phase == "authorizing" {
@@ -114,6 +202,32 @@ func NewServiceCore(cfg ServiceCoreConfig) *ServiceCore {
 	srv.SetApprovalChangeCallback(func() { core.notifyIndicator() })
 	srv.SetViewerChangeCallback(func() { core.notifyIndicator() })
 	return core
+}
+
+func (c *ServiceCore) refreshCachedIdentityFromVault() {
+	if c == nil || strings.TrimSpace(c.cfg.VaultPath) == "" {
+		return
+	}
+	stored, _, err := vault.LoadMyDeskSection(c.cfg.VaultPath, c.cfg.MasterPassword)
+	if err != nil {
+		return
+	}
+	cfg, _, _ := BuildHostConfigFromStored(stored)
+	c.mu.Lock()
+	c.cachedDeviceID = cfg.DeviceID
+	c.cachedBindAddr = cfg.BindAddr
+	c.cachedViewOnly = !cfg.AllowInput
+	c.mu.Unlock()
+}
+
+// SetQuietStandbyBanner suppresses the interactive stderr standby hint banner in `RunForeground`.
+func (c *ServiceCore) SetQuietStandbyBanner(quiet bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.cfg.QuietStandbyBanner = quiet
+	c.mu.Unlock()
 }
 
 // Host returns the underlying `*HostServer` managed by `ServiceCore`.
@@ -174,6 +288,8 @@ func (c *ServiceCore) statusLocked() ServiceStatusSnapshot {
 		SessionType:   c.sessInfo.SessionType,
 		SessionTarget: c.sessInfo.SessionTarget,
 		Phase:         c.phase,
+		ViewOnly:      c.cachedViewOnly,
+		DeviceID:      c.cachedDeviceID,
 		ReasonCode:    c.reasonCode,
 		Detail:        c.detail,
 		UpdatedAt:     now,
@@ -186,7 +302,7 @@ func (c *ServiceCore) statusLocked() ServiceStatusSnapshot {
 	}
 
 	if hostRunning {
-		st.DeviceID = snap.DeviceID
+		st.DeviceID = firstNonEmptyStr(snap.DeviceID, c.cachedDeviceID)
 		st.ListenAddr = snap.ListenAddr
 		st.DirectURI = SanitizeStatusURI(c.srv.DirectURI(""))
 		st.RelayURI = SanitizeStatusURI(c.srv.RelayURI())
@@ -276,7 +392,6 @@ func (c *ServiceCore) statusLocked() ServiceStatusSnapshot {
 				}
 			}
 		} else {
-			// Revoked or stopped by OS compositor while ServiceCore entered blocked state.
 			capDim.State = "blocked"
 			capDim.ReasonCode = c.reasonCode
 			capDim.Detail = c.detail
@@ -421,19 +536,7 @@ func (c *ServiceCore) executeStartAsync(opCtx context.Context, op *startOperatio
 	if strings.TrimSpace(c.cfg.VaultPath) != "" {
 		sec, _, lErr := vault.LoadMyDeskSection(c.cfg.VaultPath, c.cfg.MasterPassword)
 		if lErr != nil {
-			if errors.Is(lErr, vault.ErrPasswordRequired) {
-				finalErr = &HostStartError{
-					ExitCode:   13,
-					ReasonCode: "ERR_VAULT_LOCKED",
-					Message:    "encrypted vault is locked and no master key is stored in the OS Keychain",
-				}
-			} else {
-				finalErr = &HostStartError{
-					ExitCode:   14,
-					ReasonCode: "ERR_BACKEND_UNAVAILABLE",
-					Message:    fmt.Sprintf("failed to read vault configuration: %v", lErr),
-				}
-			}
+			finalErr = mapVaultAccessError(lErr)
 			c.failOperationIfActive(op.epoch, finalErr)
 			return
 		}
@@ -455,6 +558,11 @@ func (c *ServiceCore) executeStartAsync(opCtx context.Context, op *startOperatio
 			return nil
 		})
 	}
+	c.mu.Lock()
+	c.cachedDeviceID = hostCfg.DeviceID
+	c.cachedBindAddr = hostCfg.BindAddr
+	c.cachedViewOnly = !hostCfg.AllowInput
+	c.mu.Unlock()
 
 	// Enforce local viewer-approval UI availability when RequireApproval is enabled.
 	if hostCfg.RequireApproval && c.cfg.Indicator != nil && !c.cfg.Indicator.ApprovalSurfaceAvailable() {
@@ -658,8 +766,14 @@ func (c *ServiceCore) Stop(_ context.Context) (ServiceStatusSnapshot, error) {
 	return st, nil
 }
 
-// ReloadConfigFromVault hot-applies updated Vault settings to a running `ServiceCore` without dropping active sessions
-// unless listener bind address or identity changed.
+// Restart stops any active HostServer session (including pending authorizations) and re-runs two-phase `Start`
+// with fresh Vault configuration (allowing bind-address changes to take effect cleanly).
+func (c *ServiceCore) Restart(ctx context.Context, waitTimeout time.Duration, targetDisplay string) (ServiceStatusSnapshot, error) {
+	_, _ = c.Stop(ctx)
+	return c.Start(ctx, waitTimeout, targetDisplay)
+}
+
+// ReloadConfigFromVault hot-applies updated Vault settings to a running `ServiceCore` without dropping active sessions.
 func (c *ServiceCore) ReloadConfigFromVault() error {
 	if strings.TrimSpace(c.cfg.VaultPath) == "" {
 		return nil
@@ -669,6 +783,12 @@ func (c *ServiceCore) ReloadConfigFromVault() error {
 		return err
 	}
 	cfg, _, _ := BuildHostConfigFromStored(stored)
+	c.mu.Lock()
+	c.cachedDeviceID = cfg.DeviceID
+	c.cachedBindAddr = cfg.BindAddr
+	c.cachedViewOnly = !cfg.AllowInput
+	c.mu.Unlock()
+
 	if c.srv == nil || !c.srv.IsRunning() {
 		return nil
 	}
@@ -678,6 +798,7 @@ func (c *ServiceCore) ReloadConfigFromVault() error {
 	c.srv.SetRequireApproval(cfg.RequireApproval)
 	c.srv.SetAllowMultipleViewers(cfg.AllowMultipleViewers)
 	c.srv.SetAutoConsoleHandoff(cfg.AutoConsoleHandoff)
+	c.srv.SetAllowViewOnlyDowngrade(cfg.AllowViewOnlyDowngrade)
 	c.srv.SetSharedRootDir(cfg.SharedRootDir)
 	c.srv.SetQualityMode(cfg.QualityMode)
 	c.srv.SetTargetFPS(cfg.TargetFPS)
@@ -691,6 +812,498 @@ func (c *ServiceCore) ReloadConfigFromVault() error {
 	_ = c.srv.SetRelayConfig(cfg.RelayAddr, cfg.RelayToken)
 	c.notifyIndicator()
 	return nil
+}
+
+// InspectConfig reads and normalizes persisted MyDesk settings from Vault (initializing missing `DeviceID` / `AccessPassword`
+// once if the vault is brand-new) and returns a credential-free `HostConfigView`.
+func (c *ServiceCore) InspectConfig(ctx context.Context) (HostConfigView, error) {
+	var stored vault.StoredMyDeskConfig
+	var encrypted bool
+	if strings.TrimSpace(c.cfg.VaultPath) != "" {
+		sec, enc, err := vault.LoadMyDeskSection(c.cfg.VaultPath, c.cfg.MasterPassword)
+		if err != nil {
+			return HostConfigView{}, mapVaultAccessError(err)
+		}
+		stored = sec
+		encrypted = enc
+	}
+	cfg, normStored, mutated := BuildHostConfigFromStored(stored)
+	if mutated && strings.TrimSpace(c.cfg.VaultPath) != "" {
+		if _, uErr := vault.UpdateMyDeskSection(c.cfg.VaultPath, c.cfg.MasterPassword, func(cur *vault.StoredMyDeskConfig) error {
+			if strings.TrimSpace(cur.DeviceID) == "" {
+				cur.DeviceID = normStored.DeviceID
+			}
+			if strings.TrimSpace(cur.AccessPassword) == "" {
+				cur.AccessPassword = normStored.AccessPassword
+			}
+			if strings.TrimSpace(cur.BindAddr) == "" {
+				cur.BindAddr = normStored.BindAddr
+			}
+			return nil
+		}); uErr == nil {
+			stored = normStored
+		}
+	}
+	return c.buildConfigView(ctx, cfg, encrypted, false, false), nil
+}
+
+// ApplyConfigPatch validates and persists selective MyDesk Host settings under the Single-Writer Vault lock,
+// syncs Windows DPAPI `mydesk_service.json` when applicable, and sends a live `reload_config` IPC notice to any active owner.
+func (c *ServiceCore) ApplyConfigPatch(ctx context.Context, patch HostConfigPatch) (HostConfigView, error) {
+	if err := validateHostConfigPatch(patch); err != nil {
+		return HostConfigView{}, err
+	}
+	var prevBind string
+	var finalCfg HostConfig
+	var encrypted bool
+
+	if strings.TrimSpace(c.cfg.VaultPath) != "" {
+		_, enc, lErr := vault.LoadMyDeskSection(c.cfg.VaultPath, c.cfg.MasterPassword)
+		if lErr != nil {
+			return HostConfigView{}, mapVaultAccessError(lErr)
+		}
+		encrypted = enc
+	}
+
+	_, uErr := vault.UpdateMyDeskSection(c.cfg.VaultPath, c.cfg.MasterPassword, func(cur *vault.StoredMyDeskConfig) error {
+		beforeCfg, normCur, _ := BuildHostConfigFromStored(*cur)
+		prevBind = beforeCfg.BindAddr
+		*cur = normCur
+
+		if patch.RegenerateDeviceID {
+			cur.DeviceID = GenerateDeviceID()
+		} else if patch.DeviceID != nil {
+			rawID := strings.TrimSpace(*patch.DeviceID)
+			normID := FormatCanonicalDeviceID(rawID)
+			if normID == "" {
+				return &HostStartError{
+					ExitCode:   2,
+					ReasonCode: "ERR_INVALID_ARGS",
+					Message:    fmt.Sprintf("invalid --device-id %q (expected 9 digits such as 842-195-637)", rawID),
+				}
+			}
+			cur.DeviceID = normID
+		}
+
+		if patch.BindAddr != nil {
+			cur.BindAddr = strings.TrimSpace(*patch.BindAddr)
+		}
+		if patch.SourceDisplay != nil {
+			cur.SourceDisplay = strings.TrimSpace(*patch.SourceDisplay)
+		}
+		if patch.QualityMode != nil {
+			cur.QualityMode = strings.ToLower(strings.TrimSpace(*patch.QualityMode))
+		}
+		if patch.TargetFPS != nil {
+			cur.TargetFPS = *patch.TargetFPS
+		}
+		if patch.AllowInput != nil {
+			cur.AllowInput = newBoolPtr(*patch.AllowInput)
+		}
+		if patch.AllowFiles != nil {
+			cur.AllowFiles = newBoolPtr(*patch.AllowFiles)
+		}
+		if patch.AllowShell != nil {
+			cur.AllowShell = newBoolPtr(*patch.AllowShell)
+		}
+		if patch.RequireApproval != nil {
+			cur.RequireApproval = newBoolPtr(*patch.RequireApproval)
+		}
+		if patch.AllowMultipleViewers != nil {
+			cur.AllowMultiViewers = newBoolPtr(*patch.AllowMultipleViewers)
+		}
+		if patch.AllowViewOnlyDowngrade != nil {
+			cur.AllowViewOnlyDowngrade = newBoolPtr(*patch.AllowViewOnlyDowngrade)
+		}
+		if patch.PreferUDPP2P != nil {
+			cur.PreferUDPP2P = newBoolPtr(*patch.PreferUDPP2P)
+		}
+		if patch.AutoConsoleHandoff != nil {
+			cur.AutoConsoleHandoff = newBoolPtr(*patch.AutoConsoleHandoff)
+		}
+		if patch.SharedRootDir != nil {
+			dir := strings.TrimSpace(*patch.SharedRootDir)
+			if dir == "" {
+				dir = DefaultIsolatedSharedRootDir()
+			}
+			cur.SharedRootDir = dir
+		}
+		if patch.RelayAddr != nil {
+			cur.RelayAddr = strings.TrimSpace(*patch.RelayAddr)
+		}
+		if patch.ClearRelayToken {
+			cur.RelayToken = ""
+		} else if patch.RelayToken != nil {
+			cur.RelayToken = strings.TrimSpace(*patch.RelayToken)
+		}
+
+		afterCfg, normAfter, _ := BuildHostConfigFromStored(*cur)
+		if (strings.EqualFold(afterCfg.BindAddr, "relay-only") || afterCfg.BindAddr == "-") && strings.TrimSpace(afterCfg.RelayAddr) == "" {
+			return &HostStartError{
+				ExitCode:   2,
+				ReasonCode: "ERR_INVALID_ARGS",
+				Message:    "bind_addr=\"relay-only\" requires a non-empty --relay server address",
+			}
+		}
+		*cur = normAfter
+		finalCfg = afterCfg
+		return nil
+	})
+	if uErr != nil {
+		var hse *HostStartError
+		if errors.As(uErr, &hse) {
+			return HostConfigView{}, hse
+		}
+		return HostConfigView{}, mapVaultAccessError(uErr)
+	}
+
+	c.mu.Lock()
+	c.cachedDeviceID = finalCfg.DeviceID
+	c.cachedBindAddr = finalCfg.BindAddr
+	c.cachedViewOnly = !finalCfg.AllowInput
+	c.mu.Unlock()
+
+	c.syncWindowsServiceConfigIfPresent(finalCfg)
+	reloaded, activePhase := c.notifyActiveOwnerReload(ctx)
+	restartReq := (activePhase == "running" || activePhase == "blocked") &&
+		strings.TrimSpace(prevBind) != "" &&
+		!strings.EqualFold(strings.TrimSpace(prevBind), strings.TrimSpace(finalCfg.BindAddr))
+
+	return c.buildConfigView(ctx, finalCfg, encrypted, reloaded, restartReq), nil
+}
+
+// GenerateRandomAccessPassword generates an unbiased cryptographically random alphanumeric MyDesk access password.
+func GenerateRandomAccessPassword(length int) (string, error) {
+	if length == 0 {
+		length = 12
+	}
+	if length < 8 || length > 32 {
+		return "", &HostStartError{
+			ExitCode:   2,
+			ReasonCode: "ERR_INVALID_ARGS",
+			Message:    fmt.Sprintf("invalid password --length %d (expected 8..32)", length),
+		}
+	}
+	const alphabet = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	const alphaLen = len(alphabet) // 57
+	const maxByte = 256 - (256 % alphaLen)
+
+	out := make([]byte, 0, length)
+	var buf [64]byte
+	for len(out) < length {
+		if _, err := rand.Read(buf[:]); err != nil {
+			return "", &HostStartError{
+				ExitCode:   14,
+				ReasonCode: "ERR_BACKEND_UNAVAILABLE",
+				Message:    fmt.Sprintf("crypto/rand failed: %v", err),
+			}
+		}
+		for _, b := range buf {
+			if int(b) >= maxByte {
+				continue
+			}
+			out = append(out, alphabet[int(b)%alphaLen])
+			if len(out) == length {
+				break
+			}
+		}
+	}
+	return string(out), nil
+}
+
+// UpdateAccessPassword validates and atomically updates the MyDesk access password in Vault (and DPAPI service config on Windows),
+// hot-reloading any live owner over local authenticated IPC.
+func (c *ServiceCore) UpdateAccessPassword(ctx context.Context, newPassword string) (HostConfigView, error) {
+	pw := strings.TrimSpace(newPassword)
+	if pw != newPassword {
+		return HostConfigView{}, &HostStartError{
+			ExitCode:   2,
+			ReasonCode: "ERR_INVALID_ARGS",
+			Message:    "access password must not contain leading or trailing whitespace",
+		}
+	}
+	if len(pw) < 6 || len(pw) > 128 {
+		return HostConfigView{}, &HostStartError{
+			ExitCode:   2,
+			ReasonCode: "ERR_INVALID_ARGS",
+			Message:    "access password must be between 6 and 128 characters",
+		}
+	}
+	for _, r := range pw {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return HostConfigView{}, &HostStartError{
+				ExitCode:   2,
+				ReasonCode: "ERR_INVALID_ARGS",
+				Message:    "access password must not contain whitespace or control characters",
+			}
+		}
+	}
+
+	var encrypted bool
+	if strings.TrimSpace(c.cfg.VaultPath) != "" {
+		_, enc, lErr := vault.LoadMyDeskSection(c.cfg.VaultPath, c.cfg.MasterPassword)
+		if lErr != nil {
+			return HostConfigView{}, mapVaultAccessError(lErr)
+		}
+		encrypted = enc
+	}
+
+	var finalCfg HostConfig
+	_, err := vault.UpdateMyDeskSection(c.cfg.VaultPath, c.cfg.MasterPassword, func(cur *vault.StoredMyDeskConfig) error {
+		_, normCur, _ := BuildHostConfigFromStored(*cur)
+		normCur.AccessPassword = pw
+		afterCfg, normAfter, _ := BuildHostConfigFromStored(normCur)
+		*cur = normAfter
+		finalCfg = afterCfg
+		return nil
+	})
+	if err != nil {
+		return HostConfigView{}, mapVaultAccessError(err)
+	}
+
+	c.syncWindowsServiceConfigIfPresent(finalCfg)
+	reloaded, _ := c.notifyActiveOwnerReload(ctx)
+	return c.buildConfigView(ctx, finalCfg, encrypted, reloaded, false), nil
+}
+
+// InstallLauncher ensures Vault MyDesk credentials exist and installs the OS-native user session launcher
+// (`systemd --user` on Linux, Aqua `LaunchAgent` on macOS, or SCM `myterm-mydesk-svc` on elevated Windows).
+func (c *ServiceCore) InstallLauncher(ctx context.Context, enableNow bool) (PlatformLauncherStatus, error) {
+	var stored vault.StoredMyDeskConfig
+	if strings.TrimSpace(c.cfg.VaultPath) != "" {
+		sec, _, err := vault.LoadMyDeskSection(c.cfg.VaultPath, c.cfg.MasterPassword)
+		if err != nil {
+			return PlatformLauncherStatus{}, mapVaultAccessError(err)
+		}
+		stored = sec
+	}
+	hostCfg, normStored, mutated := BuildHostConfigFromStored(stored)
+	if mutated && strings.TrimSpace(c.cfg.VaultPath) != "" {
+		_, _ = vault.UpdateMyDeskSection(c.cfg.VaultPath, c.cfg.MasterPassword, func(cur *vault.StoredMyDeskConfig) error {
+			if strings.TrimSpace(cur.DeviceID) == "" {
+				cur.DeviceID = normStored.DeviceID
+			}
+			if strings.TrimSpace(cur.AccessPassword) == "" {
+				cur.AccessPassword = normStored.AccessPassword
+			}
+			if strings.TrimSpace(cur.BindAddr) == "" {
+				cur.BindAddr = normStored.BindAddr
+			}
+			return nil
+		})
+	}
+	return InstallPlatformSessionLauncher(ctx, c.cfg.AppID, enableNow, hostCfg)
+}
+
+// UninstallLauncher stops any running owner and removes the OS-native user session launcher.
+func (c *ServiceCore) UninstallLauncher(ctx context.Context) (PlatformLauncherStatus, error) {
+	_, _, _ = c.ExecuteControlCLI(ctx, "stop", 5*time.Second, "")
+	return UninstallPlatformSessionLauncher(ctx, c.cfg.AppID)
+}
+
+// DisconnectViewersCLI disconnects one viewer (`viewerID > 0`) or all viewers (`disconnectAll == true`) on the active local owner.
+func (c *ServiceCore) DisconnectViewersCLI(ctx context.Context, viewerID uint64, disconnectAll bool) (ServiceStatusSnapshot, int, error) {
+	if !disconnectAll && viewerID == 0 {
+		return c.stoppedSnapshot(), 2, &HostStartError{
+			ExitCode:   2,
+			ReasonCode: "ERR_INVALID_ARGS",
+			Message:    "specify --all or --viewer <id>",
+		}
+	}
+	_, sock, ok := ProbeActiveOwnerIPC(ctx, c.cfg.ControlSocketPath, c.cfg.AppID)
+	if !ok {
+		return c.stoppedSnapshot(), 0, nil
+	}
+	req := ControlIPCRequest{Method: "disconnect_all"}
+	if !disconnectAll {
+		req.Method = "kick_viewer"
+		req.ViewerID = viewerID
+	}
+	resp, err := CallControlIPC(ctx, sock, req)
+	if err != nil {
+		return c.stoppedSnapshot(), 14, &HostStartError{
+			ExitCode:   14,
+			ReasonCode: "ERR_BACKEND_UNAVAILABLE",
+			Message:    err.Error(),
+		}
+	}
+	if !resp.OK {
+		code := resp.ExitCode
+		if code == 0 {
+			code = 14
+		}
+		return resp.Status, code, &HostStartError{
+			ExitCode:   code,
+			ReasonCode: resp.ReasonCode,
+			Message:    resp.Error,
+		}
+	}
+	return resp.Status, 0, nil
+}
+
+func (c *ServiceCore) buildConfigView(ctx context.Context, cfg HostConfig, encrypted, liveReloaded, restartRequired bool) HostConfigView {
+	view := HostConfigView{
+		SchemaVersion:          1,
+		ServiceID:              "mydesk",
+		AppID:                  c.cfg.AppID,
+		VaultPath:              c.cfg.VaultPath,
+		VaultEncrypted:         encrypted,
+		DeviceID:               cfg.DeviceID,
+		PasswordConfigured:     strings.TrimSpace(cfg.AccessPassword) != "",
+		BindAddr:               cfg.BindAddr,
+		SourceDisplay:          cfg.SourceDisplay,
+		QualityMode:            cfg.QualityMode,
+		TargetFPS:              cfg.TargetFPS,
+		AllowInput:             cfg.AllowInput,
+		AllowFiles:             cfg.AllowFiles,
+		AllowShell:             cfg.AllowShell,
+		RequireApproval:        cfg.RequireApproval,
+		AllowMultipleViewers:   cfg.AllowMultipleViewers,
+		AllowViewOnlyDowngrade: cfg.AllowViewOnlyDowngrade,
+		PreferUDPP2P:           !cfg.DisableUDP,
+		AutoConsoleHandoff:     cfg.AutoConsoleHandoff,
+		SharedRootDir:          cfg.SharedRootDir,
+		RelayAddr:              cfg.RelayAddr,
+		RelayTokenConfigured:   strings.TrimSpace(cfg.RelayToken) != "",
+		Launcher:               InspectPlatformSessionLauncher(c.cfg.AppID),
+		LiveReloaded:           liveReloaded,
+		RestartRequired:        restartRequired,
+		UpdatedAt:              time.Now().UTC().Format(time.RFC3339),
+	}
+	if resp, _, ok := ProbeActiveOwnerIPC(ctx, c.cfg.ControlSocketPath, c.cfg.AppID); ok {
+		view.ActiveOwnerPhase = resp.Status.Phase
+		view.ActiveOwnerKind = resp.Status.OwnerKind
+	}
+	return view
+}
+
+func (c *ServiceCore) syncWindowsServiceConfigIfPresent(cfg HostConfig) {
+	if runtime.GOOS != "windows" && strings.TrimSpace(os.Getenv("MYTERM_WIN_SVC_CONFIG")) == "" {
+		return
+	}
+	cfgPath := DefaultMyDeskServiceConfigPath()
+	_, statErr := os.Stat(cfgPath)
+	if statErr == nil || QueryMyDeskWindowsServiceStatus().Installed {
+		_ = SaveMyDeskServiceConfigFile(cfgPath, ServiceFileConfigFromHostConfig(cfg))
+	}
+}
+
+func (c *ServiceCore) notifyActiveOwnerReload(ctx context.Context) (reloaded bool, phase string) {
+	pCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	ownerResp, sock, ok := ProbeActiveOwnerIPC(pCtx, c.cfg.ControlSocketPath, c.cfg.AppID)
+	if !ok {
+		return false, ""
+	}
+	rResp, err := CallControlIPC(pCtx, sock, ControlIPCRequest{Method: "reload_config"})
+	if err != nil || !rResp.OK {
+		return false, ownerResp.Status.Phase
+	}
+	return true, rResp.Status.Phase
+}
+
+func validateHostConfigPatch(p HostConfigPatch) error {
+	if p.QualityMode != nil {
+		q := strings.ToLower(strings.TrimSpace(*p.QualityMode))
+		switch q {
+		case "auto", "lossless", "balanced", "low_bandwidth":
+		default:
+			return &HostStartError{
+				ExitCode:   2,
+				ReasonCode: "ERR_INVALID_ARGS",
+				Message:    fmt.Sprintf("invalid --quality %q (expected auto, lossless, balanced, or low_bandwidth)", *p.QualityMode),
+			}
+		}
+	}
+	if p.TargetFPS != nil {
+		fps := *p.TargetFPS
+		if fps < 4 || fps > 60 {
+			return &HostStartError{
+				ExitCode:   2,
+				ReasonCode: "ERR_INVALID_ARGS",
+				Message:    fmt.Sprintf("invalid --fps %d (expected 4..60)", fps),
+			}
+		}
+	}
+	if p.BindAddr != nil {
+		b := strings.TrimSpace(*p.BindAddr)
+		if b == "" {
+			return &HostStartError{
+				ExitCode:   2,
+				ReasonCode: "ERR_INVALID_ARGS",
+				Message:    "--bind cannot be empty (use 0.0.0.0:21119, 127.0.0.1:21119, or relay-only)",
+			}
+		}
+		if !strings.EqualFold(b, "relay-only") && b != "-" {
+			_, portStr, err := net.SplitHostPort(b)
+			if err != nil {
+				return &HostStartError{
+					ExitCode:   2,
+					ReasonCode: "ERR_INVALID_ARGS",
+					Message:    fmt.Sprintf("invalid --bind address %q (expected host:port or relay-only)", b),
+				}
+			}
+			port, pErr := strconv.Atoi(portStr)
+			if pErr != nil || port < 0 || port > 65535 {
+				return &HostStartError{
+					ExitCode:   2,
+					ReasonCode: "ERR_INVALID_ARGS",
+					Message:    fmt.Sprintf("invalid TCP port in --bind %q (expected 0..65535)", b),
+				}
+			}
+		}
+	}
+	if p.SourceDisplay != nil {
+		sd := strings.TrimSpace(*p.SourceDisplay)
+		if sd == "" {
+			return &HostStartError{
+				ExitCode:   2,
+				ReasonCode: "ERR_INVALID_ARGS",
+				Message:    "--display cannot be empty (expected screen:primary, screen:all, or screen:<index>)",
+			}
+		}
+	}
+	if p.RelayAddr != nil {
+		ra := strings.TrimSpace(*p.RelayAddr)
+		if ra != "" {
+			if _, _, err := net.SplitHostPort(ra); err != nil {
+				return &HostStartError{
+					ExitCode:   2,
+					ReasonCode: "ERR_INVALID_ARGS",
+					Message:    fmt.Sprintf("invalid --relay address %q (expected host:port, e.g. relay.example.com:21118)", ra),
+				}
+			}
+		}
+	}
+	if p.SharedRootDir != nil {
+		sd := strings.TrimSpace(*p.SharedRootDir)
+		if sd != "" {
+			clean := filepath.Clean(sd)
+			if st, err := os.Stat(clean); err == nil && !st.IsDir() {
+				return &HostStartError{
+					ExitCode:   2,
+					ReasonCode: "ERR_INVALID_ARGS",
+					Message:    fmt.Sprintf("--shared-dir %q exists and is not a directory", sd),
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func mapVaultAccessError(err error) *HostStartError {
+	if errors.Is(err, vault.ErrPasswordRequired) {
+		return &HostStartError{
+			ExitCode:   13,
+			ReasonCode: "ERR_VAULT_LOCKED",
+			Message:    "encrypted vault is locked and no master key is stored in the OS Keychain (pass --vault-password-stdin to unlock)",
+		}
+	}
+	return &HostStartError{
+		ExitCode:   14,
+		ReasonCode: "ERR_BACKEND_UNAVAILABLE",
+		Message:    fmt.Sprintf("failed to access vault configuration: %v", err),
+	}
 }
 
 // Shutdown cleanly stops the HostServer, unlinks the local IPC socket, and closes any local status indicator.
@@ -712,13 +1325,52 @@ func (c *ServiceCore) Shutdown(ctx context.Context) error {
 	return nil
 }
 
+func (c *ServiceCore) printStandbyReadyBanner() {
+	c.mu.Lock()
+	quiet := c.cfg.QuietStandbyBanner
+	hasCustomCap := c.cfg.CustomCapture != nil
+	appID := c.cfg.AppID
+	sock := ""
+	if c.ipcSrv != nil {
+		sock = c.ipcSrv.SocketPath()
+	}
+	if sock == "" {
+		sock = c.cfg.ControlSocketPath
+	}
+	devID := c.cachedDeviceID
+	c.mu.Unlock()
+
+	if quiet || hasCustomCap || strings.TrimSpace(os.Getenv("MYTERM_HEADLESS_SERVICE_LOOP")) == "1" {
+		return
+	}
+	bin := appID
+	if bin == "" {
+		bin = "myterm"
+	}
+	if devID == "" {
+		devID = "(uninitialized)"
+	}
+	fmt.Fprintf(os.Stderr,
+		"[%s] MyDesk background session owner ready in standby (phase=stopped, device_id=%s)\n"+
+			"  control socket : %s\n"+
+			"  start now      : %s service start mydesk   (or launch with: %s --background --module mydesk --start)\n"+
+			"  configure CLI  : %s service config mydesk --help   |   set password: %s service passwd mydesk\n",
+		bin, devID, sock, bin, bin, bin, bin,
+	)
+}
+
 // RunForeground binds the local authenticated IPC control socket, optionally starts the HostServer (`autoStart == true`
-// for `service run mydesk --mode background`, `false` for `--background --module mydesk`), and runs the session indicator loop.
+// for `service run mydesk --mode background` or `--background --module mydesk --start`, `false` for bare `--background --module mydesk`),
+// and runs the session indicator loop.
 func (c *ServiceCore) RunForeground(ctx context.Context, autoStart bool, waitTimeout time.Duration, targetDisplay string) error {
 	if err := c.BindControlIPC(); err != nil {
 		return err
 	}
 	defer func() { _ = c.Shutdown(context.Background()) }()
+
+	if !autoStart {
+		c.printStandbyReadyBanner()
+	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
@@ -773,7 +1425,7 @@ func (c *ServiceCore) HandleControlIPC(ctx context.Context, req ControlIPCReques
 			PendingApprovals: pend,
 		}
 
-	case "start":
+	case "start", "restart":
 		if c.cfg.OwnerKind == "gui_embedded" {
 			st := c.Status()
 			reqDisp := strings.TrimSpace(req.TargetDisplay)
@@ -800,7 +1452,15 @@ func (c *ServiceCore) HandleControlIPC(ctx context.Context, req ControlIPCReques
 			}
 		}
 		waitDur := time.Duration(req.WaitTimeoutMs) * time.Millisecond
-		st, err := c.Start(ctx, waitDur, req.TargetDisplay)
+		var (
+			st  ServiceStatusSnapshot
+			err error
+		)
+		if req.Method == "restart" {
+			st, err = c.Restart(ctx, waitDur, req.TargetDisplay)
+		} else {
+			st, err = c.Start(ctx, waitDur, req.TargetDisplay)
+		}
 		if err != nil {
 			hse := classifyStartError(err)
 			return ControlIPCResponse{
@@ -881,13 +1541,14 @@ func (c *ServiceCore) HandleControlIPC(ctx context.Context, req ControlIPCReques
 	}
 }
 
-// ExecuteControlCLI implements the client-side `service <status|start|stop> mydesk` orchestration:
-//  1. Reuses any live local owner (`background_session`, `windows_scm`, or `gui_embedded`) over authenticated IPC.
-//  2. On Windows when SCM `myterm-mydesk-svc` is running without a reachable desktop worker socket, reports `phase="blocked"`
-//     (`WIN_DESKTOP_UNAVAILABLE`) rather than falsely inferring desktop readiness from SCM PID liveness.
-//  3. On `start` with no active owner, triggers only an explicitly configured target-session launcher (`systemd --user`,
-//     macOS Aqua `LaunchAgent`, or Windows SCM without implicit UAC) and polls IPC until `running` or `waitTimeout`.
+// ExecuteControlCLI implements the client-side `service <status|start|stop|restart> mydesk` orchestration.
 func (c *ServiceCore) ExecuteControlCLI(ctx context.Context, action string, waitTimeout time.Duration, targetDisplay string) (ServiceStatusSnapshot, int, error) {
+	return c.ExecuteControlCLIWithOptions(ctx, action, waitTimeout, targetDisplay, false)
+}
+
+// ExecuteControlCLIWithOptions executes `status`, `start`, `stop`, or `restart` against any live local owner over authenticated IPC,
+// or launches a new session owner via the configured OS session launcher (or via detached graphical-session spawn when `spawnDetached == true`).
+func (c *ServiceCore) ExecuteControlCLIWithOptions(ctx context.Context, action string, waitTimeout time.Duration, targetDisplay string, spawnDetached bool) (ServiceStatusSnapshot, int, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -904,7 +1565,6 @@ func (c *ServiceCore) ExecuteControlCLI(ctx context.Context, action string, wait
 		if runtime.GOOS == "windows" {
 			winSt := QueryMyDeskWindowsServiceStatus()
 			if winSt.Running {
-				// SCM supervisor is alive in Session 0, but no active interactive session worker responded over IPC!
 				now := time.Now().UTC().Format(time.RFC3339)
 				return ServiceStatusSnapshot{
 					SchemaVersion: 1,
@@ -914,6 +1574,7 @@ func (c *ServiceCore) ExecuteControlCLI(ctx context.Context, action string, wait
 					OwnerKind:     "windows_scm",
 					Phase:         "blocked",
 					Controllable:  false,
+					DeviceID:      c.cachedDeviceID,
 					ReasonCode:    "WIN_DESKTOP_UNAVAILABLE",
 					Detail:        "Windows SCM service is running in Session 0, but no interactive desktop session worker is currently reachable",
 					Health: map[string]ServiceHealthItem{
@@ -932,7 +1593,6 @@ func (c *ServiceCore) ExecuteControlCLI(ctx context.Context, action string, wait
 		if _, sock, ok := ProbeActiveOwnerIPC(ctx, c.cfg.ControlSocketPath, c.cfg.AppID); ok {
 			resp, err := CallControlIPC(ctx, sock, ControlIPCRequest{Method: "stop"})
 			if err != nil {
-				// Owner exited cleanly while closing its control socket during stop.
 				return c.stoppedSnapshot(), 0, nil
 			}
 			if !resp.OK && resp.ExitCode != 0 {
@@ -955,16 +1615,22 @@ func (c *ServiceCore) ExecuteControlCLI(ctx context.Context, action string, wait
 		}
 		return c.stoppedSnapshot(), 0, nil
 
-	case "start":
+	case "start", "restart":
 		// 1. Reuse active owner if already reachable on local IPC!
 		if _, sock, ok := ProbeActiveOwnerIPC(ctx, c.cfg.ControlSocketPath, c.cfg.AppID); ok {
-			return c.sendStartOverIPC(ctx, sock, waitTimeout, targetDisplay)
+			ipcMethod := "start"
+			if act == "restart" {
+				ipcMethod = "restart"
+			}
+			return c.sendStartOrRestartOverIPC(ctx, sock, ipcMethod, waitTimeout, targetDisplay)
 		}
 
-		// 2. No active owner: trigger configured target-session launcher (never spawn raw unmanaged SSH daemon).
+		// 2. No active owner: start via explicit detached session spawn (`--spawn`) or configured OS session launcher.
 		var launchErr error
 		if c.cfg.CustomLauncher != nil {
 			launchErr = c.cfg.CustomLauncher(ctx, c.cfg.AppID, targetDisplay)
+		} else if spawnDetached {
+			launchErr = SpawnDetachedBackgroundSessionProcess(c.cfg.AppID, targetDisplay)
 		} else {
 			launchErr = TriggerConfiguredPlatformSessionLauncher(ctx, c.cfg.AppID, targetDisplay)
 		}
@@ -985,7 +1651,7 @@ func (c *ServiceCore) ExecuteControlCLI(ctx context.Context, action string, wait
 				if rem < 250*time.Millisecond {
 					rem = 250 * time.Millisecond
 				}
-				return c.sendStartOverIPC(ctx, sock, rem, targetDisplay)
+				return c.sendStartOrRestartOverIPC(ctx, sock, "start", rem, targetDisplay)
 			}
 			select {
 			case <-ctx.Done():
@@ -1011,9 +1677,9 @@ func (c *ServiceCore) ExecuteControlCLI(ctx context.Context, action string, wait
 	}
 }
 
-func (c *ServiceCore) sendStartOverIPC(ctx context.Context, sock string, waitTimeout time.Duration, targetDisplay string) (ServiceStatusSnapshot, int, error) {
+func (c *ServiceCore) sendStartOrRestartOverIPC(ctx context.Context, sock, method string, waitTimeout time.Duration, targetDisplay string) (ServiceStatusSnapshot, int, error) {
 	resp, err := CallControlIPC(ctx, sock, ControlIPCRequest{
-		Method:        "start",
+		Method:        method,
 		WaitTimeoutMs: waitTimeout.Milliseconds(),
 		TargetDisplay: targetDisplay,
 	})
@@ -1039,6 +1705,12 @@ func (c *ServiceCore) sendStartOverIPC(ctx context.Context, sock string, waitTim
 }
 
 func (c *ServiceCore) stoppedSnapshot() ServiceStatusSnapshot {
+	c.refreshCachedIdentityFromVault()
+	c.mu.Lock()
+	devID := c.cachedDeviceID
+	viewOnly := c.cachedViewOnly
+	c.mu.Unlock()
+
 	now := time.Now().UTC().Format(time.RFC3339)
 	return ServiceStatusSnapshot{
 		SchemaVersion: 1,
@@ -1047,6 +1719,8 @@ func (c *ServiceCore) stoppedSnapshot() ServiceStatusSnapshot {
 		Mode:          c.cfg.Mode,
 		Phase:         "stopped",
 		Controllable:  false,
+		ViewOnly:      viewOnly,
+		DeviceID:      devID,
 		Health: map[string]ServiceHealthItem{
 			"capture":  {State: "disabled", UpdatedAt: now},
 			"input":    {State: "disabled", UpdatedAt: now},

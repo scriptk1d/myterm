@@ -5,7 +5,12 @@
 
 package mydesk
 
-import "context"
+import (
+	"context"
+	"os/exec"
+)
+
+func configureDetachedSessionCmd(_ *exec.Cmd) {}
 
 // ResolveTargetGraphicalSession returns a fallback error on unsupported desktop platforms.
 func ResolveTargetGraphicalSession(_ string) (PlatformSessionInfo, error) {
@@ -19,6 +24,30 @@ func ResolveTargetGraphicalSession(_ string) (PlatformSessionInfo, error) {
 // ProbeLivePlatformSessionHealth is a no-op stub on other OS targets.
 func ProbeLivePlatformSessionHealth(_ PlatformSessionInfo) (blocked bool, reasonCode, detail string) {
 	return false, "", ""
+}
+
+// InspectPlatformSessionLauncher returns unsupported on non-desktop OS targets.
+func InspectPlatformSessionLauncher(_ string) PlatformLauncherStatus {
+	return PlatformLauncherStatus{
+		Supported:  false,
+		Configured: false,
+		Kind:       "unsupported",
+		Detail:     "session launcher unsupported on this platform",
+	}
+}
+
+// InstallPlatformSessionLauncher returns unsupported on non-desktop OS targets.
+func InstallPlatformSessionLauncher(_ context.Context, _ string, _ bool, _ HostConfig) (PlatformLauncherStatus, error) {
+	return InspectPlatformSessionLauncher(""), &HostStartError{
+		ExitCode:   14,
+		ReasonCode: "ERR_BACKEND_UNAVAILABLE",
+		Message:    "session launcher installation unsupported on this platform",
+	}
+}
+
+// UninstallPlatformSessionLauncher returns unsupported on non-desktop OS targets.
+func UninstallPlatformSessionLauncher(_ context.Context, _ string) (PlatformLauncherStatus, error) {
+	return InspectPlatformSessionLauncher(""), nil
 }
 
 // TriggerConfiguredPlatformSessionLauncher returns not-configured on unsupported desktop platforms.

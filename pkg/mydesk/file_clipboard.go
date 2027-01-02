@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+// Copyright (c) 2026 scriptk1d
 
 /**
  * @file file_clipboard.go
  * @brief Seamless RDP-like bidirectional E2EE File Copy & Paste (`remotedesk.DesktopFileClipboardSession`)
  *        between MyDesk Viewer and MyDesk Host (`CF_HDROP` on Windows, `x-special/gnome-copied-files` / `text/uri-list`
- *        on Linux, `NSPasteboard` file URLs on macOS) with strict path-traversal and symlink confinement.
+ *        on Linux, `NSPasteboard` file URLs on macOS) with zero-Base64 compact binary chunk framing (`ProtoCapBinaryVFS`),
+ *        `4 x 256 KiB` (`1 MiB`) concurrent chunk prefetching, and strict path-traversal and symlink confinement.
  * @ingroup mydesk
  */
 package mydesk
@@ -26,14 +28,18 @@ import (
 	"sync"
 	"time"
 
+	"myterm/pkg/protocol"
 	"myterm/pkg/remotedesk"
 	"myterm/pkg/sysfallback"
 )
 
 const (
-	maxClipOfferFiles      = 512
-	maxClipBatchTotalBytes = 4 * 1024 * 1024 * 1024 // 4 GiB per clipboard copy batch
-	clipPullChunkBytes     = 128 * 1024
+	maxClipOfferFiles       = 512
+	maxClipBatchTotalBytes  = 4 * 1024 * 1024 * 1024 // 4 GiB per clipboard copy batch
+	clipPullChunkBytes      = 128 * 1024
+	clipPullBinaryChunkSize = 256 * 1024
+	clipPullMaxChunkBytes   = 512 * 1024
+	clipPullPrefetchWindow  = 4
 )
 
 // FileClipboardProgress reports live E2EE file-clipboard transfer progress for UI HUD display.
@@ -49,10 +55,10 @@ type FileClipboardProgress struct {
 
 // ClipFileOfferItem describes a single file or directory inside a `MsgClipFilesOffer` batch.
 type ClipFileOfferItem struct {
-	RelPath string `json:"rel_path"`          // Forward-slash relative path inside batch (e.g. "report.pdf" or "logs/app.log")
-	Size    int64  `json:"size,omitempty"`    // File byte size
-	Mode    uint32 `json:"mode,omitempty"`    // POSIX permission bits
-	ModUnix int64  `json:"mod_unix,omitempty"`
+	RelPath string `json:"rel_path"`           // Forward-slash relative path inside batch (e.g. "report.pdf" or "logs/app.log")
+	Size    int64  `json:"size,omitempty"`     // File byte size
+	Mode    uint32 `json:"mode,omitempty"`     // POSIX permission bits
+	ModUnix int64  `json:"mod_unix,omitempty"` // Last modification timestamp
 	IsDir   bool   `json:"is_dir,omitempty"`
 }
 
@@ -71,11 +77,12 @@ type ClipFilePullReq struct {
 	Length   int    `json:"length"`
 }
 
-// ClipFilePullResp returns a base64-encoded chunk for a `ClipFilePullReq`.
+// ClipFilePullResp returns a file chunk (either raw binary via `0x00` envelope or legacy Base64 JSON) for `ClipFilePullReq`.
 type ClipFilePullResp struct {
 	ReqID   uint64 `json:"req_id"`
 	Err     string `json:"err,omitempty"`
 	DataB64 string `json:"data,omitempty"`
+	RawData []byte `json:"-"`
 	EOF     bool   `json:"eof,omitempty"`
 }
 
@@ -253,13 +260,24 @@ func buildClipSourceBatch(seq uint64, localPaths []string) (*stagedClipSourceBat
 }
 
 func serveClipPullRequestFromBatch(mu *sync.RWMutex, active **stagedClipSourceBatch, rawPayload []byte) []byte {
+	wire, _, _ := serveClipPullRequestFromBatchEx(mu, active, rawPayload, false)
+	return wire
+}
+
+func serveClipPullRequestFromBatchEx(
+	mu *sync.RWMutex,
+	active **stagedClipSourceBatch,
+	rawPayload []byte,
+	useBinary bool,
+) ([]byte, ClipFilePullReq, ClipFilePullResp) {
 	var req ClipFilePullReq
 	if err := json.Unmarshal(rawPayload, &req); err != nil || req.ReqID == 0 {
-		return nil
+		return nil, req, ClipFilePullResp{}
 	}
-	sendErr := func(msg string) []byte {
-		b, _ := json.Marshal(ClipFilePullResp{ReqID: req.ReqID, Err: msg})
-		return b
+	sendErr := func(msg string) ([]byte, ClipFilePullReq, ClipFilePullResp) {
+		out := ClipFilePullResp{ReqID: req.ReqID, Err: msg}
+		b, _ := json.Marshal(out)
+		return b, req, out
 	}
 	cleanRel, sErr := sanitizeClipRelPath(req.RelPath)
 	if sErr != nil {
@@ -290,17 +308,18 @@ func serveClipPullRequestFromBatch(mu *sync.RWMutex, active **stagedClipSourceBa
 	if sErr2 != nil || fi.IsDir() {
 		return sendErr("mydesk clipboard: invalid source file")
 	}
-	if req.Offset > 0 {
-		if _, err := f.Seek(req.Offset, io.SeekStart); err != nil {
-			return sendErr(err.Error())
-		}
+	defaultChunk := clipPullChunkBytes
+	maxAllowed := clipPullChunkBytes
+	if useBinary {
+		defaultChunk = clipPullBinaryChunkSize
+		maxAllowed = clipPullMaxChunkBytes
 	}
 	chunkLen := req.Length
-	if chunkLen <= 0 || chunkLen > clipPullChunkBytes {
-		chunkLen = clipPullChunkBytes
+	if chunkLen <= 0 || chunkLen > maxAllowed {
+		chunkLen = defaultChunk
 	}
 	buf := make([]byte, chunkLen)
-	n, rErr := f.Read(buf)
+	n, rErr := f.ReadAt(buf, req.Offset)
 	if rErr != nil && !errors.Is(rErr, io.EOF) && n == 0 {
 		return sendErr(rErr.Error())
 	}
@@ -308,11 +327,17 @@ func serveClipPullRequestFromBatch(mu *sync.RWMutex, active **stagedClipSourceBa
 		ReqID: req.ReqID,
 		EOF:   errors.Is(rErr, io.EOF) || n < chunkLen,
 	}
+	if useBinary && n > 0 {
+		wire, mErr := encodeBinaryEnvelope(resp, buf[:n])
+		if mErr == nil {
+			return wire, req, resp
+		}
+	}
 	if n > 0 {
 		resp.DataB64 = base64.StdEncoding.EncodeToString(buf[:n])
 	}
 	raw, _ := json.Marshal(resp)
-	return raw
+	return raw, req, resp
 }
 
 // ClipTransferProgress returns a thread-safe snapshot of any active incoming E2EE file-clipboard transfer.
@@ -335,6 +360,15 @@ func (c *ClientSession) setClipTransferProgress(p FileClipboardProgress) {
 	c.clipProgMu.Unlock()
 }
 
+type clipPullFuture struct {
+	offset int64
+	reqLen int
+	done   chan struct{}
+	chunk  []byte
+	eof    bool
+	err    error
+}
+
 func pullOfferedClipboardBatchToDir(
 	ctx context.Context,
 	destBatchDir string,
@@ -342,8 +376,23 @@ func pullOfferedClipboardBatchToDir(
 	pullChunkFn func(ctx context.Context, batchSeq uint64, relPath string, offset int64, length int) ([]byte, bool, error),
 	onProgress ...func(FileClipboardProgress),
 ) (topPaths []string, allFiles []string, err error) {
+	return pullOfferedClipboardBatchToDirEx(ctx, destBatchDir, offer, clipPullChunkBytes, false, pullChunkFn, onProgress...)
+}
+
+func pullOfferedClipboardBatchToDirEx(
+	ctx context.Context,
+	destBatchDir string,
+	offer ClipFilesOfferPayload,
+	chunkBytes int,
+	allowPipeline bool,
+	pullChunkFn func(ctx context.Context, batchSeq uint64, relPath string, offset int64, length int) ([]byte, bool, error),
+	onProgress ...func(FileClipboardProgress),
+) (topPaths []string, allFiles []string, err error) {
 	if len(offer.Items) == 0 || len(offer.Items) > maxClipOfferFiles {
 		return nil, nil, errors.New("mydesk clipboard: empty or oversized file offer")
+	}
+	if chunkBytes <= 0 {
+		chunkBytes = clipPullChunkBytes
 	}
 	if err := os.MkdirAll(destBatchDir, 0o700); err != nil {
 		return nil, nil, err
@@ -414,32 +463,104 @@ func pullOfferedClipboardBatchToDir(
 			return nil, nil, oErr
 		}
 
-		var offset int64
-		for {
-			chunk, eof, pErr := pullChunkFn(ctx, offer.BatchSeq, cleanRel, offset, clipPullChunkBytes)
-			if pErr != nil {
+		if allowPipeline && item.Size > int64(chunkBytes) {
+			pCtx, pCancel := context.WithCancel(ctx)
+			var inflight []*clipPullFuture
+			var nextOff int64
+			stopDispatch := false
+			fillWindow := func() {
+				for !stopDispatch && len(inflight) < clipPullPrefetchWindow {
+					if item.Size > 0 && len(inflight) > 0 && nextOff >= item.Size {
+						break
+					}
+					fut := &clipPullFuture{
+						offset: nextOff,
+						reqLen: chunkBytes,
+						done:   make(chan struct{}),
+					}
+					nextOff += int64(chunkBytes)
+					inflight = append(inflight, fut)
+					go func(f *clipPullFuture, rel string) {
+						defer close(f.done)
+						f.chunk, f.eof, f.err = pullChunkFn(pCtx, offer.BatchSeq, rel, f.offset, f.reqLen)
+					}(fut, cleanRel)
+				}
+			}
+
+			var fileErr error
+			fillWindow()
+			for len(inflight) > 0 {
+				head := inflight[0]
+				select {
+				case <-head.done:
+				case <-pCtx.Done():
+					fileErr = pCtx.Err()
+				}
+				inflight = inflight[1:]
+				if fileErr == nil && head.err != nil {
+					fileErr = head.err
+				}
+				if fileErr != nil {
+					break
+				}
+				if len(head.chunk) > 0 {
+					if totalWritten+int64(len(head.chunk)) > maxClipBatchTotalBytes {
+						fileErr = errors.New("mydesk clipboard: remote file stream exceeded batch limit")
+						break
+					}
+					nw, wErr := outF.Write(head.chunk)
+					totalWritten += int64(nw)
+					reportProg(true, filepath.Base(localTarget), len(allFiles), totalWritten)
+					if wErr != nil {
+						fileErr = wErr
+						break
+					}
+				}
+				if head.eof || len(head.chunk) == 0 {
+					stopDispatch = true
+					break
+				}
+				if len(head.chunk) < head.reqLen {
+					// Defensive resync if peer returned a partial non-EOF read.
+					inflight = nil
+					nextOff = head.offset + int64(len(head.chunk))
+				}
+				fillWindow()
+			}
+			pCancel()
+			if fileErr != nil {
 				_ = outF.Close()
 				_ = os.Remove(localTarget)
-				return nil, nil, pErr
+				return nil, nil, fileErr
 			}
-			if len(chunk) > 0 {
-				if totalWritten+int64(len(chunk)) > maxClipBatchTotalBytes {
+		} else {
+			var offset int64
+			for {
+				chunk, eof, pErr := pullChunkFn(ctx, offer.BatchSeq, cleanRel, offset, chunkBytes)
+				if pErr != nil {
 					_ = outF.Close()
 					_ = os.Remove(localTarget)
-					return nil, nil, errors.New("mydesk clipboard: remote file stream exceeded batch limit")
+					return nil, nil, pErr
 				}
-				nw, wErr := outF.Write(chunk)
-				totalWritten += int64(nw)
-				offset += int64(nw)
-				reportProg(true, filepath.Base(localTarget), len(allFiles), totalWritten)
-				if wErr != nil {
-					_ = outF.Close()
-					_ = os.Remove(localTarget)
-					return nil, nil, wErr
+				if len(chunk) > 0 {
+					if totalWritten+int64(len(chunk)) > maxClipBatchTotalBytes {
+						_ = outF.Close()
+						_ = os.Remove(localTarget)
+						return nil, nil, errors.New("mydesk clipboard: remote file stream exceeded batch limit")
+					}
+					nw, wErr := outF.Write(chunk)
+					totalWritten += int64(nw)
+					offset += int64(nw)
+					reportProg(true, filepath.Base(localTarget), len(allFiles), totalWritten)
+					if wErr != nil {
+						_ = outF.Close()
+						_ = os.Remove(localTarget)
+						return nil, nil, wErr
+					}
 				}
-			}
-			if eof || len(chunk) == 0 {
-				break
+				if eof || len(chunk) == 0 {
+					break
+				}
 			}
 		}
 		_ = outF.Close()
@@ -538,7 +659,7 @@ func (c *ClientSession) HasPendingLocalClipFilesSync() bool {
 }
 
 // WaitLatestClipFilesReady blocks until the remote Host confirms that the latest offered local file batch
-// has been staged onto the Host OS native file clipboard (or `ctx` expires / session closes).
+// has been staged onto the Host OS native file clipboard (or `ctx` expires / session closes or errors).
 func (c *ClientSession) WaitLatestClipFilesReady(ctx context.Context) bool {
 	if c == nil {
 		return false
@@ -548,6 +669,9 @@ func (c *ClientSession) WaitLatestClipFilesReady(ctx context.Context) bool {
 		return true
 	}
 	for {
+		if c.State() != protocol.StateConnected {
+			return c.lastHostReadySeq.Load() >= target
+		}
 		c.clipReadyMu.Lock()
 		if c.lastHostReadySeq.Load() >= target {
 			c.clipReadyMu.Unlock()
@@ -561,6 +685,9 @@ func (c *ClientSession) WaitLatestClipFilesReady(ctx context.Context) bool {
 		case <-ch:
 			if c.lastHostReadySeq.Load() >= target {
 				return true
+			}
+			if c.State() != protocol.StateConnected {
+				return false
 			}
 		case <-c.closeCh:
 			return false
@@ -684,14 +811,12 @@ func (c *ClientSession) handleIncomingClipPullReq(payload []byte) {
 	if !c.AllowFiles() {
 		return
 	}
-	resp := serveClipPullRequestFromBatch(&c.clipFilesMu, &c.localClipSource, payload)
+	resp, req, out := serveClipPullRequestFromBatchEx(&c.clipFilesMu, &c.localClipSource, payload, c.supportsBinaryVFS())
 	if len(resp) > 0 {
 		_ = c.sendEncrypted(MsgClipFilePullResp, resp)
 		// Legacy Host compatibility (hosts < v2.3.2 that do not emit MsgClipFilesReady):
 		// once the final chunk (EOF) of the last regular file in the batch is served, mark ready after 80ms!
-		var req ClipFilePullReq
-		var out ClipFilePullResp
-		if json.Unmarshal(payload, &req) == nil && json.Unmarshal(resp, &out) == nil && out.EOF && out.Err == "" {
+		if req.ReqID != 0 && out.EOF && out.Err == "" {
 			cleanRel, sErr := sanitizeClipRelPath(req.RelPath)
 			c.clipFilesMu.RLock()
 			isFinalFile := sErr == nil && c.localClipSource != nil && c.localClipSource.seq == req.BatchSeq && c.localClipSource.lastRegRel == cleanRel
@@ -708,8 +833,14 @@ func (c *ClientSession) handleIncomingClipPullReq(payload []byte) {
 
 func (c *ClientSession) deliverClipPullResp(payload []byte) {
 	var resp ClipFilePullResp
-	if json.Unmarshal(payload, &resp) != nil || resp.ReqID == 0 {
+	rawBin, isBin, err := decodeBinaryOrJSONEnvelope(payload, &resp)
+	if err != nil || resp.ReqID == 0 {
 		return
+	}
+	if isBin && len(rawBin) > 0 {
+		cp := make([]byte, len(rawBin))
+		copy(cp, rawBin)
+		resp.RawData = cp
 	}
 	c.clipPullMu.Lock()
 	ch, ok := c.clipPullPending[resp.ReqID]
@@ -766,7 +897,9 @@ func (c *ClientSession) pullRemoteClipChunk(ctx context.Context, batchSeq uint64
 			return nil, false, errors.New(resp.Err)
 		}
 		var data []byte
-		if resp.DataB64 != "" {
+		if len(resp.RawData) > 0 {
+			data = resp.RawData
+		} else if resp.DataB64 != "" {
 			data, err = base64.StdEncoding.DecodeString(resp.DataB64)
 			if err != nil {
 				return nil, false, err
@@ -787,7 +920,12 @@ func (c *ClientSession) handleIncomingClipFilesOffer(payload []byte) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
-	topPaths, allFiles, err := pullOfferedClipboardBatchToDir(ctx, batchDir, offer, c.pullRemoteClipChunk, c.setClipTransferProgress)
+	useBin := c.supportsBinaryVFS()
+	chunkLen := clipPullChunkBytes
+	if useBin {
+		chunkLen = clipPullBinaryChunkSize
+	}
+	topPaths, allFiles, err := pullOfferedClipboardBatchToDirEx(ctx, batchDir, offer, chunkLen, useBin, c.pullRemoteClipChunk, c.setClipTransferProgress)
 	if err != nil || len(topPaths) == 0 {
 		if err != nil && c.plog != nil {
 			c.plog.Logf("Remote file clipboard pull failed: %v", err)
@@ -864,9 +1002,10 @@ func (s *HostServer) handleViewerClipPullReq(v *hostViewer, payload []byte) {
 	if !s.viewerCanFiles(v) {
 		return
 	}
+	useBin := v != nil && (v.protoCaps&ProtoCapBinaryVFS) != 0
 	var resp []byte
 	if err := RunAsInteractiveDesktopUser(func() {
-		resp = serveClipPullRequestFromBatch(&s.hostClipMu, &s.activeHostClipBatch, payload)
+		resp, _, _ = serveClipPullRequestFromBatchEx(&s.hostClipMu, &s.activeHostClipBatch, payload, useBin)
 	}); err != nil {
 		return
 	}
@@ -877,8 +1016,14 @@ func (s *HostServer) handleViewerClipPullReq(v *hostViewer, payload []byte) {
 
 func (s *HostServer) deliverViewerClipPullResp(v *hostViewer, payload []byte) {
 	var resp ClipFilePullResp
-	if json.Unmarshal(payload, &resp) != nil || resp.ReqID == 0 {
+	rawBin, isBin, err := decodeBinaryOrJSONEnvelope(payload, &resp)
+	if err != nil || resp.ReqID == 0 {
 		return
+	}
+	if isBin && len(rawBin) > 0 {
+		cp := make([]byte, len(rawBin))
+		copy(cp, rawBin)
+		resp.RawData = cp
 	}
 	v.clipPullMu.Lock()
 	ch, ok := v.clipPullPending[resp.ReqID]
@@ -933,7 +1078,9 @@ func (s *HostServer) pullViewerClipChunk(ctx context.Context, v *hostViewer, bat
 			return nil, false, errors.New(resp.Err)
 		}
 		var data []byte
-		if resp.DataB64 != "" {
+		if len(resp.RawData) > 0 {
+			data = resp.RawData
+		} else if resp.DataB64 != "" {
 			data, err = base64.StdEncoding.DecodeString(resp.DataB64)
 			if err != nil {
 				return nil, false, err
@@ -958,10 +1105,16 @@ func (s *HostServer) handleViewerClipFilesOffer(ctx context.Context, v *hostView
 	pullCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 
+	useBin := v != nil && (v.protoCaps&ProtoCapBinaryVFS) != 0
+	chunkLen := clipPullChunkBytes
+	if useBin {
+		chunkLen = clipPullBinaryChunkSize
+	}
+
 	var topPaths []string
 	var err error
 	if impErr := RunAsInteractiveDesktopUser(func() {
-		topPaths, _, err = pullOfferedClipboardBatchToDir(pullCtx, stageRoot, offer, func(c context.Context, bSeq uint64, rel string, off int64, l int) ([]byte, bool, error) {
+		topPaths, _, err = pullOfferedClipboardBatchToDirEx(pullCtx, stageRoot, offer, chunkLen, useBin, func(c context.Context, bSeq uint64, rel string, off int64, l int) ([]byte, bool, error) {
 			return s.pullViewerClipChunk(c, v, bSeq, rel, off, l)
 		})
 		if err == nil && len(topPaths) > 0 {

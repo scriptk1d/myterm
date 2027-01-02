@@ -2,7 +2,7 @@
 
 > **Language**: English | [简体中文](../zh-CN/README.md) · [AI Build Guide (`AGENTS.md`)](../../AGENTS.md) · [Documentation Architecture](../DOCS_ARCHITECTURE.md)
 
-Welcome to the official **MyTerm** documentation (`v2.4.3-beta.7`). MyTerm is a single-binary, zero-CGO (`CGO_ENABLED=0`), **composable native GPU operations and connectivity workbench** built with Go and MyGo—usable out of the box as a full 16-module workstation (`myterm`) or assembled in ~25 lines of Go into focused custom desktop tools (`cmd/*`).
+Welcome to the official **MyTerm** documentation (`v2.4.3-beta.8`). MyTerm is a single-binary, zero-CGO (`CGO_ENABLED=0`), **composable native GPU operations and connectivity workbench** built with Go and MyGo—usable out of the box as a full 16-module workstation (`myterm`) or assembled in ~25 lines of Go into focused custom desktop tools (`cmd/*`).
 
 ![MyTerm GPU Workbench Overview](../images/manual/01_workbench_overview.png)
 

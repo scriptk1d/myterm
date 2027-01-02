@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+// Copyright (c) 2026 scriptk1d
 
 /**
  * @file server.go
  * @brief Cross-platform E2EE Remote Desktop Control Host Server (`HostServer`) for `pkg/mydesk`,
- *        combining `X25519 + ChaCha20-Poly1305` mutual authentication, `64x64` dirty-tile Zstd/JPEG
- *        delta streaming with client-ACK congestion pacing, live mouse/keyboard/clipboard control,
- *        and automatic outbound registration with a zero-trust Public NAT Relay Hub.
+ *        combining `X25519 + AES-256-GCM/ChaCha20-Poly1305` mutual authentication, adaptive Zstd record
+ *        compression, `64x64` dirty-tile Zstd/JPEG delta streaming with client-ACK congestion pacing,
+ *        live mouse/keyboard/clipboard control, and automatic outbound registration with a zero-trust
+ *        Public NAT Relay Hub.
  * @ingroup mydesk
  */
 package mydesk
@@ -15,24 +17,20 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"bytes"
 	"image"
-	"image/jpeg"
 	"net"
 	"net/url"
 	"os"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"encoding/json"
-	"sort"
-
-	"strconv"
 
 	"myterm/pkg/sysfallback"
 	"myterm/pkg/vtterm/pty"
@@ -83,28 +81,28 @@ type ViewerSnapshot struct {
 }
 
 type HostConfig struct {
-	BindAddr        string // e.g. "0.0.0.0:21119", "127.0.0.1:0", or "relay-only" to disable direct TCP listening
-	DeviceID        string // 9-digit Device ID ("842-195-637"); auto-generated if empty
-	AccessPassword  string // Required E2EE access password
-	AllowInput      bool   // Allow authenticated viewers to control mouse, keyboard, and clipboard
-	AllowFiles      bool   // Allow authenticated viewers to browse & transfer files in SharedRootDir over E2EE VFS
-	AllowShell      bool   // Allow authenticated viewers to open interactive PTY shells / exec commands over E2EE
-	RequireApproval      bool   // Require local Host user confirmation (Approve / View-Only / Reject) before session start
-	AllowMultipleViewers bool   // Allow 2+ simultaneous remote viewers (default false = exclusive single-viewer mode)
-	AutoConsoleHandoff     bool   // Auto-transfer disconnected Windows RDP (3389) sessions to local console via tscon
-	AllowViewOnlyDowngrade bool   // Explicitly permit view-only startup when OS grants screen capture without HID input
-	WaylandRestoreToken    string // Optional single-use xdg-desktop-portal RemoteDesktop restore token
+	BindAddr               string             // e.g. "0.0.0.0:21119", "127.0.0.1:0", or "relay-only" to disable direct TCP listening
+	DeviceID               string             // 9-digit Device ID ("842-195-637"); auto-generated if empty
+	AccessPassword         string             // Required E2EE access password
+	AllowInput             bool               // Allow authenticated viewers to control mouse, keyboard, and clipboard
+	AllowFiles             bool               // Allow authenticated viewers to browse & transfer files in SharedRootDir over E2EE VFS
+	AllowShell             bool               // Allow authenticated viewers to open interactive PTY shells / exec commands over E2EE
+	RequireApproval        bool               // Require local Host user confirmation (Approve / View-Only / Reject) before session start
+	AllowMultipleViewers   bool               // Allow 2+ simultaneous remote viewers (default false = exclusive single-viewer mode)
+	AutoConsoleHandoff     bool               // Auto-transfer disconnected Windows RDP (3389) sessions to local console via tscon
+	AllowViewOnlyDowngrade bool               // Explicitly permit view-only startup when OS grants screen capture without HID input
+	WaylandRestoreToken    string             // Optional single-use xdg-desktop-portal RemoteDesktop restore token
 	OnWaylandRestoreToken  func(token string) // Optional callback invoked when portal issues a rotated single-use restore token
-	SharedRootDir        string // Optional sandboxed VFS root folder (empty = full authorized host user home & drives when AllowFiles is granted)
-	SourceDisplay   string // "screen:primary", "screen:all", "screen:0", ...
-	QualityMode     string // "auto", "lossless", "balanced", "low_bandwidth"
-	TargetFPS       int    // 4..60 (default 60)
-	RelayAddr       string // Optional public NAT relay hub ("relay.example.com:21118")
-	RelayToken      string // Optional relay hub authentication token
-	DisableUDP          bool   // Disable direct UDP listener and UDP P2P hole punching (force TCP/TCP Relay)
-	DisableLANDiscovery bool   // Disable UDP LAN broadcast discovery responder
-	DiscoveryPort       int    // Custom UDP LAN discovery port (0 = DefaultDiscoveryPort 21120, <0 = disabled)
-	X11Display          string // Optional $DISPLAY override
+	SharedRootDir          string             // Optional sandboxed VFS root folder (empty = full authorized host user home & drives when AllowFiles is granted)
+	SourceDisplay          string             // "screen:primary", "screen:all", "screen:0", ...
+	QualityMode            string             // "auto", "lossless", "balanced", "low_bandwidth"
+	TargetFPS              int                // 4..60 (default 60)
+	RelayAddr              string             // Optional public NAT relay hub ("relay.example.com:21118")
+	RelayToken             string             // Optional relay hub authentication token
+	DisableUDP             bool               // Disable direct UDP listener and UDP P2P hole punching (force TCP/TCP Relay)
+	DisableLANDiscovery    bool               // Disable UDP LAN broadcast discovery responder
+	DiscoveryPort          int                // Custom UDP LAN discovery port (0 = DefaultDiscoveryPort 21120, <0 = disabled)
+	X11Display             string             // Optional $DISPLAY override
 
 	// Optional dependency overrides for headless unit/integration tests.
 	CustomCapturer            func() (rgba *image.RGBA, jpegBytes []byte, width, height int, err error)
@@ -128,37 +126,37 @@ type HostConfig struct {
 
 // HostSnapshot reports atomic runtime status and bandwidth metrics for an active HostServer.
 type HostSnapshot struct {
-	Running          bool
-	ListenAddr       string
-	UDPEnabled       bool
-	DeviceID         string
-	SourceDisplay    string
-	QualityMode      string
-	TargetFPS        int
-	AllowInput       bool
-	AllowFiles       bool
-	AllowShell       bool
+	Running              bool
+	ListenAddr           string
+	UDPEnabled           bool
+	DeviceID             string
+	SourceDisplay        string
+	QualityMode          string
+	TargetFPS            int
+	AllowInput           bool
+	AllowFiles           bool
+	AllowShell           bool
 	RequireApproval      bool
 	AllowMultipleViewers bool
 	SharedRootDir        string
-	RelayAddr        string
-	RelayConnected   bool
-	RelayError       string
-	ActiveViewers    int64
-	PendingApprovals int
-	TotalViewers     uint64
-	TotalFrames       uint64
-	TotalTXBytes      uint64
-	LANDiscoveryAddr  string
-	ProcessElevated    bool
-	UACHelperActive    bool
-	UIPIBlocked        bool
-	AutoConsoleHandoff bool
-	DesktopUnavailable bool
-	DesktopIssueCode   string
-	DesktopDetail      string
-	LocalSystemActive  bool
-	ServiceRunning     bool
+	RelayAddr            string
+	RelayConnected       bool
+	RelayError           string
+	ActiveViewers        int64
+	PendingApprovals     int
+	TotalViewers         uint64
+	TotalFrames          uint64
+	TotalTXBytes         uint64
+	LANDiscoveryAddr     string
+	ProcessElevated      bool
+	UACHelperActive      bool
+	UIPIBlocked          bool
+	AutoConsoleHandoff   bool
+	DesktopUnavailable   bool
+	DesktopIssueCode     string
+	DesktopDetail        string
+	LocalSystemActive    bool
+	ServiceRunning       bool
 }
 
 type pendingApprovalSlot struct {
@@ -167,24 +165,25 @@ type pendingApprovalSlot struct {
 }
 
 type hostViewer struct {
-	id             uint64
-	clientName     string
-	remoteEndpoint string
-	viaRelay       bool
-	transportMode  string
-	connectedAt    time.Time
-	encConn        *EncryptedConn
-	encoder        *FrameDeltaEncoder
-	ctrlMu         sync.RWMutex
-	qualityMode    string
-	maxFPS         int
-	streamResSpec  string
-	maxWidth       int
-	maxHeight      int
-	lastModeErr    string
-	scaleScratch   *image.RGBA
-	streamW        atomic.Int32
-	streamH        atomic.Int32
+	id               uint64
+	clientName       string
+	remoteEndpoint   string
+	viaRelay         bool
+	transportMode    string
+	connectedAt      time.Time
+	protoCaps        uint32
+	encConn          *EncryptedConn
+	encoder          *FrameDeltaEncoder
+	ctrlMu           sync.RWMutex
+	qualityMode      string
+	maxFPS           int
+	streamResSpec    string
+	maxWidth         int
+	maxHeight        int
+	lastModeErr      string
+	scaleScratch     *image.RGBA
+	streamW          atomic.Int32
+	streamH          atomic.Int32
 	viewOnly         atomic.Bool
 	hasExplicitGrant atomic.Bool
 	explicitPermMask atomic.Uint32
@@ -244,8 +243,8 @@ func (v *hostViewer) closeAllShells() {
 
 // HostServer exposes the local workstation screen and HID input over end-to-end encrypted `MRDP v1`.
 type HostServer struct {
-	mu       sync.RWMutex
-	cfg      HostConfig
+	mu           sync.RWMutex
+	cfg          HostConfig
 	ln           net.Listener
 	udpLn        *UDPListener
 	lanResponder *LANDiscoveryResponder
@@ -259,11 +258,11 @@ type HostServer struct {
 
 	capturer         *webshare.HostScreenCapturer
 	captureBackend   atomic.Value // string ("dxgi", "gdi", "x11", "coregraphics")
-	lastCapMu        sync.RWMutex
-	lastCapturedRGBA *image.RGBA
-	input    InputInjector
-	ownInput bool
-	limiter  *authRateLimiter
+	lastCapMu        sync.Mutex
+	lastCapturedSnap *capturedDesktopFrame
+	input            InputInjector
+	ownInput         bool
+	limiter          *authRateLimiter
 
 	hostSignPriv          ed25519.PrivateKey
 	uacProxyMu            sync.RWMutex
@@ -303,10 +302,10 @@ type HostServer struct {
 	deskIssueCode      StatusCode
 	deskState          string
 	deskDetail         string
-	pendingHandshakes atomic.Int64
-	wakeCaptureCh     chan struct{}
-	sharedRootMu      sync.RWMutex
-	sharedRootDir     string
+	pendingHandshakes  atomic.Int64
+	wakeCaptureCh      chan struct{}
+	sharedRootMu       sync.RWMutex
+	sharedRootDir      string
 
 	approvalsMu        sync.Mutex
 	approvals          map[uint64]*pendingApprovalSlot
@@ -344,10 +343,10 @@ func NewHostServer() *HostServer {
 		hostname:      host,
 		hostSignPriv:  hostPriv,
 		wakeCaptureCh: make(chan struct{}, 1),
-		capturer: webshare.NewHostScreenCapturer(),
-		limiter:   newAuthRateLimiter(),
-		viewers:   make(map[uint64]*hostViewer),
-		approvals: make(map[uint64]*pendingApprovalSlot),
+		capturer:      webshare.NewHostScreenCapturer(),
+		limiter:       newAuthRateLimiter(),
+		viewers:       make(map[uint64]*hostViewer),
+		approvals:     make(map[uint64]*pendingApprovalSlot),
 	}
 	hs.lastW.Store(1280)
 	hs.lastH.Store(720)
@@ -466,7 +465,9 @@ func (s *HostServer) Start(cfg HostConfig) (string, error) {
 	} else {
 		inp = NewOSInputInjector(cfg.X11Display)
 		ownInp = true
-		if wb, ok := inp.(interface{ BindWaylandCapturer(*webshare.HostScreenCapturer) }); ok && s.capturer != nil {
+		if wb, ok := inp.(interface {
+			BindWaylandCapturer(*webshare.HostScreenCapturer)
+		}); ok && s.capturer != nil {
 			wb.BindWaylandCapturer(s.capturer)
 		}
 	}
@@ -653,7 +654,13 @@ func (s *HostServer) Stop() {
 				if cw, ok := v.encConn.raw.(interface{ CloseWrite() error }); ok {
 					_ = cw.CloseWrite()
 				}
-				time.Sleep(25 * time.Millisecond)
+				_ = v.encConn.raw.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+				var drainBuf [512]byte
+				for {
+					if _, rErr := v.encConn.raw.Read(drainBuf[:]); rErr != nil {
+						break
+					}
+				}
 				_ = v.encConn.Close()
 			}
 		}
@@ -680,6 +687,14 @@ func (s *HostServer) Stop() {
 	}
 	s.activeViewers.Store(0)
 	s.relayConnected.Store(false)
+
+	s.lastCapMu.Lock()
+	oldSnap := s.lastCapturedSnap
+	s.lastCapturedSnap = nil
+	s.lastCapMu.Unlock()
+	if oldSnap != nil {
+		oldSnap.release()
+	}
 
 	if ownInp && inp != nil {
 		_ = inp.Close()
@@ -1646,37 +1661,37 @@ func (s *HostServer) Snapshot() HostSnapshot {
 	s.approvalsMu.Unlock()
 
 	return HostSnapshot{
-		Running:          running,
-		ListenAddr:       listen,
-		UDPEnabled:       udpEnabled,
-		DeviceID:         devID,
-		SourceDisplay:    cfg.SourceDisplay,
-		QualityMode:      cfg.QualityMode,
-		TargetFPS:        cfg.TargetFPS,
-		AllowInput:       s.allowInput.Load(),
-		AllowFiles:       s.allowFiles.Load(),
-		AllowShell:       s.allowShell.Load(),
+		Running:              running,
+		ListenAddr:           listen,
+		UDPEnabled:           udpEnabled,
+		DeviceID:             devID,
+		SourceDisplay:        cfg.SourceDisplay,
+		QualityMode:          cfg.QualityMode,
+		TargetFPS:            cfg.TargetFPS,
+		AllowInput:           s.allowInput.Load(),
+		AllowFiles:           s.allowFiles.Load(),
+		AllowShell:           s.allowShell.Load(),
 		RequireApproval:      s.requireApproval.Load(),
 		AllowMultipleViewers: s.allowMultiViewers.Load(),
 		SharedRootDir:        s.SharedRootDir(),
-		RelayAddr:        cfg.RelayAddr,
-		RelayConnected:   s.relayConnected.Load(),
-		RelayError:       rErr,
-		ActiveViewers:    s.activeViewers.Load(),
-		PendingApprovals: pendCount,
-		TotalViewers:     s.totalViewers.Load(),
-		TotalFrames:      s.totalFrames.Load(),
-		TotalTXBytes:     s.totalTXBytes.Load(),
-		LANDiscoveryAddr: lanAddr,
-		ProcessElevated:    IsCurrentProcessElevated(),
-		UACHelperActive:    s.HasActiveUACHelper(),
-		UIPIBlocked:        s.lastUIPIBlock.Load(),
-		AutoConsoleHandoff: s.autoConsoleHandoff.Load(),
-		DesktopUnavailable: s.isDesktopUnavailable(),
-		DesktopIssueCode:   string(s.currentDesktopIssueCode()),
-		DesktopDetail:      s.currentDesktopDetail(),
-		LocalSystemActive:  IsRunningAsLocalSystem(),
-		ServiceRunning:     QueryMyDeskWindowsServiceStatus().Running,
+		RelayAddr:            cfg.RelayAddr,
+		RelayConnected:       s.relayConnected.Load(),
+		RelayError:           rErr,
+		ActiveViewers:        s.activeViewers.Load(),
+		PendingApprovals:     pendCount,
+		TotalViewers:         s.totalViewers.Load(),
+		TotalFrames:          s.totalFrames.Load(),
+		TotalTXBytes:         s.totalTXBytes.Load(),
+		LANDiscoveryAddr:     lanAddr,
+		ProcessElevated:      IsCurrentProcessElevated(),
+		UACHelperActive:      s.HasActiveUACHelper(),
+		UIPIBlocked:          s.lastUIPIBlock.Load(),
+		AutoConsoleHandoff:   s.autoConsoleHandoff.Load(),
+		DesktopUnavailable:   s.isDesktopUnavailable(),
+		DesktopIssueCode:     string(s.currentDesktopIssueCode()),
+		DesktopDetail:        s.currentDesktopDetail(),
+		LocalSystemActive:    IsRunningAsLocalSystem(),
+		ServiceRunning:       QueryMyDeskWindowsServiceStatus().Running,
 	}
 }
 
@@ -1809,7 +1824,7 @@ func (s *HostServer) serveConnWithTransport(ctx context.Context, rawConn net.Con
 		Hostname:  hostName,
 		OS:        runtime.GOOS,
 		Arch:      runtime.GOARCH,
-		ProtoCaps: ProtoCapsCurrent,
+		ProtoCaps: EffectiveProtoCaps(),
 	}
 
 	remoteEndpoint := "Relay"
@@ -1965,7 +1980,7 @@ func (s *HostServer) serveConnWithTransport(ctx context.Context, rawConn net.Con
 	initMaxW, initMaxH, initResSpec := ParseResolutionSpec(outcome.ClientBanner.Resolution)
 	vid := s.nextViewerID.Add(1)
 	enc := NewFrameDeltaEncoder()
-	enc.SetAllowCopyRect((outcome.ClientBanner.ProtoCaps & ProtoCapCopyRect) != 0)
+	enc.SetAllowCopyRect((outcome.NegotiatedCap & ProtoCapCopyRect) != 0)
 	viewer := &hostViewer{
 		id:               vid,
 		clientName:       cName,
@@ -1973,6 +1988,7 @@ func (s *HostServer) serveConnWithTransport(ctx context.Context, rawConn net.Con
 		viaRelay:         viaRelay,
 		transportMode:    transportMode,
 		connectedAt:      time.Now(),
+		protoCaps:        outcome.NegotiatedCap,
 		encConn:          encConn,
 		encoder:          enc,
 		qualityMode:      qMode,
@@ -1983,7 +1999,7 @@ func (s *HostServer) serveConnWithTransport(ctx context.Context, rawConn net.Con
 		encodeWakeCh:     make(chan struct{}, 1),
 		txFrameCh:        make(chan []byte, 2),
 		txCursorCh:       make(chan outboundCursorPacket, 16),
-		allowOOBCursor:   (outcome.ClientBanner.ProtoCaps & ProtoCapOOBCursor) != 0,
+		allowOOBCursor:   (outcome.NegotiatedCap & ProtoCapOOBCursor) != 0,
 		sentCursorShapes: make(map[uint64]struct{}, 16),
 		workerSem:        make(chan struct{}, 16),
 	}
@@ -1998,8 +2014,6 @@ func (s *HostServer) serveConnWithTransport(ctx context.Context, rawConn net.Con
 			viewer.explicitPermMask.Store(uint32(ServerInfoFlagInput | ServerInfoFlagFiles))
 		case ApprovalFullControl:
 			if s.globalPermMask() == 0 {
-				// When Host starts in Zero-Trust default (all global toggles unchecked) and operator approves Full Control,
-				// grant interactive mouse/keyboard control to this specific approved session without exposing remote PTY shells.
 				viewer.hasExplicitGrant.Store(true)
 				viewer.explicitPermMask.Store(uint32(ServerInfoFlagInput))
 			}
@@ -2301,8 +2315,9 @@ func (v *hostViewer) maxInFlightBudget() int32 {
 }
 
 // Stage 1 of 3: Dedicated Screen Capture Producer.
-// Captures physical desktop frames into a 4-slot isolated RGBA ring buffer (zero data races with concurrent encoders)
-// and publishes immutable `*capturedDesktopFrame` snapshots into each viewer's `latestRawFrame` atomic latest-wins slot.
+// Captures physical desktop frames into a reference-counted pooled RGBA snapshot (zero data races with concurrent
+// encoders and ZERO duplicate full-frame memcpy!) and publishes immutable `*capturedDesktopFrame` pointers into
+// each viewer's `latestRawFrame` atomic latest-wins slot.
 func (s *HostServer) captureBroadcastLoop(ctx context.Context) {
 	beginHighResTimer()
 	defer endHighResTimer()
@@ -2405,6 +2420,8 @@ func (s *HostServer) captureBroadcastLoop(ctx context.Context) {
 		if curFrame != nil {
 			s.broadcastCursorToViewers(curFrame, w, h)
 		}
+
+		var reusedSnap *capturedDesktopFrame
 		if deskUnchanged {
 			needKey := false
 			s.viewersMu.RLock()
@@ -2420,67 +2437,74 @@ func (s *HostServer) captureBroadcastLoop(ctx context.Context) {
 				continue
 			}
 			if rawRGBA == nil && len(jpgBytes) == 0 {
-				s.lastCapMu.RLock()
-				rawRGBA = s.lastCapturedRGBA
-				s.lastCapMu.RUnlock()
-				if rawRGBA != nil {
-					w, h = rawRGBA.Bounds().Dx(), rawRGBA.Bounds().Dy()
+				s.lastCapMu.Lock()
+				if s.lastCapturedSnap != nil {
+					s.lastCapturedSnap.refs.Add(1)
+					reusedSnap = s.lastCapturedSnap
 				}
+				s.lastCapMu.Unlock()
 			}
-		}
-		if rawRGBA == nil && len(jpgBytes) == 0 {
-			continue
 		}
 
-		// Clone rawRGBA into a reference-counted pooled RGBA buffer so OS/custom capturers and Stage 2 multi-core
-		// encoders never read/write the same backing pixels concurrently, regardless of viewer encode speed.
-		var safeRGBA *image.RGBA
-		if rawRGBA != nil {
-			rb := rawRGBA.Bounds()
-			rw, rh := rb.Dx(), rb.Dy()
-			dstSlot := acquireCaptureRGBA(rw, rh)
-			if rawRGBA.Stride == dstSlot.Stride && rb.Min.X == 0 && rb.Min.Y == 0 {
-				copy(dstSlot.Pix, rawRGBA.Pix)
-			} else {
-				rowBytes := rw * 4
-				for ry := 0; ry < rh; ry++ {
-					sOff := ry * rawRGBA.Stride
-					dOff := ry * dstSlot.Stride
-					copy(dstSlot.Pix[dOff:dOff+rowBytes], rawRGBA.Pix[sOff:sOff+rowBytes])
-				}
+		var snap *capturedDesktopFrame
+		if reusedSnap != nil {
+			snap = reusedSnap
+		} else {
+			if rawRGBA == nil && len(jpgBytes) == 0 {
+				continue
 			}
-			safeRGBA = dstSlot
-			w, h = rw, rh
+			// Clone rawRGBA once into a reference-counted pooled RGBA buffer so OS/custom capturers and Stage 2
+			// multi-core encoders never read/write the same backing pixels concurrently.
+			var safeRGBA *image.RGBA
+			if rawRGBA != nil {
+				rb := rawRGBA.Bounds()
+				rw, rh := rb.Dx(), rb.Dy()
+				dstSlot := acquireCaptureRGBA(rw, rh)
+				if rawRGBA.Stride == dstSlot.Stride && rb.Min.X == 0 && rb.Min.Y == 0 {
+					copy(dstSlot.Pix, rawRGBA.Pix)
+				} else {
+					rowBytes := rw * 4
+					for ry := 0; ry < rh; ry++ {
+						sOff := (rb.Min.Y+ry-rawRGBA.Rect.Min.Y)*rawRGBA.Stride + (rb.Min.X-rawRGBA.Rect.Min.X)*4
+						dOff := ry * dstSlot.Stride
+						copy(dstSlot.Pix[dOff:dOff+rowBytes], rawRGBA.Pix[sOff:sOff+rowBytes])
+					}
+				}
+				safeRGBA = dstSlot
+				w, h = rw, rh
+			}
+
+			var safeJPEG []byte
+			if len(jpgBytes) > 0 {
+				safeJPEG = make([]byte, len(jpgBytes))
+				copy(safeJPEG, jpgBytes)
+			}
+
+			nowNs := time.Now().UnixNano()
+			frameSeq++
+			if frameSeq%20 == 1 && s.activeViewers.Load() > 0 && s.allowInput.Load() {
+				s.refreshUIPIStatusIfChanged()
+			}
+
+			snap = &capturedDesktopFrame{
+				seq:       frameSeq,
+				captureNs: nowNs,
+				rgba:      safeRGBA,
+				jpgBytes:  safeJPEG,
+				moveHints: moveHints,
+				w:         w,
+				h:         h,
+			}
+			// Ref 1: local loop scope; Ref 2: s.lastCapturedSnap zero-copy retention for DXGI unchanged keyframe replay.
+			snap.refs.Store(2)
 			s.lastCapMu.Lock()
-			if s.lastCapturedRGBA == nil || s.lastCapturedRGBA.Bounds().Dx() != rw || s.lastCapturedRGBA.Bounds().Dy() != rh {
-				s.lastCapturedRGBA = image.NewRGBA(image.Rect(0, 0, rw, rh))
-			}
-			copy(s.lastCapturedRGBA.Pix, dstSlot.Pix)
+			oldSnap := s.lastCapturedSnap
+			s.lastCapturedSnap = snap
 			s.lastCapMu.Unlock()
+			if oldSnap != nil {
+				oldSnap.release()
+			}
 		}
-
-		var safeJPEG []byte
-		if len(jpgBytes) > 0 {
-			safeJPEG = make([]byte, len(jpgBytes))
-			copy(safeJPEG, jpgBytes)
-		}
-
-		nowNs := time.Now().UnixNano()
-		frameSeq++
-		if frameSeq%20 == 1 && s.activeViewers.Load() > 0 && s.allowInput.Load() {
-			s.refreshUIPIStatusIfChanged()
-		}
-
-		snap := &capturedDesktopFrame{
-			seq:       frameSeq,
-			captureNs: nowNs,
-			rgba:      safeRGBA,
-			jpgBytes:  safeJPEG,
-			moveHints: moveHints,
-			w:         w,
-			h:         h,
-		}
-		snap.refs.Store(1)
 
 		s.viewersMu.RLock()
 		for _, v := range s.viewers {
@@ -2529,9 +2553,6 @@ func (s *HostServer) viewerEncodeLoop(ctx context.Context, v *hostViewer) {
 				hostFPS = 60
 			}
 			nowNs := time.Now().UnixNano()
-			// Only throttle in Stage 2 when this viewer requested a strictly lower FPS than Stage 1's capture ticker.
-			// Recording frameStartNs BEFORE Encode() ensures multi-core encode latency runs inside the frame budget
-			// rather than adding on top of the inter-frame interval!
 			if !forceKey && vMaxFPS > 0 && vMaxFPS < hostFPS {
 				minGapNs := int64(time.Second) / int64(vMaxFPS)
 				if elapsed := nowNs - v.lastSendNs.Load(); elapsed < minGapNs*90/100 {
@@ -2572,7 +2593,7 @@ func (s *HostServer) viewerEncodeLoop(ctx context.Context, v *hostViewer) {
 				dstW, dstH := ComputeStreamDimensionsForMode(cf.w, cf.h, vMaxW, vMaxH, false)
 				if dstW > 0 && dstH > 0 && (dstW != cf.w || dstH != cf.h) {
 					if encRGBA == nil && len(encJPEG) > 0 {
-						if img, dErr := jpeg.Decode(bytes.NewReader(encJPEG)); dErr == nil {
+						if img, dErr := decodeJPEGFromBytes(encJPEG); dErr == nil {
 							encRGBA = toRGBAImage(img)
 						}
 					}
@@ -2634,8 +2655,8 @@ func (s *HostServer) viewerEncodeLoop(ctx context.Context, v *hostViewer) {
 }
 
 // Stage 3 of 3: Dedicated Async Network Transmit Worker.
-// Encrypts (`ChaCha20-Poly1305`) and streams encoded frame records over MUDP/TCP concurrently while Stage 1 captures
-// and Stage 2 encodes subsequent frames.
+// Encrypts (`AES-256-GCM` / `ChaCha20-Poly1305`) and streams encoded frame records over MUDP/TCP concurrently while
+// Stage 1 captures and Stage 2 encodes subsequent frames.
 func (s *HostServer) viewerSendLoop(ctx context.Context, v *hostViewer) {
 	sendCursor := func(pkt outboundCursorPacket) bool {
 		if len(pkt.payload) == 0 || v.closed.Load() {
@@ -2918,7 +2939,6 @@ func detectPrimaryLANIP() string {
 	}
 	return "127.0.0.1"
 }
-
 
 func (s *HostServer) activeUACProxy() *UACHelperProxy {
 	s.uacProxyMu.RLock()

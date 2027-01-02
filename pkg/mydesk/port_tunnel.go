@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+// Copyright (c) 2026 scriptk1d
+
 /**
  * @file port_tunnel.go
  * @brief Self-Hosted Public Raw TCP & Raw UDP Port Penetration (`RelayServer` + `PortTunnelManager`),
  *        enabling any `myterm` client behind NAT/CGNAT to expose local or LAN TCP and UDP services
- *        onto real public `RelayIP:Port` endpoints without requiring client-side `cloudflared` or WARP.
+ *        onto real public `RelayIP:Port` endpoints with forward-secret `MRLY v2` WAN encryption
+ *        (`X25519 + AES-256-GCM/ChaCha20-Poly1305`) and adaptive SIMD Zstandard compression.
  * @ingroup mydesk
  */
 package mydesk
@@ -65,17 +69,17 @@ const (
 type relayPortTunnelEntry struct {
 	peersMu        sync.Mutex
 	activeUDPPeers map[string]int64
-	id           string
-	name         string
-	proto        string
-	publicPort   int
-	ctrlConn     net.Conn
-	writeMu      sync.Mutex
-	tcpLn        net.Listener
-	udpConn      net.PacketConn
-	activeConns  atomic.Int64
-	bytesRelayed atomic.Uint64
-	closed       atomic.Bool
+	id             string
+	name           string
+	proto          string
+	publicPort     int
+	ctrlConn       net.Conn
+	writeMu        sync.Mutex
+	tcpLn          net.Listener
+	udpConn        net.PacketConn
+	activeConns    atomic.Int64
+	bytesRelayed   atomic.Uint64
+	closed         atomic.Bool
 }
 
 func (e *relayPortTunnelEntry) closeAll() {
@@ -110,12 +114,10 @@ func writeLenPrefixedJSON(w io.Writer, v any) error {
 	if len(b) > 65535 {
 		return errors.New("mydesk: metadata payload exceeds 64KB")
 	}
-	var hdr [2]byte
-	binary.BigEndian.PutUint16(hdr[:], uint16(len(b)))
-	if err := writeFull(w, hdr[:]); err != nil {
-		return err
-	}
-	return writeFull(w, b)
+	frame := make([]byte, 2+len(b))
+	binary.BigEndian.PutUint16(frame[0:2], uint16(len(b)))
+	copy(frame[2:], b)
+	return writeFull(w, frame)
 }
 
 func readLenPrefixedJSON(r io.Reader, dst any) error {
@@ -136,8 +138,10 @@ func readLenPrefixedJSON(r io.Reader, dst any) error {
 
 // --- RelayServer Public TCP & UDP Port Penetration Handlers ---
 
-func (rs *RelayServer) servePortTunnelRegistration(conn net.Conn, clientID string) {
-	if err := writeFull(conn, []byte{relayStatusOK}); err != nil {
+func (rs *RelayServer) servePortTunnelRegistration(conn net.Conn, clientID string, sec *relayPendingSecUpgrade) {
+	var err error
+	conn, err = acceptRelayStatusOK(conn, sec)
+	if err != nil {
 		_ = conn.Close()
 		return
 	}
@@ -347,7 +351,7 @@ func (rs *RelayServer) splicePortTunnelTCP(entry *relayPortTunnelEntry, a, b net
 	wg.Add(2)
 	pipe := func(dst, src net.Conn) {
 		defer wg.Done()
-		buf := make([]byte, 32*1024)
+		buf := make([]byte, relaySecureMaxChunkPlain)
 		for {
 			n, rErr := src.Read(buf)
 			if n > 0 {
@@ -749,7 +753,7 @@ func handlePortTunnelIncomingTCPStream(ctx context.Context, tun *managedPortTunn
 	wg.Add(2)
 	pipe := func(dst, src net.Conn) {
 		defer wg.Done()
-		buf := make([]byte, 32*1024)
+		buf := make([]byte, relaySecureMaxChunkPlain)
 		for {
 			n, err := src.Read(buf)
 			if n > 0 {

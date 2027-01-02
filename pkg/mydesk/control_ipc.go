@@ -326,7 +326,7 @@ func (s *ControlIPCServer) serveConn(conn net.Conn, overrideUID *uint32) {
 
 	method := strings.ToLower(strings.TrimSpace(req.Method))
 	switch method {
-	case "status", "start", "stop", "kick_viewer", "disconnect_all", "reload_config":
+	case "status", "start", "stop", "restart", "kick_viewer", "disconnect_all", "reload_config":
 		req.Method = method
 	default:
 		// Strictly block generic command execution, viewer-approval bypass ("approve_viewer"), or unknown RPCs.
@@ -343,7 +343,7 @@ func (s *ControlIPCServer) serveConn(conn net.Conn, overrideUID *uint32) {
 	callTimeout := 15 * time.Second
 	if req.WaitTimeoutMs > 0 {
 		callTimeout = time.Duration(req.WaitTimeoutMs)*time.Millisecond + 5*time.Second
-	} else if method == "start" {
+	} else if method == "start" || method == "restart" {
 		callTimeout = 30 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
@@ -379,7 +379,7 @@ func CallControlIPC(ctx context.Context, sockPath string, req ControlIPCRequest)
 	deadline := time.Now().Add(controlIPCDefaultWait)
 	if req.WaitTimeoutMs > 0 {
 		deadline = time.Now().Add(time.Duration(req.WaitTimeoutMs)*time.Millisecond + 5*time.Second)
-	} else if strings.EqualFold(req.Method, "start") {
+	} else if strings.EqualFold(req.Method, "start") || strings.EqualFold(req.Method, "restart") {
 		deadline = time.Now().Add(25 * time.Second)
 	}
 	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {

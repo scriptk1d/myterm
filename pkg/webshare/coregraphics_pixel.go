@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+// Copyright (c) 2026 scriptk1d
+
 /**
  * @file coregraphics_pixel.go
- * @brief Pure-Go pixel buffer unswizzling and stride conversion for macOS `CoreGraphics` (`CGImageRef`)
- *        32-bit display surfaces (`BGRA` `ByteOrder32Little`, `ARGB`, and `RGBA`/`RGBX` `ByteOrder32Big`)
- *        into standard `*image.RGBA` buffers with zero intermediate heap allocations.
+ * @brief Hardware-SIMD (`NEON` on Apple Silicon, `AVX2`/`SSSE3` on Intel Mac) multi-core pixel buffer
+ *        unswizzling and stride conversion for macOS `CoreGraphics` (`CGImageRef`) 32-bit display surfaces
+ *        (`BGRA` `ByteOrder32Little`, `ABGR`, `ARGB`, and `RGBA`/`RGBX` `ByteOrder32Big`) into `*image.RGBA`.
  * @ingroup webshare
  */
 package webshare
@@ -10,6 +13,7 @@ package webshare
 import (
 	"errors"
 	"image"
+	"myterm/pkg/simdimg"
 )
 
 // CoreGraphics `CGBitmapInfo` bitmask constants (`CGImage.h`).
@@ -52,74 +56,26 @@ func ConvertCoreGraphicsPixelBufferToRGBA(src []byte, width, height, bytesPerRow
 	byteOrder := bitmapInfo & cgByteOrderMask
 	alphaInfo := bitmapInfo & cgAlphaMask
 
-	// Determine byte offsets (rOff, gOff, bOff) within each 4-byte pixel in memory:
-	// - macOS native display default: kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst (or NoneSkipFirst)
-	//   stores 32-bit ARGB words little-endian in memory as [B, G, R, A].
-	// - kCGBitmapByteOrder32Little | PremultipliedLast/NoneSkipLast stores RGBA words little-endian as [A, B, G, R].
-	// - kCGBitmapByteOrder32Big (or Default) | PremultipliedFirst/NoneSkipFirst stores [A, R, G, B].
-	// - kCGBitmapByteOrder32Big (or Default) | PremultipliedLast/NoneSkipLast/Last stores [R, G, B, A].
-	rOff, gOff, bOff := 2, 1, 0
+	// Determine in-memory 4-byte pixel layout:
+	// - macOS native display default: kCGBitmapByteOrder32Little | PremultipliedFirst/NoneSkipFirst -> [B, G, R, A] ("bgra")
+	// - kCGBitmapByteOrder32Little | PremultipliedLast/NoneSkipLast -> [A, B, G, R] ("abgr")
+	// - kCGBitmapByteOrder32Big (or Default) | PremultipliedFirst/NoneSkipFirst -> [A, R, G, B] ("argb")
+	// - kCGBitmapByteOrder32Big (or Default) | PremultipliedLast/NoneSkipLast/Last -> [R, G, B, A] ("rgbx")
 	alphaFirst := alphaInfo == cgAlphaPremultipliedFirst || alphaInfo == cgAlphaFirst || alphaInfo == cgAlphaNoneSkipFirst
+	mode := "bgra"
 	if byteOrder == cgByteOrder32Little {
 		if alphaFirst {
-			// [B, G, R, A]
-			rOff, gOff, bOff = 2, 1, 0
+			mode = "bgra"
 		} else {
-			// [A, B, G, R]
-			rOff, gOff, bOff = 3, 2, 1
+			mode = "abgr"
 		}
 	} else {
 		if alphaFirst {
-			// [A, R, G, B]
-			rOff, gOff, bOff = 1, 2, 3
+			mode = "argb"
 		} else {
-			// [R, G, B, A]
-			rOff, gOff, bOff = 0, 1, 2
+			mode = "rgbx"
 		}
 	}
 
-	dstPix := out.Pix
-	dstStride := out.Stride
-
-	if rOff == 0 && gOff == 1 && bOff == 2 {
-		for y := 0; y < height; y++ {
-			sRow := src[y*bytesPerRow : y*bytesPerRow+minRowBytes]
-			dRow := dstPix[y*dstStride : y*dstStride+minRowBytes]
-			copy(dRow, sRow)
-			for i := 3; i < minRowBytes; i += 4 {
-				dRow[i] = 0xFF
-			}
-		}
-		return out, nil
-	}
-
-	if rOff == 2 && gOff == 1 && bOff == 0 {
-		// Fast unrolled BGRA -> RGBA path (standard macOS Retina & Apple Silicon display format)
-		for y := 0; y < height; y++ {
-			sRow := src[y*bytesPerRow : y*bytesPerRow+minRowBytes]
-			dRow := dstPix[y*dstStride : y*dstStride+minRowBytes]
-			for i := 0; i+3 < minRowBytes; i += 4 {
-				b := sRow[i]
-				g := sRow[i+1]
-				r := sRow[i+2]
-				dRow[i] = r
-				dRow[i+1] = g
-				dRow[i+2] = b
-				dRow[i+3] = 0xFF
-			}
-		}
-		return out, nil
-	}
-
-	for y := 0; y < height; y++ {
-		sRow := src[y*bytesPerRow : y*bytesPerRow+minRowBytes]
-		dRow := dstPix[y*dstStride : y*dstStride+minRowBytes]
-		for i := 0; i+3 < minRowBytes; i += 4 {
-			dRow[i] = sRow[i+rOff]
-			dRow[i+1] = sRow[i+gOff]
-			dRow[i+2] = sRow[i+bOff]
-			dRow[i+3] = 0xFF
-		}
-	}
-	return out, nil
+	return simdimg.ConvertStride32ToRGBA(out, src, width, height, bytesPerRow, mode), nil
 }

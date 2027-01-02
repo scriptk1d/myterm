@@ -1,10 +1,14 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+// Copyright (c) 2026 scriptk1d
+
 /**
  * @file codec.go
- * @brief High-throughput Zero-CGO `64x64` dirty-tile analyzer, translational motion-vector block copy
- *        (`tileEncCopyRect = 0x04` using Go runtime SIMD `bytes.Index`/`bytes.Equal` + DXGI `MoveRects` + neighbor MVP),
- *        zero-drift inter-frame temporal residual (`curr - prev`) + spatial `Sub` consolidated Zstandard batch codec
- *        (`tileEncBatchDeltaZstd = 0x03`) with stationary UI auto-sharpening, and 2D merged bounding-box planar
- *        `YCbCr 4:2:0` parallel multi-core JPEG codec (`tileEncJPEG = 0x02`) for 60 FPS low-bandwidth MyDesk streaming.
+ * @brief High-throughput Zero-CGO `64x64` dirty-tile analyzer, hardware-SIMD `bytes.Equal` unchanged-tile short-circuit,
+ *        translational motion-vector block copy (`tileEncCopyRect = 0x04` using Go runtime SIMD `bytes.Index`/`bytes.Equal`
+ *        + DXGI `MoveRects` + neighbor MVP), hardware-SIMD (`SSSE3`/`NEON`) inter-frame temporal residual (`curr - prev`)
+ *        + spatial `Sub` consolidated Zstandard batch codec (`tileEncBatchDeltaZstd = 0x03`) with stationary UI
+ *        auto-sharpening, and 2D merged bounding-box planar `YCbCr 4:2:0` parallel multi-core JPEG codec (`tileEncJPEG = 0x02`)
+ *        with `AVX2` SIMD `YCbCr -> RGBA` patch blitting for 60 FPS low-bandwidth MyDesk streaming.
  * @ingroup mydesk
  */
 package mydesk
@@ -17,6 +21,7 @@ import (
 	"image"
 	"image/draw"
 	"image/jpeg"
+	"myterm/pkg/simdimg"
 	"runtime"
 	"sync"
 
@@ -154,9 +159,9 @@ func codecWorkerCount(workUnits int) int {
 // FrameDeltaEncoder tracks per-client `64x64` tile hashes, lossless/lossy reference history (`tileWasLossy`),
 // stationary UI sharpening counters (`tileStaticTicks`), recent motion vectors (`lastMotionVecs`), and previous
 // RGBA pixels (`prevRGBA`), combining:
-//  1. Zero-allocation 64-bit word FNV-1a dirty-tile scanning (`0.0` heap allocs on idle desktop frames),
+//  1. Multi-core SIMD `bytes.Equal` unchanged-tile short-circuit + 64-bit word FNV-1a dirty-tile scanning (`0.0` heap allocs on idle desktop frames),
 //  2. Translational motion-vector block prediction (`tileEncCopyRect = 0x04`, 17 bytes per 2D scrolled/shifted band),
-//  3. Frame-wide consolidated inter-frame temporal residual (`curr - prev`) + spatial `Sub` Zstandard batching
+//  3. Hardware-SIMD (`SSSE3`/`NEON`) inter-frame temporal residual (`curr - prev`) + spatial `Sub` Zstandard batching
 //     with automatic lossless sharpening when scrolled UI/text tiles come to rest,
 //  4. 2D merged bounding-box planar `YCbCr 4:2:0` multi-core parallel JPEG encoding.
 type FrameDeltaEncoder struct {
@@ -318,7 +323,55 @@ func (e *FrameDeltaEncoder) EncodeWithHints(
 	qMode := qualityMode
 	hasPrev := !isKeyframe && e.hasPrevPixels
 
-	// Pass 1: Zero-allocation 64-bit word FNV-1a dirty scan (`0.0` heap allocations on idle desktop frames!)
+	// Pass 1a: Multi-core SIMD unchanged-tile short-circuit (`bytes.Equal` uses AVX2 64B/iter & ARM64 NEON 64B/iter
+	// in Go's runtime, skipping sequential FNV-1a multiplies on static tiles!) + parallel tile hashing on 720p/1080p/4K frames.
+	scanTileRows := func(tyStart, tyEnd int) {
+		for ty := tyStart; ty < tyEnd; ty++ {
+			y0 := ty * TileSize
+			th := min(TileSize, h-y0)
+			rowBase := ty * cols
+			for tx := 0; tx < cols; tx++ {
+				x0 := tx * TileSize
+				tw := min(TileSize, w-x0)
+				idx := rowBase + tx
+				if hasPrev && e.prevHashes[idx] != 0 && tileEqualsPrevRGBA(rgba, b.Min.X+x0, b.Min.Y+y0, e.prevRGBA, x0, y0, tw, th) {
+					e.evalGrid[idx] = tileEvalState{hash: e.prevHashes[idx]}
+					continue
+				}
+				h64 := hashTileRGBAFast(rgba, b.Min.X+x0, b.Min.Y+y0, tw, th)
+				e.evalGrid[idx] = tileEvalState{hash: h64}
+			}
+		}
+	}
+
+	p1Workers := 1
+	if totalTiles >= 180 && rows >= 8 {
+		p1Workers = min(8, max(1, runtime.NumCPU()))
+		if rows < p1Workers*2 {
+			p1Workers = max(1, rows/2)
+		}
+	}
+	if p1Workers <= 1 {
+		scanTileRows(0, rows)
+	} else {
+		var wg sync.WaitGroup
+		bandR := (rows + p1Workers - 1) / p1Workers
+		for wi := 0; wi < p1Workers; wi++ {
+			r0 := wi * bandR
+			if r0 >= rows {
+				break
+			}
+			r1 := min(rows, r0+bandR)
+			wg.Add(1)
+			go func(a, bRow int) {
+				defer wg.Done()
+				scanTileRows(a, bRow)
+			}(r0, r1)
+		}
+		wg.Wait()
+	}
+
+	// Pass 1b: Deterministic sub-microsecond dirty & stationary-sharpening state evaluation
 	anyDirty := false
 	sharpenBudget := 64
 	for ty := 0; ty < rows; ty++ {
@@ -326,15 +379,15 @@ func (e *FrameDeltaEncoder) EncodeWithHints(
 		th := min(TileSize, h-y0)
 		rowBase := ty * cols
 		for tx := 0; tx < cols; tx++ {
-			x0 := tx * TileSize
-			tw := min(TileSize, w-x0)
 			idx := rowBase + tx
-			h64 := hashTileRGBAFast(rgba, b.Min.X+x0, b.Min.Y+y0, tw, th)
+			h64 := e.evalGrid[idx].hash
 			if !isKeyframe && e.prevHashes[idx] == h64 {
 				if e.tileWasLossy[idx] && e.tileStaticTicks[idx] < 3 {
 					nextTick := e.tileStaticTicks[idx] + 1
 					if nextTick == 2 {
 						if sharpenBudget > 0 {
+							x0 := tx * TileSize
+							tw := min(TileSize, w-x0)
 							uc, _, _ := classifyDirtyTileRGBA(rgba, b.Min.X+x0, b.Min.Y+y0, tw, th, nil, 0, 0)
 							if uc <= 48 {
 								e.tileStaticTicks[idx] = 3
@@ -354,11 +407,11 @@ func (e *FrameDeltaEncoder) EncodeWithHints(
 						e.tileStaticTicks[idx] = nextTick
 					}
 				}
-				e.evalGrid[idx] = tileEvalState{hash: h64, dirty: false}
+				e.evalGrid[idx].dirty = false
 				continue
 			}
 			e.tileStaticTicks[idx] = 0
-			e.evalGrid[idx] = tileEvalState{hash: h64, dirty: true}
+			e.evalGrid[idx].dirty = true
 			anyDirty = true
 		}
 	}
@@ -741,7 +794,33 @@ func (e *FrameDeltaEncoder) EncodeWithHints(
 	return out, dirtyTiles, totalTiles, nil
 }
 
-// isNonUniformAnchor checks whether a 4-pixel (16-byte) RGBA strip contains spatial structure
+func tileEqualsPrevRGBA(curr *image.RGBA, cx0, cy0 int, prev *image.RGBA, px0, py0, tw, th int) bool {
+	cStride := curr.Stride
+	cPix := curr.Pix
+	cBase := (cy0-curr.Rect.Min.Y)*cStride + (cx0-curr.Rect.Min.X)*4
+
+	pStride := prev.Stride
+	pPix := prev.Pix
+	pBase := (py0-prev.Rect.Min.Y)*pStride + (px0-prev.Rect.Min.X)*4
+
+	rowBytes := tw * 4
+	// Probe middle row first so vertical scroll or cursor changes abort on the first comparison.
+	mid := th >> 1
+	if !bytes.Equal(cPix[cBase+mid*cStride:cBase+mid*cStride+rowBytes], pPix[pBase+mid*pStride:pBase+mid*pStride+rowBytes]) {
+		return false
+	}
+	for r := 0; r < th; r++ {
+		if r == mid {
+			continue
+		}
+		if !bytes.Equal(cPix[cBase+r*cStride:cBase+r*cStride+rowBytes], pPix[pBase+r*pStride:pBase+r*pStride+rowBytes]) {
+			return false
+		}
+	}
+	return true
+}
+
+// isNonUniformAnchor16 checks whether a 4-pixel (16-byte) RGBA strip contains spatial structure
 // (at least 2 distinct RGB colors) so solid backgrounds do not trigger false motion anchor hits.
 func isNonUniformAnchor16(b []byte) bool {
 	if len(b) < 16 {
@@ -859,7 +938,7 @@ func findTileMotionVector(
 	// Pick a non-uniform interior/edge anchor (probing center, right-edge, and left-edge so partial margin tiles match too!)
 	anchorCol := -1
 	anchorRow := -1
-	colOffsets := [3]int{tw/2 &^ 3, max(0, (tw-12) &^ 3), min(max(0, tw-8), 4)}
+	colOffsets := [3]int{tw / 2 &^ 3, max(0, (tw-12)&^3), min(max(0, tw-8), 4)}
 	for _, co := range colOffsets {
 		if co+8 > tw {
 			continue
@@ -1167,122 +1246,30 @@ func mergeMotionTiles2D(grid []tileEvalState, cols, rows, w, h, maxRectH int) []
 }
 
 // fillYCbCr420FromRGBA converts sub-rectangle `(srcX, srcY, rw, rh)` of `src` directly into planar `image.YCbCr`
-// (`YCbCrSubsampleRatio420`) using fast fixed-point BT.601 integer math and 2x2 chroma box averaging with zero heap allocations.
+// (`YCbCrSubsampleRatio420`) using multi-core fixed-point BT.601 integer math and 2x2 chroma box averaging.
 func fillYCbCr420FromRGBA(dst *image.YCbCr, src *image.RGBA, srcX, srcY, rw, rh int) {
-	cw := (rw + 1) / 2
-	ch := (rh + 1) / 2
-	yLen := rw * rh
-	cLen := cw * ch
+	simdimg.FillYCbCr420FromRGBA(dst, src, srcX, srcY, rw, rh)
+}
 
-	if cap(dst.Y) < yLen {
-		dst.Y = make([]byte, yLen)
-	} else {
-		dst.Y = dst.Y[:yLen]
+func blitDecodedImageToRGBA(dst *image.RGBA, dstX, dstY int, src image.Image) {
+	if dst == nil || src == nil {
+		return
 	}
-	if cap(dst.Cb) < cLen {
-		dst.Cb = make([]byte, cLen)
-	} else {
-		dst.Cb = dst.Cb[:cLen]
-	}
-	if cap(dst.Cr) < cLen {
-		dst.Cr = make([]byte, cLen)
-	} else {
-		dst.Cr = dst.Cr[:cLen]
-	}
-	dst.YStride = rw
-	dst.CStride = cw
-	dst.SubsampleRatio = image.YCbCrSubsampleRatio420
-	dst.Rect = image.Rect(0, 0, rw, rh)
-
-	pix := src.Pix
-	stride := src.Stride
-	baseX := srcX - src.Rect.Min.X
-	baseY := srcY - src.Rect.Min.Y
-
-	yPlane := dst.Y
-	cbPlane := dst.Cb
-	crPlane := dst.Cr
-
-	for py := 0; py < rh; py += 2 {
-		row0Off := (baseY + py) * stride
-		hasRow1 := py+1 < rh
-		row1Off := row0Off
-		if hasRow1 {
-			row1Off = (baseY + py + 1) * stride
-		}
-		yRow0 := py * rw
-		yRow1 := (py + 1) * rw
-		cRow := (py >> 1) * cw
-
-		for px := 0; px < rw; px += 2 {
-			hasCol1 := px+1 < rw
-
-			p00 := row0Off + (baseX+px)*4
-			r00, g00, b00 := int(pix[p00]), int(pix[p00+1]), int(pix[p00+2])
-			yPlane[yRow0+px] = uint8((19595*r00 + 38470*g00 + 7471*b00 + 32768) >> 16)
-
-			rSum, gSum, bSum := r00, g00, b00
-			cnt := 1
-
-			if hasCol1 {
-				p10 := p00 + 4
-				r10, g10, b10 := int(pix[p10]), int(pix[p10+1]), int(pix[p10+2])
-				yPlane[yRow0+px+1] = uint8((19595*r10 + 38470*g10 + 7471*b10 + 32768) >> 16)
-				rSum += r10
-				gSum += g10
-				bSum += b10
-				cnt++
-			}
-			if hasRow1 {
-				p01 := row1Off + (baseX+px)*4
-				r01, g01, b01 := int(pix[p01]), int(pix[p01+1]), int(pix[p01+2])
-				yPlane[yRow1+px] = uint8((19595*r01 + 38470*g01 + 7471*b01 + 32768) >> 16)
-				rSum += r01
-				gSum += g01
-				bSum += b01
-				cnt++
-
-				if hasCol1 {
-					p11 := p01 + 4
-					r11, g11, b11 := int(pix[p11]), int(pix[p11+1]), int(pix[p11+2])
-					yPlane[yRow1+px+1] = uint8((19595*r11 + 38470*g11 + 7471*b11 + 32768) >> 16)
-					rSum += r11
-					gSum += g11
-					bSum += b11
-					cnt++
-				}
-			}
-
-			var rAvg, gAvg, bAvg int
-			switch cnt {
-			case 4:
-				rAvg = (rSum + 2) >> 2
-				gAvg = (gSum + 2) >> 2
-				bAvg = (bSum + 2) >> 2
-			case 2:
-				rAvg = (rSum + 1) >> 1
-				gAvg = (gSum + 1) >> 1
-				bAvg = (bSum + 1) >> 1
-			default:
-				rAvg, gAvg, bAvg = rSum, gSum, bSum
-			}
-
-			cb := ((-11056*rAvg - 21712*gAvg + 32768*bAvg + 8421376) >> 16)
-			cr := ((32768*rAvg - 27440*gAvg - 5328*bAvg + 8421376) >> 16)
-			if cb < 0 {
-				cb = 0
-			} else if cb > 255 {
-				cb = 255
-			}
-			if cr < 0 {
-				cr = 0
-			} else if cr > 255 {
-				cr = 255
-			}
-			cbPlane[cRow+(px>>1)] = uint8(cb)
-			crPlane[cRow+(px>>1)] = uint8(cr)
+	if ycbcr, ok := src.(*image.YCbCr); ok {
+		if simdimg.BlitYCbCrToRGBA(dst, dstX, dstY, ycbcr) {
+			return
 		}
 	}
+	if rgba, ok := src.(*image.RGBA); ok {
+		sb := rgba.Bounds()
+		rw, rh := sb.Dx(), sb.Dy()
+		if image.Rect(dstX, dstY, dstX+rw, dstY+rh).In(dst.Bounds()) {
+			blitCopyRectRGBA(dst, dstX, dstY, rgba, sb.Min.X, sb.Min.Y, rw, rh)
+			return
+		}
+	}
+	sb := src.Bounds()
+	draw.Draw(dst, image.Rect(dstX, dstY, dstX+sb.Dx(), dstY+sb.Dy()), src, sb.Min, draw.Src)
 }
 
 // ApplyFramePatch decodes a `MsgFramePatch` packet onto a fresh copy of `prev` (safe for concurrent GPU UI readers).
@@ -1316,6 +1303,10 @@ func ApplyFramePatchInto(dst, prev *image.RGBA, packet []byte) (*image.RGBA, int
 		img, err := decodeJPEGFromBytesBounded(packet[11:11+jLen], w, h)
 		if err != nil {
 			return prev, 0, err
+		}
+		if dst != nil && dst != prev && dst.Rect.Min.X == 0 && dst.Rect.Min.Y == 0 && dst.Bounds().Dx() == w && dst.Bounds().Dy() == h {
+			blitDecodedImageToRGBA(dst, 0, 0, img)
+			return dst, 1, nil
 		}
 		return toRGBAImage(img), 1, nil
 	}
@@ -1474,7 +1465,7 @@ func ApplyFramePatchInto(dst, prev *image.RGBA, packet []byte) (*image.RGBA, int
 		if err != nil {
 			return prev, appliedTiles, fmt.Errorf("mydesk: jpeg rect decode failed: %w", err)
 		}
-		draw.Draw(next, image.Rect(firstJPEG.x0, firstJPEG.y0, firstJPEG.x0+firstJPEG.tw, firstJPEG.y0+firstJPEG.th), tileImg, tileImg.Bounds().Min, draw.Src)
+		blitDecodedImageToRGBA(next, firstJPEG.x0, firstJPEG.y0, tileImg)
 	} else if jpegCount > 1 {
 		if err := decodeJPEGRectsParallel(next, extraJPEGs); err != nil {
 			return prev, appliedTiles, err
@@ -1550,7 +1541,7 @@ func decodeJPEGRectsParallel(next *image.RGBA, jobs []jpegDecodeJob) error {
 	for ji, jb := range jobs {
 		tileImg := decodedImgs[ji]
 		if tileImg != nil {
-			draw.Draw(next, image.Rect(jb.x0, jb.y0, jb.x0+jb.tw, jb.y0+jb.th), tileImg, tileImg.Bounds().Min, draw.Src)
+			blitDecodedImageToRGBA(next, jb.x0, jb.y0, tileImg)
 		}
 	}
 	return nil
@@ -1646,21 +1637,13 @@ func packTileTemporalDeltaAndUpdatePrev(
 	pPix := prev.Pix
 	pBase := (py0-prev.Rect.Min.Y)*pStride + (px0-prev.Rect.Min.X)*4
 
-	outIdx := 0
+	rowRGBA := tw * 4
+	rowRGB := tw * 3
 	for row := 0; row < th; row++ {
-		sLine := sPix[sBase+row*sStride : sBase+row*sStride+tw*4]
-		pLine := pPix[pBase+row*pStride : pBase+row*pStride+tw*4]
-		for i := 0; i+3 < len(sLine); i += 4 {
-			r, g, b := sLine[i], sLine[i+1], sLine[i+2]
-			dst[outIdx] = r - pLine[i]
-			dst[outIdx+1] = g - pLine[i+1]
-			dst[outIdx+2] = b - pLine[i+2]
-			pLine[i] = r
-			pLine[i+1] = g
-			pLine[i+2] = b
-			pLine[i+3] = 0xff
-			outIdx += 3
-		}
+		sLine := sPix[sBase+row*sStride : sBase+row*sStride+rowRGBA]
+		pLine := pPix[pBase+row*pStride : pBase+row*pStride+rowRGBA]
+		dLine := dst[row*rowRGB : (row+1)*rowRGB]
+		simdimg.PackTemporalDeltaRow(dLine, sLine, pLine, tw)
 	}
 }
 
@@ -1668,16 +1651,12 @@ func unpackTileTemporalDeltaInPlace(dst *image.RGBA, x0, y0, tw, th int, delta [
 	stride := dst.Stride
 	pix := dst.Pix
 	baseOff := (y0-dst.Rect.Min.Y)*stride + (x0-dst.Rect.Min.X)*4
-	inIdx := 0
+	rowRGBA := tw * 4
+	rowRGB := tw * 3
 	for row := 0; row < th; row++ {
-		line := pix[baseOff+row*stride : baseOff+row*stride+tw*4]
-		for i := 0; i+3 < len(line); i += 4 {
-			line[i] += delta[inIdx]
-			line[i+1] += delta[inIdx+1]
-			line[i+2] += delta[inIdx+2]
-			line[i+3] = 0xff
-			inIdx += 3
-		}
+		line := pix[baseOff+row*stride : baseOff+row*stride+rowRGBA]
+		dLine := delta[row*rowRGB : (row+1)*rowRGB]
+		simdimg.UnpackTemporalDeltaRow(line, dLine, tw)
 	}
 }
 
@@ -1758,16 +1737,12 @@ func unpackTileRGB(dst *image.RGBA, x0, y0, tw, th int, src []byte) {
 	stride := dst.Stride
 	pix := dst.Pix
 	baseOff := (y0-dst.Rect.Min.Y)*stride + (x0-dst.Rect.Min.X)*4
-	inIdx := 0
+	rowRGBA := tw * 4
+	rowRGB := tw * 3
 	for row := 0; row < th; row++ {
-		line := pix[baseOff+row*stride : baseOff+row*stride+tw*4]
-		for i := 0; i+3 < len(line); i += 4 {
-			line[i] = src[inIdx]
-			line[i+1] = src[inIdx+1]
-			line[i+2] = src[inIdx+2]
-			line[i+3] = 0xff
-			inIdx += 3
-		}
+		line := pix[baseOff+row*stride : baseOff+row*stride+rowRGBA]
+		sLine := src[row*rowRGB : (row+1)*rowRGB]
+		simdimg.UnpackRGBRow(line, sLine, tw)
 	}
 }
 
@@ -1777,6 +1752,6 @@ func toRGBAImage(src image.Image) *image.RGBA {
 	}
 	b := src.Bounds()
 	dst := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
-	draw.Draw(dst, dst.Bounds(), src, b.Min, draw.Src)
+	blitDecodedImageToRGBA(dst, 0, 0, src)
 	return dst
 }

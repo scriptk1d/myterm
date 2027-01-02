@@ -1,10 +1,13 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+// Copyright (c) 2026 scriptk1d
+
 /**
  * @file crypto.go
  * @brief End-to-end authenticated key exchange (`X25519 ECDH` + `HKDF-SHA256` + Mutual `HMAC-SHA256` proof),
- *        wire status code reporting (`MRDP-102/200/401/403/408/409/426/429`), capability negotiation (`ProtoCaps`),
- *        and `ChaCha20-Poly1305` AEAD record stream framing for the `myterm` Remote Desktop Protocol (`MRDP v1`).
- *        Even when traffic traverses an untrusted public NAT relay server, screen frames, clipboard contents,
- *        and mouse/keyboard inputs remain end-to-end encrypted between Host and Client.
+ *        AEAD-encrypted handshake `ClientBanner` (`ProtoCapEncBanner`), wire status code reporting
+ *        (`MRDP-102/200/401/403/408/409/426/429`), capability negotiation (`ProtoCaps`), hardware-accelerated
+ *        `AES-256-GCM` / `ChaCha20-Poly1305` AEAD record framing, and adaptive SIMD Zstandard record compression
+ *        (`ProtoCapZstdRecord`) for the `myterm` Remote Desktop Protocol (`MRDP v1`).
  * @ingroup mydesk
  */
 package mydesk
@@ -37,7 +40,7 @@ const (
 	maxEncryptedPayload = 32 * 1024 * 1024
 )
 
-// Encrypted channel message type tags.
+// Encrypted channel message type tags (bits 0..6; bit 7 `0x80` is reserved for `msgFlagZstdCompressed`).
 const (
 	MsgFramePatch    uint8 = 0x01 // Server -> Client: full keyframe or dirty 64x64 tile delta batch
 	MsgFrameAck      uint8 = 0x02 // Client -> Server: [frameSeq(8B) || clientEchoNano(8B)]
@@ -54,8 +57,8 @@ const (
 	MsgCursorPos     uint8 = 0x0D // Server -> Client: 13-byte out-of-band hardware pointer position [flags(1B)|x(2B)|y(2B)|shapeID(8B)]
 	MsgCursorShape   uint8 = 0x0E // Server -> Client: Zstd-compressed RGBA hardware pointer sprite [shapeID(8B)|w(2B)|h(2B)|hotX(2B)|hotY(2B)|zstd]
 
-	MsgVFSReq  uint8 = 0x10 // Client -> Server: multiplexed E2EE VFS request
-	MsgVFSResp uint8 = 0x11 // Server -> Client: multiplexed E2EE VFS response
+	MsgVFSReq  uint8 = 0x10 // Client -> Server: multiplexed E2EE VFS request (JSON or `0x00` binary envelope)
+	MsgVFSResp uint8 = 0x11 // Server -> Client: multiplexed E2EE VFS response (JSON or `0x00` binary envelope)
 
 	MsgShellOpen     uint8 = 0x20 // Bidirectional: open interactive PTY channel / open-ack
 	MsgShellData     uint8 = 0x21 // Bidirectional: `[chanID(4B) || rawVTBytes]`
@@ -66,11 +69,11 @@ const (
 
 	MsgClipFilesOffer   uint8 = 0x30 // Bidirectional: JSON ClipFilesOfferPayload advertising copied files/folders
 	MsgClipFilePullReq  uint8 = 0x31 // Bidirectional: JSON ClipFilePullReq requesting file chunk
-	MsgClipFilePullResp uint8 = 0x32 // Bidirectional: JSON ClipFilePullResp returning file chunk
+	MsgClipFilePullResp uint8 = 0x32 // Bidirectional: ClipFilePullResp returning file chunk (JSON or `0x00` binary envelope)
 	MsgClipFilesReady   uint8 = 0x33 // Server -> Client: JSON ClipFilesReadyPayload confirming batch staged onto Host OS clipboard
 	MsgHostStatus       uint8 = 0x34 // Server -> Client: JSON HostStatusPayload (Windows UIPI / UAC elevation status)
-	MsgElevationReq     uint8 = 0x35
-	MsgDisconnect       uint8 = 0x36 // Bidirectional graceful disconnect reason // Client -> Server: JSON ElevationReqPayload (request Host UAC helper / modifier reset)
+	MsgElevationReq     uint8 = 0x35 // Client -> Server: JSON ElevationReqPayload (request Host UAC helper / modifier reset)
+	MsgDisconnect       uint8 = 0x36 // Bidirectional graceful disconnect reason
 )
 
 // Server capability permission bits carried in byte 0 of `MsgServerInfo`.
@@ -169,16 +172,36 @@ type ServerHandshakePolicy struct {
 }
 
 // EncryptedConn wraps a stream connection (direct TCP/UDP or public-relay spliced tunnel)
-// with directional `ChaCha20-Poly1305` AEAD ciphers and strict monotonic 64-bit sequence nonces.
+// with directional hardware-accelerated `AES-256-GCM` or `ChaCha20-Poly1305` AEAD ciphers,
+// adaptive SIMD Zstandard record compression, zero-allocation TX scratch buffers, and strict
+// monotonic 64-bit sequence nonces.
 type EncryptedConn struct {
-	raw     net.Conn
-	send    cipher.AEAD
-	recv    cipher.AEAD
-	tracer  *ProtoTracer
-	writeMu sync.Mutex
-	readMu  sync.Mutex
-	sendSeq uint64
-	recvSeq uint64
+	raw         net.Conn
+	send        cipher.AEAD
+	recv        cipher.AEAD
+	cipherName  string
+	zstdEnabled bool
+	tracer      *ProtoTracer
+	writeMu     sync.Mutex
+	readMu      sync.Mutex
+	sendSeq     uint64
+	recvSeq     uint64
+	txBuf       []byte
+	txZstdBuf   []byte
+	rxCipherBuf []byte
+}
+
+// CipherSuite returns the negotiated AEAD cipher suite name (`"AES-256-GCM"` or `"ChaCha20-Poly1305"`).
+func (c *EncryptedConn) CipherSuite() string {
+	if c == nil || c.cipherName == "" {
+		return "ChaCha20-Poly1305"
+	}
+	return c.cipherName
+}
+
+// CompressionEnabled reports whether adaptive Zstandard record-layer compression (`ProtoCapZstdRecord`) is active.
+func (c *EncryptedConn) CompressionEnabled() bool {
+	return c != nil && c.zstdEnabled
 }
 
 // SetTracer attaches a verbose `ProtoTracer` to emit `debug2:`/`debug3:` AEAD record traces.
@@ -221,13 +244,28 @@ func (c *EncryptedConn) SetWriteDeadline(t time.Time) error {
 	return c.raw.SetWriteDeadline(t)
 }
 
-// WriteMessage encrypts and authenticates `(msgType, payload)` as a single AEAD record.
+// WriteMessage optionally compresses (`ProtoCapZstdRecord`) and encrypts + authenticates `(msgType, payload)`
+// as a single AEAD record using reusable zero-allocation TX buffers.
 func (c *EncryptedConn) WriteMessage(msgType uint8, payload []byte) error {
+	if (msgType & msgFlagZstdCompressed) != 0 {
+		return fmt.Errorf("mydesk: reserved opcode compression flag in msgType 0x%02x", msgType)
+	}
 	if len(payload) > maxEncryptedPayload {
 		return fmt.Errorf("mydesk: payload length %d exceeds limit", len(payload))
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+
+	wireType := msgType
+	body := payload
+	compressed := false
+	if c.zstdEnabled && shouldTryMRDPRecordZstd(msgType, len(payload)) {
+		if comp, ok := compressPayloadZstdInto(payload, &c.txZstdBuf); ok {
+			body = comp
+			wireType |= msgFlagZstdCompressed
+			compressed = true
+		}
+	}
 
 	seq := c.sendSeq
 	c.sendSeq++
@@ -236,27 +274,37 @@ func (c *EncryptedConn) WriteMessage(msgType uint8, payload []byte) error {
 	binary.BigEndian.PutUint64(nonce[4:12], seq)
 
 	var hdr [5]byte
-	hdr[0] = msgType
-	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(payload)))
+	hdr[0] = wireType
+	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(body)))
 
-	cipherLen := len(payload) + c.send.Overhead()
-	frame := make([]byte, 5+cipherLen)
-	copy(frame[0:5], hdr[:])
-	c.send.Seal(frame[5:5], nonce[:], payload, hdr[:])
+	cipherLen := len(body) + c.send.Overhead()
+	need := 5 + cipherLen
+	if cap(c.txBuf) < need {
+		c.txBuf = make([]byte, need)
+	} else {
+		c.txBuf = c.txBuf[:need]
+	}
+	copy(c.txBuf[0:5], hdr[:])
+	c.send.Seal(c.txBuf[5:5], nonce[:], body, hdr[:])
 
-	err := writeFull(c.raw, frame)
+	wireBytes := len(body)
+	err := writeFull(c.raw, c.txBuf)
+	if cap(c.txBuf) > maxRetainedConnScratchCap {
+		c.txBuf = nil
+	}
 	if err == nil && c.tracer != nil &&
 		msgType != MsgFramePatch && msgType != MsgFrameAck && msgType != MsgPointer && msgType != MsgCursorPos {
 		lvl := 2
 		if msgType == MsgPing || msgType == MsgPong {
 			lvl = 3
 		}
-		c.tracer.Debugf(lvl, "mrdp-aead", "TX %s len=%d seq=%d", MRDPMsgTypeName(msgType), len(payload), seq)
+		c.tracer.Debugf(lvl, "mrdp-aead", "TX %s len=%d wire=%d zstd=%v seq=%d",
+			MRDPMsgTypeName(msgType), len(payload), wireBytes, compressed, seq)
 	}
 	return err
 }
 
-// ReadMessage reads, verifies, and decrypts the next AEAD record from the stream.
+// ReadMessage reads, verifies, decrypts, and (when `msgFlagZstdCompressed` is set) decompresses the next AEAD record.
 func (c *EncryptedConn) ReadMessage() (uint8, []byte, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
@@ -265,18 +313,26 @@ func (c *EncryptedConn) ReadMessage() (uint8, []byte, error) {
 	if _, err := io.ReadFull(c.raw, hdr[:]); err != nil {
 		return 0, nil, err
 	}
-	msgType := hdr[0]
+	wireType := hdr[0]
+	isCompressed := (wireType & msgFlagZstdCompressed) != 0
+	msgType := wireType &^ msgFlagZstdCompressed
+
 	plainLen := int(binary.BigEndian.Uint32(hdr[1:5]))
 	if plainLen < 0 || plainLen > maxEncryptedPayload {
-		detail := fmt.Sprintf("mydesk: invalid record length %d (opcode=0x%02x)", plainLen, msgType)
+		detail := fmt.Sprintf("mydesk: invalid record length %d (opcode=0x%02x)", plainLen, wireType)
 		if c.tracer != nil {
 			c.tracer.Debugf(1, "mrdp-aead", "[%s] %s", StatusAEADIntegrity, detail)
 		}
 		return 0, nil, NewProtocolError(StatusAEADIntegrity, "stream", "", detail, ErrAEADIntegrity)
 	}
 
-	cipherBuf := make([]byte, plainLen+c.recv.Overhead())
-	if _, err := io.ReadFull(c.raw, cipherBuf); err != nil {
+	cipherNeed := plainLen + c.recv.Overhead()
+	if cap(c.rxCipherBuf) < cipherNeed {
+		c.rxCipherBuf = make([]byte, cipherNeed)
+	} else {
+		c.rxCipherBuf = c.rxCipherBuf[:cipherNeed]
+	}
+	if _, err := io.ReadFull(c.raw, c.rxCipherBuf); err != nil {
 		return 0, nil, err
 	}
 
@@ -286,7 +342,7 @@ func (c *EncryptedConn) ReadMessage() (uint8, []byte, error) {
 	var nonce [chacha20poly1305.NonceSize]byte
 	binary.BigEndian.PutUint64(nonce[4:12], seq)
 
-	plain, err := c.recv.Open(cipherBuf[:0], nonce[:], cipherBuf, hdr[:])
+	opened, err := c.recv.Open(c.rxCipherBuf[:0], nonce[:], c.rxCipherBuf, hdr[:])
 	if err != nil {
 		detail := fmt.Sprintf("mydesk: AEAD authentication failed on %s seq=%d len=%d: %v", MRDPMsgTypeName(msgType), seq, plainLen, err)
 		if c.tracer != nil {
@@ -294,13 +350,41 @@ func (c *EncryptedConn) ReadMessage() (uint8, []byte, error) {
 		}
 		return 0, nil, NewProtocolError(StatusAEADIntegrity, "stream", "", detail, ErrAEADIntegrity)
 	}
+
+	var plain []byte
+	if isCompressed {
+		if !c.zstdEnabled {
+			detail := fmt.Sprintf("mydesk: unexpected zstd record on %s seq=%d without ProtoCapZstdRecord", MRDPMsgTypeName(msgType), seq)
+			if c.tracer != nil {
+				c.tracer.Debugf(1, "mrdp-aead", "[%s] %s", StatusAEADIntegrity, detail)
+			}
+			return 0, nil, NewProtocolError(StatusAEADIntegrity, "stream", "", detail, ErrAEADIntegrity)
+		}
+		decomp, dErr := decompressPayloadZstd(opened, maxEncryptedPayload)
+		if dErr != nil {
+			detail := fmt.Sprintf("mydesk: %v (opcode=%s seq=%d)", dErr, MRDPMsgTypeName(msgType), seq)
+			if c.tracer != nil {
+				c.tracer.Debugf(1, "mrdp-aead", "[%s] %s", StatusAEADIntegrity, detail)
+			}
+			return 0, nil, NewProtocolError(StatusAEADIntegrity, "stream", "", detail, ErrAEADIntegrity)
+		}
+		plain = decomp
+	} else {
+		plain = make([]byte, len(opened))
+		copy(plain, opened)
+	}
+	if cap(c.rxCipherBuf) > maxRetainedConnScratchCap {
+		c.rxCipherBuf = nil
+	}
+
 	if c.tracer != nil &&
 		msgType != MsgFramePatch && msgType != MsgFrameAck && msgType != MsgPointer && msgType != MsgCursorPos {
 		lvl := 2
 		if msgType == MsgPing || msgType == MsgPong {
 			lvl = 3
 		}
-		c.tracer.Debugf(lvl, "mrdp-aead", "RX %s len=%d seq=%d", MRDPMsgTypeName(msgType), plainLen, seq)
+		c.tracer.Debugf(lvl, "mrdp-aead", "RX %s len=%d wire=%d zstd=%v seq=%d",
+			MRDPMsgTypeName(msgType), len(plain), plainLen, isCompressed, seq)
 	}
 	return msgType, plain, nil
 }
@@ -332,7 +416,7 @@ func computeAuthMAC(authKey []byte, role string, pubA, pubB, saltA, saltB []byte
 	return mac.Sum(nil)
 }
 
-// PerformServerHandshake runs the Host side of the MRDP v1 X25519 + Mutual HMAC + ChaCha20-Poly1305 handshake.
+// PerformServerHandshake runs the Host side of the MRDP v1 X25519 + Mutual HMAC + AEAD handshake.
 func PerformServerHandshake(
 	conn net.Conn,
 	banner ServerBanner,
@@ -405,6 +489,9 @@ func PerformServerHandshakeWithPolicyV2(
 	initW, initH int,
 	policy ServerHandshakePolicy,
 ) (*EncryptedConn, HandshakeOutcome, error) {
+	if banner.ProtoCaps == ProtoCapsCurrent {
+		banner.ProtoCaps = EffectiveProtoCaps()
+	}
 	var out HandshakeOutcome
 	out.ServerBanner = banner
 
@@ -453,7 +540,7 @@ func PerformServerHandshakeWithPolicyV2(
 		return nil, out, ClassifyProtocolError(err, "handshake", "", false)
 	}
 
-	// 2. Read ClientAuth: cliPub(32) + cliSalt(32) + cliMAC(32) + bannerLen(2) + cliBannerJSON
+	// 2. Read ClientAuth: cliPub(32) + cliSalt(32) + cliMAC(32) + bannerLen(2) + cliBanner(ENC1 AEAD or legacy JSON)
 	var cliFixed [32 + 32 + 32 + 2]byte
 	if _, err := io.ReadFull(conn, cliFixed[:]); err != nil {
 		return nil, out, ClassifyProtocolError(err, "handshake", "", false)
@@ -470,9 +557,7 @@ func PerformServerHandshakeWithPolicyV2(
 		if _, err := io.ReadFull(conn, cbRaw); err != nil {
 			return nil, out, ClassifyProtocolError(err, "handshake", "", false)
 		}
-		_ = json.Unmarshal(cbRaw, &out.ClientBanner)
 	}
-	out.NegotiatedCap = banner.ProtoCaps & out.ClientBanner.ProtoCaps
 
 	// Per-IP anti-brute-force rate limit check: respond explicitly with `0x02` (`MRDP-429`) instead of dropping silently!
 	if policy.IsRateLimited != nil && policy.IsRateLimited() {
@@ -498,6 +583,23 @@ func PerformServerHandshakeWithPolicyV2(
 		_ = writeFull(conn, []byte{wireStatusAuthFailed})
 		return nil, out, NewProtocolError(StatusAuthFailed, "auth", "", ErrAuthenticationFailed.Error(), ErrAuthenticationFailed)
 	}
+
+	// Decrypt/parse ClientBanner strictly AFTER authenticating cliMAC so unauthenticated network peers
+	// never reach JSON unmarshaling or AEAD decryption.
+	if cbLen > 0 {
+		cbJSON := cbRaw
+		if isEncryptedClientBannerWire(cbRaw) {
+			plainCB, decErr := openHandshakeClientBanner(authKey, srvSalt[:], cliSalt, cbRaw)
+			if decErr != nil {
+				return nil, out, NewProtocolError(StatusProtocolMismatch, "handshake", "", "mydesk: encrypted client banner integrity check failed", decErr)
+			}
+			cbJSON = plainCB
+		}
+		if jErr := json.Unmarshal(cbJSON, &out.ClientBanner); jErr != nil && isEncryptedClientBannerWire(cbRaw) {
+			return nil, out, NewProtocolError(StatusProtocolMismatch, "handshake", "", "mydesk: malformed encrypted client banner JSON", jErr)
+		}
+	}
+	out.NegotiatedCap = banner.ProtoCaps & out.ClientBanner.ProtoCaps
 
 	// Single-session exclusive mode gate (evaluated strictly AFTER password verification so unauthenticated probes learn nothing,
 	// and BEFORE queuing interactive approval banners so the local operator is not interrupted during an active session).
@@ -556,22 +658,25 @@ func PerformServerHandshakeWithPolicyV2(
 		return nil, out, ClassifyProtocolError(err, "handshake", "", false)
 	}
 
-	sendAEAD, err := chacha20poly1305.New(s2cKey)
+	useAES := (out.NegotiatedCap & ProtoCapAES256GCM) != 0
+	sendAEAD, cName, err := newDirectionalAEAD(s2cKey, useAES)
 	if err != nil {
 		return nil, out, err
 	}
-	recvAEAD, err := chacha20poly1305.New(c2sKey)
+	recvAEAD, _, err := newDirectionalAEAD(c2sKey, useAES)
 	if err != nil {
 		return nil, out, err
 	}
 	return &EncryptedConn{
-		raw:  conn,
-		send: sendAEAD,
-		recv: recvAEAD,
+		raw:         conn,
+		send:        sendAEAD,
+		recv:        recvAEAD,
+		cipherName:  cName,
+		zstdEnabled: (out.NegotiatedCap & ProtoCapZstdRecord) != 0,
 	}, out, nil
 }
 
-// PerformClientHandshake runs the Viewer side of the MRDP v1 X25519 + Mutual HMAC + ChaCha20-Poly1305 handshake.
+// PerformClientHandshake runs the Viewer side of the MRDP v1 X25519 + Mutual HMAC + AEAD handshake.
 func PerformClientHandshake(
 	conn net.Conn,
 	cliBanner ClientBanner,
@@ -600,6 +705,9 @@ func PerformClientHandshakeWithTracer(
 	onProgress func(code StatusCode, detail string),
 	tracer *ProtoTracer,
 ) (*EncryptedConn, HandshakeOutcome, error) {
+	if cliBanner.ProtoCaps == ProtoCapsCurrent {
+		cliBanner.ProtoCaps = EffectiveProtoCaps()
+	}
 	var out HandshakeOutcome
 	out.ClientBanner = cliBanner
 
@@ -683,18 +791,26 @@ func PerformClientHandshakeWithTracer(
 		return nil, out, err
 	}
 
-	// 2. Send ClientAuth
+	// 2. Send ClientAuth (encrypting ClientBanner with AEAD whenever Server advertises ProtoCapEncBanner)
 	cliMAC := computeAuthMAC(authKey, "client-auth-v1", srvPubBytes, cliPub, srvSalt, cliSalt[:])
 	cbJSON, _ := json.Marshal(cliBanner)
-	msg := make([]byte, 32+32+32+2+len(cbJSON))
+	cbWire := cbJSON
+	bannerEncrypted := false
+	if (out.NegotiatedCap & ProtoCapEncBanner) != 0 {
+		if sealed, sErr := sealHandshakeClientBanner(authKey, srvSalt, cliSalt[:], cbJSON); sErr == nil {
+			cbWire = sealed
+			bannerEncrypted = true
+		}
+	}
+	msg := make([]byte, 32+32+32+2+len(cbWire))
 	copy(msg[0:32], cliPub)
 	copy(msg[32:64], cliSalt[:])
 	copy(msg[64:96], cliMAC)
-	binary.BigEndian.PutUint16(msg[96:98], uint16(len(cbJSON)))
-	copy(msg[98:], cbJSON)
+	binary.BigEndian.PutUint16(msg[96:98], uint16(len(cbWire)))
+	copy(msg[98:], cbWire)
 	if tracer != nil {
-		tracer.Debugf(2, "mrdp", "Sending ClientAuth (%dB): cli_pub=%s cli_mac=%s quality=%s fps=%d view_only=%v",
-			len(msg), HexPrefix(cliPub, 8), HexPrefix(cliMAC, 8), cliBanner.QualityMode, cliBanner.MaxFPS, cliBanner.ViewOnly)
+		tracer.Debugf(2, "mrdp", "Sending ClientAuth (%dB, enc_banner=%v): cli_pub=%s cli_mac=%s quality=%s fps=%d view_only=%v",
+			len(msg), bannerEncrypted, HexPrefix(cliPub, 8), HexPrefix(cliMAC, 8), cliBanner.QualityMode, cliBanner.MaxFPS, cliBanner.ViewOnly)
 	}
 	if err := writeFull(conn, msg); err != nil {
 		return nil, out, ClassifyProtocolError(err, "handshake", peerAddr, false)
@@ -756,23 +872,27 @@ func PerformClientHandshakeWithTracer(
 	out.InitHeight = int(binary.BigEndian.Uint16(srvVerify[35:37]))
 	out.Fingerprint = fp
 
-	recvAEAD, err := chacha20poly1305.New(s2cKey)
+	useAES := (out.NegotiatedCap & ProtoCapAES256GCM) != 0
+	recvAEAD, cName, err := newDirectionalAEAD(s2cKey, useAES)
 	if err != nil {
 		return nil, out, err
 	}
-	sendAEAD, err := chacha20poly1305.New(c2sKey)
+	sendAEAD, _, err := newDirectionalAEAD(c2sKey, useAES)
 	if err != nil {
 		return nil, out, err
 	}
+	zstdOn := (out.NegotiatedCap & ProtoCapZstdRecord) != 0
 	if tracer != nil {
-		tracer.Debugf(1, "mrdp", "[%s] Mutual E2EE verified: fingerprint=%s perms=0x%02x screen=%dx%d",
-			StatusOK, out.Fingerprint, out.InitPermFlags, out.InitWidth, out.InitHeight)
+		tracer.Debugf(1, "mrdp", "[%s] Mutual E2EE verified: fingerprint=%s cipher=%s zstd=%v perms=0x%02x screen=%dx%d",
+			StatusOK, out.Fingerprint, cName, zstdOn, out.InitPermFlags, out.InitWidth, out.InitHeight)
 	}
 	return &EncryptedConn{
-		raw:    conn,
-		send:   sendAEAD,
-		recv:   recvAEAD,
-		tracer: tracer,
+		raw:         conn,
+		send:        sendAEAD,
+		recv:        recvAEAD,
+		cipherName:  cName,
+		zstdEnabled: zstdOn,
+		tracer:      tracer,
 	}, out, nil
 }
 

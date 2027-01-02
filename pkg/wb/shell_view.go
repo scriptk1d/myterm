@@ -40,6 +40,9 @@ headerbar {
 func Run(spec AppSpec) error {
 	defer workbench.RecoverFatalMainPanic()
 
+	if handled, code := TryRunTopLevelHelpOrVersionCLI(spec, os.Args[1:], os.Stdout, os.Stderr); handled {
+		os.Exit(code)
+	}
 	if handled, code := TryRunServiceOrBackgroundCLI(context.Background(), spec, os.Args[1:], os.Stdout, os.Stderr); handled {
 		os.Exit(code)
 	}

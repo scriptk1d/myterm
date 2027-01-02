@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+// Copyright (c) 2026 scriptk1d
+
 /**
  * @file relay.go
  * @brief Zero-Trust Public NAT Traversal Relay Hub (`RelayServer`) supporting:
@@ -5,12 +8,15 @@
  *        2. Single-Port UDP STUN Reflexive Endpoint Discovery (`UDP :21118`) + Simultaneous UDP P2P NAT Hole-Punch
  *           Rendezvous with deterministic 1-byte commit fallback to Zero-Trust TCP Relay.
  *        3. Self-Hosted Public Raw TCP & Raw UDP Port Penetration (`port_tunnel.go`).
+ *        4. Backward-Compatible `MRLY v2` Forward-Secret (`X25519 + HKDF-SHA256`) AEAD Encryption
+ *           (`AES-256-GCM` / `ChaCha20-Poly1305`) and Adaptive SIMD Zstandard Compression (`relay_crypto.go`).
  * @ingroup mydesk
  */
 package mydesk
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
@@ -105,11 +111,27 @@ type RelaySnapshot struct {
 
 type registeredRelayHost struct {
 	deviceID       string
+	rawConn        net.Conn
 	conn           net.Conn
 	pubKey         ed25519.PublicKey
 	supportsWakeV2 bool
 	lastSeenNano   atomic.Int64
 	writeMu        sync.Mutex
+}
+
+func (h *registeredRelayHost) closeConn() {
+	if h == nil {
+		return
+	}
+	if h.rawConn != nil {
+		_ = h.rawConn.Close()
+	}
+	h.writeMu.Lock()
+	c := h.conn
+	h.writeMu.Unlock()
+	if c != nil && c != h.rawConn {
+		_ = c.Close()
+	}
 }
 
 func (h *registeredRelayHost) sendWake(sessionID [16]byte, peerTag [8]byte) error {
@@ -361,7 +383,7 @@ func (rs *RelayServer) Stop() {
 		_ = udpConn.Close()
 	}
 	for _, h := range hosts {
-		_ = h.conn.Close()
+		h.closeConn()
 	}
 	for _, m := range mappings {
 		m.closeAll()
@@ -489,9 +511,7 @@ func (rs *RelayServer) handleConn(conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
-	if role == relayRoleRegisterHost {
-		copy(chal[0:4], "MHK1")
-	}
+	stampRelayServerChallengeV2(role, &chal)
 	if err := writeFull(conn, chal[:]); err != nil {
 		_ = conn.Close()
 		return
@@ -502,11 +522,18 @@ func (rs *RelayServer) handleConn(conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
-	hasHostKeyBind := (role == relayRoleRegisterHost) && ((idLenBuf[0] & 0x80) != 0)
-	actualIDLen := int(idLenBuf[0])
+	rawLenFlags := idLenBuf[0]
+	hasHostKeyBind := (role == relayRoleRegisterHost) && ((rawLenFlags & 0x80) != 0)
+	hasSecureV2 := roleUsesRelaySecureV2(role) && ((rawLenFlags & relayIDFlagSecureV2) != 0)
+
+	lenMask := byte(0xFF)
 	if hasHostKeyBind {
-		actualIDLen = int(idLenBuf[0] & 0x7F)
+		lenMask &^= 0x80
 	}
+	if hasSecureV2 {
+		lenMask &^= relayIDFlagSecureV2
+	}
+	actualIDLen := int(rawLenFlags & lenMask)
 	if actualIDLen == 0 || actualIDLen > 64 {
 		_ = writeFull(conn, []byte{relayStatusBadRequest})
 		_ = conn.Close()
@@ -534,6 +561,18 @@ func (rs *RelayServer) handleConn(conn net.Conn) {
 		hostSig = append([]byte(nil), keyBindBuf[ed25519.PublicKeySize:]...)
 	}
 
+	var cliSecCaps uint8
+	var cliPub [32]byte
+	if hasSecureV2 {
+		var secExt [1 + 32]byte
+		if _, err := io.ReadFull(conn, secExt[:]); err != nil {
+			_ = conn.Close()
+			return
+		}
+		cliSecCaps = secExt[0]
+		copy(cliPub[:], secExt[1:33])
+	}
+
 	rs.mu.Lock()
 	reqToken := rs.relayToken
 	openOK := rs.allowOpenMode
@@ -545,7 +584,12 @@ func (rs *RelayServer) handleConn(conn net.Conn) {
 		return
 	}
 	if reqToken != "" {
-		wantMAC := computeRelayTokenMAC(reqToken, chal, role, string(idRaw))
+		var wantMAC [32]byte
+		if hasSecureV2 {
+			wantMAC = computeRelayTokenMACV2(reqToken, chal, role, string(idRaw), cliPub[:], cliSecCaps)
+		} else {
+			wantMAC = computeRelayTokenMAC(reqToken, chal, role, string(idRaw))
+		}
 		if !hmac.Equal(gotMAC[:], wantMAC[:]) {
 			_ = writeFull(conn, []byte{relayStatusUnauthorized})
 			_ = conn.Close()
@@ -553,6 +597,17 @@ func (rs *RelayServer) handleConn(conn net.Conn) {
 		}
 	}
 	_ = conn.SetDeadline(time.Time{})
+
+	var sec *relayPendingSecUpgrade
+	if hasSecureV2 {
+		sec = &relayPendingSecUpgrade{
+			role:       role,
+			challenge:  chal,
+			token:      reqToken,
+			cliSecCaps: cliSecCaps,
+			cliPub:     cliPub,
+		}
+	}
 
 	switch role {
 	case relayRoleRegisterHost:
@@ -565,26 +620,25 @@ func (rs *RelayServer) handleConn(conn net.Conn) {
 				return
 			}
 		}
-		rs.serveRegisteredHost(conn, normDevID, hostPub, hasHostKeyBind)
+		rs.serveRegisteredHost(conn, normDevID, hostPub, hasHostKeyBind, sec)
 	case relayRoleAcceptSession, relayRoleAcceptP2P, relayRoleAcceptPortStream:
-		rs.serveHostAcceptedSession(conn, string(idRaw))
+		rs.serveHostAcceptedSession(conn, string(idRaw), sec)
 	case relayRoleConnectClient:
 		rs.serveClientRendezvous(conn, NormalizeDeviceID(string(idRaw)))
 	case relayRoleConnectP2P:
-		rs.serveClientP2PRendezvous(conn, NormalizeDeviceID(string(idRaw)))
+		rs.serveClientP2PRendezvous(conn, NormalizeDeviceID(string(idRaw)), sec)
 	case relayRoleRegisterPortTunnel:
-		rs.servePortTunnelRegistration(conn, string(idRaw))
+		rs.servePortTunnelRegistration(conn, string(idRaw), sec)
 	case relayRoleQueryDevices:
-		rs.serveQueryDevices(conn, string(idRaw))
+		rs.serveQueryDevices(conn, string(idRaw), sec)
 	default:
 		_ = writeFull(conn, []byte{relayStatusBadRequest})
 		_ = conn.Close()
 	}
 }
 
-
-func (rs *RelayServer) serveQueryDevices(conn net.Conn, rawID string) {
-	defer conn.Close()
+func (rs *RelayServer) serveQueryDevices(conn net.Conn, rawID string, sec *relayPendingSecUpgrade) {
+	defer func() { _ = conn.Close() }()
 	normTarget := ""
 	trimmed := strings.TrimSpace(rawID)
 	if trimmed != "" && trimmed != "*" {
@@ -614,7 +668,9 @@ func (rs *RelayServer) serveQueryDevices(conn net.Conn, rawID string) {
 	}
 
 	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if err := writeFull(conn, []byte{relayStatusOK}); err != nil {
+	var err error
+	conn, err = acceptRelayStatusOK(conn, sec)
+	if err != nil {
 		return
 	}
 	_ = writeLenPrefixedJSON(conn, RelayQueryResponse{
@@ -633,7 +689,7 @@ func buildHostKeyBindMessage(chal [16]byte, normDeviceID string) []byte {
 	return msg
 }
 
-func (rs *RelayServer) serveRegisteredHost(conn net.Conn, deviceID string, hostPub ed25519.PublicKey, hasKeyBind bool) {
+func (rs *RelayServer) serveRegisteredHost(conn net.Conn, deviceID string, hostPub ed25519.PublicKey, hasKeyBind bool, sec *relayPendingSecUpgrade) {
 	if deviceID == "" {
 		_ = writeFull(conn, []byte{relayStatusBadRequest})
 		_ = conn.Close()
@@ -641,18 +697,23 @@ func (rs *RelayServer) serveRegisteredHost(conn net.Conn, deviceID string, hostP
 	}
 	entry := &registeredRelayHost{
 		deviceID:       deviceID,
+		rawConn:        conn,
 		conn:           conn,
 		pubKey:         hostPub,
 		supportsWakeV2: hasKeyBind,
 	}
 	entry.lastSeenNano.Store(time.Now().UnixNano())
 
+	// Hold entry.writeMu across registration + MRLY v2 key agreement so concurrent wake notifications
+	// wait until acceptRelayStatusOK finishes and upgrades entry.conn to *RelaySecureConn.
+	entry.writeMu.Lock()
 	rs.mu.Lock()
 	pinnedPub := rs.hostOwners[deviceID]
 	old := rs.hosts[deviceID]
 	if len(pinnedPub) == ed25519.PublicKeySize {
 		if !hasKeyBind || !hmac.Equal(pinnedPub, hostPub) {
 			rs.mu.Unlock()
+			entry.writeMu.Unlock()
 			_ = writeFull(conn, []byte{relayStatusDeviceConflict})
 			_ = conn.Close()
 			return
@@ -661,6 +722,7 @@ func (rs *RelayServer) serveRegisteredHost(conn net.Conn, deviceID string, hostP
 		// Legacy unpinned host currently active -> prevent hijacking while its control heartbeat is alive.
 		if time.Since(time.Unix(0, old.lastSeenNano.Load())) < 10*time.Second {
 			rs.mu.Unlock()
+			entry.writeMu.Unlock()
 			_ = writeFull(conn, []byte{relayStatusDeviceConflict})
 			_ = conn.Close()
 			return
@@ -672,12 +734,23 @@ func (rs *RelayServer) serveRegisteredHost(conn net.Conn, deviceID string, hostP
 	rs.hosts[deviceID] = entry
 	rs.mu.Unlock()
 	if old != nil {
-		_ = old.conn.Close()
+		old.closeConn()
 	}
-	if err := writeFull(conn, []byte{relayStatusOK}); err != nil {
+
+	upgradedConn, err := acceptRelayStatusOK(conn, sec)
+	if err != nil {
+		entry.writeMu.Unlock()
 		_ = conn.Close()
+		rs.mu.Lock()
+		if rs.hosts[deviceID] == entry {
+			delete(rs.hosts, deviceID)
+		}
+		rs.mu.Unlock()
 		return
 	}
+	conn = upgradedConn
+	entry.conn = upgradedConn
+	entry.writeMu.Unlock()
 
 	defer func() {
 		_ = conn.Close()
@@ -703,7 +776,7 @@ func (rs *RelayServer) serveRegisteredHost(conn net.Conn, deviceID string, hostP
 	}
 }
 
-func (rs *RelayServer) serveHostAcceptedSession(hostConn net.Conn, sessionHex string) {
+func (rs *RelayServer) serveHostAcceptedSession(hostConn net.Conn, sessionHex string, sec *relayPendingSecUpgrade) {
 	rawID, err := hex.DecodeString(strings.TrimSpace(sessionHex))
 	if err != nil || len(rawID) != 16 {
 		_ = writeFull(hostConn, []byte{relayStatusBadRequest})
@@ -725,14 +798,15 @@ func (rs *RelayServer) serveHostAcceptedSession(hostConn net.Conn, sessionHex st
 		_ = hostConn.Close()
 		return
 	}
-	if err := writeFull(hostConn, []byte{relayStatusOK}); err != nil {
+	upgradedConn, err := acceptRelayStatusOK(hostConn, sec)
+	if err != nil {
 		_ = hostConn.Close()
 		return
 	}
 	select {
-	case waitCh <- hostConn:
+	case waitCh <- upgradedConn:
 	default:
-		_ = hostConn.Close()
+		_ = upgradedConn.Close()
 	}
 }
 
@@ -795,7 +869,7 @@ func (rs *RelayServer) serveClientRendezvous(clientConn net.Conn, targetDeviceID
 	}
 }
 
-func (rs *RelayServer) serveClientP2PRendezvous(clientConn net.Conn, targetDeviceID string) {
+func (rs *RelayServer) serveClientP2PRendezvous(clientConn net.Conn, targetDeviceID string, sec *relayPendingSecUpgrade) {
 	if targetDeviceID == "" {
 		_ = writeFull(clientConn, []byte{relayStatusBadRequest})
 		_ = clientConn.Close()
@@ -815,7 +889,9 @@ func (rs *RelayServer) serveClientP2PRendezvous(clientConn net.Conn, targetDevic
 		_ = clientConn.Close()
 		return
 	}
-	if err := writeFull(clientConn, []byte{relayStatusOK}); err != nil {
+	var err error
+	clientConn, err = acceptRelayStatusOK(clientConn, sec)
+	if err != nil {
 		_ = clientConn.Close()
 		return
 	}
@@ -933,7 +1009,8 @@ func (rs *RelayServer) serveClientP2PRendezvous(clientConn net.Conn, targetDevic
 		_ = clientConn.Close()
 		return
 	}
-	rs.spliceEncryptedStreams(hostDataConn, clientConn)
+	// Cut over cleanly at the synchronized 1-byte commit boundary so inner end-to-end MRDP runs directly over raw TCP without double AEAD.
+	rs.spliceEncryptedStreams(unwrapRelayRawConn(hostDataConn), unwrapRelayRawConn(clientConn))
 }
 
 func (rs *RelayServer) spliceEncryptedStreams(a, b net.Conn) {
@@ -1043,7 +1120,6 @@ func performRelayHandshakeWithHostKey(
 		tr.Debugf(2, "mrly", "Received 16B challenge from %s: chal=%s", relayAddr, HexPrefix(chal[:], 8))
 	}
 
-	mac := computeRelayTokenMAC(relayToken, chal, role, idPayload)
 	idBytes := []byte(idPayload)
 	if len(idBytes) == 0 || len(idBytes) > 64 {
 		_ = conn.Close()
@@ -1051,23 +1127,55 @@ func performRelayHandshakeWithHostKey(
 		return nil, NewProtocolError(StatusRelayBadRequest, "relay", relayAddr, detail, errors.New(detail))
 	}
 	sendKeyBind := role == relayRoleRegisterHost && len(hostPriv) == ed25519.PrivateKeySize && string(chal[0:4]) == "MHK1"
+	useSecV2 := relayChallengeSupportsSecureV2(role, chal) && len(idBytes) <= 63
+
+	var cliPriv *ecdh.PrivateKey
+	var cliPubBytes []byte
+	cliSecCaps := localRelaySecCaps()
+	if useSecV2 {
+		if kp, kErr := ecdh.X25519().GenerateKey(rand.Reader); kErr == nil {
+			cliPriv = kp
+			cliPubBytes = kp.PublicKey().Bytes()
+		} else {
+			useSecV2 = false
+		}
+	}
+
+	var mac [32]byte
+	if useSecV2 {
+		mac = computeRelayTokenMACV2(relayToken, chal, role, idPayload, cliPubBytes, cliSecCaps)
+	} else {
+		mac = computeRelayTokenMAC(relayToken, chal, role, idPayload)
+	}
+
 	extraBytes := 0
 	if sendKeyBind {
-		extraBytes = ed25519.PublicKeySize + ed25519.SignatureSize
+		extraBytes += ed25519.PublicKeySize + ed25519.SignatureSize
+	}
+	if useSecV2 {
+		extraBytes += 1 + 32
 	}
 	req := make([]byte, 1+len(idBytes)+32+extraBytes)
 	req[0] = uint8(len(idBytes))
 	if sendKeyBind {
 		req[0] |= 0x80
 	}
+	if useSecV2 {
+		req[0] |= relayIDFlagSecureV2
+	}
 	copy(req[1:1+len(idBytes)], idBytes)
 	copy(req[1+len(idBytes):1+len(idBytes)+32], mac[:])
+	off := 1 + len(idBytes) + 32
 	if sendKeyBind {
 		pub := hostPriv.Public().(ed25519.PublicKey)
 		sig := ed25519.Sign(hostPriv, buildHostKeyBindMessage(chal, NormalizeDeviceID(idPayload)))
-		off := 1 + len(idBytes) + 32
 		copy(req[off:off+ed25519.PublicKeySize], pub)
-		copy(req[off+ed25519.PublicKeySize:], sig)
+		copy(req[off+ed25519.PublicKeySize:off+ed25519.PublicKeySize+ed25519.SignatureSize], sig)
+		off += ed25519.PublicKeySize + ed25519.SignatureSize
+	}
+	if useSecV2 {
+		req[off] = cliSecCaps
+		copy(req[off+1:off+33], cliPubBytes)
 	}
 	if err := writeFull(conn, req); err != nil {
 		_ = conn.Close()
@@ -1079,7 +1187,6 @@ func performRelayHandshakeWithHostKey(
 		_ = conn.Close()
 		return nil, ClassifyProtocolError(err, "relay", relayAddr, true)
 	}
-	_ = conn.SetDeadline(time.Time{})
 
 	if tr != nil {
 		tr.Debugf(1, "mrly", "Relay %s replied to %s: status=%s", relayAddr, RelayRoleName(role), RelayWireStatusName(status[0]))
@@ -1087,6 +1194,16 @@ func performRelayHandshakeWithHostKey(
 
 	switch status[0] {
 	case relayStatusOK:
+		if useSecV2 {
+			secConn, uErr := completeClientRelaySecureUpgrade(conn, cliPriv, cliSecCaps, chal, relayToken, role, tr, relayAddr)
+			_ = conn.SetDeadline(time.Time{})
+			if uErr != nil {
+				_ = conn.Close()
+				return nil, uErr
+			}
+			return secConn, nil
+		}
+		_ = conn.SetDeadline(time.Time{})
 		return conn, nil
 	case relayStatusUnauthorized:
 		_ = conn.Close()
@@ -1157,10 +1274,10 @@ func DialSmartThroughRelay(
 }
 
 // DialSmartThroughRelayWithProgress executes the 4-stage zero-trust relay traversal pipeline:
-//   1. Authenticate to Relay Server (`IP:21118` + `HMAC-SHA256` token challenge)
-//   2. Discover & wake target Device ID registered on that Relay Server (`MRLY-404` if peer is offline)
-//   3. Exchange STUN + LAN UDP candidates and attempt simultaneous UDP P2P connection (`0x01` commit)
-//   4. Seamlessly fall back to E2EE TCP Relay stream forwarding (`0x02` commit) when P2P is blocked or disabled.
+//  1. Authenticate to Relay Server (`IP:21118` + `HMAC-SHA256` token challenge)
+//  2. Discover & wake target Device ID registered on that Relay Server (`MRLY-404` if peer is offline)
+//  3. Exchange STUN + LAN UDP candidates and attempt simultaneous UDP P2P connection (`0x01` commit)
+//  4. Seamlessly fall back to E2EE TCP Relay stream forwarding (`0x02` commit) when P2P is blocked or disabled.
 func DialSmartThroughRelayWithProgress(
 	ctx context.Context,
 	dialFn func(context.Context, string, string) (net.Conn, error),
@@ -1302,7 +1419,7 @@ func DialSmartThroughRelayWithProgress(
 	if tr != nil {
 		tr.Debugf(1, "mrly", "Committed 0x02 TCP relay stream splicing via %s for device %s", normAddr, prettyID)
 	}
-	return ctrlConn, TransportTCPRelay, nil
+	return unwrapRelayRawConn(ctrlConn), TransportTCPRelay, nil
 }
 
 func runHostRelayControlLoop(
@@ -1572,14 +1689,15 @@ func handleHostWakeP2P(
 			}
 		}
 	}
+	rawFallback := unwrapRelayRawConn(dataConn)
 	if onAcceptedTunnel != nil {
-		wrappedFallback := dataConn
-	if clientOffer.PeerTag != "" {
-		wrappedFallback = &taggedRelayConn{Conn: dataConn, peerBucket: "relay-ip:" + clientOffer.PeerTag}
-	}
-	onAcceptedTunnel(wrappedFallback, true, TransportTCPRelay)
+		wrappedFallback := rawFallback
+		if clientOffer.PeerTag != "" {
+			wrappedFallback = &taggedRelayConn{Conn: rawFallback, peerBucket: "relay-ip:" + clientOffer.PeerTag}
+		}
+		onAcceptedTunnel(wrappedFallback, true, TransportTCPRelay)
 	} else {
-		_ = dataConn.Close()
+		_ = rawFallback.Close()
 	}
 }
 

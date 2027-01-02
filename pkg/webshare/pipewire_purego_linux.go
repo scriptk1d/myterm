@@ -1,12 +1,14 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+// Copyright (c) 2026 scriptk1d
 //go:build linux && (amd64 || arm64)
 
 /**
  * @file pipewire_purego_linux.go
- * @brief Zero-CGO (`CGO_ENABLED=0`) native `libpipewire-0.3.so.0` video stream consumer via `purego.Dlopen`,
+ * @brief Zero-CGO (`CGO_ENABLED=0`) native `libpipewire-0.3.so.0` 60 FPS video stream consumer via `purego.Dlopen`,
  *        resolving `PW_KEY_OBJECT_SERIAL` (`object.serial`) via `pw_core_get_registry` -> `PW_KEY_TARGET_OBJECT`
  *        (`target.object` + `PW_ID_ANY`, required by WirePlumber 0.5+ as well as WirePlumber 0.4 and
  *        `pipewire-media-session`), negotiating both SHM and linear DMA-BUF `EnumFormat` pods in a single pass,
- *        and handling VFR damage-driven static Wayland screens without external CLI tools.
+ *        reusing raw DMA-BUF/SHM staging buffers, and converting SPA frames via hardware SIMD (`AVX2`/`NEON`).
  * @ingroup webshare
  */
 package webshare
@@ -19,6 +21,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/jpeg"
+	"myterm/pkg/simdimg"
 	"os"
 	"runtime"
 	"strings"
@@ -600,6 +603,7 @@ type nativePipeWireStream struct {
 
 	rawMu      sync.Mutex
 	pendingRaw *rawCapturedFrame
+	spareRaw   []byte
 	encodeSig  chan struct{}
 
 	errMu     sync.Mutex
@@ -610,6 +614,35 @@ type nativePipeWireStream struct {
 	stopOnce       sync.Once
 	stopCh         chan struct{}
 	doneCh         chan struct{}
+}
+
+func (s *nativePipeWireStream) acquireRawBuffer(need int) []byte {
+	s.rawMu.Lock()
+	var buf []byte
+	if s.pendingRaw != nil && cap(s.pendingRaw.data) >= need {
+		// Overwrite unconsumed pending frame buffer in place instead of allocating!
+		buf = s.pendingRaw.data[:need]
+		s.pendingRaw = nil
+	} else if cap(s.spareRaw) >= need {
+		buf = s.spareRaw[:need]
+		s.spareRaw = nil
+	}
+	s.rawMu.Unlock()
+	if buf == nil {
+		buf = make([]byte, need)
+	}
+	return buf
+}
+
+func (s *nativePipeWireStream) releaseRawBuffer(buf []byte) {
+	if len(buf) == 0 {
+		return
+	}
+	s.rawMu.Lock()
+	if cap(buf) > cap(s.spareRaw) {
+		s.spareRaw = buf[:0]
+	}
+	s.rawMu.Unlock()
 }
 
 func lookupPWSession(id uintptr) *nativePipeWireStream {
@@ -790,9 +823,6 @@ func (s *nativePipeWireStream) armStaticScreenReadyFallback() {
 		}
 	}
 
-	// On VFR damage-driven Wayland compositors (Hyprland, Sway, Mutter VFR), no buffer is emitted while screen pixels
-	// are completely motionless. Seed an initial frame geometry if frame 1 hasn't arrived yet so UI repaint proceeds
-	// immediately — painting the green Share URL card damages the desktop and triggers live compositor frames!
 	if s.owner != nil {
 		s.owner.frameMu.Lock()
 		needSeed := len(s.owner.latestJPG) == 0
@@ -934,9 +964,9 @@ func onPWStreamProcess(data uintptr) uintptr {
 		return 0
 	}
 
-	// Throttle raw capture copies to ~16 FPS (60ms) once the first frame has arrived
+	// Support full 60+ FPS desktop streaming (15ms floor) while avoiding excess copies on 144/240 Hz monitors.
 	now := time.Now()
-	if !s.lastGrab.IsZero() && now.Sub(s.lastGrab) < 60*time.Millisecond {
+	if !s.lastGrab.IsZero() && now.Sub(s.lastGrab) < 15*time.Millisecond {
 		return 0
 	}
 
@@ -991,7 +1021,7 @@ func onPWStreamProcess(data uintptr) uintptr {
 		}
 		srcPtr := unsafe.Add(d.data, uintptr(ch.offset))
 		srcSlice := unsafe.Slice((*byte)(srcPtr), neededBytes)
-		rawCopy = make([]byte, neededBytes)
+		rawCopy = s.acquireRawBuffer(neededBytes)
 		copy(rawCopy, srcSlice)
 	} else if d.fd >= 0 && d.maxsize > 0 {
 		if uint64(ch.offset) > uint64(d.maxsize) || neededU64 > uint64(d.maxsize)-uint64(ch.offset) {
@@ -1017,7 +1047,7 @@ func onPWStreamProcess(data uintptr) uintptr {
 			syncStart := dmaBufSyncStart | dmaBufSyncRead
 			_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, uintptr(d.fd), dmaBufIoctlSync, uintptr(unsafe.Pointer(&syncStart)))
 		}
-		rawCopy = make([]byte, neededBytes)
+		rawCopy = s.acquireRawBuffer(neededBytes)
 		copy(rawCopy, mapped[offset:offset+neededBytes])
 		if d.dataType == spaDataDmaBuf {
 			syncEnd := dmaBufSyncEnd | dmaBufSyncRead
@@ -1030,6 +1060,9 @@ func onPWStreamProcess(data uintptr) uintptr {
 
 	s.lastGrab = now
 	s.rawMu.Lock()
+	if s.pendingRaw != nil && cap(s.pendingRaw.data) > cap(s.spareRaw) {
+		s.spareRaw = s.pendingRaw.data[:0]
+	}
 	s.pendingRaw = &rawCapturedFrame{
 		data:   rawCopy,
 		format: vfmt,
@@ -1047,9 +1080,12 @@ func onPWStreamProcess(data uintptr) uintptr {
 }
 
 // ConvertSPAVideoFrameToRGBA converts a raw PipeWire video buffer (BGRx, BGRA, RGBx, RGBA, xRGB, ARGB, xBGR, ABGR, RGB, BGR)
-// into an `*image.RGBA`, capping output width to `maxWidth` (`<= 0` keeps full resolution; `2560` keeps 2.5K QHD razor-sharp
-// while making 3.5K/4K HiDPI Wayland desktop JPEG encoding 4x faster).
+// into an `*image.RGBA` using hardware SIMD (`AVX2`/`SSSE3`/`NEON`) and multi-core row striping, capping output width to `maxWidth`.
 func ConvertSPAVideoFrameToRGBA(raw []byte, vfmt uint32, srcW, srcH, stride, maxWidth int) *image.RGBA {
+	return convertSPAVideoFrameIntoRGBA(nil, raw, vfmt, srcW, srcH, stride, maxWidth)
+}
+
+func convertSPAVideoFrameIntoRGBA(dst *image.RGBA, raw []byte, vfmt uint32, srcW, srcH, stride, maxWidth int) *image.RGBA {
 	if srcW <= 0 || srcH <= 0 || len(raw) == 0 {
 		return nil
 	}
@@ -1072,103 +1108,108 @@ func ConvertSPAVideoFrameToRGBA(raw []byte, vfmt uint32, srcW, srcH, stride, max
 		}
 	}
 
-	img := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	img := dst
+	if img == nil || img.Rect.Min.X != 0 || img.Rect.Min.Y != 0 || img.Rect.Dx() != dstW || img.Rect.Dy() != dstH {
+		img = image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	}
 	pix := img.Pix
 	dstStride := img.Stride
 
-	for dy := 0; dy < dstH; dy++ {
-		sy := dy
-		if dstH != srcH {
-			sy = (dy * srcH) / dstH
-		}
-		if bottomUp {
-			sy = (srcH - 1) - sy
-		}
-		srcRow := raw[sy*absStride:]
-		dstRow := pix[dy*dstStride:]
-
-		if dstW == srcW {
-			switch vfmt {
-			case spaVideoFormatBGRx, spaVideoFormatBGRA:
-				for x := 0; x < dstW; x++ {
-					si := x * 4
-					di := x * 4
-					dstRow[di+0] = srcRow[si+2]
-					dstRow[di+1] = srcRow[si+1]
-					dstRow[di+2] = srcRow[si+0]
-					dstRow[di+3] = 255
-				}
-			case spaVideoFormatRGBx, spaVideoFormatRGBA:
-				for x := 0; x < dstW; x++ {
-					si := x * 4
-					di := x * 4
-					dstRow[di+0] = srcRow[si+0]
-					dstRow[di+1] = srcRow[si+1]
-					dstRow[di+2] = srcRow[si+2]
-					dstRow[di+3] = 255
-				}
-			case spaVideoFormatXRGB, spaVideoFormatARGB:
-				for x := 0; x < dstW; x++ {
-					si := x * 4
-					di := x * 4
-					dstRow[di+0] = srcRow[si+1]
-					dstRow[di+1] = srcRow[si+2]
-					dstRow[di+2] = srcRow[si+3]
-					dstRow[di+3] = 255
-				}
-			case spaVideoFormatXBGR, spaVideoFormatABGR:
-				for x := 0; x < dstW; x++ {
-					si := x * 4
-					di := x * 4
-					dstRow[di+0] = srcRow[si+3]
-					dstRow[di+1] = srcRow[si+2]
-					dstRow[di+2] = srcRow[si+1]
-					dstRow[di+3] = 255
-				}
-			case spaVideoFormatRGB:
-				for x := 0; x < dstW; x++ {
-					si := x * 3
-					di := x * 4
-					dstRow[di+0] = srcRow[si+0]
-					dstRow[di+1] = srcRow[si+1]
-					dstRow[di+2] = srcRow[si+2]
-					dstRow[di+3] = 255
-				}
-			case spaVideoFormatBGR:
-				for x := 0; x < dstW; x++ {
-					si := x * 3
-					di := x * 4
-					dstRow[di+0] = srcRow[si+2]
-					dstRow[di+1] = srcRow[si+1]
-					dstRow[di+2] = srcRow[si+0]
-					dstRow[di+3] = 255
-				}
-			}
+	// Precompute horizontal byte offsets when downscaling (> maxWidth).
+	var sxByteLUT []int32
+	var stackSXLUT [2560]int32
+	if dstW != srcW {
+		if dstW <= len(stackSXLUT) {
+			sxByteLUT = stackSXLUT[:dstW]
 		} else {
-			for dx := 0; dx < dstW; dx++ {
-				sx := (dx * srcW) / dstW
-				si := sx * bpp
-				di := dx * 4
+			sxByteLUT = make([]int32, dstW)
+		}
+		for dx := 0; dx < dstW; dx++ {
+			sxByteLUT[dx] = int32(((dx * srcW) / dstW) * bpp)
+		}
+	}
+
+	convertBand := func(y0, y1 int) {
+		for dy := y0; dy < y1; dy++ {
+			sy := dy
+			if dstH != srcH {
+				sy = (dy * srcH) / dstH
+			}
+			if bottomUp {
+				sy = (srcH - 1) - sy
+			}
+			srcRow := raw[sy*absStride:]
+			dstRow := pix[dy*dstStride : dy*dstStride+dstW*4]
+
+			if dstW == srcW {
 				switch vfmt {
 				case spaVideoFormatBGRx, spaVideoFormatBGRA:
-					dstRow[di+0], dstRow[di+1], dstRow[di+2], dstRow[di+3] = srcRow[si+2], srcRow[si+1], srcRow[si+0], 255
-				case spaVideoFormatRGBx, spaVideoFormatRGBA, spaVideoFormatRGB:
-					dstRow[di+0], dstRow[di+1], dstRow[di+2], dstRow[di+3] = srcRow[si+0], srcRow[si+1], srcRow[si+2], 255
+					simdimg.ConvertBGRAToRGBAOpaque(dstRow, srcRow[:dstW*4], dstW)
+				case spaVideoFormatRGBx, spaVideoFormatRGBA:
+					simdimg.CopyAndForceOpaqueRGBA(dstRow, srcRow[:dstW*4], dstW)
 				case spaVideoFormatXRGB, spaVideoFormatARGB:
-					dstRow[di+0], dstRow[di+1], dstRow[di+2], dstRow[di+3] = srcRow[si+1], srcRow[si+2], srcRow[si+3], 255
+					simdimg.ConvertARGBToRGBAOpaque(dstRow, srcRow[:dstW*4], dstW)
 				case spaVideoFormatXBGR, spaVideoFormatABGR:
-					dstRow[di+0], dstRow[di+1], dstRow[di+2], dstRow[di+3] = srcRow[si+3], srcRow[si+2], srcRow[si+1], 255
+					simdimg.ConvertABGRToRGBAOpaque(dstRow, srcRow[:dstW*4], dstW)
+				case spaVideoFormatRGB:
+					simdimg.ConvertRGB24ToRGBAOpaque(dstRow, srcRow[:dstW*3], dstW)
 				case spaVideoFormatBGR:
-					dstRow[di+0], dstRow[di+1], dstRow[di+2], dstRow[di+3] = srcRow[si+2], srcRow[si+1], srcRow[si+0], 255
+					simdimg.ConvertBGR24ToRGBAOpaque(dstRow, srcRow[:dstW*3], dstW)
+				}
+			} else {
+				for dx := 0; dx < dstW; dx++ {
+					si := int(sxByteLUT[dx])
+					di := dx * 4
+					switch vfmt {
+					case spaVideoFormatBGRx, spaVideoFormatBGRA:
+						dstRow[di+0], dstRow[di+1], dstRow[di+2], dstRow[di+3] = srcRow[si+2], srcRow[si+1], srcRow[si+0], 255
+					case spaVideoFormatRGBx, spaVideoFormatRGBA, spaVideoFormatRGB:
+						dstRow[di+0], dstRow[di+1], dstRow[di+2], dstRow[di+3] = srcRow[si+0], srcRow[si+1], srcRow[si+2], 255
+					case spaVideoFormatXRGB, spaVideoFormatARGB:
+						dstRow[di+0], dstRow[di+1], dstRow[di+2], dstRow[di+3] = srcRow[si+1], srcRow[si+2], srcRow[si+3], 255
+					case spaVideoFormatXBGR, spaVideoFormatABGR:
+						dstRow[di+0], dstRow[di+1], dstRow[di+2], dstRow[di+3] = srcRow[si+3], srcRow[si+2], srcRow[si+1], 255
+					case spaVideoFormatBGR:
+						dstRow[di+0], dstRow[di+1], dstRow[di+2], dstRow[di+3] = srcRow[si+2], srcRow[si+1], srcRow[si+0], 255
+					}
 				}
 			}
 		}
+	}
+
+	workers := 1
+	if dstW*dstH >= 512*384 && dstH >= 32 {
+		workers = min(8, max(1, runtime.NumCPU()))
+		if dstH < workers*16 {
+			workers = max(1, dstH/16)
+		}
+	}
+	if workers <= 1 {
+		convertBand(0, dstH)
+	} else {
+		var wg sync.WaitGroup
+		bandH := (dstH + workers - 1) / workers
+		for wi := 0; wi < workers; wi++ {
+			y0 := wi * bandH
+			if y0 >= dstH {
+				break
+			}
+			y1 := min(dstH, y0+bandH)
+			wg.Add(1)
+			go func(a, b int) {
+				defer wg.Done()
+				convertBand(a, b)
+			}(y0, y1)
+		}
+		wg.Wait()
 	}
 	return img
 }
 
 func (s *nativePipeWireStream) runEncodeLoop() {
 	var jpegBuf bytes.Buffer
+	var rgbaScratch *image.RGBA
+	var ycbcrScratch image.YCbCr
 	for {
 		select {
 		case <-s.stopCh:
@@ -1181,17 +1222,19 @@ func (s *nativePipeWireStream) runEncodeLoop() {
 			if rf == nil {
 				continue
 			}
-			rgba := ConvertSPAVideoFrameToRGBA(rf.data, rf.format, rf.width, rf.height, rf.stride, 2560)
-			if rgba == nil {
+			rgbaScratch = convertSPAVideoFrameIntoRGBA(rgbaScratch, rf.data, rf.format, rf.width, rf.height, rf.stride, 2560)
+			s.releaseRawBuffer(rf.data)
+			if rgbaScratch == nil {
 				continue
 			}
+			b := rgbaScratch.Bounds()
+			simdimg.FillYCbCr420FromRGBA(&ycbcrScratch, rgbaScratch, 0, 0, b.Dx(), b.Dy())
 			jpegBuf.Reset()
-			if err := jpeg.Encode(&jpegBuf, rgba, &jpeg.Options{Quality: s.jpegQuality}); err != nil {
+			if err := jpeg.Encode(&jpegBuf, &ycbcrScratch, &jpeg.Options{Quality: s.jpegQuality}); err != nil {
 				continue
 			}
 			jpg := make([]byte, jpegBuf.Len())
 			copy(jpg, jpegBuf.Bytes())
-			b := rgba.Bounds()
 
 			if s.owner != nil {
 				s.owner.frameMu.Lock()

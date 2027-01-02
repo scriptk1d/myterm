@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+// Copyright (c) 2026 scriptk1d
+
 /**
  * @file udp_p2p.go
  * @brief Pure-Go Zero-CGO Reliable Framed UDP Stream (`UDPStreamConn` / `UDPListener`),
@@ -16,6 +19,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math/bits"
 	"net"
 	"sort"
 	"strconv"
@@ -48,14 +52,14 @@ const (
 	udpPktSTUNReq  byte = 0x20
 	udpPktSTUNResp byte = 0x21
 
-	udpHeaderSize      = 28
-	udpMaxPayloadSize  = 1200 // 1228B total wire datagram <= 1280B IPv6 minimum MTU (zero IP fragmentation)
-	udpMaxInFlight     = 1280 // 1280 * 1200B = 1.536 MB sliding window (eliminates mid-keyframe window stalls at 60 FPS)
-	udpMaxOOO          = 1280
-	udpMaxWireSize     = udpHeaderSize + udpMaxPayloadSize
-	udpMaxRxBufferSize = 4 << 20 // 4 MiB per-stream rxBuf cap prevents OOM under slow reader
+	udpHeaderSize       = 28
+	udpMaxPayloadSize   = 1200 // 1228B total wire datagram <= 1280B IPv6 minimum MTU (zero IP fragmentation)
+	udpMaxInFlight      = 1280 // 1280 * 1200B = 1.536 MB sliding window (eliminates mid-keyframe window stalls at 60 FPS)
+	udpMaxOOO           = 1280
+	udpMaxWireSize      = udpHeaderSize + udpMaxPayloadSize
+	udpMaxRxBufferSize  = 4 << 20 // 4 MiB per-stream rxBuf cap prevents OOM under slow reader
 	udpMaxListenerConns = 128
-	udpKernelSockBuf  = 4 * 1024 * 1024 // 4 MB SO_RCVBUF / SO_SNDBUF prevents OS kernel burst drops on LAN UDP
+	udpKernelSockBuf    = 4 * 1024 * 1024 // 4 MB SO_RCVBUF / SO_SNDBUF prevents OS kernel burst drops on LAN UDP
 
 	// onLinkPreferenceWindow gives a directly attached L2 on-link subnet candidate up to 8 ms to beat
 	// an off-link / NAT-hairpinned candidate when both exist in peerCandidates (0 ms delay when already on-link).
@@ -399,6 +403,10 @@ func (c *UDPStreamConn) deliverWirePacket(pkt []byte) {
 	// 1. Process cumulative ACK + 64-bit SACK bitmap + Fast Retransmit detection
 	if ack > 1 || sack != 0 || pktType == udpPktACK || pktType == udpPktDATA || pktType == udpPktSYNACK {
 		var fastRetransmit []*udpTxSegment
+		highestSacked := ack
+		if sack != 0 {
+			highestSacked = ack + uint32(bits.Len64(sack))
+		}
 		c.txMu.Lock()
 		woke := false
 		for s, seg := range c.txUnacked {
@@ -417,10 +425,12 @@ func (c *UDPStreamConn) deliverWirePacket(pkt []byte) {
 					continue
 				}
 			}
-			// If a later packet was SACKed, increment gap count for fast retransmit
-			if sack != 0 && s >= ack {
+			// Only segments strictly below the highest SACKed sequence (`s < highestSacked`) were overtaken
+			// by a later arrived packet; segments beyond `ack+64` are simply outside the 64-bit bitmap.
+			if sack != 0 && s >= ack && s < highestSacked {
 				seg.gapCounts++
-				if seg.gapCounts == 2 && time.Since(seg.sentAt) >= 8*time.Millisecond {
+				if seg.gapCounts >= 3 && time.Since(seg.sentAt) >= 6*time.Millisecond && len(fastRetransmit) < 16 {
+					seg.gapCounts = 0
 					seg.sentAt = time.Now()
 					seg.refs.Add(1)
 					fastRetransmit = append(fastRetransmit, seg)
@@ -461,7 +471,14 @@ func (c *UDPStreamConn) deliverWirePacket(pkt []byte) {
 		}
 		c.rxCond.Broadcast()
 		c.rxMu.Unlock()
-		c.sendPureAck()
+		if seq == 0 {
+			c.txMu.Lock()
+			c.writeClosed = true
+			c.txCond.Broadcast()
+			c.txMu.Unlock()
+		} else {
+			c.sendPureAck()
+		}
 
 	case udpPktDATA:
 		if len(payload) == 0 {
@@ -745,6 +762,11 @@ func (c *UDPStreamConn) Close() error {
 	c.closeOnce.Do(func() {
 		c.txMu.Lock()
 		finSeq := c.txNextSeq
+		if len(c.txUnacked) > 0 {
+			// Unacknowledged segments are about to be discarded without retransmission;
+			// emit abortive FIN (`seq = 0`) so the peer unblocks immediately instead of waiting on gaps.
+			finSeq = 0
+		}
 		c.txMu.Unlock()
 		ackVal, sackVal := c.currentAckState()
 		_ = c.sendControlPacket(udpPktFIN, finSeq, ackVal, sackVal)
@@ -774,7 +796,7 @@ func (c *UDPStreamConn) Close() error {
 	return nil
 }
 
-func (c *UDPStreamConn) LocalAddr() net.Addr  { return c.pconn.LocalAddr() }
+func (c *UDPStreamConn) LocalAddr() net.Addr { return c.pconn.LocalAddr() }
 func (c *UDPStreamConn) RemoteAddr() net.Addr {
 	if p := c.peerAddr.Load(); p != nil {
 		return p
@@ -863,13 +885,13 @@ type udpSYNRateBucket struct {
 }
 
 type UDPListener struct {
-	pconn     net.PacketConn
-	mu        sync.Mutex
-	conns     map[udpDemuxKey]*UDPStreamConn
-	synByIP   map[[16]byte]udpSYNRateBucket
-	acceptCh  chan *UDPStreamConn
-	closedCh  chan struct{}
-	once      sync.Once
+	pconn    net.PacketConn
+	mu       sync.Mutex
+	conns    map[udpDemuxKey]*UDPStreamConn
+	synByIP  map[[16]byte]udpSYNRateBucket
+	acceptCh chan *UDPStreamConn
+	closedCh chan struct{}
+	once     sync.Once
 }
 
 var _ net.Listener = (*UDPListener)(nil)
@@ -951,10 +973,15 @@ func (l *UDPListener) demuxLoop() {
 			}
 			continue
 		}
+		sendStatelessFIN := existing == nil && (pktType == udpPktDATA || pktType == udpPktPING) && l.allowSYNLocked(key.ip, time.Now().Unix())
 		l.mu.Unlock()
 
 		if existing != nil {
 			existing.deliverWirePacket(buf[:n])
+		} else if sendStatelessFIN {
+			var finHdr [udpHeaderSize]byte
+			encodeMUDPPacketInto(finHdr[:], connID, udpPktFIN, 0, 0, 0, nil)
+			_, _ = l.pconn.WriteTo(finHdr[:], uaddr)
 		}
 	}
 }

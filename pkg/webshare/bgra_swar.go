@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+// Copyright (c) 2026 scriptk1d
+
 /**
  * @file bgra_swar.go
- * @brief Cross-platform 64-bit word SWAR (`SIMD Within A Register`, 2 pixels/word, 4x unrolled) multi-core
- *        `BGRA -> RGBA` display surface & dirty-rectangle converter, DXGI hardware pointer shape decoders
- *        (`MONOCHROME`, `COLOR`, `MASKED_COLOR`), and shared out-of-band cursor / move-rect capture types.
+ * @brief Cross-platform hardware SIMD (`AVX2`/`SSSE3` on amd64, `NEON` on arm64, 64-bit SWAR fallback)
+ *        multi-core `BGRA -> RGBA` display surface & dirty-rectangle converter, DXGI hardware pointer shape
+ *        decoders (`MONOCHROME`, `COLOR`, `MASKED_COLOR`), and shared out-of-band cursor / move-rect capture types.
  * @ingroup webshare
  */
 package webshare
@@ -11,7 +14,7 @@ import (
 	"encoding/binary"
 	"image"
 	"image/color"
-	"runtime"
+	"myterm/pkg/simdimg"
 	"sync"
 )
 
@@ -132,34 +135,15 @@ func swarBGRA2PixelsPreserveAlpha(w64 uint64) uint64 {
 }
 
 func convertBGRARowOpaque(dRow, sRow []byte) {
-	n := len(dRow)
-	i := 0
-	// 4x unrolled 64-bit SWAR loop: processes 8 pixels (32 bytes) per iteration
-	for ; i+32 <= n; i += 32 {
-		w0 := binary.LittleEndian.Uint64(sRow[i : i+8])
-		w1 := binary.LittleEndian.Uint64(sRow[i+8 : i+16])
-		w2 := binary.LittleEndian.Uint64(sRow[i+16 : i+24])
-		w3 := binary.LittleEndian.Uint64(sRow[i+24 : i+32])
-		binary.LittleEndian.PutUint64(dRow[i:i+8], swarBGRA2PixelsToOpaqueRGBA(w0))
-		binary.LittleEndian.PutUint64(dRow[i+8:i+16], swarBGRA2PixelsToOpaqueRGBA(w1))
-		binary.LittleEndian.PutUint64(dRow[i+16:i+24], swarBGRA2PixelsToOpaqueRGBA(w2))
-		binary.LittleEndian.PutUint64(dRow[i+24:i+32], swarBGRA2PixelsToOpaqueRGBA(w3))
+	nPx := min(len(dRow), len(sRow)) / 4
+	if nPx <= 0 {
+		return
 	}
-	for ; i+8 <= n; i += 8 {
-		w0 := binary.LittleEndian.Uint64(sRow[i : i+8])
-		binary.LittleEndian.PutUint64(dRow[i:i+8], swarBGRA2PixelsToOpaqueRGBA(w0))
-	}
-	for ; i+4 <= n; i += 4 {
-		b, g, r := sRow[i], sRow[i+1], sRow[i+2]
-		dRow[i] = r
-		dRow[i+1] = g
-		dRow[i+2] = b
-		dRow[i+3] = 0xFF
-	}
+	simdimg.ConvertBGRAToRGBAOpaque(dRow, sRow, nPx)
 }
 
 // ConvertBGRAStrideToRGBA unswizzles a full `width x height` BGRA surface with arbitrary `srcPitch` into `dst`
-// using 64-bit SWAR register operations across parallel CPU cores on large (`>= 512x512`) frames.
+// using hardware SIMD (`AVX2`/`SSSE3`/`NEON`) and parallel CPU cores on large (`>= 512x384`) frames.
 func ConvertBGRAStrideToRGBA(dst *image.RGBA, src []byte, width, height, srcPitch int) *image.RGBA {
 	if width <= 0 || height <= 0 {
 		return dst
@@ -167,67 +151,12 @@ func ConvertBGRAStrideToRGBA(dst *image.RGBA, src []byte, width, height, srcPitc
 	if dst == nil || dst.Rect.Min.X != 0 || dst.Rect.Min.Y != 0 || dst.Rect.Dx() != width || dst.Rect.Dy() != height {
 		dst = image.NewRGBA(image.Rect(0, 0, width, height))
 	}
-	return ConvertBGRAStrideRectToRGBA(dst, src, width, height, srcPitch, image.Rect(0, 0, width, height))
+	return simdimg.ConvertBGRAStrideRectToRGBA(dst, src, width, height, srcPitch, image.Rect(0, 0, width, height))
 }
 
 // ConvertBGRAStrideRectToRGBA unswizzles only the clamped sub-rectangle `rect` from a `srcPitch` BGRA surface into `dst`.
 func ConvertBGRAStrideRectToRGBA(dst *image.RGBA, src []byte, fullW, fullH, srcPitch int, rect image.Rectangle) *image.RGBA {
-	if dst == nil || fullW <= 0 || fullH <= 0 || srcPitch < fullW*4 {
-		return dst
-	}
-	clamped := rect.Intersect(image.Rect(0, 0, fullW, fullH)).Intersect(dst.Bounds())
-	if clamped.Empty() {
-		return dst
-	}
-	needLen := (clamped.Max.Y-1)*srcPitch + clamped.Max.X*4
-	if len(src) < needLen {
-		return dst
-	}
-
-	rw := clamped.Dx()
-	rh := clamped.Dy()
-	rowBytes := rw * 4
-	dstPix := dst.Pix
-	dstStride := dst.Stride
-
-	workers := 1
-	if rw*rh >= 512*384 {
-		workers = min(8, max(1, runtime.NumCPU()))
-		if rh < workers*16 {
-			workers = max(1, rh/16)
-		}
-	}
-
-	convertBand := func(yStart, yEnd int) {
-		xByteOff := clamped.Min.X * 4
-		for y := yStart; y < yEnd; y++ {
-			sOff := y*srcPitch + xByteOff
-			dOff := y*dstStride + xByteOff
-			convertBGRARowOpaque(dstPix[dOff:dOff+rowBytes], src[sOff:sOff+rowBytes])
-		}
-	}
-
-	if workers <= 1 {
-		convertBand(clamped.Min.Y, clamped.Max.Y)
-		return dst
-	}
-
-	var wg sync.WaitGroup
-	bandH := (rh + workers - 1) / workers
-	for wi := 0; wi < workers; wi++ {
-		y0 := clamped.Min.Y + wi*bandH
-		if y0 >= clamped.Max.Y {
-			break
-		}
-		y1 := min(clamped.Max.Y, y0+bandH)
-		wg.Add(1)
-		go func(a, b int) {
-			defer wg.Done()
-			convertBand(a, b)
-		}(y0, y1)
-	}
-	wg.Wait()
-	return dst
+	return simdimg.ConvertBGRAStrideRectToRGBA(dst, src, fullW, fullH, srcPitch, rect)
 }
 
 // DecodeDXGIPointerShapeToRGBA decodes all three Windows `IDXGIOutputDuplication::GetFramePointerShape` formats
@@ -247,17 +176,7 @@ func DecodeDXGIPointerShapeToRGBA(shapeType uint32, width, height, pitch int, bu
 		for y := 0; y < height; y++ {
 			sRow := buf[y*pitch : y*pitch+rowBytes]
 			dRow := out.Pix[y*out.Stride : y*out.Stride+rowBytes]
-			i := 0
-			for ; i+8 <= rowBytes; i += 8 {
-				w64 := binary.LittleEndian.Uint64(sRow[i : i+8])
-				binary.LittleEndian.PutUint64(dRow[i:i+8], swarBGRA2PixelsPreserveAlpha(w64))
-			}
-			for ; i+4 <= rowBytes; i += 4 {
-				dRow[i] = sRow[i+2]
-				dRow[i+1] = sRow[i+1]
-				dRow[i+2] = sRow[i]
-				dRow[i+3] = sRow[i+3]
-			}
+			simdimg.ConvertBGRAToRGBAStraight(dRow, sRow, width)
 		}
 		return out
 

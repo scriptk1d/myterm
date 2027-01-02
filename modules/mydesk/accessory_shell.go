@@ -272,9 +272,10 @@ func (d *accessoryIndicatorDriver) syncUIOnMain() {
 	// Show floating topmost pill whenever:
 	// 1. An incoming viewer approval request is pending, OR
 	// 2. One or more remote viewers are connected, OR
-	// 3. No system tray is available on this desktop session while the background host is actively listening.
+	// 3. On Linux desktops (e.g. vanilla GNOME Shell where D-Bus StatusNotifierItem succeeds even though no tray
+	//    host is rendered) or when no system tray is available while the background host is actively listening/blocked.
 	needPill := (st.Phase == "running" || st.Phase == "blocked") &&
-		(len(pend) > 0 || len(viewers) > 0 || (tr == nil && st.Phase == "running"))
+		(len(pend) > 0 || len(viewers) > 0 || runtime.GOOS == "linux" || tr == nil)
 
 	if !needPill {
 		if pw != nil {
@@ -312,6 +313,16 @@ func (d *accessoryIndicatorDriver) syncUIOnMain() {
 		d.reqIDSig.Set(0)
 		d.hasReqSig.Set(false)
 		d.hasViewSig.Set(true)
+	} else if st.Phase == "blocked" {
+		d.titleSig.Set("MyDesk Paused")
+		reason := strings.TrimSpace(st.ReasonCode)
+		if reason == "" {
+			reason = "Desktop Unavailable"
+		}
+		d.peerSig.Set("ID " + st.DeviceID + " · " + reason)
+		d.reqIDSig.Set(0)
+		d.hasReqSig.Set(false)
+		d.hasViewSig.Set(false)
 	} else {
 		d.titleSig.Set("MyDesk Background Active")
 		d.peerSig.Set("ID " + st.DeviceID + " · " + st.ListenAddr)

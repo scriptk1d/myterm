@@ -48,6 +48,16 @@ func (s *HostServer) SetRevocationCallback(fn func(reasonCode, detail string)) {
 	s.prepMu.Unlock()
 }
 
+// SetAllowViewOnlyDowngrade updates the persisted view-only fallback policy on `HostServer` during live config reloads.
+func (s *HostServer) SetAllowViewOnlyDowngrade(allow bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.cfg.AllowViewOnlyDowngrade = allow
+	s.mu.Unlock()
+}
+
 // IsViewOnlyDowngraded reports whether the active HostServer session was explicitly downgraded to view-only
 // because the OS granted screen capture without input permission while `AllowViewOnlyDowngrade` was true.
 func (s *HostServer) IsViewOnlyDowngraded() bool {
@@ -255,7 +265,8 @@ func (s *HostServer) StartTwoPhase(ctx context.Context, cfg HostConfig, onPhase 
 						return "", context.Canceled
 					}
 					msg := prepErr.Error()
-					if strings.Contains(msg, "取消") || strings.Contains(msg, "拒绝") || strings.Contains(strings.ToLower(msg), "denied") || strings.Contains(strings.ToLower(msg), "cancel") {
+					lowMsg := strings.ToLower(msg)
+					if strings.Contains(msg, "取消") || strings.Contains(msg, "拒绝") || strings.Contains(lowMsg, "denied") || strings.Contains(lowMsg, "cancel") {
 						return "", &HostStartError{
 							ExitCode:   11,
 							ReasonCode: "ERR_PERMISSION_DENIED",
@@ -339,7 +350,9 @@ func (s *HostServer) StartTwoPhase(ctx context.Context, cfg HostConfig, onPhase 
 			ownInp = true
 		}
 	}
-	if wb, ok := inp.(interface{ BindWaylandCapturer(*webshare.HostScreenCapturer) }); ok && s.capturer != nil {
+	if wb, ok := inp.(interface {
+		BindWaylandCapturer(*webshare.HostScreenCapturer)
+	}); ok && s.capturer != nil {
 		wb.BindWaylandCapturer(s.capturer)
 	}
 

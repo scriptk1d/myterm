@@ -6,7 +6,7 @@
  * @file h264_native_unix.go
  * @brief Zero-CGO (CGO_ENABLED=0) in-process H.264 decoders on Linux & macOS via ebitengine/purego:
  *          1. macOS Apple VideoToolbox hardware H.264 decoder (zero external deps),
- *          2. FFmpeg libavcodec + libavutil (FFmpeg 4..8+ dynamic discovery, low_delay option, EAGAIN handling),
+ *          2. FFmpeg libavcodec + libavutil (FFmpeg 4..8+ version-matched multiarch discovery, H.264 codec presence check, low_delay option),
  *          3. OpenH264 (libopenh264.so.5..8 / .dylib) WebRTC DecodeFrameNoDelay with ABI major-version guard.
  * @ingroup adb
  */
@@ -27,18 +27,25 @@ import (
 )
 
 func newPlatformH264Decoder() (H264Decoder, error) {
+	var errs []string
 	if runtime.GOOS == "darwin" {
 		if dec, err := tryNewVideoToolboxH264Decoder(); err == nil && dec != nil {
 			return dec, nil
+		} else if err != nil {
+			errs = append(errs, "videotoolbox: "+err.Error())
 		}
 	}
 	if dec, err := tryNewAVCodecH264Decoder(); err == nil && dec != nil {
 		return dec, nil
+	} else if err != nil {
+		errs = append(errs, "avcodec: "+err.Error())
 	}
 	if dec, err := tryNewOpenH264Decoder(); err == nil && dec != nil {
 		return dec, nil
+	} else if err != nil {
+		errs = append(errs, "openh264: "+err.Error())
 	}
-	return nil, errors.New("adb: no in-process native H.264 library available")
+	return nil, fmt.Errorf("adb: no in-process native H.264 library available (%s)", strings.Join(errs, "; "))
 }
 
 func dlopenFirstAvailable(candidates []string) (uintptr, error) {
@@ -68,6 +75,27 @@ func appendGlobMatches(dst []string, patterns ...string) []string {
 		}
 	}
 	return dst
+}
+
+func linuxSharedLibCandidates(soname string) []string {
+	out := []string{
+		soname,
+		"/lib/x86_64-linux-gnu/" + soname,
+		"/usr/lib/x86_64-linux-gnu/" + soname,
+		"/lib/aarch64-linux-gnu/" + soname,
+		"/usr/lib/aarch64-linux-gnu/" + soname,
+		"/usr/lib64/" + soname,
+		"/usr/lib/" + soname,
+		"/usr/local/lib64/" + soname,
+		"/usr/local/lib/" + soname,
+	}
+	out = appendGlobMatches(out,
+		"/lib/*-linux-gnu/"+soname+".*",
+		"/usr/lib/*-linux-gnu/"+soname+".*",
+		"/usr/lib64/"+soname+".*",
+		"/usr/lib/"+soname+".*",
+	)
+	return out
 }
 
 // ============================================================================
@@ -139,13 +167,9 @@ func ensureOpenH264Loaded() error {
 				"/usr/local/lib/libopenh264.dylib",
 			)
 		} else {
-			cands = append(cands,
-				"libopenh264.so.8",
-				"libopenh264.so.7",
-				"libopenh264.so.6",
-				"libopenh264.so.5",
-				"libopenh264.so",
-			)
+			for _, ver := range []string{"libopenh264.so.8", "libopenh264.so.7", "libopenh264.so.6", "libopenh264.so.5", "libopenh264.so"} {
+				cands = append(cands, linuxSharedLibCandidates(ver)...)
+			}
 			cands = appendGlobMatches(cands,
 				"/usr/lib/libopenh264.so*",
 				"/usr/lib64/libopenh264.so*",
@@ -345,41 +369,34 @@ func ensureAVCodecLoaded() error {
 			avcodec []string
 		}
 		var pairs []libPair
+		if envUtil, envCodec := strings.TrimSpace(os.Getenv("MYTERM_LIBAVUTIL_PATH")), strings.TrimSpace(os.Getenv("MYTERM_LIBAVCODEC_PATH")); envUtil != "" && envCodec != "" {
+			pairs = append(pairs, libPair{avutil: []string{envUtil}, avcodec: []string{envCodec}})
+		}
 		if runtime.GOOS == "darwin" {
-			pairs = []libPair{
-				{
-					avutil:  []string{"/opt/homebrew/lib/libavutil.dylib", "/usr/local/lib/libavutil.dylib", "libavutil.dylib"},
-					avcodec: []string{"/opt/homebrew/lib/libavcodec.dylib", "/usr/local/lib/libavcodec.dylib", "libavcodec.dylib"},
-				},
-			}
+			pairs = append(pairs, libPair{
+				avutil:  []string{"/opt/homebrew/lib/libavutil.dylib", "/usr/local/lib/libavutil.dylib", "libavutil.dylib"},
+				avcodec: []string{"/opt/homebrew/lib/libavcodec.dylib", "/usr/local/lib/libavcodec.dylib", "libavcodec.dylib"},
+			})
 		} else {
-			pairs = []libPair{
-				{avutil: []string{"libavutil.so.61"}, avcodec: []string{"libavcodec.so.63"}},
-				{avutil: []string{"libavutil.so.60"}, avcodec: []string{"libavcodec.so.62"}},
-				{avutil: []string{"libavutil.so.59"}, avcodec: []string{"libavcodec.so.61"}},
-				{avutil: []string{"libavutil.so.58"}, avcodec: []string{"libavcodec.so.60"}},
-				{
-					avutil:  []string{"libavutil.so.57", "/lib/x86_64-linux-gnu/libavutil.so.57", "/lib/aarch64-linux-gnu/libavutil.so.57"},
-					avcodec: []string{"libavcodec.so.59", "/lib/x86_64-linux-gnu/libavcodec.so.59", "/lib/aarch64-linux-gnu/libavcodec.so.59"},
-				},
-				{avutil: []string{"libavutil.so.56"}, avcodec: []string{"libavcodec.so.58"}},
-				{
-					avutil: appendGlobMatches(
-						[]string{"libavutil.so"},
-						"/usr/lib/libavutil.so*",
-						"/usr/lib64/libavutil.so*",
-						"/lib/*-linux-gnu/libavutil.so*",
-						"/usr/lib/*-linux-gnu/libavutil.so*",
-					),
-					avcodec: appendGlobMatches(
-						[]string{"libavcodec.so"},
-						"/usr/lib/libavcodec.so*",
-						"/usr/lib64/libavcodec.so*",
-						"/lib/*-linux-gnu/libavcodec.so*",
-						"/usr/lib/*-linux-gnu/libavcodec.so*",
-					),
-				},
+			// Strictly pair matching FFmpeg ABI major versions across Debian/Ubuntu/Arch/Fedora/RHEL/Nix multiarch dirs.
+			versionPairs := [][2]string{
+				{"libavutil.so.61", "libavcodec.so.63"},
+				{"libavutil.so.60", "libavcodec.so.62"},
+				{"libavutil.so.59", "libavcodec.so.61"},
+				{"libavutil.so.58", "libavcodec.so.60"},
+				{"libavutil.so.57", "libavcodec.so.59"},
+				{"libavutil.so.56", "libavcodec.so.58"},
 			}
+			for _, vp := range versionPairs {
+				pairs = append(pairs, libPair{
+					avutil:  linuxSharedLibCandidates(vp[0]),
+					avcodec: linuxSharedLibCandidates(vp[1]),
+				})
+			}
+			pairs = append(pairs, libPair{
+				avutil:  linuxSharedLibCandidates("libavutil.so"),
+				avcodec: linuxSharedLibCandidates("libavcodec.so"),
+			})
 		}
 
 		var uH, cH uintptr
@@ -393,6 +410,19 @@ func ensureAVCodecLoaded() error {
 			ch, e2 := dlopenFirstAvailable(p.avcodec)
 			if e2 != nil {
 				lastErr = e2
+				continue
+			}
+			// Verify that this libavcodec build actually includes the H.264 decoder
+			// (e.g. skip stripped distro `libavcodec-free` if a full build exists elsewhere).
+			findSym, fErr := purego.Dlsym(ch, "avcodec_find_decoder")
+			if fErr != nil || findSym == 0 {
+				lastErr = errors.New("missing avcodec_find_decoder")
+				continue
+			}
+			var probeFind func(id int32) uintptr
+			purego.RegisterFunc(&probeFind, findSym)
+			if probeFind(avCodecIDH264) == 0 {
+				lastErr = errors.New("loaded libavcodec lacks H.264 decoder support")
 				continue
 			}
 			uH, cH = uh, ch

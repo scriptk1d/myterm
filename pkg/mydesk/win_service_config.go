@@ -63,6 +63,30 @@ type ServiceHostFileConfig struct {
 	DiscoveryPort          int    `json:"discovery_port,omitempty"`
 }
 
+// ServiceFileConfigFromHostConfig converts an in-memory `HostConfig` into a `ServiceHostFileConfig` ready for DPAPI sealing.
+func ServiceFileConfigFromHostConfig(cfg HostConfig) ServiceHostFileConfig {
+	return ServiceHostFileConfig{
+		BindAddr:               strings.TrimSpace(cfg.BindAddr),
+		DeviceID:               strings.TrimSpace(cfg.DeviceID),
+		AccessPassword:         strings.TrimSpace(cfg.AccessPassword),
+		AllowInput:             cfg.AllowInput,
+		AllowFiles:             cfg.AllowFiles,
+		AllowShell:             cfg.AllowShell,
+		RequireApproval:        cfg.RequireApproval,
+		AllowMultipleViewers:   cfg.AllowMultipleViewers,
+		AutoConsoleHandoff:     cfg.AutoConsoleHandoff,
+		AllowViewOnlyDowngrade: cfg.AllowViewOnlyDowngrade,
+		PreferUDPP2P:           !cfg.DisableUDP,
+		SharedRootDir:          strings.TrimSpace(cfg.SharedRootDir),
+		SourceDisplay:          strings.TrimSpace(cfg.SourceDisplay),
+		QualityMode:            strings.TrimSpace(cfg.QualityMode),
+		TargetFPS:              cfg.TargetFPS,
+		RelayAddr:              strings.TrimSpace(cfg.RelayAddr),
+		RelayToken:             strings.TrimSpace(cfg.RelayToken),
+		DiscoveryPort:          cfg.DiscoveryPort,
+	}
+}
+
 // ToHostConfig converts an unsealed in-memory `ServiceHostFileConfig` into a runtime `HostConfig`.
 func (sc ServiceHostFileConfig) ToHostConfig() HostConfig {
 	bind := strings.TrimSpace(sc.BindAddr)
@@ -243,7 +267,8 @@ func LoadMyDeskServiceConfigFile(path string) (ServiceHostFileConfig, error) {
 }
 
 type winWorkerIPCHandler struct {
-	srv *HostServer
+	srv        *HostServer
+	configPath string
 }
 
 func (h *winWorkerIPCHandler) buildStatus() ServiceStatusSnapshot {
@@ -369,6 +394,13 @@ func (h *winWorkerIPCHandler) HandleControlIPC(_ context.Context, req ControlIPC
 			Viewers:          viewers,
 			PendingApprovals: pend,
 		}
+	case "restart":
+		if h.srv != nil && strings.TrimSpace(h.configPath) != "" {
+			if updated, err := LoadMyDeskServiceConfigFile(h.configPath); err == nil {
+				_, _ = h.srv.Start(updated.ToHostConfig())
+			}
+		}
+		return ControlIPCResponse{OK: true, ExitCode: 0, Status: h.buildStatus()}
 	case "kick_viewer":
 		if h.srv != nil {
 			h.srv.KickViewer(req.ViewerID)
@@ -399,6 +431,31 @@ func (h *winWorkerIPCHandler) HandleControlIPC(_ context.Context, req ControlIPC
 		st.Controllable = false
 		return ControlIPCResponse{OK: true, ExitCode: 0, Status: st}
 	case "reload_config":
+		if h.srv != nil && strings.TrimSpace(h.configPath) != "" {
+			if updated, err := LoadMyDeskServiceConfigFile(h.configPath); err == nil {
+				h.srv.SetAllowInput(updated.AllowInput)
+				h.srv.SetAllowFiles(updated.AllowFiles)
+				h.srv.SetAllowShell(updated.AllowShell)
+				h.srv.SetRequireApproval(updated.RequireApproval)
+				h.srv.SetAllowMultipleViewers(updated.AllowMultipleViewers)
+				h.srv.SetAutoConsoleHandoff(updated.AutoConsoleHandoff)
+				h.srv.SetAllowViewOnlyDowngrade(updated.AllowViewOnlyDowngrade)
+				h.srv.SetSharedRootDir(updated.SharedRootDir)
+				if updated.QualityMode != "" {
+					h.srv.SetQualityMode(updated.QualityMode)
+				}
+				if updated.TargetFPS > 0 {
+					h.srv.SetTargetFPS(updated.TargetFPS)
+				}
+				if strings.TrimSpace(updated.AccessPassword) != "" {
+					_ = h.srv.SetAccessPassword(updated.AccessPassword)
+				}
+				if NormalizeDeviceID(updated.DeviceID) != "" {
+					_, _ = h.srv.SetDeviceID(updated.DeviceID)
+				}
+				_ = h.srv.SetRelayConfig(updated.RelayAddr, updated.RelayToken)
+			}
+		}
 		return ControlIPCResponse{OK: true, ExitCode: 0, Status: h.buildStatus()}
 	default:
 		return ControlIPCResponse{OK: false, ExitCode: 11, ReasonCode: "ERR_FORBIDDEN_METHOD", Error: "unsupported method"}
@@ -429,7 +486,7 @@ func RunSessionHostFromConfigFile(ctx context.Context, configPath string) error 
 	defer srv.Stop()
 
 	if workerSock := DefaultSystemWorkerControlSocketPath(); workerSock != "" {
-		if ipcSrv, iErr := StartControlIPCServer(workerSock, &winWorkerIPCHandler{srv: srv}); iErr == nil {
+		if ipcSrv, iErr := StartControlIPCServer(workerSock, &winWorkerIPCHandler{srv: srv, configPath: cleanPath}); iErr == nil {
 			defer func() { _ = ipcSrv.Close() }()
 		}
 	}
@@ -468,7 +525,11 @@ func RunSessionHostFromConfigFile(ctx context.Context, configPath string) error 
 				srv.SetRequireApproval(cfg.RequireApproval)
 				srv.SetAllowMultipleViewers(cfg.AllowMultipleViewers)
 				srv.SetAutoConsoleHandoff(cfg.AutoConsoleHandoff)
+				srv.SetAllowViewOnlyDowngrade(cfg.AllowViewOnlyDowngrade)
 				srv.SetSharedRootDir(cfg.SharedRootDir)
+				if cfg.QualityMode != "" {
+					srv.SetQualityMode(cfg.QualityMode)
+				}
 				if cfg.TargetFPS > 0 {
 					srv.SetTargetFPS(cfg.TargetFPS)
 				}

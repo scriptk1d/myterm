@@ -297,7 +297,7 @@ func MRDPWireStatusName(status uint8) string {
 
 // MRDPMsgTypeName returns a human-readable wire identifier for an encrypted MRDP v1 record opcode.
 func MRDPMsgTypeName(msgType uint8) string {
-	switch msgType {
+	switch msgType & 0x7F {
 	case MsgFramePatch:
 		return "FRAME_PATCH(0x01)"
 	case MsgFrameAck:
@@ -375,6 +375,18 @@ func FormatProtoCaps(caps uint32) string {
 	}
 	if (caps & ProtoCapStatusV2) != 0 {
 		names = append(names, "StatusV2")
+	}
+	if (caps & ProtoCapZstdRecord) != 0 {
+		names = append(names, "ZstdRecord")
+	}
+	if (caps & ProtoCapAES256GCM) != 0 {
+		names = append(names, "AES256GCM")
+	}
+	if (caps & ProtoCapBinaryVFS) != 0 {
+		names = append(names, "BinaryVFS")
+	}
+	if (caps & ProtoCapEncBanner) != 0 {
+		names = append(names, "EncBanner")
 	}
 	if len(names) == 0 {
 		return fmt.Sprintf("0x%x", caps)

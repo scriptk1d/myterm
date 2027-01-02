@@ -54,7 +54,7 @@ const (
 	StatusTimeout                StatusCode = "MRDP-504" // Transport dial or handshake timed out
 	StatusDesktopDisconnected    StatusCode = "MRDP-505" // Remote Windows RDP 3389 disconnected without active console display surface
 	StatusDesktopLockedNoService StatusCode = "MRDP-506" // Remote Windows on Winlogon lock/UAC secure desktop without LocalSystem service
-	StatusAEADIntegrity          StatusCode = "MRDP-507" // ChaCha20-Poly1305 AEAD authentication tag mismatch or corrupted record frame
+	StatusAEADIntegrity          StatusCode = "MRDP-507" // AEAD authentication tag mismatch or corrupted record frame
 	StatusHeartbeatTimeout       StatusCode = "MRDP-508" // Active E2EE session keepalive watchdog timed out (>4.5s without peer response)
 
 	// Public NAT Relay Hub (`MRLY-*`) Status Codes
@@ -121,11 +121,16 @@ const (
 // Negotiable MRDP v1 wire extension capability bitmask advertised in `ServerBanner.ProtoCaps` and `ClientBanner.ProtoCaps`.
 // Omitted (`0`) on pre-v1.48 peers so mixed-version connections downgrade cleanly without unknown-opcode frame drops.
 const (
-	ProtoCapCopyRect  uint32 = 1 << 0 // Supports `tileEncCopyRect = 0x04` translational motion-vector delta bands
-	ProtoCapOOBCursor uint32 = 1 << 1 // Supports `MsgCursorPos = 0x0D` and `MsgCursorShape = 0x0E` hardware cursor channel
-	ProtoCapStatusV2  uint32 = 1 << 2 // Supports `0x10` (`MRDP-102`) pre-approval progress byte and `0x05` (`MRDP-408`) timeout byte
+	ProtoCapCopyRect   uint32 = 1 << 0 // Supports `tileEncCopyRect = 0x04` translational motion-vector delta bands
+	ProtoCapOOBCursor  uint32 = 1 << 1 // Supports `MsgCursorPos = 0x0D` and `MsgCursorShape = 0x0E` hardware cursor channel
+	ProtoCapStatusV2   uint32 = 1 << 2 // Supports `0x10` (`MRDP-102`) pre-approval progress byte and `0x05` (`MRDP-408`) timeout byte
+	ProtoCapZstdRecord uint32 = 1 << 3 // Supports adaptive Zstandard record-layer compression (`msgType | 0x80`)
+	ProtoCapAES256GCM  uint32 = 1 << 4 // Supports hardware-accelerated `AES-256-GCM` AEAD record cipher when both CPUs have AES/CLMUL
+	ProtoCapBinaryVFS  uint32 = 1 << 5 // Supports zero-Base64 compact binary envelope (`0x00` prefix) for VFS & File Clipboard chunks
+	ProtoCapEncBanner  uint32 = 1 << 6 // Supports AEAD-encrypted `ClientBanner` (`ENC1` envelope) during MRDP handshake
 
-	ProtoCapsCurrent uint32 = ProtoCapCopyRect | ProtoCapOOBCursor | ProtoCapStatusV2
+	ProtoCapsCurrent uint32 = ProtoCapCopyRect | ProtoCapOOBCursor | ProtoCapStatusV2 |
+		ProtoCapZstdRecord | ProtoCapBinaryVFS | ProtoCapEncBanner
 )
 
 // ErrApprovalTimeout indicates that password verification succeeded, but the remote Host operator did not click Approve within 30s.
@@ -134,7 +139,7 @@ var ErrApprovalTimeout = errors.New("mydesk: remote host user did not respond to
 // ErrSessionClosedByHost indicates that the remote Host or operator explicitly closed an active E2EE session via MsgDisconnect (0x36).
 var ErrSessionClosedByHost = errors.New("mydesk: remote host closed session")
 
-// ErrAEADIntegrity indicates that ChaCha20-Poly1305 record authentication or framing failed mid-stream.
+// ErrAEADIntegrity indicates that AEAD record authentication, decompression, or framing failed mid-stream.
 var ErrAEADIntegrity = errors.New("mydesk: encrypted stream AEAD authentication failed")
 
 // ErrHeartbeatTimeout indicates that an active session stopped receiving frames or keepalive responses beyond the watchdog threshold.
@@ -357,6 +362,7 @@ func ClassifyProtocolError(err error, stage, target string, viaRelay bool) error
 	case strings.Contains(low, "aead authentication failed") ||
 		strings.Contains(low, "message authentication failed") ||
 		strings.Contains(low, "invalid record length") ||
+		strings.Contains(low, "zstd record") ||
 		(strings.Contains(low, "payload length") && strings.Contains(low, "exceeds limit")):
 		return NewProtocolError(StatusAEADIntegrity, "stream", target, raw, err)
 	case strings.Contains(low, "heartbeat timeout"):
@@ -465,7 +471,7 @@ func ExtractStatusCode(text string) StatusCode {
 		return StatusApprovalPending
 	case strings.Contains(low, "protocol uri:") || strings.Contains(low, "target device_id is required") || strings.Contains(low, "relay server address is required") || strings.Contains(low, "missing scheme"):
 		return StatusBadTarget
-	case strings.Contains(low, "aead authentication failed") || strings.Contains(low, "message authentication failed") || strings.Contains(low, "invalid record length"):
+	case strings.Contains(low, "aead authentication failed") || strings.Contains(low, "message authentication failed") || strings.Contains(low, "invalid record length") || strings.Contains(low, "zstd record"):
 		return StatusAEADIntegrity
 	case strings.Contains(low, "mutual server authentication failed") || strings.Contains(low, "unrecognized protocol magic"):
 		return StatusProtocolMismatch

@@ -860,7 +860,7 @@ func RenderHDCDeviceDiscoveryModal(app *AppState) {
 		backdrop.Style(
 			s.Width(s.Fill), s.Height(s.Fill),
 			s.Align(s.Center), s.Justify(s.Center),
-			s.Background(s.RGBA(0, 0, 0, 0.56)),
+			s.Background(StudioModalBackdropColor()),
 		)
 		panel.OnClick(func() {}).Style(
 			s.Width(580), s.MaxHeight(600),

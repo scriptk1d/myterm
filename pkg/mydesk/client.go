@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+// Copyright (c) 2026 scriptk1d
 
 /**
  * @file client.go
  * @brief Zero-CGO `remotedesk.DesktopSession` viewer implementation (`ClientSession`) for `pkg/mydesk`,
- *        supporting direct LAN/VPN and zero-trust Public NAT Relay connections with `X25519 + ChaCha20-Poly1305` E2EE.
+ *        supporting direct LAN/VPN and zero-trust Public NAT Relay connections with `X25519 + AES-256-GCM / ChaCha20-Poly1305`
+ *        end-to-end encryption and adaptive SIMD Zstandard record compression.
  * @ingroup mydesk
  */
 package mydesk
@@ -29,18 +31,18 @@ import (
 
 // ClientConfig parameterizes an outbound `mydesk://` remote desktop viewer connection.
 type ClientConfig struct {
-	SessionID   string
-	URI         string
-	Host        string // Direct Host IP/DNS, or Public Relay Host when DeviceID != ""
-	Port        int    // Default 21119 (direct) or 21118 (relay)
-	DeviceID    string // Optional 9-digit target Device ID when connecting via Public Relay
-	RelayAddr   string // Optional explicit Public Relay address ("relay.example.com:21118")
-	RelayToken  string // Optional Public Relay authentication token
-	Password    string // Required E2EE Host access password
-	ViewOnly    bool
-	QualityMode string // "auto", "lossless", "balanced", "low_bandwidth"
-	Resolution  string // "native", "fit", "3840x2160", "2560x1440", "1920x1080", "1600x900", "1366x768", "1280x720", "1024x768"
-	MaxFPS      int
+	SessionID           string
+	URI                 string
+	Host                string // Direct Host IP/DNS, or Public Relay Host when DeviceID != ""
+	Port                int    // Default 21119 (direct) or 21118 (relay)
+	DeviceID            string // Optional 9-digit target Device ID when connecting via Public Relay
+	RelayAddr           string // Optional explicit Public Relay address ("relay.example.com:21118")
+	RelayToken          string // Optional Public Relay authentication token
+	Password            string // Required E2EE Host access password
+	ViewOnly            bool
+	QualityMode         string   // "auto", "lossless", "balanced", "low_bandwidth"
+	Resolution          string   // "native", "fit", "3840x2160", "2560x1440", "1920x1080", "1600x900", "1366x768", "1280x720", "1024x768"
+	MaxFPS              int      // Target FPS ceiling
 	Transport           string   // "auto" (UDP P2P / Direct UDP preferred, TCP fallback), "udp", or "tcp"
 	DisableP2P          bool     // Force zero-trust TCP Relay instead of UDP P2P NAT hole punching
 	DisableLANDiscovery bool     // Skip local LAN UDP broadcast probe when connecting by DeviceID
@@ -53,58 +55,62 @@ type ClientConfig struct {
 	OnClipText          func(string)
 	OnClipFiles         func([]string)
 	OnLog               func(string)
+
+	// forceLegacyProtoCaps negotiates ProtoCaps=0 during handshake in backward-compatibility and A/B benchmark tests.
+	forceLegacyProtoCaps bool
 }
 
-// ClientSession implements `remotedesk.DesktopSession` over end-to-end encrypted `MRDP v1`.
 // ClientTelemetry reports live streaming performance and capability state of an active MyDesk ClientSession.
 type ClientTelemetry struct {
-	TransportMode string
-	RTTMillis     float64
-	FPS           float64
-	BitrateBps    uint64
-	ActiveDisplay string
-	QualityMode   string
-	MaxFPS        int
-	StreamResolution string
-	PhysicalWidth    int
-	PhysicalHeight   int
-	LogicalWidth     int
-	LogicalHeight    int
-	ScaleFactor      float64
-	CaptureBackend   string
-	AllowInput       bool
-	AllowFiles       bool
-	AllowShell       bool
-	Displays         []DisplayOption
-	HostModes        []ResolutionMode
-	LastModeError    string
-	HostUIPIBlocked        bool
-	HostUIPIWindow         string
-	HostElevated           bool
-	HostUACHelper          bool
-	HostDesktopUnavailable bool
-	HostDesktopIssueCode   string
-	HostDesktopState       string
-	HostDesktopDetail      string
-	HostLocalSystem        bool
+	TransportMode              string
+	RTTMillis                  float64
+	FPS                        float64
+	BitrateBps                 uint64
+	ActiveDisplay              string
+	QualityMode                string
+	MaxFPS                     int
+	StreamResolution           string
+	PhysicalWidth              int
+	PhysicalHeight             int
+	LogicalWidth               int
+	LogicalHeight              int
+	ScaleFactor                float64
+	CaptureBackend             string
+	AllowInput                 bool
+	AllowFiles                 bool
+	AllowShell                 bool
+	Displays                   []DisplayOption
+	HostModes                  []ResolutionMode
+	LastModeError              string
+	HostUIPIBlocked            bool
+	HostUIPIWindow             string
+	HostElevated               bool
+	HostUACHelper              bool
+	HostDesktopUnavailable     bool
+	HostDesktopIssueCode       string
+	HostDesktopState           string
+	HostDesktopDetail          string
+	HostLocalSystem            bool
 	HostServiceRunning         bool
 	HostCanHandoffConsole      bool
 	HostMacScreenRecDenied     bool
 	HostMacAccessibilityDenied bool
 }
 
+// ClientSession implements `remotedesk.DesktopSession` over end-to-end encrypted `MRDP v1`.
 type ClientSession struct {
-	id         string
-	uri        string
-	encConn    *EncryptedConn
-	viaRelay      bool
-	transportMode string
-	relayAddr     string
-	deviceID   string
-	remoteHost   string
-	remoteOS     string
-	remoteOSName string
-	fp           string
+	id             string
+	uri            string
+	encConn        *EncryptedConn
+	negotiatedCaps uint32
+	viaRelay       bool
+	transportMode  string
+	relayAddr      string
+	deviceID       string
+	remoteHost     string
+	remoteOS       string
+	remoteOSName   string
+	fp             string
 
 	ptrMu       sync.Mutex
 	ptrPending  bool
@@ -145,13 +151,13 @@ type ClientSession struct {
 	lastModeErr      string
 	maxFPS           int
 
-	curMu            sync.RWMutex
-	cursorShapes     map[uint64]*cachedRemoteCursorShape
-	cursorVisible    bool
-	cursorX          int
-	cursorY          int
-	cursorShapeID    uint64
-	cursorSeq        atomic.Uint64
+	curMu         sync.RWMutex
+	cursorShapes  map[uint64]*cachedRemoteCursorShape
+	cursorVisible bool
+	cursorX       int
+	cursorY       int
+	cursorShapeID uint64
+	cursorSeq     atomic.Uint64
 
 	rateMu         sync.Mutex
 	rateWindowAt   time.Time
@@ -160,13 +166,13 @@ type ClientSession struct {
 	liveFPS        float64
 	liveBitrateBps uint64
 
-	rxBytes   atomic.Uint64
-	txBytes   atomic.Uint64
-	rxFrames  atomic.Uint64
-	txFrames  atomic.Uint64
+	rxBytes    atomic.Uint64
+	txBytes    atomic.Uint64
+	rxFrames   atomic.Uint64
+	txFrames   atomic.Uint64
 	rttMicros  atomic.Int64
 	lastRxNano atomic.Int64
-	started   time.Time
+	started    time.Time
 
 	nextRPCID   atomic.Uint64
 	vfsMu       sync.Mutex
@@ -355,7 +361,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 			}
 		}
 
-		// zero-trust 4-Stage Relay Pipeline:
+		// Zero-trust 4-Stage Relay Pipeline:
 		//   1. Relay IP + HMAC-SHA256 Token Auth -> 2. Peer Device-ID Discovery on Relay ->
 		//   3. Simultaneous UDP P2P Hole-Punch -> 4. Automatic E2EE TCP Relay Forwarding Fallback.
 		if rawConn == nil {
@@ -392,7 +398,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 				plog.Logf("Relay / P2P setup failed: %v", cErr)
 				return nil, cErr
 			}
-			plog.Logf("[%s] Transport established [%s]; starting end-to-end X25519 + ChaCha20-Poly1305 handshake...", StatusHandshaking, selectedTransport)
+			plog.Logf("[%s] Transport established [%s]; starting end-to-end X25519 mutual AEAD handshake...", StatusHandshaking, selectedTransport)
 		}
 	} else {
 		if hostTrim == "" {
@@ -411,7 +417,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 			plog.Logf("Direct dial failed: %v", cErr)
 			return nil, cErr
 		}
-		plog.Logf("[%s] Transport established [%s -> %s]; starting end-to-end X25519 + ChaCha20-Poly1305 handshake...", StatusHandshaking, selectedTransport, target)
+		plog.Logf("[%s] Transport established [%s -> %s]; starting end-to-end X25519 mutual AEAD handshake...", StatusHandshaking, selectedTransport, target)
 	}
 
 	qMode := strings.ToLower(strings.TrimSpace(cfg.QualityMode))
@@ -429,13 +435,17 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 		// Fit-Window resolves dynamically once the viewer canvas mounts and reports its pixel bounds.
 		wireInitRes = "native"
 	}
+	advertisedCaps := EffectiveProtoCaps()
+	if cfg.forceLegacyProtoCaps {
+		advertisedCaps = 0
+	}
 	cliBanner := ClientBanner{
 		ClientName:  "myterm",
 		ViewOnly:    cfg.ViewOnly,
 		QualityMode: qMode,
 		MaxFPS:      maxFPS,
 		Resolution:  wireInitRes,
-		ProtoCaps:   ProtoCapsCurrent,
+		ProtoCaps:   advertisedCaps,
 	}
 
 	encConn, outcome, hErr := PerformClientHandshakeWithTracer(rawConn, cliBanner, cfg.Password, func(code StatusCode, detail string) {
@@ -475,44 +485,46 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 	}
 
 	cs := &ClientSession{
-		id:         sessID,
-		uri:        cfg.URI,
-		encConn:    encConn,
-		viaRelay:      viaRelay,
-		transportMode: selectedTransport,
-		relayAddr:     relayAddr,
-		deviceID:   outcome.ServerBanner.DeviceID,
-		remoteHost:   outcome.ServerBanner.Hostname,
-		remoteOS:     outcome.ServerBanner.OS + "/" + outcome.ServerBanner.Arch,
-		remoteOSName: strings.ToLower(strings.TrimSpace(outcome.ServerBanner.OS)),
-		fp:           outcome.Fingerprint,
-		ptrWakeCh:    make(chan struct{}, 1),
-		viewOnly:   cfg.ViewOnly,
-		plog:       plog,
-		tracer:     tracer,
-		fb:            image.NewRGBA(image.Rect(0, 0, initW, initH)),
-		fbScratch:     image.NewRGBA(image.Rect(0, 0, initW, initH)),
-		width:         initW,
-		height:        initH,
-		title:         title,
+		id:               sessID,
+		uri:              cfg.URI,
+		encConn:          encConn,
+		negotiatedCaps:   outcome.NegotiatedCap,
+		viaRelay:         viaRelay,
+		transportMode:    selectedTransport,
+		relayAddr:        relayAddr,
+		deviceID:         outcome.ServerBanner.DeviceID,
+		remoteHost:       outcome.ServerBanner.Hostname,
+		remoteOS:         outcome.ServerBanner.OS + "/" + outcome.ServerBanner.Arch,
+		remoteOSName:     strings.ToLower(strings.TrimSpace(outcome.ServerBanner.OS)),
+		fp:               outcome.Fingerprint,
+		ptrWakeCh:        make(chan struct{}, 1),
+		viewOnly:         cfg.ViewOnly,
+		plog:             plog,
+		tracer:           tracer,
+		fb:               image.NewRGBA(image.Rect(0, 0, initW, initH)),
+		fbScratch:        image.NewRGBA(image.Rect(0, 0, initW, initH)),
+		width:            initW,
+		height:           initH,
+		title:            title,
 		activeDisplay:    "screen:primary",
 		qualityMode:      qMode,
 		streamResolution: initResMode,
 		physicalW:        initW,
 		physicalH:        initH,
 		maxFPS:           maxFPS,
-		rateWindowAt:  time.Now(),
-		started:       time.Now(),
-		state:         protocol.StateConnected,
-		onClipText:    cfg.OnClipText,
-		onClipFiles:   cfg.OnClipFiles,
-		closeCh:       make(chan struct{}),
+		rateWindowAt:     time.Now(),
+		started:          time.Now(),
+		state:            protocol.StateConnected,
+		onClipText:       cfg.OnClipText,
+		onClipFiles:      cfg.OnClipFiles,
+		closeCh:          make(chan struct{}),
 	}
 	cs.allowInput.Store(outcome.AllowInput && !cfg.ViewOnly)
 	cs.allowFiles.Store((outcome.InitPermFlags&ServerInfoFlagFiles != 0) && !cfg.ViewOnly)
 	cs.allowShell.Store((outcome.InitPermFlags&ServerInfoFlagShell != 0) && !cfg.ViewOnly)
 
-	plog.Logf("[%s] E2EE channel verified (fingerprint %s, remote %s %s, input=%v, caps=0x%x)", StatusOK, outcome.Fingerprint, title, cs.remoteOS, outcome.AllowInput, outcome.NegotiatedCap)
+	plog.Logf("[%s] E2EE channel verified (fingerprint %s, cipher=%s, zstd=%v, remote %s %s, input=%v, caps=0x%x)",
+		StatusOK, outcome.Fingerprint, encConn.CipherSuite(), encConn.CompressionEnabled(), title, cs.remoteOS, outcome.AllowInput, outcome.NegotiatedCap)
 
 	// Request an immediate full keyframe right after handshake
 	_ = cs.RequestKeyframe()
@@ -531,6 +543,27 @@ func (c *ClientSession) Protocol() string { return "mydesk" }
 
 // URI returns the connection URI.
 func (c *ClientSession) URI() string { return c.uri }
+
+// NegotiatedProtoCaps returns the bitwise intersection of Server and Client `ProtoCaps` flags.
+func (c *ClientSession) NegotiatedProtoCaps() uint32 {
+	if c == nil {
+		return 0
+	}
+	return c.negotiatedCaps
+}
+
+// CipherSuite returns the negotiated AEAD cipher suite (`"AES-256-GCM"` or `"ChaCha20-Poly1305"`).
+func (c *ClientSession) CipherSuite() string {
+	if c == nil || c.encConn == nil {
+		return ""
+	}
+	return c.encConn.CipherSuite()
+}
+
+// RecordCompressionEnabled reports whether adaptive Zstandard record compression (`ProtoCapZstdRecord`) is active.
+func (c *ClientSession) RecordCompressionEnabled() bool {
+	return c != nil && c.encConn != nil && c.encConn.CompressionEnabled()
+}
 
 // TransportMode returns the active underlying transport path (`"UDP P2P"`, `"LAN UDP"`, `"LAN TCP"`, or `"TCP RELAY"`).
 func (c *ClientSession) TransportMode() string {
@@ -756,35 +789,35 @@ func (c *ClientSession) LiveTelemetry() ClientTelemetry {
 	c.hostStatusMu.RUnlock()
 
 	return ClientTelemetry{
-		TransportMode:    c.TransportMode(),
-		RTTMillis:        c.RTTMillis(),
-		FPS:              fps,
-		BitrateBps:       bps,
-		ActiveDisplay:    actDisp,
-		QualityMode:      qm,
-		StreamResolution: sRes,
-		PhysicalWidth:    physW,
-		PhysicalHeight:   physH,
-		LogicalWidth:     logW,
-		LogicalHeight:    logH,
-		ScaleFactor:      scaleFac,
-		CaptureBackend:   capBack,
-		MaxFPS:           mfps,
-		AllowInput:       c.AllowInput(),
-		AllowFiles:       c.AllowFiles(),
-		AllowShell:       c.AllowShell(),
-		Displays:         disp,
-		HostModes:        hModes,
-		LastModeError:    mErr,
-		HostUIPIBlocked:        hs.UIPIBlocked,
-		HostUIPIWindow:         hs.ForegroundTitle,
-		HostElevated:           hs.ProcessElevated,
-		HostUACHelper:          hs.UACHelperActive,
-		HostDesktopUnavailable: hs.DesktopUnavailable,
-		HostDesktopIssueCode:   hs.DesktopIssueCode,
-		HostDesktopState:       hs.DesktopState,
-		HostDesktopDetail:      hs.DesktopDetail,
-		HostLocalSystem:        hs.LocalSystemActive,
+		TransportMode:              c.TransportMode(),
+		RTTMillis:                  c.RTTMillis(),
+		FPS:                        fps,
+		BitrateBps:                 bps,
+		ActiveDisplay:              actDisp,
+		QualityMode:                qm,
+		StreamResolution:           sRes,
+		PhysicalWidth:              physW,
+		PhysicalHeight:             physH,
+		LogicalWidth:               logW,
+		LogicalHeight:              logH,
+		ScaleFactor:                scaleFac,
+		CaptureBackend:             capBack,
+		MaxFPS:                     mfps,
+		AllowInput:                 c.AllowInput(),
+		AllowFiles:                 c.AllowFiles(),
+		AllowShell:                 c.AllowShell(),
+		Displays:                   disp,
+		HostModes:                  hModes,
+		LastModeError:              mErr,
+		HostUIPIBlocked:            hs.UIPIBlocked,
+		HostUIPIWindow:             hs.ForegroundTitle,
+		HostElevated:               hs.ProcessElevated,
+		HostUACHelper:              hs.UACHelperActive,
+		HostDesktopUnavailable:     hs.DesktopUnavailable,
+		HostDesktopIssueCode:       hs.DesktopIssueCode,
+		HostDesktopState:           hs.DesktopState,
+		HostDesktopDetail:          hs.DesktopDetail,
+		HostLocalSystem:            hs.LocalSystemActive,
 		HostServiceRunning:         hs.ServiceRunning,
 		HostCanHandoffConsole:      hs.CanHandoffConsole,
 		HostMacScreenRecDenied:     hs.MacScreenRecDenied,
@@ -1009,28 +1042,83 @@ func (c *ClientSession) SendSpecialCombo(combo string) error {
 	return c.sendEncrypted(MsgSpecialKey, []byte(strings.TrimSpace(combo)))
 }
 
-// Close cleanly tears down the E2EE viewer session.
+// cleanupMultiplexedChannels immediately unblocks all pending PTY shells, one-shot shell commands,
+// pipelined VFS read/write RPCs, and file-clipboard pull/ready waiters when the stream terminates.
 func (c *ClientSession) cleanupMultiplexedChannels(cause error) {
+	errMsg := "mydesk: session closed"
+	if cause != nil && strings.TrimSpace(cause.Error()) != "" {
+		errMsg = cause.Error()
+	}
+
 	c.shellMu.Lock()
 	activeShells := make([]*RemoteShellStream, 0, len(c.shells))
 	for _, sh := range c.shells {
 		activeShells = append(activeShells, sh)
 	}
 	c.shells = nil
+	pendingExecs := c.execPending
+	c.execPending = nil
 	c.shellMu.Unlock()
 	for _, sh := range activeShells {
 		if sh != nil {
 			sh.closeInternal(false, cause)
 		}
 	}
+	for id, ch := range pendingExecs {
+		if ch != nil {
+			select {
+			case ch <- shellExecResponse{ReqID: id, Err: errMsg}:
+			default:
+			}
+		}
+	}
+
+	c.vfsMu.Lock()
+	pendingVFS := c.vfsPending
+	c.vfsPending = nil
+	c.vfsMu.Unlock()
+	for id, ch := range pendingVFS {
+		if ch != nil {
+			select {
+			case ch <- vfsRPCResponse{ReqID: id, Err: errMsg}:
+			default:
+			}
+		}
+	}
+
+	c.clipPullMu.Lock()
+	pendingClipPull := c.clipPullPending
+	c.clipPullPending = nil
+	c.clipPullMu.Unlock()
+	for id, ch := range pendingClipPull {
+		if ch != nil {
+			select {
+			case ch <- ClipFilePullResp{ReqID: id, Err: errMsg}:
+			default:
+			}
+		}
+	}
+
+	c.clipReadyMu.Lock()
+	readyWaiters := c.clipReadyWaiters
+	c.clipReadyWaiters = nil
+	c.clipReadyMu.Unlock()
+	for _, ch := range readyWaiters {
+		if ch != nil {
+			close(ch)
+		}
+	}
 }
 
+// Close cleanly tears down the E2EE viewer session.
 func (c *ClientSession) Close() error {
 	c.closeOnce.Do(func() {
-		close(c.closeCh)
-		c.cleanupMultiplexedChannels(nil)
-		_ = c.encConn.Close()
 		c.setState(protocol.StateClosed, nil)
+		close(c.closeCh)
+		if c.encConn != nil {
+			_ = c.encConn.Close()
+		}
+		c.cleanupMultiplexedChannels(nil)
 	})
 	return nil
 }
@@ -1081,11 +1169,11 @@ func (c *ClientSession) failStream(err error) {
 		c.tracer.Debugf(1, "session", "Stream terminated (transport=%s, via_relay=%v): %v", c.transportMode, c.viaRelay, classified)
 	}
 	c.plog.Logf("MyDesk stream disconnected: %v", classified)
-	c.cleanupMultiplexedChannels(classified)
 	c.setState(protocol.StateError, classified)
 	if c.encConn != nil {
 		_ = c.encConn.Close()
 	}
+	c.cleanupMultiplexedChannels(classified)
 }
 
 func (c *ClientSession) keepaliveLoop() {

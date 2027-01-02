@@ -29,6 +29,40 @@ type linuxLoginctlSession struct {
 	Desktop string
 }
 
+func configureDetachedSessionCmd(cmd *exec.Cmd) {
+	if cmd == nil {
+		return
+	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setsid = true
+}
+
+func probeExistingLocalX11Socket(display string) string {
+	d := strings.TrimSpace(display)
+	if d == "" {
+		return ""
+	}
+	d = strings.TrimPrefix(d, "unix")
+	if !strings.HasPrefix(d, ":") {
+		return ""
+	}
+	numPart := strings.TrimPrefix(d, ":")
+	if dot := strings.IndexByte(numPart, '.'); dot >= 0 {
+		numPart = numPart[:dot]
+	}
+	n, err := strconv.Atoi(numPart)
+	if err != nil || n < 0 {
+		return ""
+	}
+	sock := filepath.Join("/tmp/.X11-unix", fmt.Sprintf("X%d", n))
+	if st, err := os.Lstat(sock); err == nil && st.Mode()&os.ModeSocket != 0 {
+		return sock
+	}
+	return ""
+}
+
 // ResolveTargetGraphicalSession discovers and validates the current non-root user's active Linux X11 or Wayland session.
 // It rejects root execution (`euid == 0`), refuses to guess `:0`, never calls `xhost +`, verifies `.Xauthority` UID ownership,
 // and fails with `ERR_AMBIGUOUS_SESSION` (exit 3) when multiple X11 displays exist without an explicit `targetDisplay`.
@@ -88,6 +122,7 @@ func ResolveTargetGraphicalSession(targetDisplay string) (PlatformSessionInfo, e
 			SessionTarget: explicitDisp,
 			Compositor:    normalizeLinuxDesktopName(envDesktop, "X11"),
 			X11Display:    explicitDisp,
+			X11SocketPath: probeExistingLocalX11Socket(explicitDisp),
 			XAuthority:    xauth,
 		}, nil
 	}
@@ -168,6 +203,7 @@ func ResolveTargetGraphicalSession(targetDisplay string) (PlatformSessionInfo, e
 			SessionTarget: envDisplay,
 			Compositor:    normalizeLinuxDesktopName(envDesktop, "X11"),
 			X11Display:    envDisplay,
+			X11SocketPath: probeExistingLocalX11Socket(envDisplay),
 			XAuthority:    xauth,
 		}, nil
 	}
@@ -432,6 +468,11 @@ func ProbeLivePlatformSessionHealth(cur PlatformSessionInfo) (blocked bool, reas
 			return true, "ERR_SESSION_REVOKED", "Wayland display socket disappeared (user session ended)"
 		}
 	}
+	if cur.SessionType == "linux-x11" && cur.X11SocketPath != "" {
+		if _, err := os.Stat(cur.X11SocketPath); err != nil {
+			return true, "ERR_SESSION_REVOKED", "X11 display socket disappeared (user session ended)"
+		}
+	}
 	return false, "", ""
 }
 
@@ -459,7 +500,25 @@ WantedBy=graphical-session.target
 `, ns, exePath)
 }
 
-func resolveConfiguredSystemdUserUnit(appID string) (unitName string, exists bool) {
+func defaultSystemdUserUnitPath(appID string) (unitName, targetPath string) {
+	ns := strings.ToLower(strings.TrimSpace(appID))
+	if ns == "" {
+		ns = "myterm"
+	}
+	unitName = ns + "-mydesk.service"
+	if customDir := strings.TrimSpace(os.Getenv("MYTERM_SYSTEMD_USER_DIR")); customDir != "" {
+		return unitName, filepath.Join(customDir, unitName)
+	}
+	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
+		return unitName, filepath.Join(cfgDir, "systemd", "user", unitName)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return unitName, filepath.Join(home, ".config", "systemd", "user", unitName)
+	}
+	return unitName, filepath.Join(os.TempDir(), unitName)
+}
+
+func resolveConfiguredSystemdUserUnit(appID string) (unitName, foundPath string, exists bool) {
 	ns := strings.ToLower(strings.TrimSpace(appID))
 	if ns == "" {
 		ns = "myterm"
@@ -474,11 +533,144 @@ func resolveConfiguredSystemdUserUnit(appID string) (unitName string, exists boo
 	}
 	dirs = append(dirs, "/etc/systemd/user", "/usr/lib/systemd/user", "/lib/systemd/user")
 	for _, d := range dirs {
-		if st, err := os.Stat(filepath.Join(d, unitName)); err == nil && !st.IsDir() {
-			return unitName, true
+		cand := filepath.Join(d, unitName)
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return unitName, cand, true
 		}
 	}
-	return unitName, false
+	return unitName, "", false
+}
+
+// InspectPlatformSessionLauncher checks whether a `systemd --user` unit is installed for `appID`.
+func InspectPlatformSessionLauncher(appID string) PlatformLauncherStatus {
+	unitName, foundPath, exists := resolveConfiguredSystemdUserUnit(appID)
+	if !exists {
+		_, defPath := defaultSystemdUserUnitPath(appID)
+		return PlatformLauncherStatus{
+			Supported:  true,
+			Configured: false,
+			Enabled:    false,
+			Kind:       "systemd-user",
+			Path:       defPath,
+			UnitOrName: unitName,
+			Detail:     "systemd --user unit not installed",
+		}
+	}
+	enabled := false
+	if systemctlBin, err := exec.LookPath("systemctl"); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, systemctlBin, "--user", "is-enabled", unitName)
+		sysfallback.HideSubprocessWindow(cmd)
+		if out, cErr := cmd.Output(); cErr == nil && strings.HasPrefix(strings.TrimSpace(string(out)), "enabled") {
+			enabled = true
+		}
+	}
+	return PlatformLauncherStatus{
+		Supported:  true,
+		Configured: true,
+		Enabled:    enabled,
+		Kind:       "systemd-user",
+		Path:       foundPath,
+		UnitOrName: unitName,
+	}
+}
+
+// InstallPlatformSessionLauncher writes the `systemd --user` unit file for `appID` under `~/.config/systemd/user/`
+// (or `$MYTERM_SYSTEMD_USER_DIR`), reloads the user daemon, and enables graphical-session autostart only when `enableNow == true`.
+func InstallPlatformSessionLauncher(ctx context.Context, appID string, enableNow bool, _ HostConfig) (PlatformLauncherStatus, error) {
+	if os.Geteuid() == 0 || strings.TrimSpace(os.Getenv("MYTERM_TEST_FORCE_EUID_ZERO")) == "1" {
+		return PlatformLauncherStatus{}, &HostStartError{
+			ExitCode:   11,
+			ReasonCode: "ERR_ROOT_FORBIDDEN",
+			Message:    "refusing to install a root systemd --user unit; run as your normal desktop user",
+		}
+	}
+	exePath, err := os.Executable()
+	if err != nil || strings.TrimSpace(exePath) == "" {
+		return PlatformLauncherStatus{}, &HostStartError{
+			ExitCode:   14,
+			ReasonCode: "ERR_BACKEND_UNAVAILABLE",
+			Message:    "unable to resolve running executable path",
+		}
+	}
+	if resolved, rErr := filepath.EvalSymlinks(exePath); rErr == nil && strings.TrimSpace(resolved) != "" {
+		exePath = resolved
+	}
+	unitName, unitPath := defaultSystemdUserUnitPath(appID)
+	if err := os.MkdirAll(filepath.Dir(unitPath), 0o755); err != nil {
+		return PlatformLauncherStatus{}, &HostStartError{
+			ExitCode:   11,
+			ReasonCode: "ERR_PERMISSION_DENIED",
+			Message:    fmt.Sprintf("failed to create systemd user directory: %v", err),
+		}
+	}
+	body := RenderSystemdUserUnitTemplate(exePath, appID)
+	if err := os.WriteFile(unitPath, []byte(body), 0o644); err != nil {
+		return PlatformLauncherStatus{}, &HostStartError{
+			ExitCode:   11,
+			ReasonCode: "ERR_PERMISSION_DENIED",
+			Message:    fmt.Sprintf("failed to write %s: %v", unitPath, err),
+		}
+	}
+	var detail string
+	if systemctlBin, lErr := exec.LookPath("systemctl"); lErr == nil {
+		sCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		reloadCmd := exec.CommandContext(sCtx, systemctlBin, "--user", "daemon-reload")
+		sysfallback.HideSubprocessWindow(reloadCmd)
+		_ = reloadCmd.Run()
+		if enableNow {
+			enCmd := exec.CommandContext(sCtx, systemctlBin, "--user", "enable", unitName)
+			sysfallback.HideSubprocessWindow(enCmd)
+			if out, eErr := enCmd.CombinedOutput(); eErr != nil {
+				detail = fmt.Sprintf("unit written, but `systemctl --user enable %s` reported: %s", unitName, strings.TrimSpace(string(out)))
+			}
+		}
+	}
+	st := InspectPlatformSessionLauncher(appID)
+	st.Configured = true
+	st.Path = unitPath
+	st.UnitOrName = unitName
+	if enableNow && !st.Enabled && detail == "" {
+		st.Enabled = true
+	}
+	if detail != "" {
+		st.Detail = detail
+	}
+	return st, nil
+}
+
+// UninstallPlatformSessionLauncher disables and removes the user's `systemd --user` unit file for `appID`.
+func UninstallPlatformSessionLauncher(ctx context.Context, appID string) (PlatformLauncherStatus, error) {
+	unitName, unitPath := defaultSystemdUserUnitPath(appID)
+	if systemctlBin, lErr := exec.LookPath("systemctl"); lErr == nil {
+		sCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		disCmd := exec.CommandContext(sCtx, systemctlBin, "--user", "disable", "--now", unitName)
+		sysfallback.HideSubprocessWindow(disCmd)
+		_ = disCmd.Run()
+	}
+	if _, foundPath, exists := resolveConfiguredSystemdUserUnit(appID); exists && strings.HasPrefix(foundPath, filepath.Dir(unitPath)) {
+		_ = os.Remove(foundPath)
+	}
+	_ = os.Remove(unitPath)
+	if systemctlBin, lErr := exec.LookPath("systemctl"); lErr == nil {
+		sCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		reloadCmd := exec.CommandContext(sCtx, systemctlBin, "--user", "daemon-reload")
+		sysfallback.HideSubprocessWindow(reloadCmd)
+		_ = reloadCmd.Run()
+	}
+	return PlatformLauncherStatus{
+		Supported:  true,
+		Configured: false,
+		Enabled:    false,
+		Kind:       "systemd-user",
+		Path:       unitPath,
+		UnitOrName: unitName,
+		Detail:     "systemd --user unit removed",
+	}, nil
 }
 
 // TriggerConfiguredPlatformSessionLauncher starts the independent Background Host strictly via an already-configured
@@ -490,12 +682,16 @@ func TriggerConfiguredPlatformSessionLauncher(ctx context.Context, appID, target
 	if handled, err := runTestLauncherHookIfConfigured(ctx, appID, targetDisplay); handled {
 		return err
 	}
-	unitName, exists := resolveConfiguredSystemdUserUnit(appID)
+	binName := firstNonEmptyString(appID, "myterm")
+	unitName, _, exists := resolveConfiguredSystemdUserUnit(appID)
 	if !exists {
 		return &HostStartError{
 			ExitCode:   4,
 			ReasonCode: "ERR_LAUNCHER_NOT_CONFIGURED",
-			Message:    fmt.Sprintf("systemd --user unit %q is not installed; install it under ~/.config/systemd/user/ or start `%s --background --module mydesk` inside the desktop session", unitName, firstNonEmptyString(appID, "myterm")),
+			Message: fmt.Sprintf(
+				"systemd --user unit %q is not installed; run `%s service install mydesk` once, pass `--spawn` (`%s service start mydesk --spawn`), or run `%s --background --module mydesk --start` inside your desktop session",
+				unitName, binName, binName, binName,
+			),
 		}
 	}
 	systemctlBin, err := exec.LookPath("systemctl")
@@ -503,7 +699,7 @@ func TriggerConfiguredPlatformSessionLauncher(ctx context.Context, appID, target
 		return &HostStartError{
 			ExitCode:   4,
 			ReasonCode: "ERR_LAUNCHER_NOT_CONFIGURED",
-			Message:    "systemctl is unavailable to start user session unit " + unitName,
+			Message:    "systemctl is unavailable to start user session unit " + unitName + "; use `" + binName + " service start mydesk --spawn` instead",
 		}
 	}
 	sCtx, cancel := context.WithTimeout(ctx, 8*time.Second)

@@ -1,8 +1,13 @@
+// SPDX-License-Identifier: MIT AND LicenseRef-MITNC-1.0
+// Copyright (c) 2026 scriptk1d
+
 /**
  * @file vfs.go
- * @brief End-to-end encrypted multiplexed Remote File System (`protocol.VFSSession`) over `MRDP v1` (`ChaCha20-Poly1305`),
- *        supporting both full authorized host filesystem browsing (User Home, Desktop, Downloads, and Windows logical drives
- *        `/C:`, `/D:`, ... when `SharedRootDir` is empty) and strict chroot-style `SharedRootDir` confinement when configured.
+ * @brief End-to-end encrypted multiplexed Remote File System (`protocol.VFSSession`) over `MRDP v1`
+ *        (`AES-256-GCM` / `ChaCha20-Poly1305` + adaptive SIMD Zstandard record compression), featuring
+ *        zero-Base64 compact binary chunk framing (`ProtoCapBinaryVFS`), `4 x 256 KiB` (`1 MiB`) sliding
+ *        read/write prefetch pipelines, full authorized host filesystem browsing when `SharedRootDir` is empty,
+ *        and strict chroot-style `SharedRootDir` confinement when configured.
  * @ingroup mydesk
  */
 package mydesk
@@ -26,7 +31,12 @@ import (
 	"myterm/pkg/protocol"
 )
 
-const mydeskVFSChunkSize = 128 * 1024
+const (
+	mydeskVFSChunkSize       = 128 * 1024
+	mydeskVFSBinaryChunkSize = 256 * 1024
+	mydeskVFSMaxChunkSize    = 512 * 1024
+	mydeskVFSPrefetchWindow  = 4
+)
 
 // ErrVFSDisabled indicates that file transfer is disabled on the remote MyDesk Host or restricted by View-Only mode.
 var ErrVFSDisabled = errors.New("mydesk vfs: file transfer is disabled by remote host")
@@ -43,6 +53,7 @@ type vfsRPCRequest struct {
 	Append    bool   `json:"append,omitempty"`
 	Recursive bool   `json:"recursive,omitempty"`
 	DataB64   string `json:"data,omitempty"`
+	RawData   []byte `json:"-"`
 }
 
 type vfsWireEntry struct {
@@ -62,6 +73,7 @@ type vfsRPCResponse struct {
 	Entry    *vfsWireEntry  `json:"entry,omitempty"`
 	Entries  []vfsWireEntry `json:"entries,omitempty"`
 	DataB64  string         `json:"data,omitempty"`
+	RawData  []byte         `json:"-"`
 	EOF      bool           `json:"eof,omitempty"`
 	Written  int            `json:"written,omitempty"`
 }
@@ -293,7 +305,7 @@ func (s *HostServer) handleVFSRequest(v *hostViewer, payload []byte) {
 		s.handleVFSRequestInUserContext(v, payload)
 	}); err != nil {
 		var req vfsRPCRequest
-		if json.Unmarshal(payload, &req) == nil && req.ReqID != 0 {
+		if _, _, uErr := decodeBinaryOrJSONEnvelope(payload, &req); uErr == nil && req.ReqID != 0 {
 			raw, mErr := json.Marshal(vfsRPCResponse{ReqID: req.ReqID, Err: err.Error()})
 			if mErr == nil {
 				_ = v.encConn.WriteMessage(MsgVFSResp, raw)
@@ -304,13 +316,28 @@ func (s *HostServer) handleVFSRequest(v *hostViewer, payload []byte) {
 
 func (s *HostServer) handleVFSRequestInUserContext(v *hostViewer, payload []byte) {
 	var req vfsRPCRequest
-	if err := json.Unmarshal(payload, &req); err != nil {
+	rawBin, isBinReq, err := decodeBinaryOrJSONEnvelope(payload, &req)
+	if err != nil {
 		return
 	}
+	if isBinReq {
+		req.RawData = rawBin
+	}
+	useBinaryResp := isBinReq || (v != nil && (v.protoCaps&ProtoCapBinaryVFS) != 0)
+
 	resp := vfsRPCResponse{ReqID: req.ReqID}
 	sendResp := func() {
-		raw, err := json.Marshal(resp)
-		if err == nil {
+		var raw []byte
+		var mErr error
+		if useBinaryResp && len(resp.RawData) > 0 {
+			raw, mErr = encodeBinaryEnvelope(resp, resp.RawData)
+		} else {
+			if len(resp.RawData) > 0 && resp.DataB64 == "" {
+				resp.DataB64 = base64.StdEncoding.EncodeToString(resp.RawData)
+			}
+			raw, mErr = json.Marshal(resp)
+		}
+		if mErr == nil {
 			_ = v.encConn.WriteMessage(MsgVFSResp, raw)
 		}
 	}
@@ -447,14 +474,22 @@ func (s *HostServer) handleVFSRequestInUserContext(v *hostViewer, payload []byte
 			return
 		}
 		defer f.Close()
+		defaultChunk := mydeskVFSChunkSize
+		if useBinaryResp {
+			defaultChunk = mydeskVFSBinaryChunkSize
+		}
 		chunkLen := req.Length
-		if chunkLen <= 0 || chunkLen > 512*1024 {
-			chunkLen = mydeskVFSChunkSize
+		if chunkLen <= 0 || chunkLen > mydeskVFSMaxChunkSize {
+			chunkLen = defaultChunk
 		}
 		buf := make([]byte, chunkLen)
 		n, rErr := f.ReadAt(buf, max(int64(0), req.Offset))
 		if n > 0 {
-			resp.DataB64 = base64.StdEncoding.EncodeToString(buf[:n])
+			if useBinaryResp {
+				resp.RawData = buf[:n]
+			} else {
+				resp.DataB64 = base64.StdEncoding.EncodeToString(buf[:n])
+			}
 		}
 		if errors.Is(rErr, io.EOF) || n < chunkLen {
 			resp.EOF = true
@@ -475,8 +510,8 @@ func (s *HostServer) handleVFSRequestInUserContext(v *hostViewer, payload []byte
 			sendResp()
 			return
 		}
-		var rawData []byte
-		if req.DataB64 != "" {
+		rawData := req.RawData
+		if len(rawData) == 0 && req.DataB64 != "" {
 			rawData, err = base64.StdEncoding.DecodeString(req.DataB64)
 			if err != nil {
 				resp.Err = err.Error()
@@ -633,6 +668,17 @@ func (c *ClientSession) waitForInitialFilesPermission(ctx context.Context) bool 
 	return c.AllowFiles()
 }
 
+func (c *ClientSession) supportsBinaryVFS() bool {
+	return c != nil && (c.negotiatedCaps&ProtoCapBinaryVFS) != 0
+}
+
+func (c *ClientSession) effectiveVFSChunkSize() int {
+	if c.supportsBinaryVFS() {
+		return mydeskVFSBinaryChunkSize
+	}
+	return mydeskVFSChunkSize
+}
+
 func (c *ClientSession) callVFS(ctx context.Context, req vfsRPCRequest) (vfsRPCResponse, error) {
 	if !c.waitForInitialFilesPermission(ctx) {
 		return vfsRPCResponse{}, ErrVFSDisabled
@@ -654,7 +700,20 @@ func (c *ClientSession) callVFS(ctx context.Context, req vfsRPCRequest) (vfsRPCR
 		c.vfsMu.Unlock()
 	}()
 
-	raw, err := json.Marshal(req)
+	var raw []byte
+	var err error
+	if c.supportsBinaryVFS() && len(req.RawData) > 0 {
+		rawPayload := req.RawData
+		req.RawData = nil
+		req.DataB64 = ""
+		raw, err = encodeBinaryEnvelope(req, rawPayload)
+	} else {
+		if len(req.RawData) > 0 && req.DataB64 == "" {
+			req.DataB64 = base64.StdEncoding.EncodeToString(req.RawData)
+		}
+		req.RawData = nil
+		raw, err = json.Marshal(req)
+	}
 	if err != nil {
 		return vfsRPCResponse{}, err
 	}
@@ -677,8 +736,14 @@ func (c *ClientSession) callVFS(ctx context.Context, req vfsRPCRequest) (vfsRPCR
 
 func (c *ClientSession) deliverVFSResponse(payload []byte) {
 	var resp vfsRPCResponse
-	if err := json.Unmarshal(payload, &resp); err != nil {
+	rawBin, isBin, err := decodeBinaryOrJSONEnvelope(payload, &resp)
+	if err != nil {
 		return
+	}
+	if isBin && len(rawBin) > 0 {
+		cp := make([]byte, len(rawBin))
+		copy(cp, rawBin)
+		resp.RawData = cp
 	}
 	c.vfsMu.Lock()
 	ch, ok := c.vfsPending[resp.ReqID]
@@ -689,6 +754,16 @@ func (c *ClientSession) deliverVFSResponse(payload []byte) {
 		default:
 		}
 	}
+}
+
+func extractVFSResponseBytes(resp vfsRPCResponse) ([]byte, error) {
+	if len(resp.RawData) > 0 {
+		return resp.RawData, nil
+	}
+	if resp.DataB64 != "" {
+		return base64.StdEncoding.DecodeString(resp.DataB64)
+	}
+	return nil, nil
 }
 
 // Pwd returns the default virtual working directory (`"/home/user"`, `"/C:/Users/user"`, or `"/"` when sandboxed).
@@ -776,13 +851,67 @@ func (c *ClientSession) Chmod(ctx context.Context, targetPath string, mode fs.Fi
 	return err
 }
 
-type mydeskVFSReader struct {
-	ctx    context.Context
-	sess   *ClientSession
-	vpath  string
+type vfsReadFuture struct {
 	offset int64
-	buf    []byte
+	reqLen int
+	done   chan struct{}
+	data   []byte
 	eof    bool
+	err    error
+}
+
+type mydeskVFSReader struct {
+	ctx             context.Context
+	cancel          context.CancelFunc
+	sess            *ClientSession
+	vpath           string
+	fileSize        int64
+	chunkSize       int
+	usePipeline     bool
+	offset          int64
+	nextDispatchOff int64
+	inflight        []*vfsReadFuture
+	dispatchStopped bool
+	buf             []byte
+	eof             bool
+}
+
+func (r *mydeskVFSReader) fillPrefetchWindow() {
+	for !r.dispatchStopped && !r.eof && len(r.inflight) < mydeskVFSPrefetchWindow {
+		if r.fileSize > 0 && len(r.inflight) > 0 && r.nextDispatchOff >= r.fileSize {
+			break
+		}
+		fut := &vfsReadFuture{
+			offset: r.nextDispatchOff,
+			reqLen: r.chunkSize,
+			done:   make(chan struct{}),
+		}
+		r.nextDispatchOff += int64(r.chunkSize)
+		r.inflight = append(r.inflight, fut)
+
+		go func(f *vfsReadFuture, reqCtx context.Context, sess *ClientSession, vp string) {
+			defer close(f.done)
+			cCtx, cancel := context.WithTimeout(reqCtx, 25*time.Second)
+			resp, err := sess.callVFS(cCtx, vfsRPCRequest{
+				Op:     "read",
+				Path:   vp,
+				Offset: f.offset,
+				Length: f.reqLen,
+			})
+			cancel()
+			if err != nil {
+				f.err = err
+				return
+			}
+			chunk, dErr := extractVFSResponseBytes(resp)
+			if dErr != nil {
+				f.err = dErr
+				return
+			}
+			f.data = chunk
+			f.eof = resp.EOF || len(chunk) < f.reqLen
+		}(fut, r.ctx, r.sess, r.vpath)
+	}
 }
 
 func (r *mydeskVFSReader) Read(p []byte) (int, error) {
@@ -790,34 +919,66 @@ func (r *mydeskVFSReader) Read(p []byte) (int, error) {
 		if r.eof {
 			return 0, io.EOF
 		}
-		reqCtx := r.ctx
-		if reqCtx == nil {
-			reqCtx = context.Background()
-		}
-		cCtx, cancel := context.WithTimeout(reqCtx, 25*time.Second)
-		resp, err := r.sess.callVFS(cCtx, vfsRPCRequest{
-			Op:     "read",
-			Path:   r.vpath,
-			Offset: r.offset,
-			Length: mydeskVFSChunkSize,
-		})
-		cancel()
-		if err != nil {
-			return 0, err
-		}
-		if resp.DataB64 != "" {
-			chunk, dErr := base64.StdEncoding.DecodeString(resp.DataB64)
+		if !r.usePipeline {
+			cCtx, cancel := context.WithTimeout(r.ctx, 25*time.Second)
+			resp, err := r.sess.callVFS(cCtx, vfsRPCRequest{
+				Op:     "read",
+				Path:   r.vpath,
+				Offset: r.offset,
+				Length: r.chunkSize,
+			})
+			cancel()
+			if err != nil {
+				return 0, err
+			}
+			chunk, dErr := extractVFSResponseBytes(resp)
 			if dErr != nil {
 				return 0, dErr
 			}
-			r.buf = chunk
-			r.offset += int64(len(chunk))
-		}
-		if resp.EOF || len(r.buf) == 0 {
-			r.eof = true
-		}
-		if len(r.buf) == 0 {
-			return 0, io.EOF
+			if len(chunk) > 0 {
+				r.buf = chunk
+				r.offset += int64(len(chunk))
+			}
+			if resp.EOF || len(r.buf) == 0 {
+				r.eof = true
+			}
+			if len(r.buf) == 0 {
+				return 0, io.EOF
+			}
+		} else {
+			r.fillPrefetchWindow()
+			if len(r.inflight) == 0 {
+				r.eof = true
+				return 0, io.EOF
+			}
+			head := r.inflight[0]
+			select {
+			case <-head.done:
+			case <-r.ctx.Done():
+				return 0, r.ctx.Err()
+			}
+			r.inflight = r.inflight[1:]
+			if head.err != nil {
+				r.dispatchStopped = true
+				return 0, head.err
+			}
+			if len(head.data) > 0 {
+				r.buf = head.data
+				r.offset = head.offset + int64(len(head.data))
+			}
+			if head.eof || len(head.data) == 0 {
+				r.eof = true
+				r.dispatchStopped = true
+				r.inflight = nil
+			} else if len(head.data) < head.reqLen {
+				// Defensive resync if an underlying FS ever returned a partial non-EOF read.
+				r.inflight = nil
+				r.nextDispatchOff = r.offset
+			}
+			r.fillPrefetchWindow()
+			if len(r.buf) == 0 {
+				return 0, io.EOF
+			}
 		}
 	}
 	n := copy(p, r.buf)
@@ -826,6 +987,10 @@ func (r *mydeskVFSReader) Read(p []byte) (int, error) {
 }
 
 func (r *mydeskVFSReader) Close() error {
+	if r.cancel != nil {
+		r.cancel()
+	}
+	r.inflight = nil
 	r.buf = nil
 	r.eof = true
 	return nil
@@ -841,23 +1006,126 @@ func (c *ClientSession) OpenReader(ctx context.Context, targetPath string, offse
 	if st.IsDir {
 		return nil, errors.New("mydesk vfs: cannot open directory for reading")
 	}
+	baseCtx := ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	rCtx, rCancel := context.WithCancel(baseCtx)
+	startOff := max(int64(0), offset)
+	cSize := c.effectiveVFSChunkSize()
 	return &mydeskVFSReader{
-		ctx:    ctx,
-		sess:   c,
-		vpath:  vp,
-		offset: max(int64(0), offset),
+		ctx:             rCtx,
+		cancel:          rCancel,
+		sess:            c,
+		vpath:           vp,
+		fileSize:        st.Size,
+		chunkSize:       cSize,
+		usePipeline:     c.supportsBinaryVFS() && (st.Size-startOff > int64(cSize)),
+		offset:          startOff,
+		nextDispatchOff: startOff,
 	}, nil
 }
 
+type vfsWriteFuture struct {
+	done chan struct{}
+	err  error
+}
+
 type mydeskVFSWriter struct {
-	ctx    context.Context
-	sess   *ClientSession
-	vpath  string
-	opts   protocol.WriteOptions
-	offset int64
-	first  bool
-	closed bool
-	mu     sync.Mutex
+	ctx       context.Context
+	cancel    context.CancelFunc
+	sess      *ClientSession
+	vpath     string
+	opts      protocol.WriteOptions
+	chunkSize int
+	stageBuf  []byte
+	inflight  []*vfsWriteFuture
+	offset    int64
+	first     bool
+	closed    bool
+	stickyErr error
+	mu        sync.Mutex
+}
+
+func (w *mydeskVFSWriter) buildWriteRPC(chunk []byte, off int64, trunc bool) vfsRPCRequest {
+	req := vfsRPCRequest{
+		Op:       "write",
+		Path:     w.vpath,
+		Offset:   off,
+		Mode:     uint32(w.opts.Perm),
+		Truncate: trunc,
+		Append:   w.opts.Append,
+	}
+	if len(chunk) > 0 {
+		if w.sess.supportsBinaryVFS() {
+			cp := make([]byte, len(chunk))
+			copy(cp, chunk)
+			req.RawData = cp
+		} else {
+			req.DataB64 = base64.StdEncoding.EncodeToString(chunk)
+		}
+	}
+	return req
+}
+
+func (w *mydeskVFSWriter) drainOldestInflightLocked() error {
+	if len(w.inflight) == 0 {
+		return nil
+	}
+	head := w.inflight[0]
+	w.inflight = w.inflight[1:]
+	<-head.done
+	if head.err != nil && w.stickyErr == nil {
+		w.stickyErr = head.err
+	}
+	return w.stickyErr
+}
+
+func (w *mydeskVFSWriter) drainAllInflightLocked() error {
+	for len(w.inflight) > 0 {
+		_ = w.drainOldestInflightLocked()
+	}
+	return w.stickyErr
+}
+
+func (w *mydeskVFSWriter) flushChunkLocked(chunk []byte, asyncAllowed bool) error {
+	if w.stickyErr != nil {
+		return w.stickyErr
+	}
+	off := w.offset
+	trunc := w.first && !w.opts.Append
+	req := w.buildWriteRPC(chunk, off, trunc)
+	w.first = false
+	w.offset += int64(len(chunk))
+
+	// First chunk (directory creation + O_TRUNC) and O_APPEND streams always execute synchronously in strict order.
+	if !asyncAllowed || trunc || w.opts.Append || !w.sess.supportsBinaryVFS() {
+		if err := w.drainAllInflightLocked(); err != nil {
+			return err
+		}
+		cCtx, cancel := context.WithTimeout(w.ctx, 25*time.Second)
+		_, err := w.sess.callVFS(cCtx, req)
+		cancel()
+		if err != nil {
+			w.stickyErr = err
+		}
+		return w.stickyErr
+	}
+
+	if len(w.inflight) >= mydeskVFSPrefetchWindow {
+		if err := w.drainOldestInflightLocked(); err != nil {
+			return err
+		}
+	}
+	fut := &vfsWriteFuture{done: make(chan struct{})}
+	w.inflight = append(w.inflight, fut)
+	go func(f *vfsWriteFuture, reqCtx context.Context, sess *ClientSession, r vfsRPCRequest) {
+		defer close(f.done)
+		cCtx, cancel := context.WithTimeout(reqCtx, 25*time.Second)
+		_, f.err = sess.callVFS(cCtx, r)
+		cancel()
+	}(fut, w.ctx, w.sess, req)
+	return nil
 }
 
 func (w *mydeskVFSWriter) Write(p []byte) (int, error) {
@@ -866,35 +1134,25 @@ func (w *mydeskVFSWriter) Write(p []byte) (int, error) {
 	if w.closed {
 		return 0, io.ErrClosedPipe
 	}
+	if w.stickyErr != nil {
+		return 0, w.stickyErr
+	}
 	total := 0
 	for len(p) > 0 {
-		chunk := p
-		if len(chunk) > mydeskVFSChunkSize {
-			chunk = p[:mydeskVFSChunkSize]
+		space := w.chunkSize - len(w.stageBuf)
+		take := min(space, len(p))
+		w.stageBuf = append(w.stageBuf, p[:take]...)
+		p = p[take:]
+		total += take
+
+		if len(w.stageBuf) == w.chunkSize {
+			wasFirst := w.first
+			if err := w.flushChunkLocked(w.stageBuf, !wasFirst); err != nil {
+				w.stageBuf = w.stageBuf[:0]
+				return total, err
+			}
+			w.stageBuf = w.stageBuf[:0]
 		}
-		reqCtx := w.ctx
-		if reqCtx == nil {
-			reqCtx = context.Background()
-		}
-		cCtx, cancel := context.WithTimeout(reqCtx, 25*time.Second)
-		trunc := w.first && !w.opts.Append
-		_, err := w.sess.callVFS(cCtx, vfsRPCRequest{
-			Op:       "write",
-			Path:     w.vpath,
-			Offset:   w.offset,
-			Mode:     uint32(w.opts.Perm),
-			Truncate: trunc,
-			Append:   w.opts.Append,
-			DataB64:  base64.StdEncoding.EncodeToString(chunk),
-		})
-		cancel()
-		if err != nil {
-			return total, err
-		}
-		w.first = false
-		w.offset += int64(len(chunk))
-		total += len(chunk)
-		p = p[len(chunk):]
 	}
 	return total, nil
 }
@@ -903,25 +1161,23 @@ func (w *mydeskVFSWriter) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
-		return nil
+		return w.stickyErr
 	}
 	w.closed = true
-	if w.first && !w.opts.Append {
-		reqCtx := w.ctx
-		if reqCtx == nil {
-			reqCtx = context.Background()
+	defer func() {
+		w.stageBuf = nil
+		if w.cancel != nil {
+			w.cancel()
 		}
-		cCtx, cancel := context.WithTimeout(reqCtx, 15*time.Second)
-		_, err := w.sess.callVFS(cCtx, vfsRPCRequest{
-			Op:       "write",
-			Path:     w.vpath,
-			Mode:     uint32(w.opts.Perm),
-			Truncate: true,
-		})
-		cancel()
-		return err
+	}()
+
+	if len(w.stageBuf) > 0 {
+		_ = w.flushChunkLocked(w.stageBuf, false)
+		w.stageBuf = w.stageBuf[:0]
+	} else if w.first && !w.opts.Append {
+		_ = w.flushChunkLocked(nil, false)
 	}
-	return nil
+	return w.drainAllInflightLocked()
 }
 
 // OpenWriter opens a chunked E2EE stream writer for `targetPath` on the remote Host.
@@ -932,12 +1188,21 @@ func (c *ClientSession) OpenWriter(ctx context.Context, targetPath string, opts 
 	if opts.Perm == 0 {
 		opts.Perm = 0o644
 	}
+	baseCtx := ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	wCtx, wCancel := context.WithCancel(baseCtx)
+	cSize := c.effectiveVFSChunkSize()
 	return &mydeskVFSWriter{
-		ctx:   ctx,
-		sess:  c,
-		vpath: normalizeVirtualPath(targetPath),
-		opts:  opts,
-		first: true,
+		ctx:       wCtx,
+		cancel:    wCancel,
+		sess:      c,
+		vpath:     normalizeVirtualPath(targetPath),
+		opts:      opts,
+		chunkSize: cSize,
+		stageBuf:  make([]byte, 0, min(cSize, 64*1024)),
+		first:     true,
 	}, nil
 }
 

@@ -4,15 +4,17 @@
 /**
  * @file screen.go
  * @brief Zero-Implant High-Frame-Rate (30/60/90/120 Hz) Android remote screen streaming and
- *        low-latency touch controller:
+ *        low-latency real-time touch controller:
  *          1. Primary Zero-Implant Video Stream: built-in `/system/bin/screenrecord --output-format=h264 -`
  *             hardware AVC stream decoded in-process via zero-CGO OS decoders (Windows MediaFoundation,
- *             macOS VideoToolbox, Linux purego libavcodec / OpenH264, or low-delay ffmpeg pipe), with
- *             burst-safe multi-chunk NAL reassembly, zero-reorder SPS VUI patching, 2.5s zero-frame
- *             watchdog, and seamless 175s rollover.
- *          2. Race-Free Immutable Snapshot + Wide-Gamut-Safe Fallback: single-probe `framebuffer:` /
- *             validated `exec:screencap` (auto-falling back to `screencap -p` on FP16 / 10-bit displays).
- *          3. Native C++ Binder `cmd input` Fast Path + Physical Display Coordinate Scaling.
+ *             macOS VideoToolbox, Linux purego libavcodec / OpenH264, or low-delay ffmpeg / GStreamer pipe)
+ *             with hardware-SIMD (`AVX2`/`SSSE3`/`NEON`) multi-core YUV/BGRA -> RGBA conversion,
+ *             32-aligned OEM-compatible dimension tiers, non-destructive static-screen liveness
+ *             handling, device stderr diagnostic capture, and seamless 175s rollover.
+ *          2. Race-Free Immutable Snapshot + Zero-Memmove SIMD Fallback: single-probe `framebuffer:`,
+ *             SIMD-accelerated `klauspost/compress/gzip` `screencap | gzip -1` over bandwidth-constrained
+ *             USB 2.0 / Wireless links, and zero-shift 16-byte/12-byte `exec:screencap` with SIMD BGRA/RGBX unswizzling.
+ *          3. Native C++ Binder `cmd input` + Android 11+ Real-Time `motionevent DOWN/MOVE/UP` Streaming.
  * @ingroup adb
  */
 package adb
@@ -33,6 +35,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	kgzip "github.com/klauspost/compress/gzip"
+
+	"myterm/pkg/simdimg"
 )
 
 // Pointer button masks aligned with pkg/remotedesk.Button* constants (kept decoupled from UI).
@@ -61,23 +67,47 @@ const (
 	ksEnd       uint32 = 0xff57
 )
 
+type inputActionKind uint8
+
+const (
+	inputActionNormal inputActionKind = iota
+	inputActionWheel
+	inputActionTouchMove
+)
+
 type inputAction struct {
-	cmd     string
-	isWheel bool
+	cmd  string
+	kind inputActionKind
 }
+
+type countReader struct {
+	r io.Reader
+	n int
+}
+
+func (cr *countReader) Read(p []byte) (int, error) {
+	n, err := cr.r.Read(p)
+	cr.n += n
+	return n, err
+}
+
+var gzipReaderPool sync.Pool
 
 // ScreenController manages lifecycle-gated Android screen streaming (60/90/120 Hz) and low-latency input injection.
 type ScreenController struct {
-	backend     TransportBackend
-	targetFPS   atomic.Int32
-	quality     atomic.Value // string: "smooth", "hd", "ultra"
-	active      atomic.Bool
-	closed      atomic.Bool
-	fbSupported atomic.Bool
-	h264Live    atomic.Bool
-	wakeCh      chan struct{}
-	stopCh      chan struct{}
-	loopOnce    sync.Once
+	backend        TransportBackend
+	targetFPS      atomic.Int32
+	quality        atomic.Value // string: "smooth", "hd", "ultra"
+	active         atomic.Bool
+	closed         atomic.Bool
+	fbSupported    atomic.Bool
+	gzipSupported  atomic.Bool
+	preferGzipCap  atomic.Bool
+	h264Live       atomic.Bool
+	resetH264Retry atomic.Bool
+	wakeCh         chan struct{}
+	stopCh         chan struct{}
+	loopOnce       sync.Once
 
 	streamMu     sync.Mutex
 	activeStream io.Closer
@@ -92,7 +122,7 @@ type ScreenController struct {
 	physW         int
 	physH         int
 	frameSeq      atomic.Uint64
-	backendMode   atomic.Value // string: "h264-*", "framebuffer", "screencap-raw", "screencap-png"
+	backendMode   atomic.Value // string: "h264-*", "framebuffer", "screencap-gzip", "screencap-raw", "screencap-png"
 
 	// Producer-private reusable decode surfaces (never exposed directly to SnapshotRGBA callers).
 	fbRing   [2]*image.RGBA
@@ -108,26 +138,29 @@ type ScreenController struct {
 	liveFPSBits     atomic.Uint64
 	liveKBpsBits    atomic.Uint64
 
-	inputCh       chan inputAction
-	inputDone     chan struct{}
-	inputShellMu  sync.Mutex
-	inputShell    io.ReadWriteCloser
-	inputCmdBin   string // "cmd input" (fast C++ Binder) or "input" (legacy script)
-	inputProbed   bool
-	lastInputNano atomic.Int64
+	inputCh          chan inputAction
+	inputDone        chan struct{}
+	inputShellMu     sync.Mutex
+	inputShell       io.ReadWriteCloser
+	inputCmdBin      string // "cmd input" (fast C++ Binder) or "input" (legacy script)
+	inputMotionEvent bool   // true on Android 11+ when `cmd input touchscreen motionevent DOWN/MOVE/UP` is available
+	inputProbed      bool
+	lastInputNano    atomic.Int64
 
 	timerMu     sync.Mutex
 	rotateTimer *time.Timer
 	wakeTimer   *time.Timer
 
-	ptrMu        sync.Mutex
-	leftDown     bool
-	downX        int
-	downY        int
-	lastX        int
-	lastY        int
-	downAt       time.Time
-	rotationStep atomic.Int32
+	ptrMu          sync.Mutex
+	leftDown       bool
+	liveMotionDown bool
+	downX          int
+	downY          int
+	lastX          int
+	lastY          int
+	downAt         time.Time
+	lastMoveAt     time.Time
+	rotationStep   atomic.Int32
 
 	logsMu sync.Mutex
 	logs   []string
@@ -166,11 +199,12 @@ func NewScreenControllerWithQuality(backend TransportBackend, maxFPS int, qualit
 		width:         initImg.Bounds().Dx(),
 		height:        initImg.Bounds().Dy(),
 		windowStart:   time.Now(),
-		inputCh:       make(chan inputAction, 128),
+		inputCh:       make(chan inputAction, 256),
 		inputDone:     make(chan struct{}),
 		inputCmdBin:   "input",
 	}
 	sc.fbSupported.Store(true)
+	sc.gzipSupported.Store(true)
 	sc.targetFPS.Store(int32(fps))
 	sc.quality.Store(qual)
 	sc.backendMode.Store("h264")
@@ -229,8 +263,8 @@ func (sc *ScreenController) Quality() string {
 	return ScreenQualityHD
 }
 
-// SetQuality switches the H.264 stream quality preset live ("smooth" 720p, "hd" 1080p, "ultra" native)
-// and seamlessly restarts the active screenrecord stream with zero session interruption.
+// SetQuality switches the H.264 stream quality preset live ("smooth" 720p, "hd" 1080p, "ultra" native),
+// clears any prior H.264 fallback lockout, and restarts the active stream with zero session interruption.
 func (sc *ScreenController) SetQuality(q string) {
 	norm := NormalizeScreenQuality(q)
 	if norm == ScreenQualityAuto {
@@ -238,10 +272,11 @@ func (sc *ScreenController) SetQuality(q string) {
 	}
 	prev := sc.Quality()
 	sc.quality.Store(norm)
+	sc.resetH264Retry.Store(true)
 	if prev != norm {
 		sc.appendLog(fmt.Sprintf("Switched live stream quality preset: %s -> %s", prev, norm))
-		sc.interruptActiveStream()
 	}
+	sc.interruptActiveStream()
 }
 
 // LiveFPS returns the measured decoded frames per second over the latest sliding window.
@@ -298,6 +333,9 @@ func (sc *ScreenController) SetActive(on bool) {
 	}
 	was := sc.active.Swap(on)
 	if on {
+		if !was {
+			sc.resetH264Retry.Store(true)
+		}
 		sc.loopOnce.Do(func() {
 			go sc.captureLoop()
 		})
@@ -318,7 +356,7 @@ func (sc *ScreenController) IsActive() bool {
 	return sc.active.Load() && !sc.closed.Load()
 }
 
-// CaptureMode returns the active frame acquisition pipeline (e.g. "h264-avcodec", "h264-mediafoundation", "framebuffer", "screencap-raw").
+// CaptureMode returns the active frame acquisition pipeline (e.g. "h264-avcodec", "h264-mediafoundation", "framebuffer", "screencap-gzip", "screencap-raw").
 func (sc *ScreenController) CaptureMode() string {
 	if v, ok := sc.backendMode.Load().(string); ok && v != "" {
 		return v
@@ -496,28 +534,43 @@ func alignMacroblock16(v int) int {
 	return a
 }
 
-// computeStreamConfig calculates macroblock-16 aligned H.264 stream dimensions and target bitrate
-// for the requested quality preset ("smooth" 720p, "hd" 1080p, "ultra" native, "default" device-chosen).
+func alignStride32(v int) int {
+	a := (v / 32) * 32
+	if a < 64 {
+		a = alignMacroblock16(v)
+	}
+	return a
+}
+
+// computeStreamConfig calculates OEM-safe 32/16-aligned H.264 stream dimensions and target bitrate
+// for the requested quality preset ("smooth" 720p, "hd" 1080p, "ultra" high-res, "std720", "default").
 func computeStreamConfig(physW, physH int, quality string) (streamW, streamH, bitrate int) {
-	if quality == "default" {
+	switch quality {
+	case "default":
 		return 0, 0, 4_000_000
+	case "std720":
+		if physW > physH && physW > 0 {
+			return 1280, 720, 2_500_000
+		}
+		return 720, 1280, 2_500_000
 	}
 	switch NormalizeScreenQuality(quality) {
 	case ScreenQualitySmooth:
 		bitrate = 2_500_000
 		if physW > 0 && physH > 0 {
-			streamW, streamH = scaleMaxLongEdge16(physW, physH, 1280)
+			streamW, streamH = scaleMaxLongEdgeAligned(physW, physH, 1280)
 		}
 	case ScreenQualityUltra:
 		bitrate = 12_000_000
 		if physW > 0 && physH > 0 {
-			streamW = alignMacroblock16(physW)
-			streamH = alignMacroblock16(physH)
+			// Cap initial hardware AVC tier to 2400 long edge so 1.5K/2K phones (>2400px tall)
+			// do not exceed hardware MediaCodec profile level ceilings before falling back.
+			streamW, streamH = scaleMaxLongEdgeAligned(physW, physH, 2400)
 		}
 	default: // ScreenQualityHD
 		bitrate = 6_000_000
 		if physW > 0 && physH > 0 {
-			streamW, streamH = scaleMaxLongEdge16(physW, physH, 1920)
+			streamW, streamH = scaleMaxLongEdgeAligned(physW, physH, 1920)
 		}
 	}
 	return streamW, streamH, bitrate
@@ -533,6 +586,20 @@ func scaleMaxLongEdge16(w, h, maxLong int) (int, int) {
 	}
 	scale := float64(maxLong) / float64(longEdge)
 	sw := alignMacroblock16(int(math.Round(float64(w) * scale)))
+	sh := alignMacroblock16(int(math.Round(float64(h) * scale)))
+	return sw, sh
+}
+
+func scaleMaxLongEdgeAligned(w, h, maxLong int) (int, int) {
+	longEdge := w
+	if h > longEdge {
+		longEdge = h
+	}
+	if longEdge <= maxLong {
+		return alignStride32(w), alignMacroblock16(h)
+	}
+	scale := float64(maxLong) / float64(longEdge)
+	sw := alignStride32(int(math.Round(float64(w) * scale)))
 	sh := alignMacroblock16(int(math.Round(float64(h) * scale)))
 	return sw, sh
 }
@@ -553,8 +620,10 @@ func (sc *ScreenController) sleepWithStop(d time.Duration) bool {
 
 func (sc *ScreenController) captureLoop() {
 	screenrecordSupported := true
+	hostDecoderMissingLogged := false
 	useFallbackFFmpeg := false
 	var h264Backoff time.Duration
+	var h264DisabledAt time.Time
 
 	for {
 		if sc.closed.Load() {
@@ -569,6 +638,15 @@ func (sc *ScreenController) captureLoop() {
 			continue
 		}
 
+		if sc.resetH264Retry.Swap(false) {
+			screenrecordSupported = true
+			useFallbackFFmpeg = false
+			h264Backoff = 0
+		} else if !screenrecordSupported && !hostDecoderMissingLogged && !h264DisabledAt.IsZero() && time.Since(h264DisabledAt) >= 15*time.Second {
+			// Periodically re-probe H.264 if device previously failed transiently (e.g. lockscreen / display wake).
+			screenrecordSupported = true
+		}
+
 		// 1. Primary Zero-Implant High-FPS Pipeline: built-in Android `exec:screenrecord --output-format=h264 -`
 		if screenrecordSupported {
 			var dec H264Decoder
@@ -579,6 +657,7 @@ func (sc *ScreenController) captureLoop() {
 				dec, decErr = NewNativeH264Decoder()
 			}
 			if decErr == nil && dec != nil {
+				hostDecoderMissingLogged = false
 				genBefore := sc.streamGen.Load()
 				runStart := time.Now()
 				frames, supported, sErr := sc.runH264ScreenrecordSession(dec)
@@ -594,16 +673,22 @@ func (sc *ScreenController) captureLoop() {
 					continue
 				}
 				if !supported {
-					if !useFallbackFFmpeg && decName != "h264-ffmpeg" {
+					if !useFallbackFFmpeg && decName != "h264-ffmpeg" && decName != "h264-gstreamer" {
 						if ffDec, ffErr := NewFallbackFFmpegH264Decoder(); ffErr == nil && ffDec != nil {
+							subName := ffDec.Name()
 							_ = ffDec.Close()
 							useFallbackFFmpeg = true
-							sc.appendLog(fmt.Sprintf("Native decoder %s produced 0 frames; retrying H.264 stream via ffmpeg fallback", decName))
+							sc.appendLog(fmt.Sprintf("Native decoder %s produced 0 frames; retrying H.264 stream via %s", decName, subName))
 							continue
 						}
 					}
 					screenrecordSupported = false
-					sc.appendLog("Device H.264 screenrecord unavailable; falling back to direct RGBA capture")
+					h264DisabledAt = time.Now()
+					if sErr != nil {
+						sc.appendLog(fmt.Sprintf("H.264 screenrecord fallback triggered (%v); switching to direct frame capture", sErr))
+					} else {
+						sc.appendLog("Device H.264 screenrecord unavailable; switching to direct frame capture")
+					}
 				} else if sc.streamGen.Load() != genBefore || runElapsed >= 165*time.Second {
 					// Intentional live quality/rotation hot-switch or planned 175s rollover: zero-gap restart.
 					h264Backoff = 0
@@ -626,13 +711,20 @@ func (sc *ScreenController) captureLoop() {
 					continue
 				} else if sErr != nil {
 					screenrecordSupported = false
+					h264DisabledAt = time.Now()
+					sc.appendLog(fmt.Sprintf("H.264 stream closed with error (%v); switching to direct frame capture", sErr))
 				}
 			} else {
 				screenrecordSupported = false
+				h264DisabledAt = time.Now()
+				if !hostDecoderMissingLogged {
+					hostDecoderMissingLogged = true
+					sc.appendLog(fmt.Sprintf("Host H.264 decoder unavailable (%v); install ffmpeg or GStreamer plugins to enable 60-120 Hz video streaming", decErr))
+				}
 			}
 		}
 
-		// 2. Validated Zero-Alloc Fallback Pipeline (`framebuffer:` probed once, then double-buffered `exec:screencap`)
+		// 2. Validated Zero-Alloc Fallback Pipeline (`framebuffer:`, adaptive `screencap-gzip`, or `exec:screencap`)
 		start := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		dstBuf := sc.fbRing[sc.fbIdx]
@@ -679,36 +771,62 @@ func (sc *ScreenController) captureLoop() {
 	}
 }
 
+type screenrecordTierSpec struct {
+	tier          string
+	omitTimeLimit bool
+}
+
+func buildScreenrecordCandidates(qual string, physW, physH int) []screenrecordTierSpec {
+	var specs []screenrecordTierSpec
+	seen := make(map[string]bool)
+	add := func(t string, omitTL bool) {
+		key := fmt.Sprintf("%s/%t", t, omitTL)
+		if !seen[key] {
+			seen[key] = true
+			specs = append(specs, screenrecordTierSpec{tier: t, omitTimeLimit: omitTL})
+		}
+	}
+	add(qual, false)
+	if qual == ScreenQualityUltra {
+		add(ScreenQualityHD, false)
+		add(ScreenQualitySmooth, false)
+	} else if qual == ScreenQualityHD {
+		add(ScreenQualitySmooth, false)
+	}
+	if physW > 0 && physH > 0 {
+		add("std720", false)
+		add("default", false)
+	}
+	return specs
+}
+
 func (sc *ScreenController) runH264ScreenrecordSession(dec H264Decoder) (decodedFrames uint64, supported bool, err error) {
 	probeCtx, probeCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	physW, physH := sc.queryPhysicalDisplaySize(probeCtx)
 	probeCancel()
 	qual := sc.Quality()
 
-	// Build candidate quality tiers including a final "default" (no --size) tier in case a vendor codec rejects custom dimensions.
-	tiers := []string{qual}
-	if qual == ScreenQualityUltra {
-		tiers = append(tiers, ScreenQualityHD, ScreenQualitySmooth)
-	} else if qual == ScreenQualityHD {
-		tiers = append(tiers, ScreenQualitySmooth)
-	}
-	if physW > 0 && physH > 0 {
-		tiers = append(tiers, "default")
-	}
+	candidates := buildScreenrecordCandidates(qual, physW, physH)
+	var lastDiag string
 
-	for tierIdx, tier := range tiers {
+	for tierIdx := 0; tierIdx < len(candidates); tierIdx++ {
+		spec := candidates[tierIdx]
 		if sc.closed.Load() || !sc.active.Load() {
 			return decodedFrames, true, nil
 		}
 		genAtOpen := sc.streamGen.Load()
 		ctx, cancel := context.WithCancel(context.Background())
-		sw, sh, bitrate := computeStreamConfig(physW, physH, tier)
+		sw, sh, bitrate := computeStreamConfig(physW, physH, spec.tier)
 		var cmdBuilder strings.Builder
 		cmdBuilder.WriteString("exec:screenrecord --output-format=h264")
 		if sw > 0 && sh > 0 {
 			fmt.Fprintf(&cmdBuilder, " --size %dx%d", sw, sh)
 		}
-		fmt.Fprintf(&cmdBuilder, " --bit-rate %d --time-limit 180 -", bitrate)
+		fmt.Fprintf(&cmdBuilder, " --bit-rate %d", bitrate)
+		if !spec.omitTimeLimit {
+			cmdBuilder.WriteString(" --time-limit 180")
+		}
+		cmdBuilder.WriteString(" -")
 		svc := cmdBuilder.String()
 
 		openCtx, openCancel := context.WithTimeout(ctx, 5*time.Second)
@@ -729,16 +847,10 @@ func (sc *ScreenController) runH264ScreenrecordSession(dec H264Decoder) (decoded
 		var gotH264Frame atomic.Bool
 		var watchdogTripped atomic.Bool
 
-		// First-paint & post-input static-screen helper + 2.5s zero-frame liveness watchdog:
-		//   1. At 80ms: grabs 1 lossless frame if SurfaceFlinger hasn't emitted an H.264 IDR yet on a static phone screen.
-		//   2. At 2.5s: if >512 bytes arrived with 0 decoded frames (or no valid SPS arrived), aborts this tier/decoder immediately
-		//      instead of staring at a frozen screen for 175s.
-		//   3. While waiting on a static screen before first H.264 frame: if user taps/swipes and SurfaceFlinger still emits 0 H.264
-		//      frames within 450ms (e.g. FLAG_SECURE lockscreen), refreshes via screencap and aborts broken H.264 after 2 dead inputs.
 		staticSeedDone := make(chan struct{})
 		go func() {
 			defer close(staticSeedDone)
-			seedTimer := time.NewTimer(80 * time.Millisecond)
+			seedTimer := time.NewTimer(350 * time.Millisecond)
 			defer seedTimer.Stop()
 			select {
 			case <-ctx.Done():
@@ -769,7 +881,9 @@ func (sc *ScreenController) runH264ScreenrecordSession(dec H264Decoder) (decoded
 					sc.recordWireStats(1, uint64(wBytes))
 				}
 			}
-			captureSeed()
+			if auReader.TotalRXBytes() == 0 && !auReader.IsEOF() {
+				captureSeed()
+			}
 
 			started := time.Now()
 			checked2500ms := false
@@ -792,16 +906,14 @@ func (sc *ScreenController) runH264ScreenrecordSession(dec H264Decoder) (decoded
 				if !checked2500ms && time.Since(started) >= 2500*time.Millisecond {
 					checked2500ms = true
 					rx := auReader.TotalRXBytes()
-					spsW, spsH := auReader.SPSDimensions()
-					// If substantial bytes arrived with 0 decoded frames, or 0 bytes / invalid SPS arrived, abort tier immediately.
-					if rx >= 512 || spsW <= 0 || spsH <= 0 {
+					if rx >= 512 && !gotH264Frame.Load() {
 						watchdogTripped.Store(true)
 						_ = st.Close()
 						return
 					}
 				}
 				curInput := sc.lastInputNano.Load()
-				if curInput > lastHandledInput && time.Since(time.Unix(0, curInput)) >= 420*time.Millisecond {
+				if curInput > lastHandledInput && time.Since(time.Unix(0, curInput)) >= 450*time.Millisecond {
 					lastHandledInput = curInput
 					if !gotH264Frame.Load() {
 						deadInputs++
@@ -819,6 +931,7 @@ func (sc *ScreenController) runH264ScreenrecordSession(dec H264Decoder) (decoded
 		var lastRX uint64
 		var lastPublish time.Time
 		var initDecodeErrs int
+		var lastDecodeErr error
 		var decoderRejectedProfile bool
 
 		for !sc.closed.Load() && sc.active.Load() {
@@ -833,6 +946,7 @@ func (sc *ScreenController) runH264ScreenrecordSession(dec H264Decoder) (decoded
 				dstBuf := sc.h264Ring[sc.h264Idx]
 				img, dErr := dec.DecodeAccessUnit(au, dstBuf)
 				if dErr != nil && decodedFrames == 0 {
+					lastDecodeErr = dErr
 					initDecodeErrs++
 					if initDecodeErrs >= 2 {
 						decoderRejectedProfile = true
@@ -885,12 +999,26 @@ func (sc *ScreenController) runH264ScreenrecordSession(dec H264Decoder) (decoded
 		if decodedFrames > 0 || sc.streamGen.Load() != genAtOpen {
 			return decodedFrames, true, nil
 		}
+		if diag := auReader.DiagnosticText(); diag != "" && diag != lastDiag {
+			lastDiag = diag
+			sc.appendLog(fmt.Sprintf("Device screenrecord (%dx%d): %s", sw, sh, diag))
+			lowerDiag := strings.ToLower(diag)
+			if !spec.omitTimeLimit && (strings.Contains(lowerDiag, "time-limit") || strings.Contains(lowerDiag, "180") || strings.Contains(lowerDiag, "maximum")) {
+				candidates = append(candidates, screenrecordTierSpec{tier: spec.tier, omitTimeLimit: true})
+			}
+		}
 		if decoderRejectedProfile {
-			return 0, false, fmt.Errorf("adb: decoder %s rejected device H.264 profile", dec.Name())
+			if lastDecodeErr != nil {
+				return 0, false, fmt.Errorf("decoder %s rejected device H.264 stream: %w", dec.Name(), lastDecodeErr)
+			}
+			return 0, false, fmt.Errorf("decoder %s rejected device H.264 profile", dec.Name())
 		}
-		if !watchdogTripped.Load() && auReader.TotalRXBytes() < 256 && tierIdx == 0 && sw == 0 {
-			return 0, false, fmt.Errorf("adb: screenrecord emitted no H.264 stream")
+		if !watchdogTripped.Load() && auReader.TotalRXBytes() == 0 && lastDiag == "" && tierIdx == 0 && sw == 0 {
+			return 0, false, fmt.Errorf("adb: screenrecord emitted 0 bytes")
 		}
+	}
+	if lastDiag != "" {
+		return 0, false, fmt.Errorf("screenrecord rejected all tiers (%s)", lastDiag)
 	}
 	return 0, false, fmt.Errorf("adb: screenrecord H.264 stream unavailable on device")
 }
@@ -901,7 +1029,22 @@ func (sc *ScreenController) captureOneFrame(ctx context.Context, allowFB bool, d
 			return img, "framebuffer", nBytes, nil
 		}
 	}
+	if sc.preferGzipCap.Load() && sc.gzipSupported.Load() {
+		if img, nBytes, err := captureGzipScreencap(ctx, sc.backend, dst); err == nil && img != nil {
+			return img, "screencap-gzip", nBytes, nil
+		}
+		sc.gzipSupported.Store(false)
+		sc.preferGzipCap.Store(false)
+	}
+	rawStart := time.Now()
 	if img, nBytes, err := captureRawScreencap(ctx, sc.backend, false, dst); err == nil && img != nil {
+		rawDur := time.Since(rawStart)
+		// On high-resolution displays (>= 4 MiB raw RGBA, e.g. 1080p/1.5K/2K) over bandwidth-limited USB 2.0 or Wi-Fi
+		// where uncompressed transfer takes >= 180ms (< 5.5 FPS), automatically switch to on-device `screencap | gzip -1`
+		// which shrinks wire traffic by ~85-92% (~12.8 MB -> ~1.1 MB) with zero device implants.
+		if nBytes >= 4*1024*1024 && rawDur >= 180*time.Millisecond && sc.gzipSupported.Load() && !sc.preferGzipCap.Load() {
+			sc.preferGzipCap.Store(true)
+		}
 		return img, "screencap-raw", nBytes, nil
 	}
 	img, nBytes, err := captureRawScreencap(ctx, sc.backend, true, dst)
@@ -909,6 +1052,42 @@ func (sc *ScreenController) captureOneFrame(ctx context.Context, allowFB bool, d
 		return nil, "", 0, err
 	}
 	return img, "screencap-png", nBytes, nil
+}
+
+// captureGzipScreencap runs stock Android `screencap | gzip -1` in a single exec channel and streams
+// the decompressed raw header + 8-bit RGBA pixels directly into pre-allocated dst.Pix using pooled
+// SIMD-accelerated `klauspost/compress/gzip` inflate.
+func captureGzipScreencap(ctx context.Context, backend TransportBackend, dst *image.RGBA) (*image.RGBA, int, error) {
+	st, err := backend.OpenService(ctx, "exec:sh -c 'screencap | gzip -1'")
+	if err != nil {
+		return nil, 0, err
+	}
+	defer st.Close()
+
+	cr := &countReader{r: st}
+	var gz *kgzip.Reader
+	if pooled := gzipReaderPool.Get(); pooled != nil {
+		gz = pooled.(*kgzip.Reader)
+		if err = gz.Reset(cr); err != nil {
+			gzipReaderPool.Put(gz)
+			return nil, cr.n, err
+		}
+	} else {
+		gz, err = kgzip.NewReader(cr)
+		if err != nil {
+			return nil, cr.n, err
+		}
+	}
+	defer func() {
+		_ = gz.Close()
+		gzipReaderPool.Put(gz)
+	}()
+
+	img, _, err := readRawScreencapStream(gz, dst)
+	if err != nil {
+		return nil, cr.n, err
+	}
+	return img, cr.n, nil
 }
 
 // captureFramebufferService reads a frame from adbd's native "framebuffer:" service into dst with minimal allocations.
@@ -975,18 +1154,30 @@ func captureFramebufferService(ctx context.Context, backend TransportBackend, ds
 	}
 	_, _ = st.Write([]byte{0})
 
+	nPixels := int(width) * int(height)
 	img := ensureRGBABuffer(dst, int(width), int(height))
 
-	if bpp == 32 && rOff == 0 && gOff == 8 && bOff == 16 && int(size) == len(img.Pix) {
-		if _, err := io.ReadFull(st, img.Pix); err != nil {
-			return nil, 0, err
-		}
-		if aLen == 0 {
-			for i := 3; i < len(img.Pix); i += 4 {
-				img.Pix[i] = 0xff
+	if bpp == 32 && gOff == 8 && int(size) == len(img.Pix) {
+		if rOff == 0 && bOff == 16 {
+			if _, err := io.ReadFull(st, img.Pix); err != nil {
+				return nil, 0, err
 			}
+			if aLen == 0 {
+				simdimg.ForceOpaqueRGBA(img.Pix, nPixels)
+			}
+			return img, hdrBytes + int(size), nil
 		}
-		return img, hdrBytes + int(size), nil
+		if rOff == 16 && bOff == 0 && (aLen == 0 || aOff == 24) {
+			if _, err := io.ReadFull(st, img.Pix); err != nil {
+				return nil, 0, err
+			}
+			if aLen == 0 {
+				simdimg.ConvertBGRAToRGBAOpaque(img.Pix, img.Pix, nPixels)
+			} else {
+				simdimg.ConvertBGRAToRGBAStraight(img.Pix, img.Pix, nPixels)
+			}
+			return img, hdrBytes + int(size), nil
+		}
 	}
 
 	raw := make([]byte, size)
@@ -1028,6 +1219,63 @@ func captureFramebufferService(ctx context.Context, backend TransportBackend, ds
 	return nil, 0, fmt.Errorf("adb: unsupported framebuffer bpp %d", bpp)
 }
 
+func readRawScreencapStream(r io.Reader, dst *image.RGBA) (*image.RGBA, int, error) {
+	var hdr12 [12]byte
+	if _, err := io.ReadFull(r, hdr12[:]); err != nil {
+		return nil, 0, err
+	}
+	if !bytes.HasPrefix(hdr12[:], []byte{0x89, 'P', 'N', 'G'}) {
+		w := int(binary.LittleEndian.Uint32(hdr12[0:4]))
+		h := int(binary.LittleEndian.Uint32(hdr12[4:8]))
+		format := binary.LittleEndian.Uint32(hdr12[8:12])
+		// Accept only 8-bit 4-channel formats: 1 (RGBA_8888), 2 (RGBX_8888), 5 (BGRA_8888).
+		if w <= 0 || h <= 0 || w > 8192 || h > 8192 || (format != 1 && format != 2 && format != 5) {
+			return nil, 0, fmt.Errorf("adb: unsupported raw screencap header %dx%d (fmt=%d)", w, h, format)
+		}
+		img := ensureRGBABuffer(dst, w, h)
+		nPixels := w * h
+		need := nPixels * 4
+
+		// Pre-stage bytes 12..15 separately so Android 8+ 16-byte headers (which append a 4-byte dataspace field)
+		// land pixel 0 directly at img.Pix[0] with ZERO full-frame 12.8 MB memmove!
+		var extra4 [4]byte
+		if _, err := io.ReadFull(r, extra4[:]); err != nil {
+			return nil, 0, err
+		}
+		if need > 4 {
+			if _, err := io.ReadFull(r, img.Pix[:need-4]); err != nil {
+				return nil, 0, err
+			}
+		}
+		var tail4 [4]byte
+		nTail, _ := io.ReadFull(r, tail4[:])
+		if nTail == 4 {
+			// Common path (Android 8..16, 16-byte header): extra4 was dataspace; img.Pix[0:need-4] is already aligned!
+			copy(img.Pix[need-4:need], tail4[:])
+		} else {
+			// Legacy path (Android 5..7, 12-byte header): extra4 was pixel 0.
+			if need > 4 {
+				copy(img.Pix[4:need], img.Pix[:need-4])
+			}
+			copy(img.Pix[:4], extra4[:])
+		}
+
+		if format == 5 {
+			simdimg.ConvertBGRAToRGBAOpaque(img.Pix[:need], img.Pix[:need], nPixels)
+		} else if format == 2 {
+			simdimg.ForceOpaqueRGBA(img.Pix[:need], nPixels)
+		}
+		return img, 12 + need + nTail, nil
+	}
+	rest, err := io.ReadAll(r)
+	if err != nil {
+		return nil, 0, err
+	}
+	full := append(hdr12[:], rest...)
+	img, dErr := decodePNGIntoRGBA(full, dst)
+	return img, len(full), dErr
+}
+
 // captureRawScreencap streams raw 8-bit RGBA/RGBX/BGRA or PNG exec:screencap directly into pre-allocated dst.Pix.
 // Non-8-bit wide-gamut pixel formats (such as RGBA_FP16=22 or RGBA_1010102=43 on modern OLED flagships) are
 // explicitly rejected on the raw path so captureOneFrame automatically falls back to color-managed `screencap -p`.
@@ -1043,48 +1291,7 @@ func captureRawScreencap(ctx context.Context, backend TransportBackend, usePNG b
 	defer st.Close()
 
 	if !usePNG {
-		var hdr12 [12]byte
-		if _, err := io.ReadFull(st, hdr12[:]); err != nil {
-			return nil, 0, err
-		}
-		if !bytes.HasPrefix(hdr12[:], []byte{0x89, 'P', 'N', 'G'}) {
-			w := int(binary.LittleEndian.Uint32(hdr12[0:4]))
-			h := int(binary.LittleEndian.Uint32(hdr12[4:8]))
-			format := binary.LittleEndian.Uint32(hdr12[8:12])
-			// Accept only 8-bit 4-channel formats: 1 (RGBA_8888), 2 (RGBX_8888), 5 (BGRA_8888).
-			if w <= 0 || h <= 0 || w > 8192 || h > 8192 || (format != 1 && format != 2 && format != 5) {
-				return nil, 0, fmt.Errorf("adb: unsupported raw screencap header %dx%d (fmt=%d)", w, h, format)
-			}
-			img := ensureRGBABuffer(dst, w, h)
-			need := w * h * 4
-			if _, err := io.ReadFull(st, img.Pix[:need]); err != nil {
-				return nil, 0, err
-			}
-			var tail [4]byte
-			nTail, _ := io.ReadFull(st, tail[:])
-			if nTail == 4 {
-				copy(img.Pix[:need-4], img.Pix[4:need])
-				copy(img.Pix[need-4:need], tail[:])
-			}
-			if format == 5 {
-				for i := 0; i+3 < need; i += 4 {
-					img.Pix[i], img.Pix[i+2] = img.Pix[i+2], img.Pix[i]
-					img.Pix[i+3] = 0xff
-				}
-			} else if format == 2 {
-				for i := 3; i < need; i += 4 {
-					img.Pix[i] = 0xff
-				}
-			}
-			return img, 12 + need + nTail, nil
-		}
-		rest, err := io.ReadAll(st)
-		if err != nil {
-			return nil, 0, err
-		}
-		full := append(hdr12[:], rest...)
-		img, dErr := decodePNGIntoRGBA(full, dst)
-		return img, len(full), dErr
+		return readRawScreencapStream(st, dst)
 	}
 
 	data, err := io.ReadAll(st)
@@ -1215,24 +1422,32 @@ func (sc *ScreenController) stopTimers() {
 	sc.timerMu.Unlock()
 }
 
-func (sc *ScreenController) enqueueInput(cmd string, isWheel bool) {
+func (sc *ScreenController) enqueueInputKind(cmd string, kind inputActionKind) {
 	if sc.closed.Load() || strings.TrimSpace(cmd) == "" {
 		return
 	}
 	sc.lastInputNano.Store(time.Now().UnixNano())
-	act := inputAction{cmd: cmd, isWheel: isWheel}
+	act := inputAction{cmd: cmd, kind: kind}
 	select {
 	case sc.inputCh <- act:
 	default:
-		select {
-		case <-sc.inputCh:
-		default:
+		// Never evict discrete DOWN/UP/key events when wheel or move bursts fill the channel.
+		if kind == inputActionTouchMove || kind == inputActionWheel {
+			return
 		}
 		select {
 		case sc.inputCh <- act:
-		default:
+		case <-time.After(15 * time.Millisecond):
 		}
 	}
+}
+
+func (sc *ScreenController) enqueueInput(cmd string, isWheel bool) {
+	if isWheel {
+		sc.enqueueInputKind(cmd, inputActionWheel)
+		return
+	}
+	sc.enqueueInputKind(cmd, inputActionNormal)
 }
 
 func (sc *ScreenController) inputLoop() {
@@ -1250,21 +1465,24 @@ func (sc *ScreenController) inputLoop() {
 				}
 			}
 		case act := <-sc.inputCh:
-			if act.isWheel {
+			if act.kind == inputActionWheel || act.kind == inputActionTouchMove {
+				coalesceKind := act.kind
 				for {
 					select {
 					case next := <-sc.inputCh:
-						if next.isWheel {
+						if next.kind == coalesceKind {
 							act = next
 							continue
 						}
 						sc.execInputCmdFast(act.cmd)
 						act = next
+						if act.kind == inputActionWheel || act.kind == inputActionTouchMove {
+							coalesceKind = act.kind
+							continue
+						}
+						goto dispatchNow
 					default:
 						goto dispatchNow
-					}
-					if !act.isWheel {
-						break
 					}
 				}
 			}
@@ -1277,7 +1495,7 @@ func (sc *ScreenController) inputLoop() {
 	}
 }
 
-func (sc *ScreenController) resolveInputBinaryLocked() string {
+func (sc *ScreenController) resolveInputBinaryLocked() (string, bool) {
 	if !sc.inputProbed {
 		sc.inputProbed = true
 		pCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
@@ -1287,15 +1505,25 @@ func (sc *ScreenController) resolveInputBinaryLocked() string {
 			lower := strings.ToLower(string(out))
 			if strings.Contains(lower, "tap") && strings.Contains(lower, "swipe") {
 				sc.inputCmdBin = "cmd input"
+				if strings.Contains(lower, "motionevent") {
+					sc.inputMotionEvent = true
+				}
 			}
 		}
 	}
-	return sc.inputCmdBin
+	return sc.inputCmdBin, sc.inputMotionEvent
+}
+
+func (sc *ScreenController) supportsMotionEvent() bool {
+	sc.inputShellMu.Lock()
+	_, ok := sc.resolveInputBinaryLocked()
+	sc.inputShellMu.Unlock()
+	return ok
 }
 
 func (sc *ScreenController) formatInputSubcmd(sub string) string {
 	sc.inputShellMu.Lock()
-	bin := sc.resolveInputBinaryLocked()
+	bin, _ := sc.resolveInputBinaryLocked()
 	sc.inputShellMu.Unlock()
 	return bin + " " + sub
 }
@@ -1340,6 +1568,8 @@ func (sc *ScreenController) closeInputShell() {
 }
 
 // SendPointer translates mouse pointer press/drag/release/wheel events into physical Android touchscreen gestures.
+// On Android 11+ (`cmd input touchscreen motionevent`), touch DOWN, live coalesced MOVE, and UP events stream
+// in real time so dragging and scrolling respond immediately while the mouse button is still held down.
 func (sc *ScreenController) SendPointer(x, y int, buttonMask uint8) error {
 	px, py := sc.mapToPhysicalCoords(x, y)
 	pw, ph := sc.PhysicalResolution()
@@ -1382,29 +1612,62 @@ func (sc *ScreenController) SendPointer(x, y int, buttonMask uint8) error {
 	}
 
 	leftNow := (buttonMask & ptrBtnLeft) != 0
+	canMotion := sc.supportsMotionEvent()
+
 	sc.ptrMu.Lock()
 	wasDown := sc.leftDown
 	if leftNow && !wasDown {
 		sc.leftDown = true
+		sc.liveMotionDown = canMotion
 		sc.downX = px
 		sc.downY = py
 		sc.lastX = px
 		sc.lastY = py
-		sc.downAt = time.Now()
+		now := time.Now()
+		sc.downAt = now
+		sc.lastMoveAt = now
 		sc.ptrMu.Unlock()
+		if canMotion {
+			sc.enqueueInputKind(fmt.Sprintf("@INPUT touchscreen motionevent DOWN %d %d", px, py), inputActionNormal)
+		}
 		return nil
 	}
 	if leftNow && wasDown {
-		sc.lastX = px
-		sc.lastY = py
+		prevX, prevY := sc.lastX, sc.lastY
+		liveMotion := sc.liveMotionDown
+		elapsedMove := time.Since(sc.lastMoveAt)
+		distStep := math.Hypot(float64(px-prevX), float64(py-prevY))
+		shouldEmitMove := liveMotion && distStep >= 2 && (elapsedMove >= 8*time.Millisecond || distStep >= 14)
+		if shouldEmitMove {
+			sc.lastX = px
+			sc.lastY = py
+			sc.lastMoveAt = time.Now()
+		} else if !liveMotion {
+			sc.lastX = px
+			sc.lastY = py
+		}
 		sc.ptrMu.Unlock()
+		if shouldEmitMove {
+			sc.enqueueInputKind(fmt.Sprintf("@INPUT touchscreen motionevent MOVE %d %d", px, py), inputActionTouchMove)
+		}
 		return nil
 	}
 	if !leftNow && wasDown {
 		x0, y0 := sc.downX, sc.downY
+		prevX, prevY := sc.lastX, sc.lastY
+		liveMotion := sc.liveMotionDown
 		durMs := int(time.Since(sc.downAt).Milliseconds())
 		sc.leftDown = false
+		sc.liveMotionDown = false
 		sc.ptrMu.Unlock()
+
+		if liveMotion {
+			if px != prevX || py != prevY {
+				sc.enqueueInputKind(fmt.Sprintf("@INPUT touchscreen motionevent MOVE %d %d", px, py), inputActionTouchMove)
+			}
+			sc.enqueueInputKind(fmt.Sprintf("@INPUT touchscreen motionevent UP %d %d", px, py), inputActionNormal)
+			return nil
+		}
 
 		dist := math.Hypot(float64(px-x0), float64(py-y0))
 		if dist < 12 {

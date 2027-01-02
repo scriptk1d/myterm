@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -34,6 +35,16 @@ var (
 	cfBooleanGetValue           func(boolean uintptr) bool
 	macSessCFRelease            func(cf uintptr)
 )
+
+func configureDetachedSessionCmd(cmd *exec.Cmd) {
+	if cmd == nil {
+		return
+	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setsid = true
+}
 
 func ensureMacSessionProbesLoaded() {
 	macSessOnce.Do(func() {
@@ -163,11 +174,20 @@ func ProbeLivePlatformSessionHealth(_ PlatformSessionInfo) (blocked bool, reason
 // RenderMacLaunchAgentPlist generates a user `LaunchAgents` plist strictly scoped to `LimitLoadToSessionType = Aqua`
 // targeting the signed `.app/Contents/MacOS/<binary>` executable so TCC Bundle ID and Designated Requirement remain intact.
 func RenderMacLaunchAgentPlist(appExecutablePath, appID string) string {
+	return RenderMacLaunchAgentPlistWithOptions(appExecutablePath, appID, false)
+}
+
+// RenderMacLaunchAgentPlistWithOptions generates a user `LaunchAgents` plist with optional `RunAtLoad` login autostart.
+func RenderMacLaunchAgentPlistWithOptions(appExecutablePath, appID string, runAtLoad bool) string {
 	ns := strings.ToLower(strings.TrimSpace(appID))
 	if ns == "" {
 		ns = "myterm"
 	}
 	label := fmt.Sprintf("io.github.scriptk1d.%s.mydesk", ns)
+	runTag := "<false/>"
+	if runAtLoad {
+		runTag = "<true/>"
+	}
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -177,7 +197,7 @@ func RenderMacLaunchAgentPlist(appExecutablePath, appID string) string {
 	<key>LimitLoadToSessionType</key>
 	<string>Aqua</string>
 	<key>RunAtLoad</key>
-	<false/>
+	%s
 	<key>KeepAlive</key>
 	<false/>
 	<key>ProcessType</key>
@@ -193,28 +213,132 @@ func RenderMacLaunchAgentPlist(appExecutablePath, appID string) string {
 	</array>
 </dict>
 </plist>
-`, label, appExecutablePath)
+`, label, runTag, appExecutablePath)
 }
 
-func resolveMacLaunchAgentPlist(appID string) (label, plistPath string, exists bool) {
+func defaultMacLaunchAgentPlistPath(appID string) (label, plistPath string) {
 	ns := strings.ToLower(strings.TrimSpace(appID))
 	if ns == "" {
 		ns = "myterm"
 	}
 	label = fmt.Sprintf("io.github.scriptk1d.%s.mydesk", ns)
 	if customDir := strings.TrimSpace(os.Getenv("MYTERM_LAUNCHAGENTS_DIR")); customDir != "" {
-		p := filepath.Join(customDir, label+".plist")
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			return label, p, true
-		}
+		return label, filepath.Join(customDir, label+".plist")
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		p := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			return label, p, true
-		}
+		return label, filepath.Join(home, "Library", "LaunchAgents", label+".plist")
+	}
+	return label, filepath.Join(os.TempDir(), label+".plist")
+}
+
+func resolveMacLaunchAgentPlist(appID string) (label, plistPath string, exists bool) {
+	label, p := defaultMacLaunchAgentPlistPath(appID)
+	if st, err := os.Stat(p); err == nil && !st.IsDir() {
+		return label, p, true
 	}
 	return label, "", false
+}
+
+// InspectPlatformSessionLauncher inspects the user's macOS Aqua `LaunchAgent` plist registration.
+func InspectPlatformSessionLauncher(appID string) PlatformLauncherStatus {
+	label, foundPath, exists := resolveMacLaunchAgentPlist(appID)
+	if !exists {
+		_, defPath := defaultMacLaunchAgentPlistPath(appID)
+		return PlatformLauncherStatus{
+			Supported:  true,
+			Configured: false,
+			Enabled:    false,
+			Kind:       "macos-launchagent",
+			Path:       defPath,
+			UnitOrName: label,
+			Detail:     "macOS Aqua LaunchAgent plist not installed",
+		}
+	}
+	enabled := false
+	if raw, err := os.ReadFile(foundPath); err == nil {
+		text := string(raw)
+		if idx := strings.Index(text, "<key>RunAtLoad</key>"); idx >= 0 {
+			rest := text[idx:]
+			if tIdx := strings.Index(rest, "<true/>"); tIdx >= 0 && (strings.Index(rest, "<false/>") < 0 || tIdx < strings.Index(rest, "<false/>")) {
+				enabled = true
+			}
+		}
+	}
+	return PlatformLauncherStatus{
+		Supported:  true,
+		Configured: true,
+		Enabled:    enabled,
+		Kind:       "macos-launchagent",
+		Path:       foundPath,
+		UnitOrName: label,
+	}
+}
+
+// InstallPlatformSessionLauncher writes the user's macOS Aqua `LaunchAgent` plist pointing to the running `.app` binary.
+func InstallPlatformSessionLauncher(_ context.Context, appID string, enableNow bool, _ HostConfig) (PlatformLauncherStatus, error) {
+	if os.Geteuid() == 0 {
+		return PlatformLauncherStatus{}, &HostStartError{
+			ExitCode:   11,
+			ReasonCode: "ERR_ROOT_FORBIDDEN",
+			Message:    "refusing to install a root LaunchDaemon; run as your normal macOS desktop user",
+		}
+	}
+	exePath, err := os.Executable()
+	if err != nil || strings.TrimSpace(exePath) == "" {
+		return PlatformLauncherStatus{}, &HostStartError{
+			ExitCode:   14,
+			ReasonCode: "ERR_BACKEND_UNAVAILABLE",
+			Message:    "unable to resolve running executable path",
+		}
+	}
+	if resolved, rErr := filepath.EvalSymlinks(exePath); rErr == nil && strings.TrimSpace(resolved) != "" {
+		exePath = resolved
+	}
+	label, plistPath := defaultMacLaunchAgentPlistPath(appID)
+	if err := os.MkdirAll(filepath.Dir(plistPath), 0o755); err != nil {
+		return PlatformLauncherStatus{}, &HostStartError{
+			ExitCode:   11,
+			ReasonCode: "ERR_PERMISSION_DENIED",
+			Message:    fmt.Sprintf("failed to create LaunchAgents directory: %v", err),
+		}
+	}
+	content := RenderMacLaunchAgentPlistWithOptions(exePath, appID, enableNow)
+	if err := os.WriteFile(plistPath, []byte(content), 0o644); err != nil {
+		return PlatformLauncherStatus{}, &HostStartError{
+			ExitCode:   11,
+			ReasonCode: "ERR_PERMISSION_DENIED",
+			Message:    fmt.Sprintf("failed to write LaunchAgent plist %s: %v", plistPath, err),
+		}
+	}
+	return PlatformLauncherStatus{
+		Supported:  true,
+		Configured: true,
+		Enabled:    enableNow,
+		Kind:       "macos-launchagent",
+		Path:       plistPath,
+		UnitOrName: label,
+	}, nil
+}
+
+// UninstallPlatformSessionLauncher unloads and deletes the user's macOS Aqua `LaunchAgent` plist.
+func UninstallPlatformSessionLauncher(ctx context.Context, appID string) (PlatformLauncherStatus, error) {
+	label, plistPath := defaultMacLaunchAgentPlistPath(appID)
+	domain := "gui/" + strconv.Itoa(os.Getuid())
+	sCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	bootoutCmd := exec.CommandContext(sCtx, "launchctl", "bootout", domain+"/"+label)
+	sysfallback.HideSubprocessWindow(bootoutCmd)
+	_ = bootoutCmd.Run()
+	_ = os.Remove(plistPath)
+	return PlatformLauncherStatus{
+		Supported:  true,
+		Configured: false,
+		Enabled:    false,
+		Kind:       "macos-launchagent",
+		Path:       plistPath,
+		UnitOrName: label,
+		Detail:     "macOS Aqua LaunchAgent removed",
+	}, nil
 }
 
 // TriggerConfiguredPlatformSessionLauncher starts the signed `.app` Background Host inside the user's `gui/<uid>` Aqua domain
@@ -239,12 +363,19 @@ func TriggerConfiguredPlatformSessionLauncher(ctx context.Context, appID, target
 		}
 	}
 
+	binName := strings.TrimSpace(appID)
+	if binName == "" {
+		binName = "myterm"
+	}
 	label, plistPath, exists := resolveMacLaunchAgentPlist(appID)
 	if !exists {
 		return &HostStartError{
 			ExitCode:   4,
 			ReasonCode: "ERR_LAUNCHER_NOT_CONFIGURED",
-			Message:    fmt.Sprintf("macOS Aqua LaunchAgent %s.plist is not configured under ~/Library/LaunchAgents", label),
+			Message: fmt.Sprintf(
+				"macOS Aqua LaunchAgent %s.plist is not configured under ~/Library/LaunchAgents; run `%s service install mydesk` once, pass `--spawn`, or run `%s --background --module mydesk --start`",
+				label, binName, binName,
+			),
 		}
 	}
 

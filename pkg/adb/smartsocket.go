@@ -23,6 +23,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"myterm/pkg/sysfallback"
 )
 
 // DialFunc abstracts network dialing so ADB works transparently over local TCP,
@@ -199,6 +201,7 @@ func tryAutoStartLocalADBDaemon(ctx context.Context) bool {
 	startCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(startCtx, bin, "start-server")
+	sysfallback.HideSubprocessWindow(cmd)
 	_ = cmd.Run()
 	return true
 }
