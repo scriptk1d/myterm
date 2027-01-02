@@ -129,6 +129,7 @@ const (
 	ProtoCapBinaryVFS  uint32 = 1 << 5 // Supports zero-Base64 compact binary envelope (`0x00` prefix) for VFS & File Clipboard chunks
 	ProtoCapEncBanner       uint32 = 1 << 6 // Supports AEAD-encrypted `ClientBanner` (`ENC1` envelope) during MRDP handshake
 	ProtoCapMediaDatagramV2 uint32 = 1 << 7 // Supports MRDP v2 explicit-nonce UDP media datagram plane (`udpPktMEDIA = 0x07`)
+	ProtoCapH264YUV         uint32 = 1 << 8 // Supports zero-B-frame H.264 Access Units (`frameFlagH264AU`) + direct NV12 YUV rendering
 
 	ProtoCapsCurrent uint32 = ProtoCapCopyRect | ProtoCapOOBCursor | ProtoCapStatusV2 |
 		ProtoCapZstdRecord | ProtoCapBinaryVFS | ProtoCapEncBanner | ProtoCapMediaDatagramV2

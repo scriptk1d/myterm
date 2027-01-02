@@ -386,6 +386,11 @@ func (c *EncryptedConn) SendMediaFrameDatagrams(isKey bool, payload []byte) (uin
 	binary.BigEndian.PutUint16(wire[18:20], uint16(totalFrags))
 	binary.BigEndian.PutUint32(wire[20:24], sentMicros)
 
+	const mediaBurstBatch = 16
+	burstStart := time.Now()
+	// Baseline ~240 Mbps (30 B/us), scaled up smoothly so large IDR keyframes complete within <= 8 ms.
+	minBytesPerUs := max(30, len(payload)/8000)
+	sentPlain := 0
 	for idx := 0; idx < totalFrags; idx++ {
 		off := idx * mediaMaxFragPlain
 		end := off + mediaMaxFragPlain
@@ -401,6 +406,16 @@ func (c *EncryptedConn) SendMediaFrameDatagrams(isKey bool, payload []byte) (uin
 			return frameID, err
 		}
 		c.mediaFragsSent.Add(1)
+		sentPlain += end - off
+		if totalFrags > mediaBurstBatch && (idx+1)%mediaBurstBatch == 0 && idx+1 < totalFrags {
+			targetElapsed := time.Duration(sentPlain/minBytesPerUs) * time.Microsecond
+			if wait := targetElapsed - time.Since(burstStart); wait >= 250*time.Microsecond {
+				if wait > 1500*time.Microsecond {
+					wait = 1500 * time.Microsecond
+				}
+				time.Sleep(wait)
+			}
+		}
 	}
 	c.mediaFramesSent.Add(1)
 	return frameID, nil

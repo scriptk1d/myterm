@@ -86,6 +86,33 @@ func EffectiveProtoCaps() uint32 {
 	if HasHardwareAESGCM() {
 		caps |= ProtoCapAES256GCM
 	}
+	if CanEncodeH264() && CanDecodeH264YUV() {
+		caps |= ProtoCapH264YUV
+	}
+	return caps
+}
+
+// EffectiveServerProtoCaps returns the MRDP capability bitmask advertised by a MyDesk Host.
+func EffectiveServerProtoCaps() uint32 {
+	caps := ProtoCapsCurrent
+	if HasHardwareAESGCM() {
+		caps |= ProtoCapAES256GCM
+	}
+	if CanEncodeH264() {
+		caps |= ProtoCapH264YUV
+	}
+	return caps
+}
+
+// EffectiveClientProtoCaps returns the MRDP capability bitmask advertised by a MyDesk Viewer.
+func EffectiveClientProtoCaps() uint32 {
+	caps := ProtoCapsCurrent
+	if HasHardwareAESGCM() {
+		caps |= ProtoCapAES256GCM
+	}
+	if CanDecodeH264YUV() {
+		caps |= ProtoCapH264YUV
+	}
 	return caps
 }
 

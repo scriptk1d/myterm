@@ -187,9 +187,18 @@ type hostViewer struct {
 	viewOnly         atomic.Bool
 	hasExplicitGrant atomic.Bool
 	explicitPermMask atomic.Uint32
-	inFlight         atomic.Int32
-	forceKey         atomic.Bool
-	lastSendNs       atomic.Int64
+	inFlight            atomic.Int32
+	txEncodeSeq         atomic.Uint64
+	lastAckedTxSeq      atomic.Uint64
+	pendingHealAfterSeq atomic.Int64
+	h264Enc             H264VideoEncoder
+	h264EncW            int
+	h264EncH            int
+	h264PrevRGBA        *image.RGBA
+	h264WasActive       bool
+	h264IdleTicks       int
+	forceKey            atomic.Bool
+	lastSendNs          atomic.Int64
 	latestRawFrame   atomic.Pointer[capturedDesktopFrame]
 	encodeWakeCh     chan struct{}
 	txFrameCh        chan []byte
@@ -1825,7 +1834,7 @@ func (s *HostServer) serveConnWithTransport(ctx context.Context, rawConn net.Con
 		Hostname:  hostName,
 		OS:        runtime.GOOS,
 		Arch:      runtime.GOARCH,
-		ProtoCaps: EffectiveProtoCaps(),
+		ProtoCaps: EffectiveServerProtoCaps(),
 	}
 
 	remoteEndpoint := "Relay"
@@ -1966,8 +1975,8 @@ func (s *HostServer) serveConnWithTransport(ctx context.Context, rawConn net.Con
 	s.limiter.reset(remoteIP)
 
 	qMode := strings.ToLower(strings.TrimSpace(outcome.ClientBanner.QualityMode))
-	if qMode == "" {
-		qMode = cfg.QualityMode
+	if qMode == "" || (qMode == "auto" && strings.EqualFold(strings.TrimSpace(cfg.QualityMode), "lossless")) {
+		qMode = strings.ToLower(strings.TrimSpace(cfg.QualityMode))
 	}
 	vFPS := outcome.ClientBanner.MaxFPS
 	if vFPS <= 0 || vFPS > cfg.TargetFPS {
@@ -2020,6 +2029,7 @@ func (s *HostServer) serveConnWithTransport(ctx context.Context, rawConn net.Con
 			}
 		}
 	}
+	viewer.pendingHealAfterSeq.Store(-1)
 	viewer.forceKey.Store(true)
 
 	s.viewersMu.Lock()
@@ -2068,6 +2078,10 @@ func (s *HostServer) serveConnWithTransport(ctx context.Context, rawConn net.Con
 		}
 		_ = encConn.Close()
 		pipeWG.Wait()
+		if viewer.h264Enc != nil {
+			_ = viewer.h264Enc.Close()
+			viewer.h264Enc = nil
+		}
 		if rem := viewer.latestRawFrame.Swap(nil); rem != nil {
 			rem.release()
 		}
@@ -2092,9 +2106,14 @@ func (s *HostServer) viewerReadLoop(ctx context.Context, v *hostViewer) {
 			if v.inFlight.Load() > 0 {
 				v.inFlight.Add(-1)
 			}
-			v.wakeEncoder()
 			if len(payload) >= 16 {
 				ackSeq := binary.BigEndian.Uint64(payload[0:8])
+				for {
+					cur := v.lastAckedTxSeq.Load()
+					if ackSeq <= cur || v.lastAckedTxSeq.CompareAndSwap(cur, ackSeq) {
+						break
+					}
+				}
 				sentNano := int64(binary.BigEndian.Uint64(payload[8:16]))
 				if sentNano > 0 {
 					rttUs := time.Since(time.Unix(0, sentNano)).Microseconds()
@@ -2102,10 +2121,23 @@ func (s *HostServer) viewerReadLoop(ctx context.Context, v *hostViewer) {
 						v.rttMicros.Store(rttUs)
 					}
 				}
-				if len(payload) >= 17 && (payload[16]&ackFlagNeedTileHeal) != 0 && v.encoder != nil {
-					v.encoder.MarkTilesUnackedAfter(ackSeq)
+				if len(payload) >= 17 && (payload[16]&ackFlagNeedTileHeal) != 0 {
+					healFrom := int64(0)
+					if len(payload) >= 25 {
+						healFrom = int64(binary.BigEndian.Uint64(payload[17:25]))
+					} else if ackSeq > 0 {
+						healFrom = int64(ackSeq - 1)
+					}
+					for {
+						old := v.pendingHealAfterSeq.Load()
+						if (old >= 0 && old <= healFrom) || v.pendingHealAfterSeq.CompareAndSwap(old, healFrom) {
+							break
+						}
+					}
+					s.wakeCapture()
 				}
 			}
+			v.wakeEncoder()
 
 		case MsgForceKey:
 			v.forceKey.Store(true)
@@ -2430,11 +2462,15 @@ func (s *HostServer) captureBroadcastLoop(ctx context.Context) {
 		var reusedSnap *capturedDesktopFrame
 		if deskUnchanged {
 			needKey := false
+			nowUnchangedNs := time.Now().UnixNano()
 			s.viewersMu.RLock()
 			for _, v := range s.viewers {
-				if !v.closed.Load() && v.forceKey.Load() {
-					needKey = true
-					break
+				if !v.closed.Load() {
+					if v.forceKey.Load() || v.pendingHealAfterSeq.Load() >= 0 ||
+						(v.encConn.MediaPlaneActive() && v.txEncodeSeq.Load() > v.lastAckedTxSeq.Load() && nowUnchangedNs-v.lastSendNs.Load() >= int64(45*time.Millisecond)) {
+						needKey = true
+						break
+					}
 				}
 			}
 			s.viewersMu.RUnlock()
@@ -2540,7 +2576,29 @@ func (s *HostServer) viewerEncodeLoop(ctx context.Context, v *hostViewer) {
 				return
 			}
 			forceKey := v.forceKey.Load()
-			if !forceKey && v.inFlight.Load() >= v.maxInFlightBudget() {
+			inFlight := int64(v.txEncodeSeq.Load()) - int64(v.lastAckedTxSeq.Load())
+			if inFlight < 0 {
+				inFlight = 0
+			}
+			if inFlight > 0 && v.encConn.MediaPlaneActive() {
+				stallLimitNs := int64(45 * time.Millisecond)
+				if rttUs := v.rttMicros.Load(); rttUs > 0 {
+					if cand := rttUs * 2500; cand > stallLimitNs && cand < int64(250*time.Millisecond) {
+						stallLimitNs = cand
+					}
+				}
+				if (time.Now().UnixNano() - v.lastSendNs.Load()) >= stallLimitNs {
+					healTarget := int64(v.lastAckedTxSeq.Load())
+					for {
+						old := v.pendingHealAfterSeq.Load()
+						if (old >= 0 && old <= healTarget) || v.pendingHealAfterSeq.CompareAndSwap(old, healTarget) {
+							break
+						}
+					}
+				} else if !forceKey && inFlight >= int64(v.maxInFlightBudget()) {
+					break
+				}
+			} else if !forceKey && inFlight >= int64(v.maxInFlightBudget()) {
 				break
 			}
 
@@ -2616,7 +2674,6 @@ func (s *HostServer) viewerEncodeLoop(ctx context.Context, v *hostViewer) {
 				s.pushServerInfoToViewer(v)
 			}
 
-			cfSeq := cf.seq
 			hints := cf.moveHints
 			if len(hints) > 0 && cf.w > 0 && cf.h > 0 && (encW != cf.w || encH != cf.h) {
 				scaled := make([]MotionHint, 0, len(hints))
@@ -2633,15 +2690,143 @@ func (s *HostServer) viewerEncodeLoop(ctx context.Context, v *hostViewer) {
 				}
 				hints = scaled
 			}
-			patch, dirty, _, encErr := v.encoder.EncodeWithHints(encRGBA, encJPEG, encW, encH, forceKey, vQualMode, jQual, hints)
+
+			healSeq := v.pendingHealAfterSeq.Swap(-1)
+			if healSeq == 0 {
+				forceKey = true
+			}
+			canH264 := (v.protoCaps&ProtoCapH264YUV) != 0 && vQualMode != "lossless" && encW >= 480 && encH >= 360 && encW%2 == 0 && encH%2 == 0
+			if canH264 && encRGBA == nil && len(encJPEG) > 0 {
+				if img, dErr := decodeJPEGFromBytes(encJPEG); dErr == nil {
+					encRGBA = toRGBAImage(img)
+				}
+			}
+			wantH264 := false
+			if canH264 && encRGBA != nil {
+				if vQualMode == "balanced" || vQualMode == "low_bandwidth" {
+					wantH264 = true
+				} else {
+					// Adaptive Hybrid ("auto"): engage H.264 + NV12 on bulk motion (>=12.5% dirty tiles),
+					// and automatically snap back to razor-sharp 4:4:4 lossless once stationary for 2 ticks.
+					if v.h264WasActive {
+						if healSeq < 0 && !forceKey && v.h264PrevRGBA != nil && rgbaEqualsPrevFast(encRGBA, v.h264PrevRGBA) {
+							v.h264IdleTicks++
+							if v.h264IdleTicks >= 2 {
+								wantH264 = false
+								v.h264IdleTicks = 0
+							} else {
+								cf.release()
+								continue
+							}
+						} else {
+							v.h264IdleTicks = 0
+							wantH264 = true
+						}
+					} else if v.encoder != nil && v.encoder.hasPrevPixels && v.encoder.prevRGBA != nil {
+						chTiles, totTiles := countChangedTilesFast(encRGBA, v.encoder.prevRGBA)
+						if totTiles > 0 && chTiles*8 >= totTiles {
+							wantH264 = true
+							v.h264IdleTicks = 0
+						}
+					}
+				}
+			}
+
+			var patch []byte
+			var dirty int
+			var encErr error
+			usedH264 := false
+
+			if wantH264 && encRGBA != nil {
+				effFPS := vMaxFPS
+				if effFPS <= 0 {
+					effFPS = hostFPS
+				}
+				targetBps := ComputeTargetH264Bitrate(encW, encH, effFPS, vQualMode)
+				if v.h264Enc == nil || v.h264EncW != encW || v.h264EncH != encH {
+					if v.h264Enc != nil {
+						_ = v.h264Enc.Close()
+						v.h264Enc = nil
+					}
+					if ne, nErr := NewH264VideoEncoder(encW, encH, effFPS, targetBps); nErr == nil && ne != nil {
+						v.h264Enc = ne
+						v.h264EncW = encW
+						v.h264EncH = encH
+						v.h264PrevRGBA = nil
+						forceKey = true
+					}
+				}
+				if v.h264Enc != nil {
+					needIDR := forceKey || !v.h264WasActive || healSeq >= 0
+					if !needIDR && v.h264PrevRGBA != nil && rgbaEqualsPrevFast(encRGBA, v.h264PrevRGBA) {
+						cf.release()
+						continue
+					}
+					au, isIDR, hErr := v.h264Enc.EncodeRGBA(encRGBA, needIDR, targetBps)
+					if hErr == nil && len(au) > 0 {
+						if v.h264PrevRGBA == nil || v.h264PrevRGBA.Bounds().Dx() != encW || v.h264PrevRGBA.Bounds().Dy() != encH {
+							v.h264PrevRGBA = image.NewRGBA(image.Rect(0, 0, encW, encH))
+						}
+						rb := encRGBA.Bounds()
+						if encRGBA.Stride == v.h264PrevRGBA.Stride && rb.Min.X == 0 && rb.Min.Y == 0 {
+							copy(v.h264PrevRGBA.Pix, encRGBA.Pix)
+						} else {
+							rowBytes := encW * 4
+							for ry := 0; ry < encH; ry++ {
+								sOff := (rb.Min.Y+ry-encRGBA.Rect.Min.Y)*encRGBA.Stride + (rb.Min.X-encRGBA.Rect.Min.X)*4
+								copy(v.h264PrevRGBA.Pix[ry*v.h264PrevRGBA.Stride:ry*v.h264PrevRGBA.Stride+rowBytes], encRGBA.Pix[sOff:sOff+rowBytes])
+							}
+						}
+						v.h264WasActive = true
+						usedH264 = true
+						dirty = 1
+						patch = make([]byte, 7+len(au))
+						flags := frameFlagH264AU
+						if isIDR {
+							flags |= frameFlagKeyframe
+						}
+						if healSeq >= 0 {
+							flags |= frameFlagHealed
+						}
+						patch[0] = flags
+						binary.BigEndian.PutUint16(patch[1:3], uint16(encW))
+						binary.BigEndian.PutUint16(patch[3:5], uint16(encH))
+						binary.BigEndian.PutUint16(patch[5:7], uint16(YUVMatrixBT709)<<1)
+						copy(patch[7:], au)
+					} else if hErr != nil {
+						_ = v.h264Enc.Close()
+						v.h264Enc = nil
+						v.h264WasActive = false
+						forceKey = true
+					}
+				}
+			}
+
+			if !usedH264 {
+				if v.h264WasActive {
+					v.h264WasActive = false
+					forceKey = true
+					v.encoder.Reset()
+				}
+				if healSeq > 0 {
+					v.encoder.MarkTilesUnackedAfter(uint64(healSeq))
+				}
+				nextTxSeq := v.txEncodeSeq.Load() + 1
+				v.encoder.SetNextFrameSeq(nextTxSeq)
+				patch, dirty, _, encErr = v.encoder.EncodeWithHints(encRGBA, encJPEG, encW, encH, forceKey, vQualMode, jQual, hints)
+				if healSeq >= 0 && len(patch) > 0 {
+					patch[0] |= frameFlagHealed
+				}
+			}
 			cf.release()
 			if encErr != nil || len(patch) == 0 || dirty == 0 {
 				continue
 			}
 
+			txSeq := v.txEncodeSeq.Add(1)
 			sendNs := time.Now().UnixNano()
 			wire := make([]byte, 16+len(patch))
-			binary.BigEndian.PutUint64(wire[0:8], cfSeq)
+			binary.BigEndian.PutUint64(wire[0:8], txSeq)
 			binary.BigEndian.PutUint64(wire[8:16], uint64(sendNs))
 			copy(wire[16:], patch)
 

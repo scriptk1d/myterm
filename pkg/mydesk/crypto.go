@@ -515,7 +515,7 @@ func PerformServerHandshakeWithPolicyV2(
 	policy ServerHandshakePolicy,
 ) (*EncryptedConn, HandshakeOutcome, error) {
 	if banner.ProtoCaps == ProtoCapsCurrent {
-		banner.ProtoCaps = EffectiveProtoCaps()
+		banner.ProtoCaps = EffectiveServerProtoCaps()
 	}
 	var out HandshakeOutcome
 	out.ServerBanner = banner
@@ -737,7 +737,7 @@ func PerformClientHandshakeWithTracer(
 	tracer *ProtoTracer,
 ) (*EncryptedConn, HandshakeOutcome, error) {
 	if cliBanner.ProtoCaps == ProtoCapsCurrent {
-		cliBanner.ProtoCaps = EffectiveProtoCaps()
+		cliBanner.ProtoCaps = EffectiveClientProtoCaps()
 	}
 	var out HandshakeOutcome
 	out.ClientBanner = cliBanner

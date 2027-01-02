@@ -391,6 +391,9 @@ func FormatProtoCaps(caps uint32) string {
 	if (caps & ProtoCapMediaDatagramV2) != 0 {
 		names = append(names, "MediaDatagramV2")
 	}
+	if (caps & ProtoCapH264YUV) != 0 {
+		names = append(names, "H264YUV")
+	}
 	if len(names) == 0 {
 		return fmt.Sprintf("0x%x", caps)
 	}

@@ -1268,15 +1268,42 @@ func RenderRemoteDesktopPane(app *AppState, tab *TabSession) {
 			seq := ds.FrameSeq()
 			if seq != dv.LastSyncedSeq {
 				dv.LastSyncedSeq = seq
-				if rgba := ds.SnapshotRGBA(); rgba != nil {
-					dv.Bitmap.Update(rgba)
-					w, h := ds.Resolution()
-					resLine := fmt.Sprintf("%s · %d×%d", ds.DesktopProtocol(), w, h)
-					if mdSess, isMD := ds.(*mydesk.ClientSession); isMD && mdSess != nil {
-						resLine = FormatMyDeskHUDResolutionString(ds.DesktopProtocol(), w, h, mdSess.LiveTelemetry())
+				if mdSess, isMD := ds.(*mydesk.ClientSession); isMD && mdSess != nil {
+					if yuv := mdSess.SnapshotYUV(); yuv != nil && yuv.Width > 0 && yuv.Height > 0 {
+						fmtYUV := ui.NV12
+						if yuv.Format == mydesk.YUVFormatI420 {
+							fmtYUV = ui.I420
+						}
+						matYUV := ui.BT709
+						if yuv.Matrix == mydesk.YUVMatrixBT601 {
+							matYUV = ui.BT601
+						} else if yuv.Matrix == mydesk.YUVMatrixBT2020 {
+							matYUV = ui.BT2020
+						}
+						dv.Bitmap.UpdateYUV(&ui.YUVImage{
+							Format:    fmtYUV,
+							Width:     yuv.Width,
+							Height:    yuv.Height,
+							Planes:    yuv.Planes,
+							Strides:   yuv.Strides,
+							Matrix:    matYUV,
+							FullRange: yuv.FullRange,
+						})
+						dv.ResolutionStr.Set(FormatMyDeskHUDResolutionString(ds.DesktopProtocol(), yuv.Width, yuv.Height, mdSess.LiveTelemetry()))
+						needRepaint = true
 					}
-					dv.ResolutionStr.Set(resLine)
-					needRepaint = true
+				}
+				if !needRepaint {
+					if rgba := ds.SnapshotRGBA(); rgba != nil {
+						dv.Bitmap.Update(rgba)
+						w, h := ds.Resolution()
+						resLine := fmt.Sprintf("%s · %d×%d", ds.DesktopProtocol(), w, h)
+						if mdSess, isMD := ds.(*mydesk.ClientSession); isMD && mdSess != nil {
+							resLine = FormatMyDeskHUDResolutionString(ds.DesktopProtocol(), w, h, mdSess.LiveTelemetry())
+						}
+						dv.ResolutionStr.Set(resLine)
+						needRepaint = true
+					}
 				}
 			}
 			// Out-of-band cursor updates repaint only the 32x32 GPU cursor sprite without re-uploading the 11 MB desktop texture!

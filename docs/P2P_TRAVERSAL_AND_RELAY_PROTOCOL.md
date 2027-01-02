@@ -1,6 +1,6 @@
 # myterm P2P Traversal and Relay Protocol Specification
 
-- **Release**: `v2.4.3-beta.9`
+- **Release**: `v2.4.3-beta.10`
 - **License**: `MIT AND LicenseRef-MITNC-1.0`
 - **Wire Protocols**:
   - `MRLY v1 / v2` (TCP Relay, Device Discovery, NAT Signaling & Forward-Secret Encrypted/Compressed Port Tunnels)
@@ -220,4 +220,6 @@ When `ProtoCapMediaDatagramV2` is negotiated over a direct `MUDP` UDP session, b
 
 - **Bounded 4-Slot Assembler**: Incomplete frames older than a newly completed frame or `14 ms` are evicted immediately so a single dropped Wi-Fi packet never blocks newer video frames, pointer events, or keepalives.
 - **64-Frame Sliding Replay Window**: Replayed `frameID` values and frames older than `maxCompleted - 63` are silently dropped before decode.
-- **Per-Tile Selective Healing (`ackFlagNeedTileHeal = 0x02`)**: When a client detects a frame gap, it appends `0x02` as byte `16` of `MsgFrameAck`. The host calls `FrameDeltaEncoder.MarkTilesUnackedAfter(ackSeq)` to invalidate and re-send only tiles modified after `ackSeq`, eliminating monolithic full-screen keyframe spikes.
+- **Adaptive Micro-Burst Pacing & Non-Leaking Unreliable Window**: Multi-fragment frames (`> 16` datagrams) pace in `16`-packet micro-bursts (`<= 8 ms` ceiling), while host in-flight accounting tracks `txEncodeSeq - lastAckedTxSeq` with a `45 ms` (`max(45 ms, 2.5 * RTT)`) blackout self-recovery probe so dropped unreliable datagrams never permanently exhaust the transmit window.
+- **Per-Tile Multi-Drop Selective Healing (`ackFlagNeedTileHeal = 0x02`, `frameFlagHealed = 0x04`)**: When a client detects a media frame gap, it sends a 25-byte `MsgFrameAck` (`[frameSeq(8B) || sentNano(8B) || 0x02 || lastConsistentSeq(8B)]`) and retains `lastConsistentSeq` until receiving a keyframe or a delta stamped with `frameFlagHealed`. The host atomically schedules `MarkTilesUnackedAfter(lastConsistentSeq)` on its encoder worker in the exact `txEncodeSeq` space.
+- **Zero-B-Frame H.264 & Direct `NV12` GPU Rendering (`ProtoCapH264YUV = 1 << 8`, `frameFlagH264AU = 0x08`)**: When both peers negotiate `ProtoCapH264YUV` (outside `"lossless"` 4:4:4 mode), the host streams Annex-B H.264 Access Units (`VideoToolbox` on macOS, `MediaFoundation` on Windows, `VA-API` / `NVENC` / `QSV` / `V4L2` / `libavcodec` on Linux) with zero reorder delay. Any dropped P-frame triggers immediate PLI recovery (`ackFlagNeedTileHeal` -> on-demand IDR) while skipping broken inter-frame references, and the viewer decodes directly into a 3-slot `NV12` ring uploaded zero-copy via `Bitmap.UpdateYUV` (`1.5 B/px`).

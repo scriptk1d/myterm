@@ -39,6 +39,8 @@ const maxMergedMotionRectHeight = 256
 const (
 	frameFlagKeyframe uint8 = 1 << 0
 	frameFlagFullJPEG uint8 = 1 << 1
+	frameFlagHealed   uint8 = 1 << 2
+	frameFlagH264AU   uint8 = 1 << 3
 
 	tileEncZstdRGB        uint8 = 0x01 // Single-tile lossless 24-bit RGB compressed with Zstandard (legacy v1)
 	tileEncJPEG           uint8 = 0x02 // Single-tile or 2D merged macro-rectangle YCbCr 4:2:0 JPEG
@@ -171,7 +173,10 @@ type FrameDeltaEncoder struct {
 	tileWasLossy    []bool
 	tileStaticTicks []uint8
 	tileLastModSeq  []uint64
+	tileNeedsIntra  []bool
+	healingPending  bool
 	frameSeq        uint64
+	nextFrameSeq    uint64
 	hasPrevPixels   bool
 	prevRGBA        *image.RGBA
 
@@ -209,12 +214,26 @@ func (e *FrameDeltaEncoder) MarkTilesUnackedAfter(lastConsistentSeq uint64) int 
 	healed := 0
 	for i, modSeq := range e.tileLastModSeq {
 		if modSeq > lastConsistentSeq {
-			// Flip hash bits so the next delta pass unconditionally re-encodes this tile.
 			e.prevHashes[i] = 0
+			if i < len(e.tileNeedsIntra) {
+				e.tileNeedsIntra[i] = true
+			}
 			healed++
 		}
 	}
+	if healed > 0 {
+		e.healingPending = true
+	}
 	return healed
+}
+
+// SetNextFrameSeq aligns the encoder tile modification sequence (`tileLastModSeq`) with the host viewer
+// wire transmit sequence (`txSeq`) so selective packet-loss healing (`MarkTilesUnackedAfter`) operates
+// in an exact 1-to-1 sequence space.
+func (e *FrameDeltaEncoder) SetNextFrameSeq(seq uint64) {
+	if e != nil {
+		e.nextFrameSeq = seq
+	}
 }
 
 // SetAllowCopyRect enables or disables `tileEncCopyRect = 0x04` motion-vector records according to peer `ProtoCaps`.
@@ -307,7 +326,12 @@ func (e *FrameDeltaEncoder) EncodeWithHints(
 	rows := (h + TileSize - 1) / TileSize
 	totalTiles = cols * rows
 
-	e.frameSeq++
+	if e.nextFrameSeq > 0 {
+		e.frameSeq = e.nextFrameSeq
+		e.nextFrameSeq = 0
+	} else {
+		e.frameSeq++
+	}
 	isKeyframe := forceKey || e.prevW != w || e.prevH != h || len(e.prevHashes) != totalTiles
 	if isKeyframe {
 		e.prevW = w
@@ -340,6 +364,13 @@ func (e *FrameDeltaEncoder) EncodeWithHints(
 			e.tileLastModSeq = e.tileLastModSeq[:totalTiles]
 		}
 		clear(e.tileLastModSeq)
+		if cap(e.tileNeedsIntra) < totalTiles {
+			e.tileNeedsIntra = make([]bool, totalTiles)
+		} else {
+			e.tileNeedsIntra = e.tileNeedsIntra[:totalTiles]
+		}
+		clear(e.tileNeedsIntra)
+		e.healingPending = false
 	}
 	if e.prevRGBA == nil || e.prevRGBA.Bounds().Dx() != w || e.prevRGBA.Bounds().Dy() != h {
 		e.prevRGBA = image.NewRGBA(image.Rect(0, 0, w, h))
@@ -499,7 +530,7 @@ func (e *FrameDeltaEncoder) EncodeWithHints(
 
 			// Check CopyRect translational motion prediction ONLY on bulk-changed tiles (`> 25%` pixels changed)
 			// so localized 1-pixel edits / blinking carets always take the tiny Temporal-Sub delta path directly.
-			if !e.disableCopyRect && hasPrev && tw >= 16 && th >= 16 && totalSamples > 0 && changedSamples*4 > totalSamples {
+			if !e.disableCopyRect && !e.healingPending && hasPrev && tw >= 16 && th >= 16 && totalSamples > 0 && changedSamples*4 > totalSamples {
 				var cands [10][2]int
 				candN := 0
 				addCand := func(cdx, cdy int) {
@@ -712,8 +743,12 @@ func (e *FrameDeltaEncoder) EncodeWithHints(
 				tw := min(TileSize, w-x0)
 
 				mode := deltaModeSpatialSub
-				if hasPrev && !e.tileWasLossy[idx] {
+				needIntra := idx < len(e.tileNeedsIntra) && e.tileNeedsIntra[idx]
+				if hasPrev && !e.tileWasLossy[idx] && !needIntra {
 					mode = deltaModeTemporalSub
+				}
+				if idx < len(e.tileNeedsIntra) {
+					e.tileNeedsIntra[idx] = false
 				}
 				e.tileWasLossy[idx] = false
 				e.tileStaticTicks[idx] = 0
@@ -762,6 +797,7 @@ func (e *FrameDeltaEncoder) EncodeWithHints(
 	}
 
 	// Step 3: Merge remaining non-CopyRect motion tiles into 2D macro-rectangles and encode planar YCbCr 4:2:0 JPEGs in parallel!
+	e.healingPending = false
 	if motionCount > 0 {
 		for ty := 0; ty < rows; ty++ {
 			y0 := ty * TileSize

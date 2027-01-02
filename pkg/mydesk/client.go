@@ -127,8 +127,19 @@ type ClientSession struct {
 	plog       *remotedesk.ProtoLogBuffer
 	tracer     *ProtoTracer
 
+	decodeMu               sync.Mutex
+	lastConsistentFrameSeq uint64
+	unhealedGapSinceSeq    uint64
+	hasUnhealedGap         bool
+	h264Dec                H264YUVDecoder
+
 	fbMu         sync.RWMutex
 	fb           *image.RGBA
+	fbYUVLazy    *image.RGBA
+	fbFromYUV    bool
+	yuvCur       *YUVFrame
+	yuvRing      [3]*YUVFrame
+	yuvRingIdx   int
 	fbRing       [3]*image.RGBA
 	fbDirtyHist  [3][]image.Rectangle
 	fbRingIdx    int
@@ -442,7 +453,7 @@ func DialClient(ctx context.Context, cfg ClientConfig) (*ClientSession, error) {
 		// Fit-Window resolves dynamically once the viewer canvas mounts and reports its pixel bounds.
 		wireInitRes = "native"
 	}
-	advertisedCaps := EffectiveProtoCaps()
+	advertisedCaps := EffectiveClientProtoCaps()
 	if cfg.forceLegacyProtoCaps {
 		advertisedCaps = 0
 	}
@@ -886,10 +897,37 @@ func (c *ClientSession) Resolution() (int, int) {
 // FrameSeq returns the monotonically increasing decoded frame sequence counter.
 func (c *ClientSession) FrameSeq() uint64 { return c.seq.Load() }
 
-// SnapshotRGBA returns an immutable `*image.RGBA` snapshot safe for concurrent GPU texture upload.
-func (c *ClientSession) SnapshotRGBA() *image.RGBA {
+// SnapshotYUV returns the latest decoded NV12 YUV video frame when hardware/native H.264
+// streaming is active, or nil when the current frame is an RGBA tile frame.
+func (c *ClientSession) SnapshotYUV() *YUVFrame {
 	c.fbMu.RLock()
 	defer c.fbMu.RUnlock()
+	if !c.fbFromYUV {
+		return nil
+	}
+	return c.yuvCur
+}
+
+// SnapshotRGBA returns an immutable `*image.RGBA` snapshot safe for concurrent GPU texture upload
+// or screenshot export. When direct YUV rendering is active, RGBA conversion runs lazily on demand.
+func (c *ClientSession) SnapshotRGBA() *image.RGBA {
+	c.fbMu.RLock()
+	if !c.fbFromYUV || c.fb != nil {
+		fb := c.fb
+		c.fbMu.RUnlock()
+		return fb
+	}
+	yuv := c.yuvCur
+	c.fbMu.RUnlock()
+	if yuv == nil {
+		return nil
+	}
+	c.fbMu.Lock()
+	defer c.fbMu.Unlock()
+	if c.fbFromYUV && c.fb == nil && c.yuvCur != nil {
+		c.fbYUVLazy = ConvertNV12ToRGBAInto(c.fbYUVLazy, c.yuvCur)
+		c.fb = c.fbYUVLazy
+	}
 	return c.fb
 }
 
@@ -912,19 +950,31 @@ func (c *ClientSession) notifyFrameReady() {
 	}
 }
 
+func (c *ClientSession) recordDecodedFrameTelemetry(wireLen int) {
+	c.seq.Add(1)
+	c.rateMu.Lock()
+	c.windowFrames++
+	c.windowBytes += uint64(wireLen)
+	now := time.Now()
+	if elapsed := now.Sub(c.rateWindowAt).Seconds(); elapsed >= 1.0 {
+		c.liveFPS = float64(c.windowFrames) / elapsed
+		c.liveBitrateBps = uint64(float64(c.windowBytes) / elapsed)
+		c.windowFrames = 0
+		c.windowBytes = 0
+		c.rateWindowAt = now
+	}
+	c.rateMu.Unlock()
+	c.notifyFrameReady()
+}
+
 func (c *ClientSession) applyDecodedFramePatch(payload []byte, wireLen int, isMediaDatagram bool, droppedBefore bool) {
 	if len(payload) < 16+7 {
 		return
 	}
-	var ackHdr [17]byte
-	copy(ackHdr[:16], payload[0:16])
-	if isMediaDatagram && droppedBefore {
-		ackHdr[16] = ackFlagNeedTileHeal
-		_ = c.sendEncrypted(MsgFrameAck, ackHdr[:17])
-	} else {
-		_ = c.sendEncrypted(MsgFrameAck, ackHdr[:16])
-	}
+	c.decodeMu.Lock()
+	defer c.decodeMu.Unlock()
 
+	frameSeq := binary.BigEndian.Uint64(payload[0:8])
 	pkt := payload[16:]
 	flags := pkt[0]
 	w := int(binary.BigEndian.Uint16(pkt[1:3]))
@@ -933,9 +983,88 @@ func (c *ClientSession) applyDecodedFramePatch(payload []byte, wireLen int, isMe
 		return
 	}
 
+	isKey := (flags & frameFlagKeyframe) != 0
+	isHealed := (flags & frameFlagHealed) != 0
+	isH264 := (flags & frameFlagH264AU) != 0
+
+	if isKey {
+		c.hasUnhealedGap = false
+		c.lastConsistentFrameSeq = frameSeq
+	} else if !isH264 && isHealed && !droppedBefore {
+		c.hasUnhealedGap = false
+		c.lastConsistentFrameSeq = frameSeq
+	} else if !isKey && c.lastConsistentFrameSeq == 0 && isMediaDatagram {
+		c.hasUnhealedGap = true
+		c.unhealedGapSinceSeq = 0
+	} else if isMediaDatagram && (droppedBefore || (c.lastConsistentFrameSeq > 0 && frameSeq > c.lastConsistentFrameSeq+1)) {
+		if !c.hasUnhealedGap {
+			c.hasUnhealedGap = true
+			c.unhealedGapSinceSeq = c.lastConsistentFrameSeq
+		}
+	} else if !c.hasUnhealedGap {
+		c.lastConsistentFrameSeq = frameSeq
+	}
+
+	var ackBuf [25]byte
+	copy(ackBuf[:16], payload[0:16])
+	if c.hasUnhealedGap {
+		ackBuf[16] = ackFlagNeedTileHeal
+		binary.BigEndian.PutUint64(ackBuf[17:25], c.unhealedGapSinceSeq)
+		_ = c.sendEncrypted(MsgFrameAck, ackBuf[:25])
+	} else {
+		_ = c.sendEncrypted(MsgFrameAck, ackBuf[:16])
+	}
+
+	if isH264 {
+		// Zero-smear PLI recovery: after any dropped P-frame on unreliable UDP, wait for the
+		// requested IDR keyframe rather than feeding broken inter-frame references to the decoder.
+		if c.hasUnhealedGap && !isKey {
+			return
+		}
+		if c.h264Dec == nil {
+			dec, err := NewH264YUVDecoder()
+			if err != nil || dec == nil {
+				_ = c.RequestKeyframe()
+				return
+			}
+			c.h264Dec = dec
+		}
+		ySlot := c.yuvRingIdx
+		nextYUV, dErr := c.h264Dec.DecodeToNV12(pkt[7:], c.yuvRing[ySlot])
+		if dErr != nil || nextYUV == nil {
+			c.hasUnhealedGap = true
+			_ = c.RequestKeyframe()
+			return
+		}
+		colorMeta := binary.BigEndian.Uint16(pkt[5:7])
+		nextYUV.FullRange = (colorMeta & 0x01) != 0
+		nextYUV.Matrix = YUVMatrix((colorMeta >> 1) & 0x03)
+		c.yuvRing[ySlot] = nextYUV
+		c.yuvRingIdx = (ySlot + 1) % len(c.yuvRing)
+
+		c.fbMu.Lock()
+		c.yuvCur = nextYUV
+		c.fbFromYUV = true
+		c.fb = nil
+		c.width = nextYUV.Width
+		c.height = nextYUV.Height
+		c.fbMu.Unlock()
+
+		c.recordDecodedFrameTelemetry(wireLen)
+		return
+	}
+
 	c.fbMu.RLock()
 	prev := c.fb
+	fromYUV := c.fbFromYUV
 	c.fbMu.RUnlock()
+	if fromYUV {
+		prev = nil
+	}
+	if prev == nil && !isKey && (flags&frameFlagFullJPEG == 0) {
+		_ = c.RequestKeyframe()
+		return
+	}
 
 	slotIdx := c.fbRingIdx
 	if c.fbRingW != w || c.fbRingH != h {
@@ -956,7 +1085,7 @@ func (c *ClientSession) applyDecodedFramePatch(payload []byte, wireLen int, isMe
 
 	// Copy only the dirty rects written by the other two ring slots since dst was last used,
 	// avoiding a 16.38 MB full-frame memcpy on steady-state 2560x1600 delta frames.
-	useSync := c.fbRingValid[slotIdx] && prev != nil && (flags&frameFlagKeyframe == 0) && (flags&frameFlagFullJPEG == 0)
+	useSync := c.fbRingValid[slotIdx] && prev != nil && !isKey && (flags&frameFlagFullJPEG == 0)
 	var syncRects []image.Rectangle
 	if useSync {
 		prev1 := (slotIdx + 1) % len(c.fbRing)
@@ -982,25 +1111,13 @@ func (c *ClientSession) applyDecodedFramePatch(payload []byte, wireLen int, isMe
 	b := nextFB.Bounds()
 	c.fbMu.Lock()
 	c.fb = nextFB
+	c.fbFromYUV = false
+	c.yuvCur = nil
 	c.width = b.Dx()
 	c.height = b.Dy()
 	c.fbMu.Unlock()
-	c.seq.Add(1)
 
-	c.rateMu.Lock()
-	c.windowFrames++
-	c.windowBytes += uint64(wireLen)
-	now := time.Now()
-	if elapsed := now.Sub(c.rateWindowAt).Seconds(); elapsed >= 1.0 {
-		c.liveFPS = float64(c.windowFrames) / elapsed
-		c.liveBitrateBps = uint64(float64(c.windowBytes) / elapsed)
-		c.windowFrames = 0
-		c.windowBytes = 0
-		c.rateWindowAt = now
-	}
-	c.rateMu.Unlock()
-
-	c.notifyFrameReady()
+	c.recordDecodedFrameTelemetry(wireLen)
 }
 
 // ProtocolLogs returns recent handshake and session diagnostic entries.
@@ -1240,6 +1357,12 @@ func (c *ClientSession) Close() error {
 		if c.encConn != nil {
 			_ = c.encConn.Close()
 		}
+		c.decodeMu.Lock()
+		if c.h264Dec != nil {
+			_ = c.h264Dec.Close()
+			c.h264Dec = nil
+		}
+		c.decodeMu.Unlock()
 		c.cleanupMultiplexedChannels(nil)
 	})
 	return nil

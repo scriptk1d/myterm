@@ -4,6 +4,11 @@ Detailed changelog and architectural highlights across `myterm` releases. See th
 
 ---
 
+## v2.4.3-beta.10 (2027-01-02)
+- **Hardware-Accelerated Video Streaming & Direct Color-Plane Display**: Added system hardware and low-latency H.264 video encoding and decoding across Windows, macOS, and Linux for MyDesk remote desktop sessions, paired with direct video color-plane rendering—cutting full-screen motion wireless bandwidth by up to 30x and display upload overhead by over 60% while preserving full backward compatibility with existing hosts and relay servers.
+- **Adaptive Hybrid Crispness & Instant Quality Switching**: Upgraded `"auto"` quality mode to switch dynamically between smooth high-frame-rate video streaming during scrolling, window dragging, or media playback and pixel-exact 4:4:4 clarity when stationary or editing text, with seamless live switching across `"auto"`, `"balanced"`, `"low_bandwidth"`, and `"lossless"` profiles.
+- **Packet-Loss Freeze Prevention & Multi-Drop Screen Recovery**: Eliminated transmit-window stalls after repeated wireless packet drops, added adaptive micro-burst pacing for large frames, added automatic tail-frame recovery when motion stops immediately after a lost packet, and ensured dropped screen regions self-heal cleanly without visual smearing or residual artifacts.
+
 ## v2.4.3-beta.9 (2027-01-02)
 - **Dual-Plane Low-Latency MyDesk Media Transport**: Upgraded MyDesk direct UDP sessions with a dedicated, encrypted media datagram channel that delivers newer frames immediately without waiting on lost fragments from older frames, backed by a bounded out-of-order reassembly window, replay protection, and tightened packet recovery—while keeping full backward compatibility with existing hosts and relay connections.
 - **Steady Frame Pacing & Selective Screen Healing**: Eliminated periodic single-frame hitches on high-resolution sessions with persistent triple-buffered delta decoding, dirty-region-only synchronization, per-tile selective recovery instead of full-frame refreshes after transient packet loss, background permission monitoring off the capture loop, non-disruptive quality/frame-rate changes, and event-driven UI frame presentation.

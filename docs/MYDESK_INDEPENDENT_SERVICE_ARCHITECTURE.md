@@ -24,7 +24,7 @@ The architecture enforces a strict separation among three distinct execution mod
 
 ## 2. Source Audit, Call Chains, Coupling Points & Evidence Classification
 
-Every architectural decision below is grounded directly in the `myterm` repository source tree (`v2.4.3-beta.9`). Key claims are tagged as:
+Every architectural decision below is grounded directly in the `myterm` repository source tree (`v2.4.3-beta.10`). Key claims are tagged as:
 - **`[Source-Verified]`**: Confirmed directly in Go/C source files in this repository.
 - **`[Official-Doc-Verified]`**: Confirmed by Apple, Microsoft, systemd, or freedesktop.org (`xdg-desktop-portal` / PipeWire) specifications.
 - **`[Technical-Inference]`**: Derived directly from OS security boundaries and verified source behavior.
